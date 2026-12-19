@@ -124,8 +124,12 @@ def _map_to_reference(
     A truncated Gaussian has no classical family, so it gets the orthonormal
     polynomials of its own measure. The input is standardised by the mean and
     standard deviation of the truncated distribution, and the recurrence comes
-    from :func:`jaxgsa.pce._engine.truncated_gaussian_family`. The basis is
-    exactly orthonormal for every truncation width and every order. The two
+    from :func:`jaxgsa.pce._engine.truncated_gaussian_family`. That function
+    runs the Stieltjes procedure on a Gauss-Legendre discretisation of the
+    truncated density (``400 + 25 * order`` nodes, tails cut where the density
+    is negligible), so the basis is orthonormal up to that quadrature error,
+    for every truncation width and every order; it is not orthonormal exactly,
+    as the Legendre and Hermite bases are. The two
     older routes were not. Raw Hermite polynomials lose orthogonality against a
     truncated normal as the degree grows, and the Legendre route through the
     truncated CDF has to approximate the steep inverse normal CDF.

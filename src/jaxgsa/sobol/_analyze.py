@@ -11,8 +11,11 @@ per named ``estimator=``. This module reaches them through exactly one seam,
 ``_indices_from_expanded``. ``analyze`` runs the host-side diagnostics and
 wraps that seam in a result object; ``indices`` calls it with nothing around
 it, so it stays traceable by ``jit``, ``vmap`` and ``jacrev``. The bootstrap
-path resamples through the same named estimator, so an interval always
-describes the quantity at its centre.
+path standardizes the outputs once, with the full-sample centre and scale,
+then resamples base points and runs the same named estimator on them. A
+draw that takes every base point once is the point estimate. A draw is not
+``analyze`` re-run on the resample: ``mauntz-kucherenko`` and ``S2`` are not
+shift invariant, so re-centring would change them.
 
 Array shape conventions used throughout:
     N: number of base Sobol samples (base_n after cleaning)
@@ -1183,11 +1186,13 @@ def analyze(
 
                 ``"saltelli-jansen"`` (default): Sobol'-Mauntz first order,
                 Jansen (1999) total order. It is the default because Jansen's
-                total-order estimator is a mean of squares, so ``ST`` can
-                never go negative, and because it is the same pairing SALib
+                total-order estimator is a mean of squares, so the point
+                estimate of ``ST`` is never negative (it can be NaN), and
+                because it is the same pairing SALib
                 uses by default, so the two libraries agree out of the box.
-                ``"jansen"``: Jansen (1999) for both orders. ``ST`` cannot go
-                negative; ``S1`` can, and is unbounded below (see
+                ``"jansen"``: Jansen (1999) for both orders. The point
+                estimate of ``ST`` is never negative; ``S1`` can be, and is
+                unbounded below (see
                 :mod:`jaxgsa.sobol._estimators`).
                 ``"janon-monod"``: one self-consistent normaliser shared
                 between numerator and denominator. Its asymptotic variance
@@ -1197,7 +1202,8 @@ def analyze(
                 ``"mauntz-kucherenko"``: Sobol' et al. (2007) for both
                 orders. Same first order as the default.
                 ``"azzini-rosati"``: Azzini, Mara and Rosati (2021). It is
-                the only scheme that holds ``S1 <= ST`` on every sample, and
+                the only scheme that holds ``S1 <= ST`` on every sample on
+                which ``ST`` is not NaN, and
                 the only one that reads the BA blocks, so it needs a design
                 drawn with ``calc_second_order=True``.
 

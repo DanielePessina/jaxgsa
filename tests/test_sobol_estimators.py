@@ -33,6 +33,7 @@ import pytest
 import jaxgsa
 from jaxgsa.benchmarks import ishigami, sobol_g
 from jaxgsa.sobol._estimators import DEFAULT_ESTIMATOR, ESTIMATORS, Estimator
+from jaxgsa.sobol._result import SobolResult
 
 # Estimators that run on the cheaper N(D+2) design.
 FIRST_ORDER_DESIGN_ESTIMATORS: list[Estimator] = [
@@ -177,11 +178,44 @@ class TestStructuralProperties:
             sr = jaxgsa.sobol.sample(sobol_g.PROBLEM, base_n=32, seed=seed, verbose=False)
             Y = sobol_g.evaluate(jnp.asarray(sr.samples))
             S1, ST, _ = jaxgsa.sobol.indices(sr, Y, estimator="azzini-rosati")
-            assert np.all(np.asarray(S1) <= np.asarray(ST) + 1e-6)
+            assert np.all(np.asarray(S1) <= np.asarray(ST))
             for other in FIRST_ORDER_DESIGN_ESTIMATORS:
                 S1, ST, _ = jaxgsa.sobol.indices(sr, Y, estimator=other)
                 crossed_elsewhere |= bool(np.any(np.asarray(S1) > np.asarray(ST)))
         assert crossed_elsewhere, "the comparison estimators were not noisy enough to be a control"
+
+    @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+    def test_azzini_rosati_bound_survives_rounding(self, dtype):
+        """``S1 <= ST`` holds in floating point, in the point estimate and in
+        every bootstrap draw.
+
+        On an additive model ``u_j`` and ``v_j`` are equal in exact
+        arithmetic, so ``S1_j`` and ``ST_j`` agree to the last bits. Summing
+        ``u^2 + v^2`` directly used to put ``S1`` an ulp above ``ST`` on some
+        seeds (4 of 40 in float64, 6 of 40 in float32). Computing ``ST`` as
+        ``S1`` plus a non-negative term rules that out.
+        """
+        with jax.enable_x64(dtype == jnp.float64):
+            for seed in range(40):
+                sr = jaxgsa.sobol.sample(
+                    ishigami.PROBLEM, base_n=256, calc_second_order=True, seed=seed, verbose=False
+                )
+                X = jnp.asarray(sr.samples, dtype=dtype)
+                Y = X[:, 0] + 0.3 * X[:, 1] + 1e-3 * X[:, 2]
+                result = jaxgsa.sobol.analyze(
+                    sr,
+                    Y,
+                    estimator="azzini-rosati",
+                    n_bootstrap=8,
+                    key=jax.random.key(seed),
+                    keep_replicates=True,
+                    verbose=False,
+                )
+                assert isinstance(result, SobolResult)
+                assert np.all(np.asarray(result.S1) <= np.asarray(result.ST)), seed
+                assert result.ci is not None and result.ci.replicates is not None
+                draws = result.ci.replicates
+                assert np.all(np.asarray(draws["S1"]) <= np.asarray(draws["ST"])), seed
 
     @pytest.mark.parametrize("estimator", ["saltelli-jansen", "jansen"])
     def test_jansen_total_order_is_never_negative(self, estimator):

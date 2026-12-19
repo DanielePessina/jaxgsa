@@ -51,7 +51,7 @@ pooled output variance over ``concat(A, B)``, that is ``2N`` points.
 same pair of vectors they use in the numerator, which is the point of
 those estimators. ``azzini-rosati`` shares one denominator between its
 first-order and total-order formulas, which is what makes it hold
-``S1 <= ST`` for every sample.
+``S1 <= ST`` for every sample on which ``ST`` is not NaN.
 
 Sample cost
 -----------
@@ -95,12 +95,16 @@ monotonically for ``jansen``. Negative values are expected, not a bug.
 What is non-negative, exactly and on every sample:
 
 * the total order of ``saltelli-jansen`` and ``jansen``, both Jansen's
-  mean of squares.
+  mean of squares. In floating point it is non-negative or NaN (Lean:
+  ``JaxgsaLean.Float.zero_le_jansenTotal_of_squares``). NaN comes from a
+  NaN input, a pooled variance that is zero or too small to invert, or
+  overflow.
 * nothing in ``janon-monod``, ``martinez`` or ``mauntz-kucherenko``.
 
 ``azzini-rosati`` is the only scheme that holds ``S1_j <= ST_j`` on every
-sample. The others cross that bound often at a small N: on Sobol-G with
-64 base points, roughly 40 per cent of their per-parameter estimates do.
+sample on which ``ST_j`` is not NaN. The others cross that bound often at
+a small N: on Sobol-G with 64 base points, roughly 40 per cent of their
+per-parameter estimates do.
 
 Investigate a negative value only if it is large, if it appears for a
 parameter whose index is demonstrably not near zero, or if it grows with
@@ -305,6 +309,9 @@ def _jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     ``E[(A - AB_j)^2] / 2 = V_Tj``. An inert input reads ``ST = 0``
     exactly, not merely on average, because the model then returns the same
     value for ``A`` and for ``AB_j``, so every squared difference is zero.
+    In floating point this holds if and only if ``1 / Var(Y)`` is finite;
+    a zero or tiny pooled variance gives NaN (Lean:
+    ``JaxgsaLean.Float.jansenTotal_eq_zero_iff_of_inert``).
     (The reported index divides that numerator by an estimated variance, so
     the ratio itself is not exactly unbiased.) First order is
     *one minus* such a term, so it is bounded above by 1 and can still
@@ -393,8 +400,10 @@ def _mauntz_kucherenko(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     ``(A @ A - A @ AB) / (N Var(Y))``. The broadcast form compiles several
     times slower on the CPU backend (see :func:`_column_cross_moment`), and
     the matvec form rounds differently only in the last bits. For an inert
-    parameter, ``AB_j`` is bit-for-bit ``A``, so ``B @ AB_j == B @ A`` and
-    the estimate reads 0 exactly, as it did in the broadcast form.
+    parameter, ``AB_j`` is bit-for-bit ``A``, so both estimates are 0 in
+    exact arithmetic. In floating point they are 0 only up to rounding:
+    ``B @ AB`` (a matrix-vector product) and ``B @ A`` (a dot product) sum
+    in different orders, so their difference is a few ulps, not 0.
 
     Args:
         A: Model outputs from the A base matrix, shape ``(N,)``.
@@ -421,9 +430,20 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
         S1_j = 2 * sum(u_j v_j)         / sum((A - B)^2 + (BA_j - AB_j)^2)
         ST_j = sum(u_j^2 + v_j^2)       / sum((A - B)^2 + (BA_j - AB_j)^2)
 
-    One denominator serves both, and ``2uv <= u^2 + v^2`` for every sample,
-    so this scheme holds ``S1_j <= ST_j`` exactly, on any sample, which
-    neither Saltelli nor Jansen does. First order can still go negative,
+    One denominator serves both, and ``u^2 + v^2 = 2uv + (u - v)^2``. The
+    code computes ``ST_j`` as ``S1_j + sum((u_j - v_j)^2) / den``: the same
+    number in exact arithmetic, and a non-negative term added to ``S1_j`` in
+    floating point. Rounding never makes ``a + b`` smaller than ``a`` when
+    ``b >= 0``, so ``S1_j <= ST_j`` holds on every sample in float32 and
+    float64 too, which neither Saltelli nor Jansen does. The one exception is
+    an ``ST_j`` of NaN: a zero denominator, a NaN input, or quotients that
+    overflow (``S1_j = -inf`` from a tiny denominator, or both sums
+    ``+inf``, which gives a finite ``S1_j`` and ``ST_j = 0 + inf / inf``).
+    Lean proves this, for any summation order and with or without flush to
+    zero: ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_squares`` and
+    ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_flush``. (Summing
+    ``u^2 + v^2`` directly rounds ``2 sum(uv)`` and ``sum(u^2 + v^2)``
+    separately and breaks the bound by an ulp on some samples.) First order can still go negative,
     when the cross term is negative. The shared denominator also makes both
     formulas robust to a large output mean, because every term in it is a
     difference, so the mean cancels before anything is squared.
@@ -443,7 +463,7 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     # E[(BA_j - AB_j)^2] = 2 Var(Y) too. The sum therefore estimates 4 Var(Y).
     denominator = jnp.sum((A - B)[:, None] ** 2 + (BA - AB) ** 2, axis=0)
     S1 = _safe_ratio(2.0 * jnp.sum(u * v, axis=0), denominator)
-    ST = _safe_ratio(jnp.sum(u**2 + v**2, axis=0), denominator)
+    ST = S1 + _safe_ratio(jnp.sum((u - v) ** 2, axis=0), denominator)
     return S1, ST
 
 
@@ -578,7 +598,10 @@ def second_order_kernel(
 # ``jaxgsa.sobol._analyze._separate_output_values``). Without that, the
 # difference ``E[x^2] - E[x]^2`` would lose digits for large output means.
 # Where an estimator can use a difference feature (``B (AB_j - A)``,
-# ``(A - AB_j)^2``), it does, so an inert input reads exactly 0.
+# ``(A - AB_j)^2``), it does, so an inert input reads exactly 0 wherever
+# ``inv_var`` is finite (Lean: ``JaxgsaLean.Float.isZero_mul_div_iff``). This
+# raw-moment variance can round below zero for a nearly constant output, so
+# a bootstrap draw has no sign guarantee that the point estimate has.
 
 _N_SCALAR_COLUMNS = 5
 """Leading feature columns: ``A``, ``B``, ``A^2``, ``B^2`` and ``A B``."""
@@ -611,7 +634,10 @@ def _blocks_azzini_rosati(A: Array, AB: Array, B: Array, BA: Array | None) -> li
     assert BA is not None
     u = AB - A[:, None]
     v = B[:, None] - BA
-    return [u * v, u**2 + v**2, (A - B)[:, None] ** 2 + (BA - AB) ** 2]
+    # (u - v)^2, not u^2 + v^2: ST = S1 + mean((u - v)^2) / den keeps S1 <= ST
+    # in floating point wherever ST is not NaN, as in _azzini_rosati (Lean:
+    # JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_weighted).
+    return [u * v, (u - v) ** 2, (A - B)[:, None] ** 2 + (BA - AB) ** 2]
 
 
 _MOMENT_BLOCKS: dict[str, Callable[[Array, Array, Array, Array | None], list[Array]]] = {
@@ -648,7 +674,8 @@ def _moment_first_total(estimator: str, m: Array, D: int) -> tuple[Array, Array]
     mA, mB, mA2, mB2 = (s[:, i, None] for i in range(4))
     if estimator == "azzini-rosati":
         den = blocks[:, 2]
-        return _safe_ratio(2.0 * blocks[:, 0], den), _safe_ratio(blocks[:, 1], den)
+        S1 = _safe_ratio(2.0 * blocks[:, 0], den)
+        return S1, S1 + _safe_ratio(blocks[:, 1], den)
     if estimator in ("janon-monod", "martinez"):
         mAB, mAB2, mBAB, mAAB = blocks[:, 0], blocks[:, 1], blocks[:, 2], blocks[:, 3]
         ratio = _moment_paired_ratio if estimator == "janon-monod" else _moment_correlation
