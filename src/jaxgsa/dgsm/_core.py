@@ -706,8 +706,10 @@ def bounds_from_moments(
     run this one copy of it:
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
-      which holds for every marginal this package supports. With these
-      ``C_i`` it is proved in Lean for uniform and Gaussian marginals
+      which holds for every marginal this package supports, for a model that
+      is differentiable in ``x_i`` and whose derivative is square-integrable
+      (the hypotheses of the Lean theorems named below). With these ``C_i``
+      it is proved in Lean for uniform and Gaussian marginals
       (``JaxgsaLean.totalOrder_le_of_uniformIcc`` and
       ``JaxgsaLean.totalOrder_le_of_gaussianReal``). A truncated Gaussian's
       ``C_i`` is a finite-element value; see
@@ -723,10 +725,10 @@ def bounds_from_moments(
     A zero-variance slice makes both bounds ``0 / 0``, so it is divided by a
     safe 1 and the bounds are then set to ``NaN``, which keeps gradients of
     the other slices finite. That is arithmetic, not policy:
-    the warning about it stays in ``analyze``. A constant float slice rarely
-    has a bit-exact zero variance (its mean rounds), so callers pass the
-    warning's own test as ``zero_variance``; without it a constant slice
-    would report bounds of ``0 / round-off = 0``.
+    the warning about it stays in ``analyze``. A constant float slice need
+    not have a bit-exact zero variance (a rounded mean can leave round-off),
+    so callers pass the warning's own test as ``zero_variance``; without it
+    a constant slice would report bounds of ``0 / round-off = 0``.
 
     Args:
         problem: Problem definition, read for the per-axis Poincare constants

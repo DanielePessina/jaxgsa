@@ -25,6 +25,7 @@ import numpy as np
 import numpy.typing as npt
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints
@@ -140,8 +141,9 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
         "it is exact when the response is linear in that input, and it can "
         "exceed the true total index when the response is curved. Confirm "
         "anything that rests on it "
-        "with jaxgsa.sobol. upper_bound is unaffected: the Poincare bound holds "
-        "for every supported marginal.",
+        "with jaxgsa.sobol. upper_bound does not depend on this condition: the "
+        "Poincare bound holds for every supported marginal, for a model whose "
+        "derivative is square-integrable.",
         stacklevel=3,
         category=JaxgsaWarning,
     )
@@ -548,7 +550,8 @@ def indices(
         problem,
         nu=nu,
         mu=mu,
-        variance=jnp.var(Y_3d, axis=0),
+        # Two-pass centring, as in analyze, so the two agree.
+        variance=_moments.variance(Y_3d, axis=0),
         standardize_outputs=standardize_outputs,
         zero_variance=zero_mask.reshape(Y_3d.shape[1:]),
     )
@@ -593,9 +596,13 @@ def analyze(
       ``ST_i <= C_i * nu_i / Var(Y)``. ``C_i`` is the Poincare constant of
       input i's marginal distribution, the sharpest factor for which the
       inequality holds (see :mod:`jaxgsa.dgsm._poincare`). This holds for
-      every marginal this package supports. With these ``C_i`` it is proved
-      in Lean for uniform and Gaussian marginals; a truncated Gaussian's
-      ``C_i`` is a finite-element value. The reported bound uses sample
+      every marginal this package supports, for a model that is
+      differentiable in ``x_i`` and whose derivative ``df/dx_i`` is
+      square-integrable. A model with a jump, such as a threshold or a 0/1
+      flag, does not meet this condition, and the bound can fall below
+      ``ST_i``. With these ``C_i`` it is proved in Lean for uniform and
+      Gaussian marginals; a truncated Gaussian's ``C_i`` is a
+      finite-element value. The reported bound uses sample
       estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
       near zero, by more than the Monte Carlo error, is negligible.
     - **Lower bound**: ``Var(x_i) * mu_i^2 / Var(Y)``, with
@@ -611,10 +618,10 @@ def analyze(
       ``p ~ U(0.1, 0.4)`` returns 1.29 for the only input of a one-input
       model, whose ``ST`` is 1 by definition.
 
-    So ``upper_bound`` is a proof and, off the Gaussian case,
-    ``lower_bound`` is a guide. Confirm anything that rests on the latter
-    with :mod:`jaxgsa.sobol`. :class:`jaxgsa.dgsm.DGSMResult` carries the
-    full statement.
+    So, for a differentiable model, ``upper_bound`` estimates a proved cap
+    and, off the Gaussian case, ``lower_bound`` is a guide. Confirm anything
+    that rests on the latter with :mod:`jaxgsa.sobol`.
+    :class:`jaxgsa.dgsm.DGSMResult` carries the full statement.
 
     There are two calling conventions, and you must use exactly one of them:
 
@@ -731,7 +738,7 @@ def analyze(
             bounds for that slice NaN. Also, once per call, if any marginal is
             not an untruncated Gaussian, because ``lower_bound`` is a proven
             bound only there; the warning names the marginals that fail the
-            condition. ``upper_bound`` is never in question.
+            condition. ``upper_bound`` does not depend on this condition.
     """
     key = as_key(key, "dgsm")
     _check_x_is_array(X)
@@ -888,12 +895,23 @@ def analyze(
 
     # Var(Y) per (t, k) output slice, denominator of both bounds. A constant
     # slice makes both bounds NaN, so say so rather than returning it silently.
-    variance = jnp.var(Y_3d, axis=0)  # (T, K)
-    # One scan feeds both the warning and the bounds, so the slices the
+    # Two-pass centring: jnp.var centres on the rounded mean, and for a nearly
+    # constant slice that mean is off by about the spread, which inflates the
+    # variance and pushes the upper bound below ST (float32,
+    # Y = 1 + 1e-6 * x1, N = 256: 0.62 against 1.20 on the exact variance).
+    # The bootstrap below uses shifted raw moments, which do not have this
+    # problem. See jaxgsa._core.moments.
+    variance = _moments.variance(Y_3d, axis=0)  # (T, K)
+    # One mask feeds both the warning and the bounds, so the slices the
     # warning names are exactly the slices reported as NaN. Y_3d flattens
-    # to the same (t, k) column order as Y_valid.
-    zero_stats = _zero_variance_stats_of(Y_3d)
-    zero_variance = zero_stats[0].reshape(Y_3d.shape[1:])
+    # to the same (t, k) column order as Y_valid. bounds_from_moments also
+    # gives NaN where this variance is exactly 0, which happens on a slice
+    # that varies but whose variance is below the smallest normal float
+    # (XLA on CPU flushes it to 0; float32, a standard deviation near
+    # 1e-19). The exact scan does not see that slice, so it is added here.
+    zero_mask = _zero_variance_stats_of(Y_3d)[0] | (variance.reshape(-1) == 0)
+    zero_stats = (zero_mask, jnp.sum(zero_mask))
+    zero_variance = zero_mask.reshape(Y_3d.shape[1:])
     _warn_zero_variance_slices(
         Y_valid,
         output_names=problem.output_names,

@@ -23,6 +23,9 @@ The wrap-around pairing makes ``N(.)`` a permutation of the rows. The mean of
 ``Y_N(j)`` then equals the mean of ``Y``, so the numerator is the mean
 product of the centred outputs. The kernel works on centred outputs, which
 avoids the cancellation in ``mean(Y_j * Y_N(j)) - mean(Y)**2`` in float32.
+The centring takes two passes (:func:`jaxgsa._core.moments.centre`), so a
+nearly constant output is not centred on a mean whose rounding error is as
+large as its spread.
 
 The kernel is one stable ``argsort`` of ``X`` per column, a gather, a roll and
 two means. It maps over the parameters with ``lax.map``, so the working set
@@ -50,11 +53,13 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
+    _user_stacklevel,
     bootstrap_checks,
     check_scalars,
     gates,
@@ -72,8 +77,10 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.validation import (
+    _centred_zero_variance_stats_of,
     _prepare_Y,
     _validate_output,
+    _warn_zero_variance_slices,
     _zero_variance_mask,
     as_key,
 )
@@ -154,15 +161,23 @@ def _rank_columns(X: Array, Y_cols: Array, width: int, rows: Array | None = None
         """Indices of one chunk of columns, shape ``(width, D)``."""
         if rows is not None:
             cols = cols[rows]
-        centred = cols - jnp.mean(cols, axis=0, keepdims=True)
+        # Two-pass centring. Centred on the plain rounded mean, a nearly
+        # constant column carries the mean's error in every value, and both
+        # the lag product and the variance gain its square, so their ratio
+        # goes to 1 (float32, Y = 1 + 1e-6 * x1, N = 256: an inert input
+        # scored 0.45, exact -0.07). See jaxgsa._core.moments.
+        centred = _moments.centre(cols, axis=0)
         variance = jnp.mean(centred**2, axis=0)  # (width,)
-        # The zero-variance warning's own test. A constant float column's
-        # mean rounds, so ``centred`` holds one repeated round-off value and
-        # the ratio below is that value squared over itself squared: 1.0, or
-        # NaN when the round-off happens to be 0. Double where: divide by a
-        # safe 1 on a flagged column, then put the NaN back, so the gradient
-        # of every other column stays finite.
-        zero = _zero_variance_mask(cols)  # (width,)
+        # The zero-variance warning's own test. On a constant column the
+        # ratio below is 0 / 0, or 1.0 if the centring leaves one repeated
+        # round-off value, so the exact test decides, not the variance. A
+        # column that varies can still have a variance of exactly 0: below
+        # the smallest normal float (about 1e-38 in float32) XLA on CPU
+        # flushes it to 0. That column is flagged too, and analyze warns
+        # about it (_centred_zero_variance_stats_of). Double where: divide by
+        # a safe 1 on a flagged column, then put the NaN back, so the
+        # gradient of every other column stays finite.
+        zero = _zero_variance_mask(cols) | (variance == 0)  # (width,)
         safe_variance = jnp.where(zero, jnp.ones_like(variance), variance)
 
         # Rematerialised in reverse mode: lax.map would otherwise save the
@@ -273,13 +288,21 @@ def _subsample_draws(
     Returns:
         ``(plain, corrected)`` scaled draws, each of shape
         ``(n_resamples, T, K, D)``. ``plain`` is centred on the point estimate
-        and ``corrected`` on the bias-corrected estimate.
+        and ``corrected`` on the bias-corrected estimate. A draw is ``NaN``
+        where its subsample's index is ``NaN`` (for example, when all the
+        subsample's outputs are equal). The mean and the bias estimate are
+        taken over the other subsamples.
     """
     n = int(X.shape[0])
     m = min(max(int(_SUBSAMPLE_FRACTION * n), 2), n - 1)
     scale = (m / (n - m)) ** 0.5
     stacked = _subsample_estimates(jax.random.split(key, n_resamples), X, Y_3d, m, width)
-    mean = jnp.mean(stacked, axis=0)
+    # A subsample whose outputs are all equal has a NaN index, which is right
+    # for that subsample. A plain mean would carry the NaN into every draw
+    # through ``spread`` and ``corrected`` (N = 32, a 0/1 output with two
+    # ones: 600 of 600 draws NaN). nanmean keeps the NaN in that subsample's
+    # own draws only. If every subsample is NaN, the mean is NaN, as before.
+    mean = jnp.nanmean(stacked, axis=0)
     spread = scale * (stacked - mean)
     # The estimator carries a bias of order 1/N. Under that model the
     # resample mean sits b (1/m - 1/N) away from the full-sample estimate, so
@@ -443,7 +466,8 @@ def analyze(
             bootstrap draws. Recomputing an interval from them gives the
             plain interval, which can be narrower than ``S1_conf``. That
             field is the hull of the plain and the bias-corrected
-            intervals.
+            intervals. A draw is NaN when its subsample had a constant
+            output, so use ``np.nanpercentile`` on them.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or
@@ -492,7 +516,21 @@ def analyze(
             positive_int("slice_chunk_size", slice_chunk_size),
         ),
         min_kept=_MIN_KEPT,
+        # rank warns below, with the variance its kernel divides by.
+        warn_zero_variance=False,
     )
+    # The same gate prepare() applies: no zero-variance scan under "skip".
+    # Besides an exactly constant slice, the warning names a slice whose
+    # two-pass variance is 0 though its values differ (float32, a standard
+    # deviation near 1e-19). The kernel reports NaN for both.
+    if ctx.policy != "skip":
+        _warn_zero_variance_slices(
+            ctx.Y,
+            output_names=problem.output_names,
+            stacklevel=_user_stacklevel(),
+            method=ctx.method,
+            zero_stats=_centred_zero_variance_stats_of(ctx.Y),
+        )
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
@@ -517,8 +555,11 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
+        # The centre of the corrected interval is the bias-corrected estimate.
+        # nanmean, as in _subsample_draws: a NaN draw from a constant
+        # subsample must not make the "gaussian" interval NaN.
         corrected_confs, _ = interval(
-            {"S1": ctx.squeeze(s1_3d - jnp.mean(plain - corrected, axis=0))},
+            {"S1": ctx.squeeze(s1_3d - jnp.nanmean(plain - corrected, axis=0))},
             {"S1": ctx.squeeze(corrected)},
             level=conf_level,
             method=ci_method,

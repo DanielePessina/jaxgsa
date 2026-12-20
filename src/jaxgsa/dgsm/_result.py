@@ -14,7 +14,9 @@ class DGSMResult(SchemaResult):
     """Derivative-based global sensitivity measures and Sobol index bounds.
 
     ``upper_bound`` estimates a cap on the total Sobol index ``ST_i`` of each
-    input. The cap is a theorem (the Sobol-Kucherenko inequality); the
+    input. The cap is a theorem (the Sobol-Kucherenko inequality) for a model
+    that is differentiable in ``x_i`` and whose derivative is
+    square-integrable; a model with a jump does not meet this condition. The
     estimate has Monte Carlo error. So an input whose upper bound is near
     zero, by more than that error, is negligible.
     ``lower_bound`` is a floor on ``ST_i`` only when input i's marginal is an

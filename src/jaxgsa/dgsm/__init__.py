@@ -6,7 +6,9 @@ gives it cheaply when the model is written in JAX: reverse mode when the
 output slices outnumber the inputs, forward mode otherwise.
 
 A Poincare inequality turns ``nu_i`` into an upper bound on the total Sobol
-index ``ST_i``, for every marginal this package supports. For uniform and
+index ``ST_i``, for every marginal this package supports. It holds for a model
+that is differentiable in ``x_i`` and whose derivative is square-integrable;
+a model with a jump does not meet this condition. For uniform and
 Gaussian marginals the bound with jaxgsa's constants is proved in Lean. For a
 truncated Gaussian the constant comes from a finite-element solve. The
 reported bound uses sample estimates, so it has Monte Carlo error. One derivative
@@ -17,7 +19,8 @@ cap near zero settles the input.
 Song (2016) prove this is a floor under ``ST_i`` for a Gaussian marginal, and
 only there. On a uniform or truncated marginal it is an estimate, exact for a
 response linear in that input and able to overshoot the true ``ST_i`` for a
-curved one. Read the upper bound as a proof and the lower one as a guide.
+curved one. Read the upper bound as a theorem-backed cap and the lower one
+as a guide.
 
 Example::
 

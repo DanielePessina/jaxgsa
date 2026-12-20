@@ -20,6 +20,7 @@ import numpy as np
 from jax import Array
 from jax.core import Tracer
 
+from jaxgsa._core import moments
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
@@ -804,6 +805,28 @@ def _zero_variance_stats_of(Y: Array) -> tuple[Array, Array]:
         and its sum.
     """
     return _zero_variance_stats(Y.reshape(Y.shape[0], -1))
+
+
+@jax.jit
+def _centred_zero_variance_stats_of(Y: Array) -> tuple[Array, Array]:
+    """:func:`_zero_variance_stats_of`, plus the slices whose two-pass variance is 0.
+
+    For an estimator that divides by :func:`jaxgsa._core.moments.variance`.
+    That variance does not carry the rounding error of the mean, so it can be
+    exactly 0 where ``jnp.var`` is not: on a nearly constant slice whose true
+    variance is below the smallest normal float (about 1e-38 in float32),
+    which XLA on CPU flushes to 0. Such a slice gives a NaN index, so the
+    warning has to name it too.
+
+    Args:
+        Y: Model output with 1, 2 or 3 dimensions, samples first.
+
+    Returns:
+        The mask over ``Y.reshape(N, -1)`` and its sum.
+    """
+    flat = Y.reshape(Y.shape[0], -1)
+    mask = _zero_variance_mask(flat) | (moments.variance(flat, axis=0) == 0)
+    return mask, jnp.sum(mask)
 
 
 def _promote_with_zero_stats(Y: Array) -> tuple[Array | None, Array, Array]:
