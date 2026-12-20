@@ -148,6 +148,64 @@ _Blocks = np.ndarray | _HostBlocks
 """An ``(M, N, S)`` stack of blocks: an array, or a lazy :class:`_HostBlocks`."""
 
 
+# An index is NaN exactly where its denominator, a variance, is zero in exact
+# arithmetic. That variance is zero exactly when every output it is computed
+# from is the same value, so each estimator below tests this with equality
+# comparisons. It does not compare the computed variance with 0: that variance
+# is centred on a rounded mean, so a constant output gives round-off, not 0. A
+# bootstrap resample of a two-valued output (0.1 or 0.3, set by a flag) at
+# base_n 32 that drew only points with the output 0.1 gave a variance of about
+# 1e-33 and an ST draw of 6.2e32 in float64. ``-0`` and ``+0`` compare equal,
+# as they are equal in exact arithmetic. A NaN output is not equal to itself,
+# so it fails the test, and its NaN variance gives a NaN index anyway. A
+# variance is also used only where it is above zero after rounding
+# (:func:`_safe_variance`), as a last guard against an underflow.
+
+
+def _is_constant(f: np.ndarray) -> np.ndarray:
+    """Report, per slice, whether every output of ``f`` is the same value.
+
+    This is the exact test for a zero variance of ``f``.
+
+    Args:
+        f: Outputs, shape ``(N, S)``.
+
+    Returns:
+        Boolean, shape ``(S,)``.
+    """
+    return np.all(f == f[0], axis=0)
+
+
+def _pooled_is_constant(f_a: np.ndarray, f_b: np.ndarray) -> np.ndarray:
+    """Report, per slice, whether every output of ``f_a`` and ``f_b`` is one value.
+
+    This is the exact test for a zero variance of the pooled rows.
+
+    Args:
+        f_a: Outputs, shape ``(N, S)``.
+        f_b: Outputs, shape ``(N, S)``.
+
+    Returns:
+        Boolean, shape ``(S,)``.
+    """
+    return _is_constant(f_a) & np.all(f_b == f_a[0], axis=0)
+
+
+def _safe_variance(variance: np.ndarray, constant: np.ndarray) -> np.ndarray:
+    """Return the variance where it can divide, else NaN.
+
+    Args:
+        variance: Computed variance, any shape.
+        constant: True where the outputs behind the variance are all one
+            value, so the exact variance is 0. Same shape as ``variance``.
+
+    Returns:
+        ``variance`` where ``constant`` is false and ``variance`` is above
+        zero, NaN elsewhere.
+    """
+    return np.where(~constant & (variance > 0.0), variance, np.nan)
+
+
 class _JointMoments(NamedTuple):
     """What the per-block estimators reuse from the joint block.
 
@@ -157,8 +215,8 @@ class _JointMoments(NamedTuple):
         g_joint: Joint block centred on ``f0``, shape ``(N, S)``.
         g_joint_mean: Mean of ``g_joint`` (rounding-level, kept for exactness),
             shape ``(S,)``.
-        safe_variance: Output variance with ``NaN`` where it is not positive,
-            shape ``(S,)``.
+        safe_variance: Output variance, ``NaN`` where it is zero (see
+            :func:`_safe_variance`), shape ``(S,)``.
     """
 
     f_joint: np.ndarray
@@ -228,8 +286,8 @@ def _closed_estimate(
     Args:
         f_joint: Joint-block outputs, shape ``(N, S)``.
         f_block: Block outputs, shape ``(M, N, S)``.
-        safe_variance: Output variance with ``NaN`` where it is not positive,
-            shape ``(S,)``.
+        safe_variance: Output variance, ``NaN`` where it is zero (see
+            :func:`_safe_variance`), shape ``(S,)``.
 
     Returns:
         Shape ``(M, S)``. See :func:`_closed_one`.
@@ -276,7 +334,7 @@ def _estimate(
         ``(S,)``.
     """
     variance = f_joint.var(axis=0)  # (S,)
-    safe_variance = np.where(variance > 0.0, variance, np.nan)
+    safe_variance = _safe_variance(variance, _is_constant(f_joint))
     S1 = _closed_estimate(f_joint, f_first, safe_variance)
     # ST is a squared difference and the variance a central moment, so both
     # are already shift-safe.
@@ -315,7 +373,7 @@ def _estimate_subsets(
     """
     n_masks = 2**n_params - 1
     variance = np.concatenate([f_a, f_b], axis=0).var(axis=0)
-    safe_variance = np.where(variance > 0.0, variance, np.nan)
+    safe_variance = _safe_variance(variance, _pooled_is_constant(f_a, f_b))
     # One pass over the blocks for both estimates, so a lazy block is
     # converted once.
     joint = _JointMoments.of(f_a, safe_variance)
@@ -325,7 +383,7 @@ def _estimate_subsets(
         block = f_blocks[m]
         closed_blocks[m] = _closed_one(joint, block)
         total_of_complement[m] = _jansen_one(joint, block)
-    one = np.where(variance > 0.0, 1.0, np.nan)
+    one = np.where(np.isnan(safe_variance), np.nan, 1.0)
     closed = np.concatenate([closed_blocks, one[None]], axis=0)
     # total(u) comes from the block that keeps the complement of u.
     complement = np.arange(1, n_masks) ^ n_masks  # for u = 1 .. 2^D - 2
@@ -344,22 +402,89 @@ _KUCHERENKO_LIVE_COPIES = 6
 _BOOT_WEIGHT_ELEMENTS = 1 << 22
 
 
-def _count_weights(rows: np.ndarray, n: int) -> np.ndarray:
-    """Resample counts as weights: ``W[r, k]`` is (times base point k drawn) / n.
+def _resample_counts(rows: np.ndarray, n: int) -> np.ndarray:
+    """Resample counts: ``counts[r, k]`` is how often resample r draws base point k.
 
     Args:
         rows: Resample indices, shape ``(R, n)``.
         n: Number of base points.
 
     Returns:
-        Float64 array of shape ``(R, n)``. The mean of any per-point quantity
-        ``x`` over resample ``r`` is ``W[r] @ x``.
+        Integer array of shape ``(R, n)``. The counts are exact, so the tests
+        on them are exact too. ``counts / n`` are the weights: the mean of any
+        per-point quantity ``x`` over resample ``r`` is ``(counts[r] / n) @ x``.
     """
-    W = np.empty((rows.shape[0], n), dtype=np.float64)
+    counts = np.empty((rows.shape[0], n), dtype=np.int64)
     for r, row in enumerate(rows):
-        W[r] = np.bincount(row, minlength=n)
-    W /= n
-    return W
+        counts[r] = np.bincount(row, minlength=n)
+    return counts
+
+
+def _max_copies(f: np.ndarray) -> np.ndarray:
+    """Per slice, how many base points share the most repeated output.
+
+    Equal values (``-0`` and ``+0`` included) count as copies; each NaN
+    counts alone, as it is not equal to itself.
+
+    Args:
+        f: Outputs, shape ``(N, S)``.
+
+    Returns:
+        Integer array of shape ``(S,)``, each entry from 1 to ``N``.
+    """
+    srt = np.sort(f, axis=0)
+    position = np.arange(f.shape[0])[:, None]
+    starts = np.ones(f.shape, dtype=bool)
+    starts[1:] = srt[1:] != srt[:-1]
+    run_start = np.maximum.accumulate(np.where(starts, position, 0), axis=0)
+    return (position - run_start + 1).max(axis=0)
+
+
+def _resample_is_constant(
+    counts: np.ndarray,
+    rows: np.ndarray,
+    f_a: np.ndarray,
+    f_b: np.ndarray | None,
+    max_copies: np.ndarray,
+) -> np.ndarray:
+    """Report, per resample and slice, whether every output it pools is one value.
+
+    This is the exact test for a zero resample variance. A resample pools
+    the outputs of the base points it draws (count above 0): the joint
+    block ``f_a``, and with ``f_b`` also the second joint block. The test
+    reads the integer counts, not the weights ``counts / n``, which round
+    when ``n`` is not a power of 2.
+
+    The comparisons cost ``(r, N, S)``. A slice skips them when no resample
+    can pass: a constant resample draws only points that share one ``f_a``
+    value, so it draws at most ``max_copies`` distinct points. Continuous
+    outputs have ``max_copies`` 1, so they skip the comparisons.
+
+    Args:
+        counts: Resample counts, shape ``(r, N)``, from :func:`_resample_counts`.
+        rows: The same resamples as indices, shape ``(r, N)``.
+        f_a: Joint-block outputs, shape ``(N, S)``.
+        f_b: Second joint block for ``subsets="all"``, shape ``(N, S)``, or
+            ``None``.
+        max_copies: :func:`_max_copies` of ``f_a``, shape ``(S,)``.
+
+    Returns:
+        Boolean, shape ``(r, S)``.
+    """
+    constant = np.zeros((counts.shape[0], f_a.shape[1]), dtype=bool)
+    n_distinct = np.count_nonzero(counts, axis=1)  # (r,)
+    cols = np.flatnonzero(max_copies >= n_distinct.min())
+    if cols.size == 0:
+        return constant
+    undrawn = (counts == 0)[:, :, None]
+    a = f_a[:, cols]
+    # rows[:, 0] is a base point that the resample draws.
+    first = a[rows[:, 0]][:, None, :]  # (r, 1, s)
+    passed = np.logical_or(a[None] == first, undrawn).all(axis=1)
+    if f_b is not None:
+        passed &= np.logical_or(f_b[:, cols][None] == first, undrawn).all(axis=1)
+    constant[:, cols] = passed
+    return constant
 
 
 def _bootstrap_closed(
@@ -447,11 +572,7 @@ def _bootstrap_estimates(
     shift = f_joint.mean(axis=0)
     g_a = f_joint - shift
     g_b = None if f_other is None else f_other - shift
-    point_var = (
-        f_joint.var(axis=0)
-        if f_other is None
-        else np.concatenate([f_joint, f_other], axis=0).var(axis=0)
-    )
+    max_copies = _max_copies(f_joint)
     # The weight matrix is (r, N); the centred temporaries are (r, N, S) and
     # about four are live at once, so r is bounded by both.
     tensor_rows = get_memory_budget() // (4 * 8 * n * n_slices)
@@ -459,7 +580,14 @@ def _bootstrap_estimates(
     first_parts: list[np.ndarray] = []
     second_parts: list[np.ndarray] = []
     for start in range(0, rows.shape[0], chunk):
-        W = _count_weights(rows[start : start + chunk], n)
+        chunk_rows = rows[start : start + chunk]
+        counts = _resample_counts(chunk_rows, n)
+        # Exact test for a zero resample variance. Its boolean (r, N, S)
+        # temporaries are gone before the float64 ones below exist. A
+        # constant full sample makes every resample constant, so this also
+        # covers the point variance.
+        constant = _resample_is_constant(counts, chunk_rows, f_joint, f_other, max_copies)
+        W = counts / n
         c_a = g_a[None] - (W @ g_a)[:, None, :]  # about each resample's mean
         if g_b is None:
             var = np.einsum("rn,rns,rns->rs", W, c_a, c_a)
@@ -473,7 +601,7 @@ def _bootstrap_estimates(
                 np.einsum("rn,rns,rns->rs", W, ca, ca) + np.einsum("rn,rns,rns->rs", W, cb, cb)
             )
             del ca, cb
-        safe = np.where((var > 0.0) & (point_var > 0.0), var, np.nan)
+        safe = _safe_variance(var, constant)
         closed = _bootstrap_closed(W, c_a, f_blocks, safe, shift)
         if f_other is None:
             assert f_total is not None
@@ -681,17 +809,22 @@ def analyze(
         lazy = _HostBlocks(Y_blocks, keep_mask, slice(start, start + width))
         F: _Blocks = lazy.materialize() if idx is not None else lazy
         f_joint = F[0]  # (N, w)
-        # Keep a copy: a view of F[0] would keep the whole materialised
-        # float64 chunk alive after ``del F``, for every chunk.
-        joint_parts.append(np.array(f_joint))
         if all_subsets:
             f_other = F[1]  # (N, w) — independent joint block B
+            # The denominator here is the variance of the pooled A and B
+            # rows, so the zero-variance warning and mask below read the same
+            # rows. Block A alone set to 0.3, with B varying, gave NaN indices
+            # and the warning, while the denominator was 0.55.
+            joint_parts.append(np.concatenate([f_joint, f_other], axis=0))
             f_sub = F[2:]  # (2^D - 2, N, w) — block for mask m at row m - 1
             parts.append(_estimate_subsets(f_joint, f_other, f_sub, D))
             if idx is not None:
                 assert isinstance(f_sub, np.ndarray)
                 boot_parts.append(_bootstrap_estimates(idx, f_joint, f_sub, None, f_other, D))
         else:
+            # Keep a copy: a view of F[0] would keep the whole materialised
+            # float64 chunk alive after ``del F``, for every chunk.
+            joint_parts.append(np.array(f_joint))
             f_first = F[1 : D + 1]  # (D, N, w) — z redrawn given x_i
             f_total = F[D + 1 :]  # (D, N, w) — x_i redrawn given z
             parts.append(_estimate(f_joint, f_first, f_total))
@@ -700,15 +833,15 @@ def analyze(
                 boot_parts.append(_bootstrap_estimates(idx, f_joint, f_first, f_total, None, D))
         del F
 
-    # The joint block is 1 / n_blocks of the design, so the whole of it is
-    # cheap to hold for the one zero-variance warning over every slice.
+    # The joint rows (block A, or blocks A and B with subsets="all") are 1 /
+    # n_blocks or 2 / n_blocks of the design, so the whole of them is cheap
+    # to hold for the one zero-variance warning over every slice.
     f_joint = joint_parts[0] if len(joint_parts) == 1 else np.concatenate(joint_parts, axis=1)
     del joint_parts
     # One scan feeds the warning and the NaN mask below, so the slices the
-    # warning names are exactly the slices reported as NaN. The estimators'
-    # own ``variance > 0`` test misses a constant slice in float64: its mean
-    # rounds, so its variance is round-off (1e-31), not 0, and the indices
-    # came out as round-off ratios (0 for c = 0.1) instead of NaN.
+    # warning names are exactly the slices reported as NaN. The estimators
+    # test a constant slice exactly too; this scan also flags a variance that
+    # underflows to 0 in Y's dtype.
     zero_stats = _zero_variance_stats_of(cast(Array, f_joint))
     zero_slices = np.asarray(zero_stats[0])  # (S,)
     _warn_zero_variance_slices(
