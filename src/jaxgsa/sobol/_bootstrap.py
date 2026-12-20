@@ -46,7 +46,7 @@ from jax import Array
 
 from jaxgsa._core.bootstrap import draw_rows
 from jaxgsa.sobol._chunking import pad_slice_axis
-from jaxgsa.sobol._estimators import moment_form
+from jaxgsa.sobol._estimators import check_exact_count, moment_form
 
 
 @lru_cache(maxsize=None)
@@ -71,18 +71,21 @@ def _resample_kernel(estimator: str, calc_second_order: bool, n_params: int):
 
     def resample(keys: Array, A: Array, AB: Array, BA: Array | None, B: Array):
         n = A.shape[1]
+        check_exact_count(n, A.dtype)
         rows = jax.vmap(lambda k: draw_rows(k, n))(keys)
         counts = jax.vmap(lambda r: jnp.bincount(r, length=n))(rows).astype(A.dtype)
         F = jax.vmap(features)(A, AB, B, BA)
-        m = jnp.einsum("rn,snp->srp", counts, F, precision=highest) / n
+        # Weighted sums, not means: finalize divides by n itself, after it has
+        # compared the test columns with 0 and n exactly (see moment_form).
+        sums = jnp.einsum("rn,snp->srp", counts, F, precision=highest)
         if calc_second_order:
             assert BA is not None
             cross = jax.vmap(
-                lambda ba, ab: jnp.einsum("rn,nj,nk->rjk", counts, ba, ab, precision=highest) / n
+                lambda ba, ab: jnp.einsum("rn,nj,nk->rjk", counts, ba, ab, precision=highest)
             )(BA, AB)
         else:
             cross = None
-        return jax.vmap(finalize)(m, cross)
+        return jax.vmap(lambda s, c: finalize(s, c, n))(sums, cross)
 
     return jax.jit(resample)
 

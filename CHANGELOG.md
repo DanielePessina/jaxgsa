@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `sobol` point estimates are NaN wherever the estimator's denominator is zero in exact arithmetic. Before, a 0/1 output whose A and B values were all equal, with some AB values different, gave finite nonsense with no warning. At 16 base points, Jansen and Saltelli-Jansen gave `ST = 8.2e32` (float64) and `1.1e16` (float32), Mauntz-Kucherenko `2.1e31`, Martinez `ST = 1`, and Janon-Monod `S1 = 1, ST = 0` on inputs whose own columns were constant. The pooled variance was centred on a rounded mean, so it came out tiny and positive, and only `var == 0` was tested. Every denominator is now tested with equality comparisons on the outputs it is computed from, on every route: `analyze`, `on_invalid="skip"`, `indices`, `jit`, `vmap` and chunked slices. A check against an exact copy of the rule found 306 wrong NaN positions in float64 and 968 in float32 before, and 0 after. Point estimates on outputs without such ties do not change. Their bootstrap draws do not change for Jansen, Saltelli-Jansen and Mauntz-Kucherenko, and move by at most 2.4e-7 (float32) for the other three estimators. The NaN rule is the one stated and proved in the Lean formalization.
+- `sobol` bootstrap draws follow the same rule. Before, a resample that drew only equal A and B outputs had an exact variance of 0 that rounded to about `+-1e-17`, which gave draws of `+-1e16` and confidence intervals of `+-1.4e15` (Jansen, 32 base points, a 0/1 output). Such a resample now gives NaN draws. An exact test on the resample counts finds it; it works for any `N` up to `2**24` in float32 and `2**53` in float64, and `analyze` raises `ValueError` above that (`2**11` in float16, `2**8` in bfloat16). A variance used as a denominator must also be above zero.
+- `sobol.analyze` warns when it leaves NaN bootstrap draws out of a confidence interval, with the number of draws per index.
+
+### Changed
+
+- `sobol` bootstrap with `"martinez"` or `"janon-monod"` is up to 54% and 15% slower, from the extra columns of the exact test. The memory model counts them.
+- `dgsm` docstrings no longer call the upper bound "proven" for every marginal. The inequality is proved (in Lean) with jaxgsa's constants for uniform and Gaussian marginals. A truncated Gaussian's constant comes from a finite-element solve, within 5e-6 relative of the converged value at the default grid in four measured cases, on either side. The reported bound uses sample estimates, so it has Monte Carlo error.
+
 ## 1.3.1 (2026-10-26)
 
 ### Added

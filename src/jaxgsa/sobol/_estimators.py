@@ -95,9 +95,11 @@ monotonically for ``jansen``. Negative values are expected, not a bug.
 What is non-negative, exactly and on every sample:
 
 * the total order of ``saltelli-jansen`` and ``jansen``, both Jansen's
-  mean of squares. In floating point it is non-negative or NaN (Lean:
-  ``JaxgsaLean.Float.zero_le_jansenTotal_of_squares``). NaN comes from a
-  NaN input, a pooled variance that is zero or too small to invert, or
+  mean of squares. In floating point it is non-negative or NaN, in every
+  order in which XLA can compile it (Lean:
+  ``JaxgsaLean.Float.zero_le_jansenTotal_of_productTree``). NaN comes from a
+  NaN input, a pooled variance that is zero in exact arithmetic (every A
+  and B output is the same value) or not above zero after rounding, or
   overflow.
 * nothing in ``janon-monod``, ``martinez`` or ``mauntz-kucherenko``.
 
@@ -138,8 +140,9 @@ References
 """
 
 from collections.abc import Callable
-from typing import Literal
+from typing import Literal, NamedTuple
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -188,12 +191,105 @@ def requires_second_order_design(estimator: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+#
+# An index is NaN exactly where its denominator is zero in exact arithmetic
+# (Lean: ``JaxgsaLean.isDefined``, ``firstDen`` and ``totalDen``). A rounded
+# variance cannot answer that question. It is centred on a rounded mean, so
+# for outputs that are all one value it comes out tiny and positive, not 0.
+# Its reciprocal is then huge, and so is the index, with no warning: Jansen's
+# ``ST`` was 8.2e32 in float64 and 1.1e16 in float32 on 16 base points of a
+# 0/1 output whose A and B values were all 0. So each denominator here has an
+# exact test, made with equality comparisons:
+#
+# * a variance is zero exactly when every value it is computed from is the
+#   same value (:func:`_is_constant`, :func:`_pooled_is_constant`);
+# * the Azzini-Rosati denominator, a sum of squared differences, is zero
+#   exactly when every difference is zero.
+#
+# ``-0`` and ``+0`` compare equal, as they are equal in exact arithmetic. A
+# NaN is not equal to itself, so a NaN output fails the test, and its NaN
+# variance gives a NaN index anyway.
+#
+# A second rule applies on top: a denominator is used only where it is also
+# above zero after rounding (:func:`_positive_ratio`). Outputs that differ,
+# but by so little that their squared differences underflow to 0, therefore
+# give NaN although the exact denominator is not 0. jaxgsa does not try to
+# recover those.
+#
+# The tests compare the standardized outputs. Standardization maps equal
+# outputs to equal values, and the comparisons stay exact on the fused
+# routes too (measured). A squared difference does not: inside one fused
+# executable, ``(A - AB_j)^2`` of two equal outputs can come out a little
+# above 0 (see :func:`_jansen`). That is why the tests compare values
+# instead of reading a rounded difference or variance.
+
+
+def _is_constant(x: Array) -> Array:
+    """Report, per column, whether every value of ``x`` is the same value.
+
+    This is the exact test for a zero variance.
+
+    Args:
+        x: Shape ``(N,)`` or ``(N, D)``.
+
+    Returns:
+        Boolean, shape ``()`` or ``(D,)``.
+    """
+    return jnp.all(x == x[0], axis=0)
+
+
+def _pooled_is_constant(u: Array, v: Array) -> Array:
+    """Report, per column, whether every value of ``u`` and ``v`` is one value.
+
+    This is the exact test for a zero pooled variance of ``concat(u, v)``.
+
+    Args:
+        u: Shape ``(N,)``, ``(N, 1)`` or ``(N, D)``.
+        v: Broadcastable against ``u``.
+
+    Returns:
+        Boolean, shape ``()`` or ``(D,)``.
+    """
+    return jnp.all(u == u[0], axis=0) & jnp.all(v == u[0], axis=0)
+
+
+def _positive_ratio(numerator: Array, denominator: Array, zero: Array | None = None) -> Array:
+    """Divide where the denominator is not exactly zero and is above zero.
+
+    The result is NaN where ``zero`` is true, and where the rounded
+    denominator is zero, negative or NaN.
+
+    Args:
+        numerator: Any shape.
+        denominator: Broadcastable to ``numerator``.
+        zero: True where the denominator is zero in exact arithmetic, from an
+            equality test. ``None`` when the caller has no such test.
+
+    Returns:
+        The elementwise ratio, NaN where it is not defined.
+    """
+    ok = denominator > 0
+    if zero is not None:
+        ok = ok & ~zero
+    return jnp.where(ok, numerator / jnp.where(ok, denominator, 1.0), jnp.nan)
+
+
 def _pooled_inv_var(A: Array, B: Array) -> Array:
-    """Return ``1 / Var(concat(A, B))``, or NaN when the output is constant.
+    """Return ``1 / Var(concat(A, B))``, or NaN where that variance is not usable.
 
     Centering before squaring avoids the catastrophic cancellation that
     afflicts the naive ``E[x^2] - E[x]^2`` form for large-magnitude outputs.
     The divisor is ``2N``, matching ``jnp.var``'s ``ddof=0`` convention.
+
+    The result is NaN where every value of ``A`` and ``B`` is the same value,
+    so the exact pooled variance is 0. An equality test finds these outputs.
+    The computed variance does not: it is centred on a rounded mean, so it
+    comes out tiny and positive. On 16 base points of a 0/1 output whose A
+    and B values are all 0, it gave a Jansen ``ST`` of 8.2e32 in float64
+    before this test. The result is also NaN where the computed variance is
+    not above zero, for outputs that differ by less than its rounding.
+    Elsewhere it is ``1 / var`` of a positive ``var``, so it is never
+    negative.
 
     Args:
         A: Model outputs from the A base matrix, shape ``(N,)``.
@@ -207,21 +303,7 @@ def _pooled_inv_var(A: Array, B: Array) -> Array:
     A_c = A - pooled_mean
     B_c = B - pooled_mean
     var = (jnp.sum(A_c**2) + jnp.sum(B_c**2)) / (2 * N)
-    return jnp.where(var == 0, jnp.nan, 1.0 / var)
-
-
-def _safe_ratio(numerator: Array, denominator: Array) -> Array:
-    """Divide, returning NaN where the denominator is exactly zero.
-
-    Args:
-        numerator: Any shape.
-        denominator: Broadcastable to ``numerator``.
-
-    Returns:
-        The elementwise ratio, NaN where the denominator vanished.
-    """
-    safe = jnp.where(denominator == 0, 1.0, denominator)
-    return jnp.where(denominator == 0, jnp.nan, numerator / safe)
+    return _positive_ratio(jnp.ones_like(var), var, _pooled_is_constant(A, B))
 
 
 def _column_cross_moment(u: Array, v: Array) -> Array:
@@ -256,6 +338,13 @@ def _paired_ratio(u: Array, v: Array) -> Array:
     self-consistent normaliser has an asymptotic variance no larger than the
     classical one, with equality only at an index of exactly 0 or 1.
 
+    The denominator is the pooled variance of ``u`` and ``v_j``, a
+    raw-moment difference. It is NaN where every value of ``u`` and ``v_j``
+    is the same value, which an equality test finds, and where the rounded
+    difference is not above zero. Before the equality test, a ``u`` and
+    ``v_j`` that were both all one value gave a ratio of 1 (both sides were
+    the same rounding noise), so ``S1 = 1`` and ``ST = 0``.
+
     Args:
         u: One member of the pair, shape ``(N, 1)`` or ``(N, D)``.
         v: The other member, broadcastable against ``u``, shape ``(N, D)``.
@@ -271,7 +360,7 @@ def _paired_ratio(u: Array, v: Array) -> Array:
     else:
         numerator = jnp.mean(u * v, axis=0) - mean_uv**2
     denominator = jnp.mean((u**2 + v**2) / 2.0, axis=0) - mean_uv**2
-    return _safe_ratio(numerator, denominator)
+    return _positive_ratio(numerator, denominator, _pooled_is_constant(u, v))
 
 
 def _correlation(u: Array, v: Array) -> Array:
@@ -282,8 +371,13 @@ def _correlation(u: Array, v: Array) -> Array:
         v: The other member, shape ``(N, D)``.
 
     Returns:
-        Correlation per column, shape ``(D,)``. NaN where either vector has
-        zero spread.
+        Correlation per column, shape ``(D,)``. NaN where either vector is
+        all one value, which an equality test finds, and where the rounded
+        spread is not above zero. The centred variances cannot show a
+        constant vector: they are centred on rounded means, so they come out
+        tiny and positive. Before the equality test, a constant ``u`` gave a
+        correlation of rounding noise (about -2.5e-17 in float64), so
+        Martinez reported ``ST = 1``.
     """
     u_c = u - jnp.mean(u, axis=0)
     v_c = v - jnp.mean(v, axis=0)
@@ -293,7 +387,7 @@ def _correlation(u: Array, v: Array) -> Array:
     else:
         covariance = jnp.mean(u_c * v_c, axis=0)
     spread = jnp.sqrt(jnp.mean(u_c**2, axis=0) * jnp.mean(v_c**2, axis=0))
-    return _safe_ratio(covariance, spread)
+    return _positive_ratio(covariance, spread, _is_constant(u) | _is_constant(v))
 
 
 # ---------------------------------------------------------------------------
@@ -309,9 +403,25 @@ def _jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     ``E[(A - AB_j)^2] / 2 = V_Tj``. An inert input reads ``ST = 0``
     exactly, not merely on average, because the model then returns the same
     value for ``A`` and for ``AB_j``, so every squared difference is zero.
-    In floating point this holds if and only if ``1 / Var(Y)`` is finite;
-    a zero or tiny pooled variance gives NaN (Lean:
-    ``JaxgsaLean.Float.jansenTotal_eq_zero_iff_of_inert``).
+    In floating point this holds if and only if ``1 / Var(Y)`` is finite
+    (Lean: ``JaxgsaLean.Float.jansenTotal_eq_zero_iff_of_inert``, and
+    ``jansenTotalScaledInvVar_eq_zero_iff_of_flush`` for the order XLA
+    compiles, with subnormals flushed), on the
+    routes where this function receives the standardized outputs as finished
+    arrays: the default ``analyze``, ``analyze(on_invalid="skip")`` with a
+    multi-output ``Y``, ``indices`` and ``vmap(indices)`` without ``jit``,
+    and the bootstrap point estimate and draws. Where every value of ``A``
+    and ``B`` is the same, the index is NaN instead.
+
+    On the fused routes, ``jit(indices)`` with any ``Y`` and
+    ``analyze(on_invalid="skip")`` with a scalar ``Y``, XLA compiles the
+    standardization and this function into one executable and rewrites its
+    arithmetic, so the squared difference of two equal outputs can keep a
+    rounding residue. The inert ``ST`` there is a small positive number, not
+    0: measured 1.2e-33 to 8.5e-31 in float64 and 2.8e-16 to 5.6e-15 in
+    float32 (a smooth 4-input model with one inert input, base_n=256, 24 runs
+    per route and dtype). The values themselves still compare equal there,
+    which is why the NaN tests in this module compare values.
     (The reported index divides that numerator by an estimated variance, so
     the ratio itself is not exactly unbiased.) First order is
     *one minus* such a term, so it is bounded above by 1 and can still
@@ -436,7 +546,8 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     floating point. Rounding never makes ``a + b`` smaller than ``a`` when
     ``b >= 0``, so ``S1_j <= ST_j`` holds on every sample in float32 and
     float64 too, which neither Saltelli nor Jansen does. The one exception is
-    an ``ST_j`` of NaN: a zero denominator, a NaN input, or quotients that
+    an ``ST_j`` of NaN: a denominator that is zero in exact arithmetic or
+    after rounding, a NaN input, or quotients that
     overflow (``S1_j = -inf`` from a tiny denominator, or both sums
     ``+inf``, which gives a finite ``S1_j`` and ``ST_j = 0 + inf / inf``).
     Lean proves this, for any summation order and with or without flush to
@@ -447,6 +558,14 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     when the cross term is negative. The shared denominator also makes both
     formulas robust to a large output mean, because every term in it is a
     difference, so the mean cancels before anything is squared.
+
+    The denominator is zero in exact arithmetic exactly when ``A == B`` and
+    ``BA_j == AB_j`` on every base point. An equality test finds that. It
+    does not depend on the rounded sum, which on the fused routes
+    (``jit(indices)``, ``analyze(on_invalid="skip")`` with a scalar ``Y``)
+    could keep a rounding residue, as Jansen's squared differences do there
+    (see :func:`_jansen`). A nonzero difference whose square underflows to 0
+    also gives NaN, although the exact denominator is not 0.
 
     Args:
         A: Model outputs from the A base matrix, shape ``(N,)``.
@@ -462,8 +581,9 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     # E[(A - B)^2] = 2 Var(Y), and AB_j and BA_j share no column at all, so
     # E[(BA_j - AB_j)^2] = 2 Var(Y) too. The sum therefore estimates 4 Var(Y).
     denominator = jnp.sum((A - B)[:, None] ** 2 + (BA - AB) ** 2, axis=0)
-    S1 = _safe_ratio(2.0 * jnp.sum(u * v, axis=0), denominator)
-    ST = S1 + _safe_ratio(jnp.sum((u - v) ** 2, axis=0), denominator)
+    zero = jnp.all(A == B) & jnp.all(BA == AB, axis=0)
+    S1 = _positive_ratio(2.0 * jnp.sum(u * v, axis=0), denominator, zero)
+    ST = S1 + _positive_ratio(jnp.sum((u - v) ** 2, axis=0), denominator, zero)
     return S1, ST
 
 
@@ -599,15 +719,90 @@ def second_order_kernel(
 # difference ``E[x^2] - E[x]^2`` would lose digits for large output means.
 # Where an estimator can use a difference feature (``B (AB_j - A)``,
 # ``(A - AB_j)^2``), it does, so an inert input reads exactly 0 wherever
-# ``inv_var`` is finite (Lean: ``JaxgsaLean.Float.isZero_mul_div_iff``). This
-# raw-moment variance can round below zero for a nearly constant output, so
-# a bootstrap draw has no sign guarantee that the point estimate has.
+# ``inv_var`` is finite (Lean: ``JaxgsaLean.Float.isZero_mul_div_iff``). The
+# resample kernel receives the standardized outputs as finished arrays, so
+# no fused rewrite reaches these differences (measured: 1200 of 1200 inert
+# Jansen ``ST`` draws were exactly 0, in float32 and in float64).
+#
+# A raw-moment variance is a difference of two rounded means, so it can round
+# below zero or to a tiny positive number. This happens when the exact
+# variance of a resample is 0, for example when it draws only rows whose A and
+# B outputs are all one value. The computed variance is then rounding noise of
+# either sign, and ``1 / var`` is about ``+-1e16`` in float64. The point
+# estimate's two rules apply here too:
+#
+# * A variance that divides is used only where it is above zero. A zero, a
+#   negative value or a NaN gives a NaN index. So a bootstrap draw of the
+#   Jansen total order is at least 0 or NaN, like the point estimate (Lean:
+#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment`` and
+#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment_flush``).
+# * An exact test finds the resamples whose denominator is zero in exact
+#   arithmetic, and gives them a NaN index. The test is part of the same
+#   matrix product, see :func:`_test_features`.
+#
+# ``finalize`` therefore takes the count-weighted sums ``C @ F``, not the
+# means. It divides the moment columns by ``N`` itself, and it compares the
+# test columns with 0 and ``N`` before any division. A mean would not do:
+# XLA compiles ``x / N`` as ``x * fl(1 / N)``, and ``N * fl(1 / N)`` is not 1
+# for every ``N`` (it is ``1 - 2**-53`` for ``N = 49`` in float64).
 
 _N_SCALAR_COLUMNS = 5
 """Leading feature columns: ``A``, ``B``, ``A^2``, ``B^2`` and ``A B``."""
 
+_INV_VAR_ESTIMATORS = ("saltelli-jansen", "jansen", "mauntz-kucherenko")
+"""Estimators whose first and total orders divide by :func:`_moment_inv_var`."""
+
+_PAIR_ESTIMATORS = ("janon-monod", "martinez")
+"""Estimators whose denominators are variances of ``A``, ``B`` and ``AB_j``."""
+
+
+def max_exact_count(dtype: jnp.dtype) -> int:
+    """Return the largest ``N`` for which every count sum of the exact test is exact.
+
+    Every integer up to ``2**p`` is exact in a float format with ``p`` bits
+    of precision: ``2**11`` in float16, ``2**8`` in bfloat16, ``2**24`` in
+    float32 and ``2**53`` in float64.
+
+    Args:
+        dtype: Floating dtype of the outputs and of the count matrix.
+
+    Returns:
+        The limit on ``N``.
+    """
+    return 2 ** (int(jnp.finfo(dtype).nmant) + 1)
+
+
 MomentFeatures = Callable[[Array, Array, Array, Array | None], Array]
-MomentFinalize = Callable[[Array, Array | None], tuple[Array, Array, Array | None]]
+MomentFinalize = Callable[[Array, Array | None, int], tuple[Array, Array, Array | None]]
+
+
+def check_exact_count(n: int, dtype: jnp.dtype) -> None:
+    """Refuse a resample size whose count sums the exact test cannot hold.
+
+    The test reads sums of resample counts, which are integers from 0 to
+    ``n``. Every such integer is exact in the output dtype while ``n`` is at
+    most :func:`max_exact_count` (``2**24`` in float32, ``2**53`` in float64,
+    and much less in float16 and bfloat16). Above that, a sum can
+    round to ``n`` or away from it, and the test can miss a resample with a
+    zero denominator or flag one without.
+
+    Args:
+        n: Number of base points, ``N``.
+        dtype: Dtype of the outputs and of the count matrix.
+
+    Raises:
+        ValueError: If ``n`` is above the limit for ``dtype``.
+    """
+    limit = max_exact_count(dtype)
+    if n > limit:
+        raise ValueError(
+            f"The Sobol bootstrap needs base_n <= {limit} in {jnp.dtype(dtype).name}, "
+            f"got base_n={n}. It counts how often each base point is drawn, and "
+            "above this size the counts are not exact in this dtype, so it cannot "
+            "tell exactly which resamples have a zero variance. Pass float64 "
+            "outputs (jax.config.update('jax_enable_x64', True)), or run without "
+            "n_bootstrap."
+        )
 
 
 def _scalar_features(A: Array, B: Array) -> list[Array]:
@@ -649,41 +844,282 @@ _MOMENT_BLOCKS: dict[str, Callable[[Array, Array, Array, Array | None], list[Arr
     "azzini-rosati": _blocks_azzini_rosati,
 }
 
+_N_BLOCKS: dict[str, int] = {
+    "saltelli-jansen": 2,
+    "jansen": 2,
+    "mauntz-kucherenko": 2,
+    "janon-monod": 4,
+    "martinez": 4,
+    "azzini-rosati": 3,
+}
+"""How many ``(N, D)`` blocks each entry of :data:`_MOMENT_BLOCKS` returns."""
 
-def _moment_inv_var(s: Array) -> Array:
-    """Return ``1 / Var(concat(A, B))`` from weighted scalar means ``(R, 5)``."""
+
+def _value_labels(x: Array) -> Array:
+    """Number the distinct values of ``x``: equal values get the same label.
+
+    The labels are ``0, 1, 2, ...`` in sorted order of the values. ``-0`` and
+    ``+0`` compare equal, so they get one label. XLA on CPU flushes
+    subnormal inputs to zero before it compares, so a subnormal compares
+    equal to 0 and gets the label of 0 too; the arithmetic sees it as 0 as
+    well. The sort is on the integer bit patterns, which is much faster than
+    a float sort on XLA CPU. Equal floats other than these have equal bit
+    patterns. A NaN gets a
+    label too. A resample that draws only NaN rows then counts as constant,
+    and its index is NaN, which a NaN variance gives anyway.
+
+    Args:
+        x: Shape ``(N,)``.
+
+    Returns:
+        ``int32`` labels in ``[0, N)``, shape ``(N,)``.
+    """
+    n = x.shape[0]
+    canonical = jnp.where(x == 0, jnp.zeros_like(x), x)
+    key = jax.lax.bitcast_convert_type(canonical, jnp.dtype(f"int{8 * x.dtype.itemsize}"))
+    sorted_key, order = jax.lax.sort_key_val(key, jnp.arange(n, dtype=jnp.int32))
+    new_value = (sorted_key[1:] != sorted_key[:-1]).astype(jnp.int32)
+    sorted_labels = jnp.cumsum(jnp.concatenate([jnp.zeros(1, jnp.int32), new_value]))
+    return jnp.zeros(n, jnp.int32).at[order].set(sorted_labels)
+
+
+def _n_digits(n: int) -> int:
+    """Binary digits of a value label in ``[0, n)``: the bit length of ``n - 1``."""
+    return max(1, (n - 1).bit_length())
+
+
+def _label_digits(x: Array) -> Array:
+    """The binary digits of :func:`_value_labels` of each column of ``x``.
+
+    Args:
+        x: Shape ``(N,)`` or ``(N, D)``.
+
+    Returns:
+        Boolean, shape ``(N, k)`` or ``(N, D * k)`` with the ``k`` digits of
+        column ``j`` at ``j * k : (j + 1) * k``.
+    """
+    n = x.shape[0]
+    labels = _value_labels(x) if x.ndim == 1 else jax.vmap(_value_labels, 1, 1)(x)
+    digits = (labels[..., None] >> jnp.arange(_n_digits(n), dtype=jnp.int32)) & 1
+    return digits.reshape(n, -1).astype(bool)
+
+
+def _test_blocks(estimator: str, calc_second_order: bool) -> tuple[str, ...]:
+    """Name the test column blocks a moment form needs, in feature order.
+
+    ``a_ne_b`` and ``digits_a`` test the pooled variance of A and B, which
+    ``S2`` and the Saltelli-Jansen, Jansen and Mauntz-Kucherenko indices
+    divide by. Janon-Monod divides by the pooled variance of ``B`` (or
+    ``A``) and ``AB_j``, so it needs the digits of both and the ``AB_j !=
+    B`` and ``AB_j != A`` columns. Martinez divides by the variances of
+    ``B`` (or ``A``) and ``AB_j``, so it needs the digits of all of them.
+    Azzini-Rosati needs no block for its own denominator: see
+    :func:`_moment_first_total`.
+
+    Args:
+        estimator: One of :data:`ESTIMATORS`.
+        calc_second_order: Whether the design carries the BA blocks.
+
+    Returns:
+        Block names, from ``a_ne_b``, ``digits_a``, ``digits_b``,
+        ``ab_ne_a``, ``ab_ne_b`` and ``digits_ab``.
+    """
+    pooled = calc_second_order or estimator in _INV_VAR_ESTIMATORS
+    blocks = ["a_ne_b"] if pooled else []
+    if pooled or estimator in _PAIR_ESTIMATORS:
+        blocks.append("digits_a")
+    if estimator in _PAIR_ESTIMATORS:
+        blocks.append("digits_b")
+    if estimator == "janon-monod":
+        blocks += ["ab_ne_a", "ab_ne_b"]
+    if estimator == "martinez":
+        blocks.append("digits_ab")
+    return tuple(blocks)
+
+
+def _block_width(block: str, n: int, D: int) -> int:
+    """Columns of one test block for ``n`` base points and ``D`` inputs."""
+    k = _n_digits(n)
+    return {"a_ne_b": 1, "digits_a": k, "digits_b": k, "ab_ne_a": D, "ab_ne_b": D}.get(
+        block, D * k
+    )
+
+
+def moment_width(estimator: str, calc_second_order: bool, n: int, D: int) -> int:
+    """Return ``P``, the number of feature columns of a moment form.
+
+    Args:
+        estimator: One of :data:`ESTIMATORS`.
+        calc_second_order: Whether the design carries the BA blocks.
+        n: Number of base points, ``N``.
+        D: Number of input parameters.
+
+    Returns:
+        The moment columns plus the test columns.
+    """
+    blocks = _test_blocks(estimator, calc_second_order)
+    tests = sum(_block_width(b, n, D) for b in blocks)
+    return _N_SCALAR_COLUMNS + _N_BLOCKS[estimator] * D + tests
+
+
+def _test_features(blocks: tuple[str, ...], A: Array, AB: Array, B: Array) -> Array:
+    """Feature columns that find the resamples with a zero denominator.
+
+    A variance over the drawn rows is 0 in exact arithmetic if and only if
+    every drawn value is the same. A pooled variance of ``u`` and ``v`` is 0
+    if and only if, in addition, every drawn row has ``u_n == v_n``. So two
+    kinds of 0/1 column suffice. A ``*_ne_*`` column is 1 where two outputs
+    differ (a NaN counts as different). A ``digits_*`` block holds the
+    binary digits of :func:`_value_labels` of one output, ``k`` columns with
+    ``k`` the bit length of ``N - 1``. All drawn labels are equal if and
+    only if every digit is the same on all drawn rows.
+
+    The count-weighted sum of a 0/1 column is the number of draws of rows
+    with a 1. It is an integer from 0 to ``N``, so it is exact in any
+    summation order while ``N`` is within :func:`max_exact_count`. So
+    :func:`_exact_zero` can test it for exactly 0 and exactly ``N``. A
+    masked max and min over the drawn rows of every slice is exact too, but
+    with it the resample kernel took 1.6 to 4.5 times as long for 8 to 32
+    output slices (measured at D=8, N=1024, R=1000, for the pooled test).
+
+    Args:
+        blocks: From :func:`_test_blocks`.
+        A: Model outputs from the A base matrix, shape ``(N,)``.
+        AB: Model outputs from each cross-matrix AB_j, shape ``(N, D)``.
+        B: Model outputs from the B base matrix, shape ``(N,)``.
+
+    Returns:
+        Shape ``(N, q)``, in the dtype of ``A``.
+    """
+    make = {
+        "a_ne_b": lambda: (A != B)[:, None],
+        "digits_a": lambda: _label_digits(A),
+        "digits_b": lambda: _label_digits(B),
+        "ab_ne_a": lambda: AB != A[:, None],
+        "ab_ne_b": lambda: AB != B[:, None],
+        "digits_ab": lambda: _label_digits(AB),
+    }
+    return jnp.concatenate([make[b]() for b in blocks], axis=1).astype(A.dtype)
+
+
+class _ExactZero(NamedTuple):
+    """Where a resample's denominators are zero in exact arithmetic.
+
+    Attributes:
+        pooled: Shape ``(R,)``, for the pooled variance of A and B, or
+            ``None`` when nothing divides by it.
+        first: Shape ``(R, D)``, for a Janon-Monod or Martinez first order.
+        total: Shape ``(R, D)``, for a Janon-Monod or Martinez total order.
+    """
+
+    pooled: Array | None
+    first: Array | None
+    total: Array | None
+
+
+def _exact_zero(blocks: tuple[str, ...], g: Array, n: int, D: int) -> _ExactZero:
+    """Read the count-weighted sums of :func:`_test_features` for each resample.
+
+    Args:
+        blocks: From :func:`_test_blocks`.
+        g: Count-weighted sums ``C @ F`` of the test columns, not divided by
+            ``n``, shape ``(R, q)``.
+        n: Number of base points, which is also the total count.
+        D: Number of input parameters.
+
+    Returns:
+        The :class:`_ExactZero` flags.
+    """
+    parts: dict[str, Array] = {}
+    start = 0
+    for block in blocks:
+        width = _block_width(block, n, D)
+        parts[block] = g[:, start : start + width]
+        start += width
+
+    def same(digits: Array) -> Array:
+        return jnp.all((digits == 0) | (digits == n), axis=-1)
+
+    pooled = first = total = None
+    if "a_ne_b" in parts:
+        pooled = (parts["a_ne_b"][:, 0] == 0) & same(parts["digits_a"])
+    if "ab_ne_a" in parts:
+        first = same(parts["digits_b"])[:, None] & (parts["ab_ne_b"] == 0)
+        total = same(parts["digits_a"])[:, None] & (parts["ab_ne_a"] == 0)
+    if "digits_ab" in parts:
+        constant_ab = same(parts["digits_ab"].reshape(g.shape[0], D, -1))
+        first = same(parts["digits_b"])[:, None] | constant_ab
+        total = same(parts["digits_a"])[:, None] | constant_ab
+    return _ExactZero(pooled, first, total)
+
+
+def _moment_inv_var(s: Array, constant: Array) -> Array:
+    """Return ``1 / Var(concat(A, B))`` from weighted scalar means ``(R, 5)``.
+
+    The variance is the raw-moment difference ``E[x^2] - E[x]^2``. The result
+    is NaN where that difference is not above zero, and where ``constant`` is
+    true. Elsewhere it is ``1 / var`` of a positive ``var``. So it is never
+    negative.
+
+    Args:
+        s: Weighted means of ``A``, ``B``, ``A^2``, ``B^2`` and ``A B``,
+            shape ``(R, 5)``.
+        constant: Shape ``(R,)``, :attr:`_ExactZero.pooled`.
+
+    Returns:
+        Shape ``(R,)``.
+    """
     pooled_mean = (s[:, 0] + s[:, 1]) / 2.0
     var = (s[:, 2] + s[:, 3]) / 2.0 - pooled_mean**2
-    return jnp.where(var == 0, jnp.nan, 1.0 / jnp.where(var == 0, 1.0, var))
+    return _positive_ratio(jnp.ones_like(var), var, constant)
 
 
-def _moment_paired_ratio(mu: Array, mv: Array, muv: Array, mu2: Array, mv2: Array) -> Array:
+def _moment_paired_ratio(
+    mu: Array, mv: Array, muv: Array, mu2: Array, mv2: Array, zero: Array
+) -> Array:
     mean_uv = (mu + mv) / 2.0
-    return _safe_ratio(muv - mean_uv**2, (mu2 + mv2) / 2.0 - mean_uv**2)
+    return _positive_ratio(muv - mean_uv**2, (mu2 + mv2) / 2.0 - mean_uv**2, zero)
 
 
-def _moment_correlation(mu: Array, mv: Array, muv: Array, mu2: Array, mv2: Array) -> Array:
-    spread = jnp.sqrt((mu2 - mu**2) * (mv2 - mv**2))
-    return _safe_ratio(muv - mu * mv, spread)
+def _moment_correlation(
+    mu: Array, mv: Array, muv: Array, mu2: Array, mv2: Array, zero: Array
+) -> Array:
+    var_u = mu2 - mu**2
+    var_v = mv2 - mv**2
+    # Divide only where both variances are above zero. Two negative
+    # variances have a positive product, which would pass as a spread.
+    product = jnp.where((var_u > 0) & (var_v > 0), var_u * var_v, 0.0)
+    return _positive_ratio(muv - mu * mv, jnp.sqrt(product), zero)
 
 
-def _moment_first_total(estimator: str, m: Array, D: int) -> tuple[Array, Array]:
-    """Map weighted feature means ``(R, P)`` to ``(S1, ST)``, each ``(R, D)``."""
+def _moment_first_total(estimator: str, m: Array, D: int, zero: _ExactZero) -> tuple[Array, Array]:
+    """Map weighted feature means ``(R, P)`` to ``(S1, ST)``, each ``(R, D)``.
+
+    ``m`` holds the scalar and block columns only. ``zero`` holds the exact
+    tests from :func:`_exact_zero`.
+    """
     s = m[:, :_N_SCALAR_COLUMNS]
     blocks = m[:, _N_SCALAR_COLUMNS:].reshape(m.shape[0], -1, D)
     mA, mB, mA2, mB2 = (s[:, i, None] for i in range(4))
     if estimator == "azzini-rosati":
+        # The denominator is a count-weighted mean of squared differences of
+        # the standardized outputs, which the resample kernel receives as
+        # finished arrays. Equal outputs give a difference of exactly 0, so
+        # a resample whose drawn rows all have A == B and BA_j == AB_j gives
+        # exactly 0 here, and the ``> 0`` test is the exact test.
         den = blocks[:, 2]
-        S1 = _safe_ratio(2.0 * blocks[:, 0], den)
-        return S1, S1 + _safe_ratio(blocks[:, 1], den)
-    if estimator in ("janon-monod", "martinez"):
+        S1 = _positive_ratio(2.0 * blocks[:, 0], den)
+        return S1, S1 + _positive_ratio(blocks[:, 1], den)
+    if estimator in _PAIR_ESTIMATORS:
+        assert zero.first is not None and zero.total is not None
         mAB, mAB2, mBAB, mAAB = blocks[:, 0], blocks[:, 1], blocks[:, 2], blocks[:, 3]
         ratio = _moment_paired_ratio if estimator == "janon-monod" else _moment_correlation
         return (
-            ratio(mB, mAB, mBAB, mB2, mAB2),
-            1.0 - ratio(mA, mAB, mAAB, mA2, mAB2),
+            ratio(mB, mAB, mBAB, mB2, mAB2, zero.first),
+            1.0 - ratio(mA, mAB, mAAB, mA2, mAB2, zero.total),
         )
-    inv_var = _moment_inv_var(s)[:, None]
+    assert zero.pooled is not None
+    inv_var = _moment_inv_var(s, zero.pooled)[:, None]
     if estimator == "jansen":
         return 1.0 - 0.5 * blocks[:, 0] * inv_var, 0.5 * blocks[:, 1] * inv_var
     if estimator == "saltelli-jansen":
@@ -698,10 +1134,16 @@ def moment_form(
 
     ``features(A, AB, B, BA)`` maps one slice to a per-row feature matrix of
     shape ``(N, P)``. With resample counts ``C`` of shape ``(R, N)``, the
-    weighted means are ``m = C @ F / N``, shape ``(R, P)``. ``finalize(m,
-    cross)`` maps them to ``(S1, ST, S2)``. ``cross`` is ``C-weighted
-    BA.T @ AB / N`` with shape ``(R, D, D)`` when ``calc_second_order``, else
-    ``None``. With ``C`` all ones this reproduces the point kernel.
+    weighted sums are ``C @ F``, shape ``(R, P)``. ``finalize(sums, cross,
+    n)`` maps them to ``(S1, ST, S2)``. ``cross`` is the weighted sum
+    ``C``-weighted ``BA.T @ AB``, shape ``(R, D, D)``, when
+    ``calc_second_order``, else ``None``. ``n`` is ``N``, the total count of
+    every resample. Neither sum is divided by ``N`` before ``finalize``.
+
+    The last columns of ``F`` are the exact tests of :func:`_test_features`.
+    A resample whose denominator is zero in exact arithmetic gives NaN, as
+    the point estimate does (Lean: ``JaxgsaLean.isDefined``). With ``C`` all
+    ones this reproduces the point kernel.
 
     Args:
         estimator: One of :data:`ESTIMATORS`.
@@ -713,18 +1155,24 @@ def moment_form(
         ``calc_second_order`` is false.
     """
     blocks_fn = _MOMENT_BLOCKS[estimator]
+    n_moments = _N_SCALAR_COLUMNS + _N_BLOCKS[estimator] * D
+    tests = _test_blocks(estimator, calc_second_order)
 
     def features(A: Array, AB: Array, B: Array, BA: Array | None) -> Array:
         cols = _scalar_features(A, B) + blocks_fn(A, AB, B, BA)
+        if tests:
+            cols.append(_test_features(tests, A, AB, B))
         return jnp.concatenate(cols, axis=1)
 
-    def finalize(m: Array, cross: Array | None) -> tuple[Array, Array, Array | None]:
-        S1, ST = _moment_first_total(estimator, m, D)
+    def finalize(sums: Array, cross: Array | None, n: int) -> tuple[Array, Array, Array | None]:
+        m = sums[:, :n_moments] / n
+        zero = _exact_zero(tests, sums[:, n_moments:], n, D)
+        S1, ST = _moment_first_total(estimator, m, D, zero)
         if not calc_second_order:
             return S1, ST, None
-        assert cross is not None
-        inv_var = _moment_inv_var(m[:, :_N_SCALAR_COLUMNS])[:, None, None]
-        Vjk = (cross - m[:, 4, None, None]) * inv_var
+        assert cross is not None and zero.pooled is not None
+        inv_var = _moment_inv_var(m[:, :_N_SCALAR_COLUMNS], zero.pooled)[:, None, None]
+        Vjk = (cross / n - m[:, 4, None, None]) * inv_var
         S2 = Vjk - S1[:, :, None] - S1[:, None, :]
         return S1, ST, S2
 

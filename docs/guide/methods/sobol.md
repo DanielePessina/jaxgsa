@@ -143,6 +143,13 @@ Row 0 holds the lower bounds and row 1 the upper bounds. The bootstrap treats
 the base points as an independent random sample. A scrambled Sobol' sequence
 converges faster than that, so the interval is not a calibrated 95% statement.
 At a large `base_n` it is too wide. At a small `base_n` it can be too narrow.
+An index is NaN where the denominator of its estimator is exactly 0. This is
+so for the point estimate and for every bootstrap draw. Most denominators are
+variances. An output with many equal values, such as a 0/1 failure flag, can
+make one of them 0. For example, every A and B output can be the same value. Then `S2` is NaN, and so
+are `S1` and `ST` for `"saltelli-jansen"`, `"jansen"` and
+`"mauntz-kucherenko"`, even when some AB outputs differ. The interval leaves
+NaN draws out, and `analyze` warns with the number of draws it left out.
 The [API page](/api/sobol) gives the measured coverage. The
 [bootstrap example](/examples/bootstrap) shows the intervals in more detail.
 

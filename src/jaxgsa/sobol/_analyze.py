@@ -28,6 +28,7 @@ Array shape conventions used throughout:
 
 import dataclasses
 import math
+import warnings
 from functools import lru_cache
 from typing import Literal, NamedTuple, cast
 
@@ -40,6 +41,7 @@ from jax import Array
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, interval, resample_keys
 from jaxgsa._core.entry import (
+    _user_stacklevel,
     bootstrap_checks,
     check_scalars,
     one_of,
@@ -63,6 +65,7 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     as_key,
 )
+from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
@@ -73,7 +76,9 @@ from jaxgsa.sobol._estimators import (
     DEFAULT_ESTIMATOR,
     ESTIMATORS,
     Estimator,
+    check_exact_count,
     first_total_kernel,
+    moment_width,
     requires_second_order_design,
     second_order_kernel,
 )
@@ -150,14 +155,13 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
 
     def fn(Y_raw: Array, index_map: Array) -> tuple[Array, Array, Array | None]:
         Y3 = jnp.take(Y_raw, index_map, axis=0).reshape(-1, 1, 1)
-        # A constant float64 slice can acquire a tiny nonzero pooled variance
-        # when XLA reassociates the fused standardization and estimator. Keep
-        # the ``on_invalid='skip'`` contract (constant output -> NaN indices)
-        # without bringing the host-side validation scan back into the hot
-        # path: this exact-equality reduction is fused into the same device
-        # executable as the gather and estimator.
-        constant = jnp.all(Y3 == Y3[0], axis=0)
-        S1, ST, S2 = _point_indices_3d(
+        # A constant output needs no guard of its own here. Every estimator
+        # tests its own denominator for an exact zero with equality
+        # comparisons, which stay exact when XLA fuses the standardization
+        # into the estimator (see jaxgsa.sobol._estimators). A guard on all
+        # rows used to stand here, and it missed outputs whose A and B rows
+        # are all one value while some AB rows differ.
+        return _point_indices_3d(
             _SeparatedSlices(Y3, D, calc_second_order),
             T=1,
             K=1,
@@ -166,11 +170,6 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
             slice_chunk_size=1,
             estimator=estimator,
         )
-        S1 = jnp.where(constant, jnp.nan, S1)
-        ST = jnp.where(constant, jnp.nan, ST)
-        if S2 is not None:
-            S2 = jnp.where(constant, jnp.nan, S2)
-        return S1, ST, S2
 
     return jax.jit(fn)
 
@@ -889,6 +888,62 @@ def indices(
     return SobolIndices(S1, ST, S2)
 
 
+def _dropped_draws(draws: Array, *, pairs: bool = False) -> tuple[Array, Array]:
+    """Count the NaN draws that a NaN-ignoring interval leaves out.
+
+    The intervals use ``nanpercentile`` and ``nanstd``, so a NaN draw of an
+    index is dropped and the interval rests on the other draws. An index
+    whose draws are all NaN has a NaN interval, so nothing is dropped
+    silently there, and it is not counted.
+
+    Args:
+        draws: Draws with the resample axis first, shape ``(R, ...)``.
+        pairs: Whether the last two axes are a symmetric ``(D, D)`` matrix.
+            Then only the pairs ``j < k`` count, once each.
+
+    Returns:
+        The number of dropped draws, and per resample whether it gave one,
+        shape ``(R,)``.
+    """
+    nan = jnp.isnan(draws)
+    dropped = nan & ~jnp.all(nan, axis=0)
+    if pairs:
+        D = draws.shape[-1]
+        dropped = dropped & jnp.triu(jnp.ones((D, D), dtype=bool), 1)
+    flat = dropped.reshape(dropped.shape[0], -1)
+    return jnp.sum(flat), jnp.any(flat, axis=1)
+
+
+def _warn_dropped_draws(
+    counts: dict[str, int], n_resamples: int, n_bootstrap: int, stacklevel: int
+) -> None:
+    """Warn once that NaN bootstrap draws were left out of the intervals.
+
+    Args:
+        counts: Dropped draws per index field, from :func:`_dropped_draws`.
+        n_resamples: Resamples that gave at least one dropped draw.
+        n_bootstrap: Resamples drawn.
+        stacklevel: Points the warning at the caller's ``analyze`` call.
+
+    Warns:
+        JaxgsaWarning: If any draw was dropped.
+    """
+    total = sum(counts.values())
+    if total == 0:
+        return
+    parts = ", ".join(f"{name}: {count}" for name, count in counts.items())
+    warnings.warn(
+        f"jaxgsa.sobol.analyze: {total} bootstrap draws were NaN and were left "
+        f"out of the confidence intervals ({parts}). They come from "
+        f"{n_resamples} of {n_bootstrap} resamples. A draw is NaN where its "
+        "resample has a zero denominator, for example where every drawn A and "
+        "B output is the same value. Each interval uses the draws of its index "
+        "that are not NaN.",
+        stacklevel=stacklevel,
+        category=JaxgsaWarning,
+    )
+
+
 def _analyze_bootstrap(
     samples: SobolSamples,
     Y: Array,
@@ -926,6 +981,9 @@ def _analyze_bootstrap(
     slices = _SeparatedSlices(Y, D, calc_second_order)
     base_n = slices.base_n
     total = T * K
+    # Refuse a base_n whose resample counts the dtype cannot hold exactly,
+    # before any work (the resampler checks again for direct callers).
+    check_exact_count(base_n, slices.dtype)
 
     # One key per draw: draw r depends on draw_keys[r] alone, so the chunk
     # widths change no draw and no (R, N) index matrix is ever built. Shared
@@ -953,10 +1011,15 @@ def _analyze_bootstrap(
         calc_second_order,
         slices.dtype.itemsize,
         cs,
+        moment_width(estimator, calc_second_order, base_n, D),
     )
 
     point_s1, point_st, point_s2 = [], [], []
     s1_draw_parts, st_draw_parts, s2_draw_parts = [], [], []
+    dropped: dict[str, list[Array]] = {"S1": [], "ST": []}
+    if calc_second_order:
+        dropped["S2"] = []
+    dropped_resamples = jnp.zeros(n_bootstrap, dtype=bool)
     s1_conf_parts, st_conf_parts, s2_conf_parts = [], [], []
     for start in range(0, total, cs):
         end = min(start + cs, total)
@@ -986,6 +1049,10 @@ def _analyze_bootstrap(
         )
         s1_draws = jnp.moveaxis(s1_chunk[:actual], 1, 0)
         st_draws = jnp.moveaxis(st_chunk[:actual], 1, 0)
+        for name, draws in (("S1", s1_draws), ("ST", st_draws)):
+            count, hit = _dropped_draws(draws)
+            dropped[name].append(count)
+            dropped_resamples = dropped_resamples | hit
         if keep_replicates:
             s1_draw_parts.append(s1_draws)
             st_draw_parts.append(st_draws)
@@ -1011,6 +1078,9 @@ def _analyze_bootstrap(
             s2_pt = _symmetrize_s2(s2_pt[:actual])
             point_s2.append(s2_pt)
             s2_draws = _symmetrize_s2(jnp.moveaxis(s2_chunk[:actual], 1, 0))
+            count, hit = _dropped_draws(s2_draws, pairs=True)
+            dropped["S2"].append(count)
+            dropped_resamples = dropped_resamples | hit
             if keep_replicates:
                 s2_draw_parts.append(s2_draws)
             if not keep_replicates:
@@ -1021,6 +1091,13 @@ def _analyze_bootstrap(
                     ci_method=ci_method,
                 )
                 s2_conf_parts.append(jnp.stack([s2_lo, s2_hi]))
+
+    _warn_dropped_draws(
+        {name: int(sum(int(c) for c in counts)) for name, counts in dropped.items()},
+        int(jnp.sum(dropped_resamples)),
+        n_bootstrap,
+        _user_stacklevel(),
+    )
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
     ST_out = jnp.concatenate(point_st).reshape(T, K, D)
@@ -1279,12 +1356,15 @@ def analyze(
             ``ci_method`` is not ``"quantile"`` or ``"gaussian"``; if
             ``n_bootstrap`` is negative; if ``slice_chunk_size`` is below 1;
             if ``conf_level`` is not in ``(0, 1)``; if the sample holds a
-            non-finite value under ``on_invalid="raise"``; or if fewer than 2
-            Saltelli groups survive a drop.
+            non-finite value under ``on_invalid="raise"``; if fewer than 2
+            Saltelli groups survive a drop; or if ``n_bootstrap > 0`` and the
+            surviving ``base_n`` is above ``2**24`` with float32 outputs, where
+            the bootstrap's resample counts are not exact.
 
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
-            indices NaN.
+            indices NaN. If some bootstrap draws of an index are NaN and
+            the interval leaves them out, with the number of such draws.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
     key = as_key(key, "sobol")
@@ -1423,13 +1503,15 @@ def analyze(
             # The bootstrap path resolves both axes from the transient model.
             # ``cs`` is the slice width; ``boot_rs`` is the resample width
             # after accounting for that chosen slice width.
+            boot_n = int(Y.shape[0]) // step
             boot_rs = resolve_resample_chunk_size(
                 n_bootstrap,
-                int(Y.shape[0]) // step,
+                boot_n,
                 D,
                 samples.calc_second_order,
                 Y.dtype.itemsize,
                 cs,
+                moment_width(estimator, samples.calc_second_order, boot_n, D),
             )
             # Not a keyword: an internal width, always from the memory budget.
             notes.insert(

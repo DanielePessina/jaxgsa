@@ -117,6 +117,14 @@ def _constant(X: jax.Array) -> jax.Array:
     return jnp.full(X.shape[0], 0.1, dtype=X.dtype)
 
 
+def _joint_failure(X: jax.Array) -> jax.Array:
+    """A 0/1 failure flag: 1 where x1 > 0.8 and x2 > 0.8, else 0."""
+    return ((X[:, 0] > 0.8) & (X[:, 1] > 0.8)).astype(X.dtype)
+
+
+UNIT_CUBE = jaxgsa.Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0), "x3": (0.0, 1.0)})
+
+
 CASES = (
     Case("ishigami-2nd", ishigami.PROBLEM, ishigami.evaluate, 32, True, 0, bootstrap=True),
     Case("ishigami-1st", ishigami.PROBLEM, ishigami.evaluate, 32, False, 1, bootstrap=True),
@@ -144,6 +152,14 @@ CASES = (
     ),
     # Three slices in chunks of two: the second chunk carries a padded vmap lane.
     Case("ishigami-T3-chunk2", ishigami.PROBLEM, _ishigami_three, 16, True, 9, slice_chunk_size=2),
+    # Every A and B output is 0 and one AB row is 1, so the pooled variance of
+    # A and B is exactly 0 while the outputs are not constant. jaxgsa used to
+    # return a Jansen ST of 8.2e32 (float64) and 1.1e16 (float32) here, a
+    # Martinez ST of 1 and a Janon-Monod S1 of 1. The bootstrap draws include
+    # resamples with other exact zeros, for Janon-Monod and Martinez too.
+    Case("flag-1st", UNIT_CUBE, _joint_failure, 16, False, 24, bootstrap=True),
+    Case("flag-1st-float32", UNIT_CUBE, _joint_failure, 16, False, 24, x64=False, bootstrap=True),
+    Case("flag-2nd-float32", UNIT_CUBE, _joint_failure, 16, True, 24, x64=False, bootstrap=True),
 )
 
 
@@ -162,7 +178,7 @@ def _moment_form_draws(
     Mirrors ``jaxgsa.sobol._bootstrap._resample_kernel`` for one output slice,
     with the resample counts built from known index vectors instead of keys:
     standardize and split (the seam the bootstrap path uses), weight the
-    feature means by the counts, finalize, and symmetrize S2 with a NaN
+    features by the counts, finalize, and symmetrize S2 with a NaN
     diagonal as ``analyze`` reports draws.
 
     Args:
@@ -183,12 +199,12 @@ def _moment_form_draws(
     )
     features, finalize = moment_form(estimator, second_order, D)
     highest = jax.lax.Precision.HIGHEST
-    m = jnp.einsum("rn,np->rp", counts, features(A, AB, B, BA), precision=highest) / base_n
+    sums = jnp.einsum("rn,np->rp", counts, features(A, AB, B, BA), precision=highest)
     cross = None
     if second_order:
         assert BA is not None
-        cross = jnp.einsum("rn,nj,nk->rjk", counts, BA, AB, precision=highest) / base_n
-    S1, ST, S2 = finalize(m, cross)
+        cross = jnp.einsum("rn,nj,nk->rjk", counts, BA, AB, precision=highest)
+    S1, ST, S2 = finalize(sums, cross, base_n)
     S2_out = None if S2 is None else np.asarray(_normalize_s2_matrix(S2))
     return np.asarray(S1), np.asarray(ST), S2_out
 
