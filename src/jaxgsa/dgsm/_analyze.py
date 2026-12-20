@@ -116,8 +116,8 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
     too, once per call rather than once per parameter.
 
     ``upper_bound`` is deliberately left out. The Poincare inequality holds for
-    every marginal this package supports, so that bound is a certificate
-    whatever the distribution is.
+    every marginal this package supports, so that bound does not depend on
+    the marginal type the way the lower bound does.
 
     Args:
         problem: Problem definition whose marginals are checked.
@@ -593,8 +593,11 @@ def analyze(
       ``ST_i <= C_i * nu_i / Var(Y)``. ``C_i`` is the Poincare constant of
       input i's marginal distribution, the sharpest factor for which the
       inequality holds (see :mod:`jaxgsa.dgsm._poincare`). This holds for
-      every marginal this package supports, so an input whose upper bound is
-      near zero is provably negligible.
+      every marginal this package supports. With these ``C_i`` it is proved
+      in Lean for uniform and Gaussian marginals; a truncated Gaussian's
+      ``C_i`` is a finite-element value. The reported bound uses sample
+      estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
+      near zero, by more than the Monte Carlo error, is negligible.
     - **Lower bound**: ``Var(x_i) * mu_i^2 / Var(Y)``, with
       ``mu_i = E[df/dx_i]``, the mean (signed) derivative. Kucherenko &
       Song (2016), Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this

@@ -6,7 +6,10 @@ gives it cheaply when the model is written in JAX: reverse mode when the
 output slices outnumber the inputs, forward mode otherwise.
 
 A Poincare inequality turns ``nu_i`` into an upper bound on the total Sobol
-index ``ST_i``, for every marginal this package supports. One derivative
+index ``ST_i``, for every marginal this package supports. For uniform and
+Gaussian marginals the bound with jaxgsa's constants is proved in Lean. For a
+truncated Gaussian the constant comes from a finite-element solve. The
+reported bound uses sample estimates, so it has Monte Carlo error. One derivative
 sample therefore caps ST at a fraction of the cost of a Sobol design, and a
 cap near zero settles the input.
 

@@ -236,6 +236,11 @@ def _truncnorm_poincare(mu: float, sigma: float, a: float, b: float, grid: int) 
     on [a, b] with a P1 finite-element basis. The constant is 1/lambda_1, where
     lambda_1 is the spectral gap: the smallest positive eigenvalue.
 
+    The result approximates the exact constant and is not a bound on it. In
+    four measured cases, the value at ``grid=512`` was within 5e-6 relative
+    of the value at ``grid=8192``, on either side: the midpoint weights
+    remove the one-sided error of an exact Rayleigh-Ritz solve.
+
     The solve is a pure function of five hashable scalars and it costs a dense
     generalized eigensolve, so the result is memoised with
     ``functools.lru_cache``: repeated ``analyze`` calls on the same truncated

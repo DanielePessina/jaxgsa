@@ -706,7 +706,12 @@ def bounds_from_moments(
     run this one copy of it:
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
-      which holds for every marginal this package supports.
+      which holds for every marginal this package supports. With these
+      ``C_i`` it is proved in Lean for uniform and Gaussian marginals
+      (``JaxgsaLean.totalOrder_le_of_uniformIcc`` and
+      ``JaxgsaLean.totalOrder_le_of_gaussianReal``). A truncated Gaussian's
+      ``C_i`` is a finite-element value; see
+      :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),
       Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this for a Gaussian
       marginal only. On a uniform or truncated marginal it is an estimate.
