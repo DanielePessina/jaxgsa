@@ -24,6 +24,7 @@ from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host, interv
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     ScalarCheck,
+    _user_stacklevel,
     at_least,
     bootstrap_checks,
     check_scalars,
@@ -46,7 +47,9 @@ from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import (
     YLayout,
+    _centred_zero_variance_stats_of,
     _prepare_Y,
+    _warn_zero_variance_slices,
     as_key,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
@@ -616,7 +619,25 @@ def analyze(
         ),
         # An invalid order is refused by the checks above; do not size its floor.
         min_kept=_min_rows(problem.n_params, order, n_intervals) if order in (1, 2) else 0,
+        # hdmr warns below, with the variance its fit divides by.
+        warn_zero_variance=False,
     )
+    # The same gate prepare() applies: no zero-variance scan under "skip".
+    # Besides an exactly constant slice, the warning names a slice whose
+    # two-pass variance is 0 though its values differ (a variance below the
+    # smallest normal float, about 1e-38 in float32). The fit reports NaN
+    # for both (see jaxgsa.hdmr._fit._get_finalize).
+    # The fit reuses the mask, so it is computed once.
+    zero_stats = None
+    if ctx.policy != "skip":
+        zero_stats = _centred_zero_variance_stats_of(ctx.Y)
+        _warn_zero_variance_slices(
+            ctx.Y,
+            output_names=problem.output_names,
+            stacklevel=_user_stacklevel(),
+            method=ctx.method,
+            zero_stats=zero_stats,
+        )
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     # A constant, duplicated or linearly dependent input cannot be separated
@@ -664,6 +685,7 @@ def analyze(
         ci_method=ci_method,
         key=key,
         keep_replicates=keep_replicates,
+        zero_var=None if zero_stats is None else zero_stats[0],
     )
     # Li et al. (2010) attach a precondition to every index this fit reports:
     # the per-term S values must sum to about 1 (their Eq. 24). The shortfall
@@ -779,6 +801,7 @@ def _hdmr_core(
     ridge: float = 1e-6,
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
+    zero_var: Array | None = None,
 ) -> _HDMRCore:
     """Fit RS-HDMR and return the arrays, with no result and no diagnostics.
 
@@ -807,6 +830,8 @@ def _hdmr_core(
         ridge: Tikhonov regularization strength.
         slice_chunk_size: Output slices per vmap batch, or ``None``.
         batch_size: Rows per fit batch, or ``None``.
+        zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if the
+            caller has it, or ``None`` to compute it in the fit.
 
     Returns:
         The :class:`_HDMRCore` bundle.
@@ -900,6 +925,7 @@ def _hdmr_core(
         m3=m3,
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
+        zero_var=zero_var,
     )
     Sa_out, Sb_out, S_out, ST_out, select_sum = _assemble_indices(
         fit.Sa, fit.Sb, fit.S, fit.select, c2_idx, c3_idx, T=T, K=K_out, n=n, n1=n1
@@ -1209,6 +1235,7 @@ def _analyze_hdmr_core(
     ci_method: Literal["quantile", "gaussian"] = "quantile",
     key: Array | None = None,
     keep_replicates: bool = False,
+    zero_var: Array | None = None,
 ) -> HDMRResult:
     """Fit RS-HDMR on an already-canonical Y (no re-validation, no warn).
 
@@ -1286,6 +1313,10 @@ def _analyze_hdmr_core(
         key: A ``jax.random`` key. :func:`analyze` has already refused a
             missing one when ``n_bootstrap > 0``.
         keep_replicates: Retain the per-replicate arrays on ``result.ci``.
+        zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if
+            :func:`analyze` has already computed it for its warning. The fit
+            on all rows reuses it; ``None`` makes the fit compute it. The
+            bootstrap refits compute their own.
 
     Returns:
         HDMRResult with per-term indices Sa, Sb, S, per-parameter ST,
@@ -1339,6 +1370,7 @@ def _analyze_hdmr_core(
         ridge=ridge,
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
+        zero_var=zero_var,
     )
     if core.order < order:
         # This runs inside _analyze_hdmr_core, one call below the public

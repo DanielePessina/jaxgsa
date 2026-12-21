@@ -1,4 +1,4 @@
-"""Centring and variance that stay accurate for a nearly constant output.
+"""Centring, variance and scaling that stay accurate for a nearly constant output.
 
 Nothing in this module is public API. See :mod:`jaxgsa._core`.
 
@@ -31,6 +31,14 @@ exactly 0. That is not guaranteed: the sum is divided by ``N``, and when
 variance with the exact :func:`jaxgsa._core.validation._zero_variance_mask`,
 not with this variance alone.
 
+:func:`power_of_two_scale` answers a different need: an output whose spread
+is tiny or huge in absolute terms. Its squares and products can underflow
+below the smallest normal float (about 1e-38 in float32), which XLA on CPU
+flushes to 0, or overflow. A power of 2 multiplies every float exactly, so a
+computation that is linear or scale-free in the output gives the same digits
+on the scaled values, scaled, and the scaled values stay clear of both
+limits.
+
 References:
     Chan, Golub & LeVeque (1983). Algorithms for computing the sample
     variance: analysis and recommendations. The American Statistician
@@ -45,7 +53,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-__all__ = ["centre", "variance"]
+__all__ = ["centre", "power_of_two_scale", "variance"]
 
 
 @partial(jax.jit, static_argnames=("axis",))
@@ -91,3 +99,31 @@ def variance(x: Array, axis: int = 0) -> Array:
     shift = jnp.mean(x - mean, axis=axis, keepdims=True)
     mean_again = jax.lax.optimization_barrier(mean)
     return jnp.mean(((x - mean_again) - shift) ** 2, axis=axis)
+
+
+@partial(jax.jit, static_argnames=("axis",))
+def power_of_two_scale(x: Array, axis: int = 0) -> Array:
+    """Return the power of 2 that brings the spread of ``x`` along ``axis`` into [0.5, 1).
+
+    The spread is ``max - min``. Multiplying ``x`` by the result is exact (no
+    rounding) unless a product leaves the normal float range, so a caller
+    that is linear or scale-free in ``x`` gets the same digits as from
+    ``x`` itself. A constant or non-finite slice gets 1. The exponent is
+    clipped so that the result is a normal float. No gradient flows through
+    the result: it is a constant of the data.
+
+    Args:
+        x: Values, any shape, of a float dtype. Another dtype gets 1 everywhere.
+        axis: The sample axis.
+
+    Returns:
+        The scale, with ``axis`` removed, in the dtype of ``x``.
+    """
+    x = jax.lax.stop_gradient(x)
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        return jnp.ones_like(jnp.max(x, axis=axis))
+    spread = jnp.max(x, axis=axis) - jnp.min(x, axis=axis)
+    _, exponent = jnp.frexp(jnp.where(jnp.isfinite(spread), spread, 0.0))
+    info = jnp.finfo(x.dtype)
+    exponent = jnp.clip(exponent, -(info.maxexp - 1), -info.minexp)
+    return jnp.ldexp(jnp.ones_like(spread), -exponent)

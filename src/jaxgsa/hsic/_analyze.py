@@ -57,6 +57,7 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.entry import _user_stacklevel, at_least, prepare, require
@@ -70,7 +71,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.precision import x64_enabled
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, as_key
+from jaxgsa._core.validation import _prepare_Y, _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
@@ -364,12 +365,20 @@ def _median_bandwidth_sq(x: Array) -> Array:
     Args:
         x: Values for one variable, shape ``(N,)``.
 
+    The median is 0 only when every pair is tied, that is for a constant
+    column. Then 1 is returned instead, so the width is never 0; the kernel of
+    a constant column is all ones at any width. There is no other floor. An
+    absolute floor (it was 1e-20) stops the width from scaling with a
+    variable whose spread is below about 1e-10, and the indices then change.
+
     Returns:
-        Scalar median of the non-zero squared distances, floored at 1e-20.
+        Scalar median of the non-zero squared distances, or 1 for a constant
+        column. NaN if ``x`` holds a non-finite value.
     """
     N = x.shape[0]
     q = (N**2 + N - 1) / (2 * (N**2 - 1))
-    return jnp.maximum(_pairwise_quantile_by_selection(x, q, skip_zero=True), 1e-20)
+    median = _pairwise_quantile_by_selection(x, q, skip_zero=True)
+    return jnp.where(median == 0, 1.0, median)
 
 
 def _center_kernel(K: Array) -> Array:
@@ -599,6 +608,33 @@ def _out_kernel(Y_cols: Array, y_med: Array, t: Array, bandwidth: float) -> Arra
     """
     y, med = _column(Y_cols, y_med, t)
     return jax.lax.optimization_barrier(_centered_kernel(y, med, bandwidth))
+
+
+@jax.jit
+def _scaled_outputs(Y_cols: Array) -> tuple[Array, Array]:
+    """Scale each output column by a power of 2, and find the constant ones.
+
+    The power of 2 brings the spread of each column into [0.5, 1)
+    (:func:`jaxgsa._core.moments.power_of_two_scale`). It multiplies every
+    value exactly, the median heuristic scales with the column, and so the
+    kernel does not change. What it prevents is float underflow and overflow
+    of the squared distances. In float32 a spread below about 1e-19 squares
+    to below the smallest normal float, which XLA on CPU flushes to 0, and a
+    spread above about 1e19 squares to infinity. No gradient flows through
+    the scale, so the gradient is still taken at a frozen bandwidth.
+
+    The zero-variance mask is the test the zero-variance warning makes
+    (:func:`jaxgsa._core.validation._zero_variance_mask`), on the caller's
+    values, so the indices are NaN exactly on the slices the warning names.
+
+    Args:
+        Y_cols: Output columns, shape ``(N, total)``.
+
+    Returns:
+        ``(Y_scaled, zero_var)``, shapes ``(N, total)`` and ``(total,)``.
+    """
+    scale = _moments.power_of_two_scale(Y_cols, axis=0)
+    return Y_cols * scale[None, :], _zero_variance_mask(Y_cols)
 
 
 @jax.jit
@@ -913,6 +949,7 @@ def _combine(
     counts: Array,
     hsic_compls: Array,
     hsic_full: Array,
+    zero_var: Array,
     *,
     n_perms: int,
 ) -> tuple[Array, Array, Array, Array]:
@@ -925,13 +962,18 @@ def _combine(
         counts: Permutation exceedance counts, shape ``(total, D)``.
         hsic_compls: Complement-product HSIC, shape ``(total, D)``.
         hsic_full: Full-product HSIC, shape ``(total,)``.
+        zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
         n_perms: Number of permutations (static).
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
     eps = jnp.finfo(hsic_xy.dtype).eps
-    zero_var = (hsic_yy < eps)[:, None]
+    # NaN exactly on the slices the zero-variance warning names. The test is
+    # on the outputs (max == min, or a variance that underflows to 0), not
+    # on the rounded hsic_yy: compared with eps, hsic_yy made a varying
+    # output NaN, with no warning, once the kernel was nearly constant.
+    zero_var = zero_var[:, None]
     # A constant input column has an all-ones kernel whose centred form is
     # exactly 0, and it provably depends on no output. Those parameters
     # report exactly 0 (matching PAWN), not the NaN of a degenerate output,
@@ -949,7 +991,13 @@ def _combine(
 
 
 def _run_kernel(
-    X_unit: Array, Y_cols: Array, keys: Array, n_perms: int, bandwidth: float, plan: _Plan
+    X_unit: Array,
+    Y_cols: Array,
+    zero_var: Array,
+    keys: Array,
+    n_perms: int,
+    bandwidth: float,
+    plan: _Plan,
 ) -> tuple[Array, Array, Array, Array]:
     """Run both passes for every output slice.
 
@@ -961,7 +1009,9 @@ def _run_kernel(
 
     Args:
         X_unit: Inputs mapped to the unit interval, shape ``(N, D)``.
-        Y_cols: Output columns, shape ``(N, total)``.
+        Y_cols: Output columns, scaled by :func:`_scaled_outputs`, shape
+            ``(N, total)``.
+        zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
         keys: One PRNG key per output slice, shape ``(total,)``.
         n_perms: Number of permutations.
         bandwidth: Multiplier on the median-heuristic bandwidth.
@@ -984,7 +1034,9 @@ def _run_kernel(
     hsic_compls, hsic_full = _total_pass(
         X_unit, Y_cols, x_med, y_med, bandwidth=bandwidth, chunk=plan.total_chunk
     )
-    return _combine(hsic_yy, hsic_xx, hsic_xy, counts, hsic_compls, hsic_full, n_perms=n_perms)
+    return _combine(
+        hsic_yy, hsic_xx, hsic_xy, counts, hsic_compls, hsic_full, zero_var, n_perms=n_perms
+    )
 
 
 def _warn_constant_inputs(problem: Problem, X: Array) -> None:
@@ -1253,11 +1305,13 @@ def indices(
     # so the permutation draws do not depend on how the columns are grouped.
     N = X_unit.shape[0]
     total = T * K
-    Y_cols = Y_3d.reshape(N, total)
+    Y_cols, zero_var = _scaled_outputs(Y_3d.reshape(N, total))
     keys = jax.vmap(lambda i: jax.random.fold_in(key, i))(jnp.arange(total))
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize
     plan = _plan(D, N, itemsize)
-    r2_all, t_all, p_all, raw_all = _run_kernel(X_unit, Y_cols, keys, n_perms, bandwidth, plan)
+    r2_all, t_all, p_all, raw_all = _run_kernel(
+        X_unit, Y_cols, zero_var, keys, n_perms, bandwidth, plan
+    )
     return HSICIndices(
         R2=layout.squeeze(r2_all.reshape(T, K, D)),
         T=layout.squeeze(t_all.reshape(T, K, D)),
@@ -1340,11 +1394,13 @@ def analyze(
         X: Input samples in physical units, shape ``(N, D)``.
         Y: Model outputs, shape ``(N,)``, ``(N, K)``, or ``(N, T, K)``.
             The indices do not depend on the units: the bandwidth tracks the
-            data, so ``Y`` and ``a*Y + b`` give the same answer. Outputs of
-            extreme magnitude are still worth rescaling by hand, because the
-            squared distances the kernel builds can overflow float32 long
-            before the index would care; ``(Y - Y.mean(0)) / Y.std(0)``
-            changes nothing else.
+            data, so ``Y`` and ``a*Y + b`` give the same answer. Each output
+            slice is scaled by a power of 2 before the kernel is built. That
+            is exact, so it changes no value, and the squared distances
+            cannot underflow or overflow for a tiny or huge output. The one
+            limit is a slice whose variance underflows to 0 in the working
+            dtype (in float32, a spread below about 1e-19). It counts as
+            zero-variance: NaN with the warning.
         n_perms: Number of random permutations for the p-value test. More
             permutations give finer p-value resolution at linearly higher
             cost. The smallest attainable p-value is ``1 / (n_perms + 1)``,

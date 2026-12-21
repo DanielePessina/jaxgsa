@@ -391,10 +391,13 @@ The marginal CDF of an input maps its values to the probability of drawing
 something smaller.
 
 The indices do not depend on the output units, because the median heuristic
-carries the output's own scale: `Y` and `a*Y + b` give the same answer. An
-output of extreme magnitude is still worth rescaling by hand, because the
-squared distances the kernel builds can overflow float32 long before the
-index would care. `(Y - Y.mean(0)) / Y.std(0)` changes nothing else.
+carries the output's own scale: `Y` and `a*Y + b` give the same answer.
+jaxgsa scales each output slice by a power of 2 before it builds the kernel.
+This scaling is exact, so it changes no value. It keeps the squared distances
+clear of float underflow and overflow, so `1e-15 * Y` and `1e20 * Y` give the
+same indices as `Y`. The one limit is a slice whose variance underflows to 0
+in the working dtype (in float32, a spread below about 1e-19). That slice
+counts as zero-variance: its indices are NaN, with the zero-variance warning.
 
 float32 is safe for HSIC. jaxgsa computes the index as one sum over the
 product of two centred kernels, so no large sums cancel. On Ishigami up to

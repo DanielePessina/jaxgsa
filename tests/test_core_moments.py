@@ -104,3 +104,27 @@ def test_forward_mode_and_vmap_go_through_the_barrier(x64):
     expected = 2.0 * (y64[0] - y64[0].mean()) / y.shape[1]
     np.testing.assert_allclose(jac, expected, rtol=rtol, atol=atol)
     np.testing.assert_allclose(batched, y64.var(axis=1), rtol=rtol, atol=atol)
+
+
+@X64
+def test_power_of_two_scale_brings_each_spread_into_half_to_one(x64):
+    """Spreads from 1e-30 to 1e30 (float32) or 1e-150 to 1e150 (float64) land in [0.5, 1).
+
+    The scale is a power of 2, so log2 of it is an integer. A constant column
+    and a non-finite one get 1.
+    """
+    dt = _dtype(x64)
+    top = 150 if x64 else 30
+    spreads = 10.0 ** np.linspace(-top, top, 41)
+    u = np.random.default_rng(3).uniform(0.0, 1.0, (64, 1))
+    varying = 5.0 * spreads[None, :] + spreads[None, :] * u
+    cols = np.concatenate([varying, np.full((64, 1), 0.3), np.full((64, 1), 7.0)], axis=1)
+    cols = cols.astype(dt)
+    cols[3, -1] = np.inf
+    with jax.enable_x64(x64):
+        scale = np.asarray(moments.power_of_two_scale(jnp.asarray(cols), axis=0), np.float64)
+    spread = (cols.max(axis=0).astype(np.float64) - cols.min(axis=0)) * scale
+    assert np.all((spread[:-2] >= 0.5) & (spread[:-2] < 1.0))
+    # A power of 2 has no mantissa bits set (checked on the float64 bits).
+    assert np.all((scale.view(np.int64) & ((1 << 52) - 1)) == 0)
+    np.testing.assert_allclose(scale[-2:], 1.0)
