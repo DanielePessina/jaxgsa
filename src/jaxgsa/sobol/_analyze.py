@@ -28,7 +28,6 @@ Array shape conventions used throughout:
 
 import dataclasses
 import math
-import warnings
 from functools import lru_cache
 from typing import Literal, NamedTuple, cast
 
@@ -39,9 +38,14 @@ import numpy.typing as npt
 from jax import Array
 
 from jaxgsa._core import verbose as _verbose
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, interval, resample_keys
+from jaxgsa._core.bootstrap import (
+    _bootstrap_ci_endpoints,
+    dropped_draws,
+    interval,
+    resample_keys,
+    warn_dropped_draws,
+)
 from jaxgsa._core.entry import (
-    _user_stacklevel,
     bootstrap_checks,
     check_scalars,
     one_of,
@@ -65,7 +69,6 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     as_key,
 )
-from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
@@ -888,60 +891,11 @@ def indices(
     return SobolIndices(S1, ST, S2)
 
 
-def _dropped_draws(draws: Array, *, pairs: bool = False) -> tuple[Array, Array]:
-    """Count the NaN draws that a NaN-ignoring interval leaves out.
-
-    The intervals use ``nanpercentile`` and ``nanstd``, so a NaN draw of an
-    index is dropped and the interval rests on the other draws. An index
-    whose draws are all NaN has a NaN interval, so nothing is dropped
-    silently there, and it is not counted.
-
-    Args:
-        draws: Draws with the resample axis first, shape ``(R, ...)``.
-        pairs: Whether the last two axes are a symmetric ``(D, D)`` matrix.
-            Then only the pairs ``j < k`` count, once each.
-
-    Returns:
-        The number of dropped draws, and per resample whether it gave one,
-        shape ``(R,)``.
-    """
-    nan = jnp.isnan(draws)
-    dropped = nan & ~jnp.all(nan, axis=0)
-    if pairs:
-        D = draws.shape[-1]
-        dropped = dropped & jnp.triu(jnp.ones((D, D), dtype=bool), 1)
-    flat = dropped.reshape(dropped.shape[0], -1)
-    return jnp.sum(flat), jnp.any(flat, axis=1)
-
-
-def _warn_dropped_draws(
-    counts: dict[str, int], n_resamples: int, n_bootstrap: int, stacklevel: int
-) -> None:
-    """Warn once that NaN bootstrap draws were left out of the intervals.
-
-    Args:
-        counts: Dropped draws per index field, from :func:`_dropped_draws`.
-        n_resamples: Resamples that gave at least one dropped draw.
-        n_bootstrap: Resamples drawn.
-        stacklevel: Points the warning at the caller's ``analyze`` call.
-
-    Warns:
-        JaxgsaWarning: If any draw was dropped.
-    """
-    total = sum(counts.values())
-    if total == 0:
-        return
-    parts = ", ".join(f"{name}: {count}" for name, count in counts.items())
-    warnings.warn(
-        f"jaxgsa.sobol.analyze: {total} bootstrap draws were NaN and were left "
-        f"out of the confidence intervals ({parts}). They come from "
-        f"{n_resamples} of {n_bootstrap} resamples. A draw is NaN where its "
-        "resample has a zero denominator, for example where every drawn A and "
-        "B output is the same value. Each interval uses the draws of its index "
-        "that are not NaN.",
-        stacklevel=stacklevel,
-        category=JaxgsaWarning,
-    )
+# Why a Sobol draw is NaN, for the shared dropped-draw warning.
+_DROPPED_DRAW_CAUSE = (
+    "A draw is NaN where its resample has a zero denominator, for example where "
+    "every drawn A and B output is the same value."
+)
 
 
 def _analyze_bootstrap(
@@ -1050,7 +1004,7 @@ def _analyze_bootstrap(
         s1_draws = jnp.moveaxis(s1_chunk[:actual], 1, 0)
         st_draws = jnp.moveaxis(st_chunk[:actual], 1, 0)
         for name, draws in (("S1", s1_draws), ("ST", st_draws)):
-            count, hit = _dropped_draws(draws)
+            count, hit = dropped_draws(draws)
             dropped[name].append(count)
             dropped_resamples = dropped_resamples | hit
         if keep_replicates:
@@ -1078,7 +1032,7 @@ def _analyze_bootstrap(
             s2_pt = _symmetrize_s2(s2_pt[:actual])
             point_s2.append(s2_pt)
             s2_draws = _symmetrize_s2(jnp.moveaxis(s2_chunk[:actual], 1, 0))
-            count, hit = _dropped_draws(s2_draws, pairs=True)
+            count, hit = dropped_draws(s2_draws, pairs=True)
             dropped["S2"].append(count)
             dropped_resamples = dropped_resamples | hit
             if keep_replicates:
@@ -1092,11 +1046,12 @@ def _analyze_bootstrap(
                 )
                 s2_conf_parts.append(jnp.stack([s2_lo, s2_hi]))
 
-    _warn_dropped_draws(
+    warn_dropped_draws(
+        "jaxgsa.sobol.analyze",
         {name: int(sum(int(c) for c in counts)) for name, counts in dropped.items()},
         int(jnp.sum(dropped_resamples)),
         n_bootstrap,
-        _user_stacklevel(),
+        cause=_DROPPED_DRAW_CAUSE,
     )
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)

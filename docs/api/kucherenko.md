@@ -376,7 +376,9 @@ least 1, and on the usual bootstrap-argument checks
 `n_bootstrap > 0` with no `key`).
 
 It warns on an output slice with zero variance. Its indices come back as NaN.
-Drop that slice, or widen the input ranges so the output varies.
+Drop that slice, or widen the input ranges so the output varies. Under
+`on_invalid="skip"` the indices are still NaN, but there is no warning, as
+for every other method.
 
 ## KucherenkoResult
 

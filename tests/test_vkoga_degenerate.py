@@ -161,6 +161,8 @@ def test_bootstrap_draws_are_nan_exactly_for_constant_resamples(mode, levels, mo
     ]
     assert counts == [(int(constant.sum()), 20)]
     assert not [m for m in messages if "singular kernel fit" in m]
+    # vkoga keeps its own replicate warning; the shared one would repeat it.
+    assert not [m for m in messages if "bootstrap draws were NaN" in m]
 
 
 def _predict(U: np.ndarray) -> np.ndarray:

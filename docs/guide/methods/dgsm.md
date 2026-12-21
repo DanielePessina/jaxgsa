@@ -557,7 +557,8 @@ On the pre-computed path, `dfdx` mirrors `Y` with one extra trailing `(D,)`:
   `None` derives it from the active memory budget, pricing each row at roughly
   `T*K*D` floats. It never changes which algorithm runs.
 - A `variance` near zero makes both bounds a ratio of two small numbers, and
-  `analyze` warns for any output slice with zero variance.
+  `analyze` warns for any output slice with zero variance, except under
+  `on_invalid="skip"`.
 - DGSM refuses a `Problem` with categorical inputs: a derivative along an
   unordered level code has no meaning, and a categorical marginal has no
   Poincare constant. It also refuses a declared correlation, because both

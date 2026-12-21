@@ -381,6 +381,21 @@ interval, or how many resamples it rests on. `CIInfo` does:
 
 `result.ci` is `None` when the analysis ran no bootstrap.
 
+A bootstrap draw can be NaN. This happens when all the outputs a resample
+drew in a slice have the same value, for example a rare 0/1 flag at a small
+`N`, so the index of that resample is 0/0. It also happens when a resample
+holds a non-finite output that `on_invalid="propagate"` or `"skip"` let
+through. The
+interval leaves NaN draws out and uses the other draws of the same index.
+`analyze` then warns once, with the number of draws it left out for each
+index and the number of resamples they come from. An index whose draws are
+all NaN has a NaN interval, and the warning does not count it. The warning
+runs under every `on_invalid` policy, `"skip"` included, because it reads the
+draws and not the outputs. `aggregate()`, and `shapley()` or `pme()` on a
+Kucherenko result, build their intervals from the same draws. They leave out
+the same NaN draws and do not warn again. An aggregated draw is NaN when any
+slice with a positive weight is NaN.
+
 ### Keeping the bootstrap draws
 
 All twelve take `keep_replicates`. It defaults to `False`, which throws the
@@ -398,8 +413,12 @@ result = jaxgsa.sobol.analyze(
 )
 result.ci.level                      # 0.95
 result.ci.n_bootstrap                # 1000
-lo, hi = jnp.quantile(result.ci.replicates["S1"], jnp.array([0.05, 0.95]), axis=0)
+lo, hi = jnp.nanquantile(result.ci.replicates["S1"], jnp.array([0.05, 0.95]), axis=0)
 ```
+
+Use a NaN-aware reduction such as `jnp.nanquantile`, as the intervals do.
+The kept draws can hold NaN (see above), and `jnp.quantile` would then give
+NaN.
 
 The draws are large. 1000 resamples of a `(T=100, K=5, D=20)` index array is
 80 MB, which is more than the rest of the result put together. That is why

@@ -20,7 +20,12 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core import verbose as _verbose
-from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host, interval
+from jaxgsa._core.bootstrap import (
+    bootstrap_draws,
+    bootstrap_draws_host,
+    interval,
+    report_dropped_draws,
+)
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -623,6 +628,10 @@ def analyze(
             to 1, and drops the correlative share the correlation carries.
             The warning comes from :meth:`HDMRResult.shapley`, so the direct
             route raises it too.
+        JaxgsaWarning: If some bootstrap draws of an index are NaN (a
+            resample whose outputs in a slice are all equal) and the interval
+            leaves them out, with the number of such draws. This warning runs
+            under every ``on_invalid`` policy.
     """
     key = as_key(key, "shapley")
     if _is_irregular_y(Y):
@@ -897,6 +906,7 @@ def _with_intervals(
         n_bootstrap=n_bootstrap,
         keep_replicates=keep_replicates,
     )
+    report_dropped_draws("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
     return dataclasses.replace(
         result,
         **{f"{name}_conf": confs[name] for name in _INDEX_FIELDS},

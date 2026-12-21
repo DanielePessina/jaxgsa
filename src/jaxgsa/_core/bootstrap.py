@@ -19,6 +19,9 @@ the lower-level ``_bootstrap_ci_endpoints``:
   :func:`bootstrap_draws` produced into ``*_conf`` endpoint arrays and the
   one :class:`~jaxgsa._core.result.CIInfo` record a result carries, so the
   eleven hand-built ``CIInfo(...)`` constructions become one call each.
+* :func:`report_dropped_draws` counts the NaN draws an interval leaves out
+  and warns once with the count per index field. Every method whose draws
+  can be NaN in some resamples calls it after its intervals.
 
 See each function's docstring for the contract, and
 :mod:`jaxgsa._core.entry` for the matching convention on the ``key is None``
@@ -28,18 +31,30 @@ returns.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import warnings
+from collections.abc import Callable, Collection, Mapping
 from functools import partial
 from typing import Any, Literal, TypeVar
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.warning_types import JaxgsaWarning
 
 _T = TypeVar("_T")
+
+# Why a draw is NaN, for a method that resamples rows of (X, Y). The methods
+# with another resampling unit, or another cause, pass their own sentence.
+DROPPED_DRAW_CAUSE = (
+    "A draw is NaN where all the outputs its resample drew in a slice have the "
+    "same value, so the index is 0/0 there, or where the resample holds a "
+    "non-finite output."
+)
 
 
 def resample_keys(key: Array, n_bootstrap: int) -> Array:
@@ -404,3 +419,109 @@ def interval(
         replicates=dict(draws) if keep_replicates else None,
     )
     return conf, ci
+
+
+@partial(jax.jit, static_argnames=("pairs",))
+def dropped_draws(draws: Array, *, pairs: bool = False) -> tuple[Array, Array]:
+    """Count the NaN draws that a NaN-ignoring interval leaves out.
+
+    The intervals use ``nanpercentile`` and ``nanstd``, so a NaN draw of an
+    index is left out and the interval rests on the other draws. An index
+    whose draws are all NaN has a NaN interval, so nothing is left out
+    silently there, and it is not counted.
+
+    Args:
+        draws: Draws with the resample axis first, shape ``(R, ...)``.
+        pairs: Whether the last two axes are a symmetric ``(D, D)`` matrix.
+            Then only the pairs ``j < k`` count, once each.
+
+    Returns:
+        The number of dropped draws, and per resample whether it gave one,
+        shape ``(R,)``.
+    """
+    nan = jnp.isnan(draws)
+    dropped = nan & ~jnp.all(nan, axis=0)
+    if pairs:
+        D = draws.shape[-1]
+        dropped = dropped & jnp.triu(jnp.ones((D, D), dtype=bool), 1)
+    flat = dropped.reshape(dropped.shape[0], -1)
+    return jnp.sum(flat), jnp.any(flat, axis=1)
+
+
+def warn_dropped_draws(
+    method: str,
+    counts: Mapping[str, int],
+    n_resamples: int,
+    n_bootstrap: int,
+    *,
+    cause: str = DROPPED_DRAW_CAUSE,
+) -> None:
+    """Warn once that NaN bootstrap draws were left out of the intervals.
+
+    The warning runs under every ``on_invalid`` policy, ``"skip"`` included.
+    It reads only the draws, not the outputs, so it is not part of the scans
+    that ``"skip"`` turns off.
+
+    Args:
+        method: The public function the message speaks for, for example
+            ``"jaxgsa.pce.analyze"``. It opens the message.
+        counts: Dropped draws per index field, from :func:`dropped_draws`.
+        n_resamples: Resamples that gave at least one dropped draw.
+        n_bootstrap: Resamples drawn.
+        cause: One or two sentences on why a draw of this method is NaN.
+
+    Warns:
+        JaxgsaWarning: If any draw was dropped.
+    """
+    total = sum(counts.values())
+    if total == 0:
+        return
+    parts = ", ".join(f"{name}: {count}" for name, count in counts.items())
+    warnings.warn(
+        f"{method}: {total} bootstrap draws were NaN and were left out of the "
+        f"confidence intervals ({parts}). They come from {n_resamples} of "
+        f"{n_bootstrap} resamples. {cause} Each interval uses the draws of its "
+        "index that are not NaN.",
+        skip_file_prefixes=(PACKAGE_DIR,),
+        category=JaxgsaWarning,
+    )
+
+
+def report_dropped_draws(
+    method: str,
+    draws: Mapping[str, Array],
+    n_bootstrap: int,
+    *,
+    cause: str = DROPPED_DRAW_CAUSE,
+    pairs: Collection[str] = (),
+) -> None:
+    """Count the NaN draws the intervals of ``draws`` leave out, and warn once.
+
+    Call it on the draws the intervals were built from, the mapping passed to
+    :func:`interval`. The counts are those of :func:`dropped_draws`, so they
+    equal the NaN draws in ``result.ci.replicates`` outside the indices whose
+    draws are all NaN, and outside the lower triangle and the diagonal of a
+    field named in ``pairs``. The counting runs on the device, one compiled
+    program per field, and one host read fetches all the counts. Nothing
+    reads the outputs.
+
+    Args:
+        method: The public function the message speaks for.
+        draws: Draws per index field, each with the resample axis first.
+        n_bootstrap: Resamples drawn.
+        cause: Why a draw of this method is NaN; see :func:`warn_dropped_draws`.
+        pairs: Fields whose last two axes are a symmetric ``(D, D)`` matrix,
+            such as ``"S2"``.
+
+    Warns:
+        JaxgsaWarning: If any draw was dropped.
+    """
+    found = jax.device_get(
+        {name: dropped_draws(value, pairs=name in pairs) for name, value in draws.items()}
+    )
+    # device_get sorts the keys; the message keeps the caller's field order.
+    counts = {name: int(found[name][0]) for name in draws}
+    hit = np.zeros(n_bootstrap, dtype=bool)
+    for name in draws:
+        hit |= np.asarray(found[name][1], dtype=bool)
+    warn_dropped_draws(method, counts, int(hit.sum()), n_bootstrap, cause=cause)

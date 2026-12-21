@@ -900,7 +900,9 @@ def loo_residuals(
     return loo, residuals
 
 
-def ridge_sensitivity(R: Array, coefficients: Array, lam: Array, multi_index: np.ndarray) -> Array:
+def ridge_sensitivity(
+    R: Array, coefficients: Array, lam: Array, multi_index: np.ndarray, constant: Array
+) -> Array:
     """How far the total indices move when the ridge is doubled.
 
     The fit with ``2 * lam`` comes from :func:`fold_ridge` on the small
@@ -917,17 +919,24 @@ def ridge_sensitivity(R: Array, coefficients: Array, lam: Array, multi_index: np
         coefficients: Fitted coefficients, ``(T, K, n_terms)``.
         lam: Tikhonov parameter used for ``R``.
         multi_index: Multi-index of the expansion, ``(n_terms, D)``.
+        constant: ``(T, K)`` mask of the output slices whose rows all have
+            the same value. Their indices are NaN, and their coefficients are
+            a fit to rounding error, which a doubled ridge moves by any
+            amount (6.5e-2 for ``Y = 0.3``, N = 256, float64). So they are
+            skipped.
 
     Returns:
         ``max |ST(2 lam) - ST(lam)|`` over inputs and output slices, a scalar.
-        Constant slices are skipped.
+        Constant slices are skipped. It is 0 when every slice is constant.
     """
     active = jnp.asarray(np.asarray(multi_index) > 0, dtype=coefficients.dtype)
-    return _ridge_sensitivity(R, coefficients, lam, active)
+    return _ridge_sensitivity(R, coefficients, lam, active, constant)
 
 
 @jax.jit
-def _ridge_sensitivity(R: Array, coefficients: Array, lam: Array, active: Array) -> Array:
+def _ridge_sensitivity(
+    R: Array, coefficients: Array, lam: Array, active: Array, constant: Array
+) -> Array:
     """The compiled body of :func:`ridge_sensitivity`, with ``active`` as an array."""
     n_terms = coefficients.shape[-1]
     flat = coefficients.reshape(-1, n_terms).T  # (n_terms, T*K)
@@ -940,7 +949,8 @@ def _ridge_sensitivity(R: Array, coefficients: Array, lam: Array, active: Array)
         return (c2 @ active) / jnp.sum(c2[..., 1:], axis=-1, keepdims=True)
 
     diff = jnp.abs(total_index(doubled) - total_index(coefficients))
-    return jnp.max(jnp.where(jnp.isfinite(diff), diff, 0.0))
+    keep = jnp.isfinite(diff) & ~constant[..., None]
+    return jnp.max(jnp.where(keep, diff, 0.0))
 
 
 @jax.jit

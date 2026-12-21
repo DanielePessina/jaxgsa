@@ -189,7 +189,8 @@ unordered level code has no meaning.
 | `ci`, `problem`, `invalid` | the interval record, the problem, the non-finite report |
 
 A zero-variance output slice makes both bounds NaN for that slice and raises a
-`JaxgsaWarning` naming it.
+`JaxgsaWarning` naming it. Under `on_invalid="skip"` the bounds are still NaN,
+but there is no warning.
 
 ## Poincare constants
 

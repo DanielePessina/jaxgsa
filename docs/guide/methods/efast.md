@@ -491,6 +491,8 @@ all slices:
 JaxgsaWarning: jaxgsa.efast: 3 search-curve/output slice(s) have zero variance — corresponding indices will be NaN
 ```
 
+Under `on_invalid="skip"` neither warning appears. The indices are still NaN.
+
 A NaN slice also poisons the mean in the verbose top-k table, so the summary
 will report `ST=nan` for every input. Drop the degenerate time steps before you
 analyze, or start the grid past them.

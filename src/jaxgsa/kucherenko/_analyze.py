@@ -58,7 +58,7 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import draw_row_matrix, interval
+from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws
 from jaxgsa._core.entry import _user_stacklevel, bootstrap_checks, positive_int, prepare
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
@@ -89,6 +89,14 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+)
+
+# Why a Kucherenko draw is NaN, for the shared dropped-draw warning. The
+# resampling unit is one base point.
+_DROPPED_DRAW_CAUSE = (
+    "A draw is NaN where all the base points its resample drew have the same "
+    "joint output in a slice, so the index is 0/0 there, or where the resample "
+    "holds a non-finite output."
 )
 
 
@@ -714,8 +722,13 @@ def analyze(
 
     Warns:
         JaxgsaWarning: If any output slice has zero variance (its indices are
-            NaN), or if non-finite outputs are found under a policy that does
-            not raise.
+            NaN), except under ``on_invalid="skip"``, where the indices are
+            still NaN but there is no warning. Also if non-finite outputs are
+            found under a policy that does not raise.
+        JaxgsaWarning: If some bootstrap draws of an index are NaN (a
+            resample of base points with equal joint outputs in a slice) and
+            the interval leaves them out, with the number of such draws. This
+            warning runs under every ``on_invalid`` policy.
     """
     require_design(
         samples, KucherenkoSamples, "jaxgsa.kucherenko.analyze", "jaxgsa.kucherenko.sample"
@@ -844,14 +857,17 @@ def analyze(
     # underflows to 0 in Y's dtype.
     zero_stats = _zero_variance_stats_of(cast(Array, f_joint))
     zero_slices = np.asarray(zero_stats[0])  # (S,)
-    _warn_zero_variance_slices(
-        # Read on the host, like the rest of this module (see its docstring).
-        cast(Array, f_joint.reshape((-1, *out_axes))),
-        output_names=problem.output_names,
-        method="jaxgsa.kucherenko.analyze",
-        stacklevel=_user_stacklevel(),
-        zero_stats=zero_stats,
-    )
+    # The mask applies under every policy. The warning follows prepare()'s
+    # rule: on_invalid="skip" promises no zero-variance warning.
+    if on_invalid != "skip":
+        _warn_zero_variance_slices(
+            # Read on the host, like the rest of this module (see its docstring).
+            cast(Array, f_joint.reshape((-1, *out_axes))),
+            output_names=problem.output_names,
+            method="jaxgsa.kucherenko.analyze",
+            stacklevel=_user_stacklevel(),
+            zero_stats=zero_stats,
+        )
     first_est, second_est, variance = (
         np.concatenate([part[i] for part in parts], axis=-1) for i in range(3)
     )
@@ -905,6 +921,9 @@ def analyze(
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+        )
+        report_dropped_draws(
+            "jaxgsa.kucherenko.analyze", draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE
         )
         S1_conf, ST_conf = confs["S1"], confs["ST"]
         if all_subsets:

@@ -26,7 +26,11 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, draw_row_matrix
+from jaxgsa._core.bootstrap import (
+    _bootstrap_ci_endpoints,
+    draw_row_matrix,
+    report_dropped_draws,
+)
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
     bootstrap_checks,
@@ -68,6 +72,13 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+)
+
+# Why a Morris draw is NaN, for the shared dropped-draw warning. A constant
+# output gives effects of 0, not NaN, so a non-finite output is the cause.
+_DROPPED_DRAW_CAUSE = (
+    "A draw is NaN where its resample drew a trajectory with a non-finite "
+    'output, which on_invalid="propagate" or "skip" lets through.'
 )
 
 # Fewest trajectories that still give statistically meaningful screening
@@ -732,6 +743,11 @@ def analyze(
             than 10 trajectories remain. A small design that the user asked
             for is deliberate, so it gives no warning.
         JaxgsaWarning: If an output slice has zero variance.
+        JaxgsaWarning: If some bootstrap draws are NaN (a resample that drew
+            a trajectory with a non-finite output, which
+            ``on_invalid="propagate"`` or ``"skip"`` lets through) and the
+            interval leaves them out, with the number of such draws. This
+            warning runs under every ``on_invalid`` policy.
     """
     require_design(samples, MorrisSamples, "jaxgsa.morris.analyze", "jaxgsa.morris.sample")
     key = as_key(key, "morris")
@@ -913,6 +929,12 @@ def analyze(
                 # addresses the inserted T/K axes from the end.
                 replicates[name] = ctx.squeeze(name_draws)
         conf_triple = (conf_pairs[0], conf_pairs[1], conf_pairs[2])
+        report_dropped_draws(
+            "jaxgsa.morris.analyze",
+            {"mu": draws[0], "mu_star": draws[1], "sigma": draws[2]},
+            n_bootstrap,
+            cause=_DROPPED_DRAW_CAUSE,
+        )
 
     mu = ctx.squeeze(mu)
     mu_star = ctx.squeeze(mu_star)

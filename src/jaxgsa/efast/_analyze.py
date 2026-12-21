@@ -605,7 +605,11 @@ def analyze(
     # output is flat while the slice as a whole varies; its indices would be a
     # silent NaN. The count includes curves whose spectrum underflows to 0. A
     # slice that prepare() flagged as a whole is not counted again here.
-    _warn_zero_variance_curves(Y, no_variance, stacklevel=_user_stacklevel())
+    # Under on_invalid="skip" prepare() runs no zero-variance check, and this
+    # one follows the same rule. The NaN values come from the kernel, so they
+    # do not depend on the policy.
+    if on_invalid != "skip":
+        _warn_zero_variance_curves(Y, no_variance, stacklevel=_user_stacklevel())
 
     result = EFASTResult(
         S1=S1,

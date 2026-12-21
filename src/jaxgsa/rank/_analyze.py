@@ -56,7 +56,7 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import interval
+from jaxgsa._core.bootstrap import interval, report_dropped_draws
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
     _user_stacklevel,
@@ -105,6 +105,15 @@ _MIN_KEPT = 3
 # Share of the rows each confidence-interval resample keeps. Same default as
 # the R package ``sensitivity`` (``nsample = round(0.8 * nrow(X))``).
 _SUBSAMPLE_FRACTION = 0.8
+
+# Why a rank draw is NaN, for the shared dropped-draw warning. A non-finite
+# output makes the point estimate NaN, so every draw is NaN and none is
+# counted; only a constant subsample leaves draws out.
+_DROPPED_DRAW_CAUSE = (
+    "The resamples are subsamples without replacement. A draw is NaN where all "
+    "the outputs its subsample drew in a slice have the same value, so the "
+    "index is 0/0 there."
+)
 
 
 # Live (N,)-sized arrays per output slice in the forward pass: the gathered
@@ -488,6 +497,10 @@ def analyze(
     Warns:
         JaxgsaWarning: If an output slice has zero variance. The index is then
             ``NaN``, because it is a ratio to the output variance.
+        JaxgsaWarning: If some bootstrap draws are NaN (a subsample whose
+            outputs in a slice are all equal) and the interval leaves them
+            out, with the number of such draws. This warning runs under every
+            ``on_invalid`` policy.
     """
     key = as_key(key, "rank")
     if _is_irregular_y(Y):
@@ -555,6 +568,9 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
+        # The corrected draws are NaN exactly where the plain ones are, so one
+        # count covers both intervals of the hull below.
+        report_dropped_draws(ctx.method, {"S1": plain}, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
         # The centre of the corrected interval is the bias-corrected estimate.
         # nanmean, as in _subsample_draws: a NaN draw from a constant
         # subsample must not make the "gaussian" interval NaN.

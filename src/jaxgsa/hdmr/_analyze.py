@@ -20,7 +20,12 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host, interval
+from jaxgsa._core.bootstrap import (
+    bootstrap_draws,
+    bootstrap_draws_host,
+    interval,
+    report_dropped_draws,
+)
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     ScalarCheck,
@@ -551,6 +556,10 @@ def analyze(
             truncation error: every replicate uses the same basis and the
             same maximum order, so a systematic misfit stays inside every
             interval. ``rmse`` and ``S.sum()`` are what report that.
+
+            A resample whose outputs in a slice are all equal gives NaN draws
+            there. The interval leaves them out, and ``analyze`` warns once
+            with their number, under every ``on_invalid`` policy.
         conf_level: Two-sided confidence level for the intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
@@ -1429,6 +1438,7 @@ def _analyze_hdmr_core(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
+        report_dropped_draws(_METHOD_ALIAS.get() or "jaxgsa.hdmr.analyze", draws_sq, n_bootstrap)
         conf = {f"{name}_conf": field_conf[name] for name in _INDEX_FIELDS}
 
     Sa_out, Sb_out, S_out, ST_out = (

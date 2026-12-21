@@ -15,7 +15,7 @@ from jax.scipy.linalg import solve_triangular
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
-from jaxgsa._core.bootstrap import bootstrap_draws, interval
+from jaxgsa._core.bootstrap import bootstrap_draws, interval, report_dropped_draws
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
@@ -978,7 +978,7 @@ def _sobol_from_fit(
 @jax.jit
 def _fit_summary(
     loo_flat: Array, rmse_flat: Array, Y_3d: Array, n_rows: Array | int
-) -> tuple[Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array]:
     """Shape the fit diagnostics and derive the explained variance.
 
     Args:
@@ -989,8 +989,13 @@ def _fit_summary(
         n_rows: Number of real rows.
 
     Returns:
-        ``(loo, rmse, explained_variance, std)``, each of shape ``(T, K)``,
-        where ``std`` is ``sqrt(Var(Y))`` per slice over the real rows.
+        ``(loo, rmse, explained_variance, std, is_constant)``, each of shape
+        ``(T, K)``. ``std`` is ``sqrt(Var(Y))`` per slice over the real rows,
+        and NaN on a slice whose rows all have the same value
+        (``is_constant``). The rounded ``Var(Y)`` of such a slice is not 0
+        (about 1e-34 for ``Y = 0.3`` in float64), and the fit-quality checks
+        that divide by ``std`` would read rounding error. NaN makes them skip
+        the slice, as they skip a slice whose ``std`` is exactly 0.
     """
     T, K = Y_3d.shape[1:]
     flat = Y_3d.reshape(Y_3d.shape[0], -1)
@@ -1005,7 +1010,8 @@ def _fit_summary(
     # comes straight from the fit, so a good fit cannot be pushed above 1 by
     # a mismatch between numerator and denominator.
     explained_variance = jnp.where(is_constant, jnp.nan, 1.0 - rmse**2 / total_var)
-    return loo, rmse, explained_variance, jnp.sqrt(total_var)
+    std = jnp.where(is_constant, jnp.nan, jnp.sqrt(total_var))
+    return loo, rmse, explained_variance, std, is_constant
 
 
 def _fit_pce_core(
@@ -1164,8 +1170,17 @@ def _indices_and_share(
     )
     assert fit.pivot_share is not None
     assert fit.R is not None and fit.lam is not None
+    # A resample whose outputs in a slice are all equal (a 0.1 or 0.3 output
+    # that drew only 0.1) has NaN indices there. Its coefficients are a fit
+    # to rounding error, so the ridge test skips that slice too.
     ratio = (
-        ridge_sensitivity(fit.R, fit.coefficients, fit.lam, fit.multi_index)
+        ridge_sensitivity(
+            fit.R,
+            fit.coefficients,
+            fit.lam,
+            fit.multi_index,
+            jnp.max(Y_3d, axis=0) == jnp.min(Y_3d, axis=0),
+        )
         if ridge_check
         else None
     )
@@ -1502,6 +1517,10 @@ def analyze(
             biased index, and every replicate inherits the same bias, so the
             interval stays narrow and wrong. ``cv_rmse`` and
             ``explained_variance`` are what report that.
+
+            A resample whose outputs in a slice are all equal gives NaN draws
+            there. The interval leaves them out, and ``analyze`` warns once
+            with their number, under every ``on_invalid`` policy.
         conf_level: Two-sided confidence level for the intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
@@ -1644,7 +1663,9 @@ def analyze(
         order=fit.order,
         budget=get_memory_budget(),
     )  # S1/ST (T,K,D), S2 (T,K,D,D)
-    loo, rmse, explained_variance, y_std = _fit_summary(fit.loo_flat, fit.rmse_flat, Y_p, n_rows)
+    loo, rmse, explained_variance, y_std, is_constant = _fit_summary(
+        fit.loo_flat, fit.rmse_flat, Y_p, n_rows
+    )
 
     # Non-finite numbers come first: the two checks below skip them, so a
     # failed fit would otherwise pass as a clean one.
@@ -1667,7 +1688,7 @@ def analyze(
         assert fit.R is not None and fit.lam is not None
         warn_ridge_dominance(
             namespace,
-            ridge_sensitivity(fit.R, fit.coefficients, fit.lam, fit.multi_index),
+            ridge_sensitivity(fit.R, fit.coefficients, fit.lam, fit.multi_index, is_constant),
             fit.pivot_share,
             advice=_RIDGE_ADVICE,
         )
@@ -1759,6 +1780,11 @@ def analyze(
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+        )
+        # One warning for the NaN draws the intervals leave out. Under the
+        # shapley alias the message names the shapley entry point.
+        report_dropped_draws(
+            _METHOD_ALIAS.get() or "jaxgsa.pce.analyze", draws_sq, n_bootstrap, pairs=("S2",)
         )
         S1_conf, ST_conf, S2_conf = field_conf["S1"], field_conf["ST"], field_conf["S2"]
 

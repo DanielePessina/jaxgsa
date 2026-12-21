@@ -853,16 +853,16 @@ def _bootstrap_replicates(
         warnings.warn(
             f"jaxgsa.vkoga: {n_zero} of {n_bootstrap} bootstrap replicates drew rows whose "
             "outputs are all equal in at least one output slice. Their indices for that "
-            "slice are NaN, and the intervals skip them.",
+            "slice are NaN, and they are left out of the confidence intervals.",
             category=JaxgsaWarning,
             stacklevel=stacklevel,
         )
     if n_bad:
         hint = "a larger ridge" if jnp.finfo(U.dtype).bits == 64 else "float64 or a larger ridge"
         warnings.warn(
-            f"{n_bad} of {n_bootstrap} bootstrap replicates have non-finite "
-            "indices (a singular kernel fit). The intervals "
-            f"skip them. Try {hint}.",
+            f"jaxgsa.vkoga: {n_bad} of {n_bootstrap} bootstrap replicates have "
+            "non-finite indices (a singular kernel fit). They are left out of the "
+            f"confidence intervals. Try {hint}.",
             category=JaxgsaWarning,
             stacklevel=stacklevel,
         )

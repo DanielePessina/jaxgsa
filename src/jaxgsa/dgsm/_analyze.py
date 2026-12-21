@@ -28,7 +28,7 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints
+from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, report_dropped_draws
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
@@ -735,7 +735,11 @@ def analyze(
             ``n_bootstrap > 0`` and no ``key`` was given.
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes both
-            bounds for that slice NaN. Also, once per call, if any marginal is
+            bounds for that slice NaN. Under ``on_invalid="skip"`` the bounds
+            are still NaN but there is no warning. If some bootstrap draws
+            are NaN (a resample whose outputs in a slice are all equal) and
+            the interval leaves them out, with the number of such draws,
+            under every policy. Also, once per call, if any marginal is
             not an untruncated Gaussian, because ``lower_bound`` is a proven
             bound only there; the warning names the marginals that fail the
             condition. ``upper_bound`` does not depend on this condition.
@@ -912,13 +916,16 @@ def analyze(
     zero_mask = _zero_variance_stats_of(Y_3d)[0] | (variance.reshape(-1) == 0)
     zero_stats = (zero_mask, jnp.sum(zero_mask))
     zero_variance = zero_mask.reshape(Y_3d.shape[1:])
-    _warn_zero_variance_slices(
-        Y_valid,
-        output_names=problem.output_names,
-        method=_METHOD,
-        stacklevel=_user_stacklevel(),
-        zero_stats=zero_stats,
-    )
+    # The mask applies under every policy. The warning follows prepare()'s
+    # rule: on_invalid="skip" promises no zero-variance warning.
+    if ctx.policy != "skip":
+        _warn_zero_variance_slices(
+            Y_valid,
+            output_names=problem.output_names,
+            method=_METHOD,
+            stacklevel=_user_stacklevel(),
+            zero_stats=zero_stats,
+        )
 
     nu, mu, upper, lower, variance = bounds_from_moments(
         problem,
@@ -988,6 +995,9 @@ def analyze(
                 if keep_replicates
                 else None
             ),
+        )
+        report_dropped_draws(
+            _METHOD, {name: draws[name] for name in _INTERVAL_FIELDS}, n_bootstrap
         )
 
     # Drop the singleton axes the preamble inserted; variance has no trailing
