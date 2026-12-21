@@ -27,7 +27,7 @@ References:
 from __future__ import annotations
 
 import warnings
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import NamedTuple, cast
 
 import jax
@@ -37,7 +37,7 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.entry import check_scalars, positive_int, prepare, require
+from jaxgsa._core.entry import _user_stacklevel, check_scalars, positive_int, prepare, require
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -47,7 +47,12 @@ from jaxgsa._core.irregular import (
     analyze_irregular,
 )
 from jaxgsa._core.sampling import require_design
-from jaxgsa._core.validation import YLayout, _layout_of, row_count_message
+from jaxgsa._core.validation import (
+    YLayout,
+    _layout_of,
+    _zero_variance_mask,
+    row_count_message,
+)
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.efast._sampling import EFASTSamples, _frequency_plan
@@ -67,7 +72,7 @@ _EFAST_LIVE_ARRAYS = 8
 
 def _compute_indices(
     Y_curve: Array, N: int, M: int, omega_0: int, analysis_max: int
-) -> tuple[Array, Array]:
+) -> tuple[Array, Array, Array]:
     """Compute S1 and ST for a single search curve.
 
     Args:
@@ -80,7 +85,9 @@ def _compute_indices(
             :class:`jaxgsa.efast._sampling._FrequencyPlan`.
 
     Returns:
-        A tuple ``(S1, ST)`` of scalar arrays.
+        A tuple ``(S1, ST, no_variance)`` of scalar arrays. ``no_variance``
+        is the boolean the NaN of ``S1`` and ``ST`` comes from: the curve is
+        constant, or its power spectrum is zero in the working dtype.
     """
     # Discrete Fourier spectrum of the model output along one search curve.
     # The curve is centred first. Its mean only feeds the DC bin, which is
@@ -115,11 +122,16 @@ def _compute_indices(
     # A constant curve has no variance to attribute, so S1 and ST are
     # 0/0. max == min is the exact test (jaxgsa's _is_constant_slice
     # semantics): a constant float32 curve leaves FFT round-off behind, so
-    # V is tiny-but-nonzero and a V == 0 guard would miss it.
+    # V is tiny-but-nonzero and a V == 0 guard would miss it. A curve that
+    # varies but whose power terms all underflow to 0 (the CPU flushes values
+    # below the smallest normal float) has V == 0 too, and D1 = Dt = 0. Both
+    # cases are in one flag, which analyze() reads for the per-curve warning,
+    # so the warning names exactly the entries that are NaN here.
     constant_curve = jnp.max(Y_curve) == jnp.min(Y_curve)
-    S1 = jnp.where(constant_curve, jnp.nan, D1 / V)
-    ST = jnp.where(constant_curve, jnp.nan, 1.0 - Dt / V)
-    return S1, ST
+    no_variance = constant_curve | (V == 0)
+    S1 = jnp.where(no_variance, jnp.nan, D1 / V)
+    ST = jnp.where(no_variance, jnp.nan, 1.0 - Dt / V)
+    return S1, ST, no_variance
 
 
 # ---------------------------------------------------------------------------
@@ -171,10 +183,10 @@ def _get_efast_kernel(N: int, M: int, omega_0: int, analysis_max: int):
 
     Returns:
         A compiled callable mapping a batch of curve outputs, vmapped over a
-        leading curve axis, to ``(S1, ST)``.
+        leading curve axis, to ``(S1, ST, no_variance)``.
     """
 
-    def kernel(Y_curve: Array) -> tuple[Array, Array]:
+    def kernel(Y_curve: Array) -> tuple[Array, Array, Array]:
         return _compute_indices(Y_curve, N, M, omega_0, analysis_max)
 
     return jax.jit(jax.vmap(kernel))
@@ -235,26 +247,52 @@ def _slice_width(
     return resolve_batch_size(_EFAST_LIVE_ARRAYS * D * N * itemsize, n_slices, slice_chunk_size)
 
 
-@partial(jax.jit, static_argnames=("D", "N"))
-def _count_zero_curves(Y: Array, D: int, N: int) -> Array:
-    """Count search-curve/output slices with zero variance, in one program.
-
-    A slice counts when its variance along the curve is zero but some other
-    curve of the same output slice varies (a slice that is constant on every
-    curve gets the zero-variance warning from :func:`prepare` instead).
-    Traced as one executable so the ``(D, N, T * K)`` view and the centred
-    temporaries of ``var`` are never written out in full.
+@jax.jit
+def _count_zero_curves(no_variance: Array, Y: Array) -> Array:
+    """Count the flagged curves outside the slices :func:`prepare` flags, in one program.
 
     Args:
+        no_variance: The kernel's flags, ``(D, T * K)``.
         Y: Outputs at any rank, ``(D * N, ...)``.
-        D: Number of search curves (static).
-        N: Number of samples per curve (static).
 
     Returns:
         Scalar integer count.
     """
-    curve_zero = jnp.var(Y.reshape(D, N, -1), axis=1) == 0  # (D, T * K)
-    return jnp.sum(curve_zero & ~jnp.all(curve_zero, axis=0, keepdims=True))
+    # The test prepare()'s zero-variance warning makes, on the same slices.
+    slice_zero = _zero_variance_mask(Y.reshape(Y.shape[0], -1))  # (T * K,)
+    return jnp.sum(no_variance & ~slice_zero)
+
+
+def _warn_zero_variance_curves(Y: Array, no_variance: Array, *, stacklevel: int) -> None:
+    """Warn about the search curves whose indices are NaN for lack of variance.
+
+    The flags come from the kernel itself (:func:`_compute_indices`), so the
+    count is exactly the curves whose ``S1`` and ``ST`` it set to NaN: a
+    constant curve (``max == min``; a ``var == 0`` test misses a constant
+    such as 0.1, whose variance rounds to about 1e-33 in float64), or a curve
+    whose power terms all underflow to 0. An output slice that
+    :func:`prepare` flags as a whole is left out, because that warning covers
+    it. Every other flagged curve counts, also when every curve of a slice is
+    constant at a different value: that slice varies, so :func:`prepare`
+    does not warn, and every index of it is NaN.
+
+    Args:
+        Y: Outputs at any rank, ``(D * N, ...)``.
+        no_variance: The kernel's flags, ``(D, T * K)``.
+        stacklevel: ``stacklevel`` for the warning, from
+            :func:`jaxgsa._core.entry._user_stacklevel`.
+    """
+    # Ordinary data flags no curve, and then Y is not read again.
+    if not bool(jnp.any(no_variance)):
+        return
+    n_zero_curves = int(_count_zero_curves(no_variance, Y))
+    if n_zero_curves > 0:
+        warnings.warn(
+            f"jaxgsa.efast: {n_zero_curves} search-curve/output slice(s) have zero "
+            "variance — corresponding indices will be NaN",
+            stacklevel=stacklevel,
+            category=JaxgsaWarning,
+        )
 
 
 def _indices_from_outputs(
@@ -265,7 +303,7 @@ def _indices_from_outputs(
     omega_0: int,
     analysis_max: int,
     slice_chunk_size: int | None,
-) -> tuple[Array, Array]:
+) -> tuple[Array, Array, Array]:
     """Run the eFAST kernel over every output slice of ``Y``.
 
     This is the shared estimator body of :func:`analyze` and :func:`indices`,
@@ -288,8 +326,10 @@ def _indices_from_outputs(
             the memory budget.
 
     Returns:
-        ``(S1, ST)`` at the caller's own rank: ``(D,)``, ``(K, D)`` or
-        ``(T, K, D)``.
+        ``(S1, ST, no_variance)``. ``S1`` and ``ST`` are at the caller's own
+        rank: ``(D,)``, ``(K, D)`` or ``(T, K, D)``. ``no_variance`` is the
+        kernel's flag per curve and output slice, ``(D, T * K)``: ``True``
+        where the curve has no variance and both indices are NaN.
     """
     layout = _layout_of(Y)
     if layout is YLayout.SCALAR:
@@ -297,7 +337,8 @@ def _indices_from_outputs(
         # vmap over the D curves only. Y is one value per run, so the eager
         # reshape is cheap.
         kernel = _get_efast_kernel(N, M, omega_0, analysis_max)
-        return kernel(Y.reshape(D, N))  # each (D,)
+        S1, ST, no_variance = kernel(Y.reshape(D, N))  # each (D,)
+        return S1, ST, no_variance[:, None]
     T, K = (1, Y.shape[1]) if layout is YLayout.MULTI_OUTPUT else Y.shape[1:]
     # Batched path: chunk the T*K output slices; each chunk gathers all D
     # curves of its slices, so no full-size copy of Y exists.
@@ -307,21 +348,24 @@ def _indices_from_outputs(
     gather = _get_slice_chunk(D, N, cs)
     s1_parts: list[Array] = []
     st_parts: list[Array] = []
+    flag_parts: list[Array] = []
     for start in range(0, total, cs):
         # The last chunk is padded to cs slices by the gather (it repeats the
         # final slice), so the kernel traces once. Every curve is its own
         # vmap lane, so the padding cannot reach a real one, and it is dropped.
         actual = min(cs, total - start)
-        s1_chunk, st_chunk = batched(gather(Y, start))
+        s1_chunk, st_chunk, flag_chunk = batched(gather(Y, start))
         s1_parts.append(s1_chunk.reshape(D, cs)[:, :actual])
         st_parts.append(st_chunk.reshape(D, cs)[:, :actual])
+        flag_parts.append(flag_chunk.reshape(D, cs)[:, :actual])
     S1_flat = jnp.concatenate(s1_parts, axis=1)  # (D, T*K)
     ST_flat = jnp.concatenate(st_parts, axis=1)
+    no_variance = jnp.concatenate(flag_parts, axis=1)
     # Reshape to (D, T, K), then transpose to the (T, K, D) convention.
     S1 = S1_flat.reshape(D, T, K).transpose(1, 2, 0)
     ST = ST_flat.reshape(D, T, K).transpose(1, 2, 0)
     # Drop the singleton dims the promotion to (T, K) would have inserted.
-    return layout.squeeze(S1), layout.squeeze(ST)
+    return layout.squeeze(S1), layout.squeeze(ST), no_variance
 
 
 class EFASTIndices(NamedTuple):
@@ -411,7 +455,7 @@ def indices(
     # Rebuild the frequency plan sample() used, from the design metadata that
     # travels inside EFASTSamples.
     plan = _frequency_plan(D, N, M)
-    S1, ST = _indices_from_outputs(
+    S1, ST, _ = _indices_from_outputs(
         Y_arr, D, N, M, plan.omega_0, plan.analysis_max, slice_chunk_size
     )
     return EFASTIndices(S1, ST)
@@ -551,23 +595,17 @@ def analyze(
     plan = _frequency_plan(D, N, M)
     omega_0 = plan.omega_0
 
-    # Per-curve zero-variance check. The global zero-variance warning that
-    # prepare() ran (see _core/entry.py) can miss a curve where a single
-    # parameter has no effect, giving V=0 on that curve alone and a silent
-    # NaN index.
-    # A slice that is constant on every curve is a constant output. prepare()
-    # already warned about it, so only the partly-flat slices are counted here.
-    n_zero_curves = int(_count_zero_curves(Y, D=D, N=N))
-    if n_zero_curves > 0:
-        warnings.warn(
-            f"jaxgsa.efast: {n_zero_curves} search-curve/output slice(s) have zero "
-            "variance — corresponding indices will be NaN",
-            stacklevel=2,
-            category=JaxgsaWarning,
-        )
-
     t0 = _verbose.tic()
-    S1, ST = _indices_from_outputs(Y, D, N, M, omega_0, plan.analysis_max, slice_chunk_size)
+    S1, ST, no_variance = _indices_from_outputs(
+        Y, D, N, M, omega_0, plan.analysis_max, slice_chunk_size
+    )
+
+    # Per-curve zero-variance check. The global zero-variance warning that
+    # prepare() ran (see _core/entry.py) cannot see a curve along which the
+    # output is flat while the slice as a whole varies; its indices would be a
+    # silent NaN. The count includes curves whose spectrum underflows to 0. A
+    # slice that prepare() flagged as a whole is not counted again here.
+    _warn_zero_variance_curves(Y, no_variance, stacklevel=_user_stacklevel())
 
     result = EFASTResult(
         S1=S1,

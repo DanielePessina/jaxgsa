@@ -476,10 +476,18 @@ time and no other. Plot the index curves before you rank.
 The failure mode here is a time step where the output has no variance at all.
 If the grid had started at `t = 0`, every sample would give `displacement = 0`
 exactly, there would be no variance to divide up, and the indices for that slice
-would be NaN. eFAST says so twice, once per slice and once per curve:
+would be NaN. eFAST warns about that slice:
 
 ```
 JaxgsaWarning: jaxgsa.efast.analyze: 1/40 output slice(s) have zero variance [(t=0, k=0 ('displacement'))] — corresponding indices will be NaN
+```
+
+One search curve can also be constant in a slice that varies, for example when
+the model output stays flat along the curve of one parameter. The indices of
+that curve are NaN too. A second warning gives the number of such curves, over
+all slices:
+
+```
 JaxgsaWarning: jaxgsa.efast: 3 search-curve/output slice(s) have zero variance — corresponding indices will be NaN
 ```
 
