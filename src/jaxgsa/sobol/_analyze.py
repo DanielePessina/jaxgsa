@@ -28,6 +28,7 @@ Array shape conventions used throughout:
 
 import dataclasses
 import math
+import warnings
 from functools import lru_cache
 from typing import Literal, NamedTuple, cast
 
@@ -53,6 +54,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
+from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -69,6 +71,7 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     as_key,
 )
+from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
@@ -78,8 +81,11 @@ from jaxgsa.sobol._chunking import (
 from jaxgsa.sobol._estimators import (
     DEFAULT_ESTIMATOR,
     ESTIMATORS,
+    LARGE_INDEX,
+    NEAR_CONSTANT_RATIO,
     Estimator,
     check_exact_count,
+    count_near_constant,
     first_total_kernel,
     moment_width,
     requires_second_order_design,
@@ -893,9 +899,82 @@ def indices(
 
 # Why a Sobol draw is NaN, for the shared dropped-draw warning.
 _DROPPED_DRAW_CAUSE = (
-    "A draw is NaN where its resample has a zero denominator, for example where "
-    "every drawn A and B output is the same value."
+    "A draw is NaN where its resample has a denominator that is zero or rounds to "
+    "zero, for example where every drawn A and B output is the same value."
 )
+
+
+def _warn_near_constant(what: str, effect: str) -> None:
+    """Warn that some indices or draws are large because of a tiny denominator.
+
+    Args:
+        what: The count and the name of the affected values.
+        effect: What this means for the result.
+
+    Warns:
+        JaxgsaWarning: Always.
+    """
+    ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
+    warnings.warn(
+        f"jaxgsa.sobol.analyze: {what} above {LARGE_INDEX:g} in absolute value, because "
+        f"the variance they divide by is below {ratio} times the output variance. {effect}",
+        skip_file_prefixes=(PACKAGE_DIR,),
+        category=JaxgsaWarning,
+    )
+
+
+@jax.jit
+def _any_large(*fields: Array | None) -> Array:
+    """Whether any index is above ``LARGE_INDEX`` in absolute value. NaN is not."""
+    large = [jnp.any(jnp.abs(x) > LARGE_INDEX) for x in fields if x is not None]
+    return jnp.any(jnp.stack(large))
+
+
+def _check_near_constant_point(result: SobolResult, Y: Array, D: int) -> None:
+    """Warn if point estimates are large because of a tiny denominator.
+
+    The outputs are read only if some index is above
+    :data:`~jaxgsa.sobol._estimators.LARGE_INDEX`, so an ordinary analysis
+    pays for one reduction over the indices.
+
+    Args:
+        result: The analysis, with ``variance`` set.
+        Y: Outputs in the expanded layout, at the caller's rank.
+        D: Number of input parameters.
+
+    Warns:
+        JaxgsaWarning: If any point estimate counts, see
+            :func:`~jaxgsa.sobol._estimators.count_near_constant`.
+    """
+    S1, ST, S2 = result.S1, result.ST, result.S2
+    if not _any_large(S1, ST, S2):
+        return
+    assert result.variance is not None
+    groups = Y.reshape(-1, _saltelli_step(D, S2 is not None), *Y.shape[1:])
+    A, AB, BA, B = groups[:, :1], groups[:, 1 : D + 1], groups[:, D + 1 : -1], groups[:, -1:]
+
+    def pooled_var(u: Array, v: Array) -> Array:
+        mean = (jnp.mean(u, axis=0) + jnp.mean(v, axis=0)) / 2.0
+        return jnp.mean(((u - mean) ** 2 + (v - mean) ** 2) / 2.0, axis=0)
+
+    pooled = pooled_var(A, B)
+    if result.estimator == "azzini-rosati":
+        first = total = jnp.mean((A - B) ** 2 + (BA - AB) ** 2, axis=0) / 4.0
+    elif result.estimator == "janon-monod":
+        first, total = pooled_var(B, AB), pooled_var(A, AB)
+    elif result.estimator == "martinez":
+        std_AB = jnp.std(AB, axis=0)
+        first, total = jnp.std(B, axis=0) * std_AB, jnp.std(A, axis=0) * std_AB
+    else:
+        first = total = pooled
+    shares = (jnp.moveaxis(x / result.variance, 0, -1) for x in (first, total))
+    count = count_near_constant(S1, ST, S2, pooled[0] / result.variance, *shares)
+    count = int(jnp.sum(count))
+    if count:
+        _warn_near_constant(
+            f"{count} point estimates are",
+            "A Sobol index lies in [0, 1], so do not use these values.",
+        )
 
 
 def _analyze_bootstrap(
@@ -910,6 +989,7 @@ def _analyze_bootstrap(
     slice_chunk_size: int | None,
     invalid: InvalidReport,
     keep_replicates: bool,
+    check_near_constant: bool,
 ) -> SobolResult:
     """Compute Sobol indices with bootstrap confidence intervals.
 
@@ -926,6 +1006,9 @@ def _analyze_bootstrap(
     When ``keep_replicates=False``, each output chunk is reduced to CI
     endpoints before the next chunk is processed. Keeping replicates opts in
     to assembling the full public draw arrays.
+
+    With ``check_near_constant``, one warning reports the draws that are large
+    because their denominator is nearly 0. No draw changes either way.
     """
     layout = _layout_of(Y)
     D = samples.n_params
@@ -974,6 +1057,7 @@ def _analyze_bootstrap(
     if calc_second_order:
         dropped["S2"] = []
     dropped_resamples = jnp.zeros(n_bootstrap, dtype=bool)
+    near_parts: list[Array] = []
     s1_conf_parts, st_conf_parts, s2_conf_parts = [], [], []
     for start in range(0, total, cs):
         end = min(start + cs, total)
@@ -991,7 +1075,7 @@ def _analyze_bootstrap(
         s1_pt, st_pt = s1_pt[:actual], st_pt[:actual]
         point_s1.append(s1_pt)
         point_st.append(st_pt)
-        s1_chunk, st_chunk, s2_chunk = _bootstrap_indices(
+        s1_chunk, st_chunk, s2_chunk, near_chunk = _bootstrap_indices(
             draw_keys,
             A_chunk,
             AB_chunk,
@@ -1000,7 +1084,10 @@ def _analyze_bootstrap(
             cs,
             estimator,
             resample_chunk_size=rs,
+            near_constant=check_near_constant,
         )
+        if near_chunk is not None:
+            near_parts.append(jnp.sum(near_chunk[:actual], axis=0))
         s1_draws = jnp.moveaxis(s1_chunk[:actual], 1, 0)
         st_draws = jnp.moveaxis(st_chunk[:actual], 1, 0)
         for name, draws in (("S1", s1_draws), ("ST", st_draws)):
@@ -1053,6 +1140,14 @@ def _analyze_bootstrap(
         n_bootstrap,
         cause=_DROPPED_DRAW_CAUSE,
     )
+    if near_parts:
+        near = np.sum(jax.device_get(near_parts), axis=0)
+        if near.any():
+            _warn_near_constant(
+                f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
+                f"{n_bootstrap} resamples, are",
+                f"They are kept, and they can widen the {ci_method!r} intervals.",
+            )
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
     ST_out = jnp.concatenate(point_st).reshape(T, K, D)
@@ -1319,7 +1414,11 @@ def analyze(
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
             indices NaN. If some bootstrap draws of an index are NaN and
-            the interval leaves them out, with the number of such draws.
+            the interval leaves them out, with the number of such draws. If
+            some point estimates, or some bootstrap draws, are above 10 in
+            absolute value because they divide by a variance below 1e-5 times
+            the output variance, with their number; the values are kept.
+            Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
     key = as_key(key, "sobol")
@@ -1384,6 +1483,7 @@ def analyze(
     layout = ctx.layout
     keep = ctx.keep
     deferred_expand = ctx.deferred_expand
+    check_near_constant = ctx.policy != "skip"
     # ctx.Y3 is a promoted copy of Y whenever Y has rank 1 or 2. Nothing below
     # reads it, so the context is dropped here instead of holding that copy
     # alive through the estimator.
@@ -1426,6 +1526,7 @@ def analyze(
             slice_chunk_size=slice_chunk_size,
             invalid=invalid,
             keep_replicates=keep_replicates,
+            check_near_constant=check_near_constant,
         )
     else:
         result = _analyze_no_bootstrap(
@@ -1438,6 +1539,8 @@ def analyze(
         )
 
     result = dataclasses.replace(result, variance=_output_variance(Y, expand_map))
+    if check_near_constant:
+        _check_near_constant_point(result, Y, D)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)

@@ -1053,13 +1053,22 @@ def _exact_zero(blocks: tuple[str, ...], g: Array, n: int, D: int) -> _ExactZero
     return _ExactZero(pooled, first, total)
 
 
+def _moment_pooled_var(s: Array) -> Array:
+    """Return ``Var(concat(A, B))`` from weighted scalar means ``(R, 5)``, shape ``(R,)``.
+
+    It is the raw-moment difference ``E[x^2] - E[x]^2``, so it can round to
+    zero or below.
+    """
+    pooled_mean = (s[:, 0] + s[:, 1]) / 2.0
+    return (s[:, 2] + s[:, 3]) / 2.0 - pooled_mean**2
+
+
 def _moment_inv_var(s: Array, constant: Array) -> Array:
     """Return ``1 / Var(concat(A, B))`` from weighted scalar means ``(R, 5)``.
 
-    The variance is the raw-moment difference ``E[x^2] - E[x]^2``. The result
-    is NaN where that difference is not above zero, and where ``constant`` is
-    true. Elsewhere it is ``1 / var`` of a positive ``var``. So it is never
-    negative.
+    The variance is :func:`_moment_pooled_var`. The result is NaN where that
+    difference is not above zero, and where ``constant`` is true. Elsewhere it
+    is ``1 / var`` of a positive ``var``. So it is never negative.
 
     Args:
         s: Weighted means of ``A``, ``B``, ``A^2``, ``B^2`` and ``A B``,
@@ -1069,8 +1078,7 @@ def _moment_inv_var(s: Array, constant: Array) -> Array:
     Returns:
         Shape ``(R,)``.
     """
-    pooled_mean = (s[:, 0] + s[:, 1]) / 2.0
-    var = (s[:, 2] + s[:, 3]) / 2.0 - pooled_mean**2
+    var = _moment_pooled_var(s)
     return _positive_ratio(jnp.ones_like(var), var, constant)
 
 
@@ -1177,3 +1185,114 @@ def moment_form(
         return S1, ST, S2
 
     return features, finalize
+
+
+# ---------------------------------------------------------------------------
+# Indices far outside [0, 1], for the warnings of ``analyze``
+# ---------------------------------------------------------------------------
+#
+# A and B outputs that are nearly, but not exactly, equal pass the exact zero
+# test, and the index then divides by a tiny variance. Take ``Y = flag + eps *
+# x3`` on 32 base points. A resample whose A and B rows all have flag 0 divides
+# by about ``eps**2``, while some of its AB rows carry the flag. At ``eps =
+# 1e-6`` its Jansen ``ST`` draw is 3.1e11, the exact value to 5 digits. So the
+# value is not a rounding error. It is kept, and ``analyze`` warns.
+
+NEAR_CONSTANT_RATIO = 1e-5
+"""Share of the output variance below which a denominator counts as nearly 0.
+
+It lies between the shares of nearly constant resamples of ``flag + eps * x3``
+(at most 3.3e-12 in float64 and 5.2e-8 in float32, the rounding floor) and the
+smallest share of the light-tailed test outputs (3.9e-3). It is not enough
+alone: a resample of a heavy-tailed output such as ``1 / x1`` that misses the
+largest values has a small share too, and an ordinary index.
+:data:`LARGE_INDEX` tells the two apart.
+"""
+
+LARGE_INDEX = 10.0
+"""Absolute value above which an index counts as far outside its range.
+
+A Sobol index lies in ``[0, 1]``, so an estimate above 10 is wrong by its size
+alone. Below that it can be ordinary sampling noise.
+"""
+
+
+def count_near_constant(
+    S1: Array, ST: Array, S2: Array | None, pooled: Array, first: Array, total: Array
+) -> Array:
+    """Count the indices that are large because their denominator is nearly 0.
+
+    An index counts if its denominator is below :data:`NEAR_CONSTANT_RATIO`
+    and its absolute value is above :data:`LARGE_INDEX`. An infinite index
+    counts and a NaN index does not. ``S2_jk`` divides by the pooled variance
+    of A and B and subtracts ``S1_j`` and ``S1_k``, so any of the three
+    denominators can make it large. Each pair counts once, symmetrised as
+    ``analyze`` reports it.
+
+    Args:
+        S1: First-order indices, shape ``(..., D)``.
+        ST: Total-order indices, shape ``(..., D)``.
+        S2: Second-order indices, shape ``(..., D, D)``, or ``None``.
+        pooled: Pooled variance of A and B as a share of the output variance,
+            shape ``(...)``.
+        first: The share that each ``S1`` divides by, shape ``(..., D)``.
+        total: The share that each ``ST`` divides by, shape ``(..., D)``.
+            Janon-Monod and Martinez need their own shares although their
+            ``S1`` and ``ST`` are at most 2 in absolute value in exact
+            arithmetic. A tiny denominator is mostly rounding, and the
+            rounded ratio can pass 10 (Janon-Monod ``ST = -53`` in float32).
+
+    Returns:
+        The count per leading index, shape ``(...)``.
+    """
+
+    def large(x: Array) -> Array:
+        return jnp.abs(x) > LARGE_INDEX
+
+    small_first = first < NEAR_CONSTANT_RATIO
+    small_total = total < NEAR_CONSTANT_RATIO
+    count = jnp.sum((small_first & large(S1)).astype(int) + (small_total & large(ST)), axis=-1)
+    if S2 is not None:
+        small_pooled = pooled[..., None, None] < NEAR_CONSTANT_RATIO
+        small_pair = small_pooled | small_first[..., :, None] | small_first[..., None, :]
+        flagged = small_pair & large(0.5 * (S2 + jnp.swapaxes(S2, -1, -2)))
+        count = count + jnp.sum(jnp.triu(flagged, 1), axis=(-2, -1))
+    return count
+
+
+def moment_shares(estimator: str, sums: Array, n: int, D: int) -> tuple[Array, Array, Array]:
+    """Return ``(pooled, first, total)`` of :func:`count_near_constant` for each resample.
+
+    The bootstrap resamples outputs standardized to variance 1, so a
+    denominator is its own share of the output variance. The shares are the
+    values that ``finalize`` of :func:`moment_form` divides by, up to rounding.
+
+    Args:
+        estimator: One of :data:`ESTIMATORS`.
+        sums: Count-weighted sums ``C @ F``, shape ``(R, P)``.
+        n: Number of base points, ``N``.
+        D: Number of input parameters.
+
+    Returns:
+        Shapes ``(R,)``, ``(R, D)`` and ``(R, D)``.
+    """
+    m = sums[:, : _N_SCALAR_COLUMNS + _N_BLOCKS[estimator] * D] / n
+    s = m[:, :_N_SCALAR_COLUMNS]
+    blocks = m[:, _N_SCALAR_COLUMNS:].reshape(m.shape[0], -1, D)
+    pooled = _moment_pooled_var(s)
+    if estimator == "azzini-rosati":
+        # The third block is an estimate of 4 Var(Y), see _azzini_rosati.
+        return pooled, blocks[:, 2] / 4.0, blocks[:, 2] / 4.0
+    if estimator in _PAIR_ESTIMATORS:
+        mAB, mAB2 = blocks[:, 0], blocks[:, 1]
+
+        def share(mu: Array, mu2: Array) -> Array:
+            if estimator == "janon-monod":
+                return (mu2 + mAB2) / 2.0 - ((mu + mAB) / 2.0) ** 2
+            # A variance that rounds below 0 gives a NaN draw, so 0 will do.
+            return jnp.sqrt(jnp.maximum(mu2 - mu**2, 0.0) * jnp.maximum(mAB2 - mAB**2, 0.0))
+
+        mA, mB, mA2, mB2 = (s[:, i, None] for i in range(4))
+        return pooled, share(mB, mB2), share(mA, mA2)
+    same = jnp.broadcast_to(pooled[:, None], (m.shape[0], D))
+    return pooled, same, same

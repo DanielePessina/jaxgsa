@@ -80,14 +80,20 @@ def test_moment_form_matches_point_kernel_and_gather(estimator, second):
                 np.testing.assert_allclose(np.asarray(g[r]), np.asarray(w), rtol=tol, atol=tol)
 
 
-def test_draws_do_not_depend_on_resample_chunk_width():
+@pytest.mark.parametrize("near_constant", [False, True])
+def test_draws_do_not_depend_on_resample_chunk_width(near_constant):
     A, AB, BA, B = _data()
     args = (A[None], AB[None], BA[None], B[None], 1, "saltelli-jansen")
     keys = resample_keys(jax.random.key(1), 10)
-    whole = _bootstrap_indices(keys, *args)
-    parts = _bootstrap_indices(keys, *args, resample_chunk_size=3)
-    for w, p in zip(whole, parts, strict=True):
+    whole = _bootstrap_indices(keys, *args, near_constant=near_constant)
+    parts = _bootstrap_indices(keys, *args, resample_chunk_size=3, near_constant=near_constant)
+    for w, p in zip(whole[:3], parts[:3], strict=True):
         np.testing.assert_allclose(np.asarray(w), np.asarray(p), rtol=1e-5, atol=1e-6)
+    if near_constant:
+        assert whole[3] is not None and parts[3] is not None
+        assert whole[3].shape == parts[3].shape == (1, 10)
+    else:
+        assert whole[3] is None and parts[3] is None
 
 
 def test_inert_input_first_order_replicates_are_exactly_zero():

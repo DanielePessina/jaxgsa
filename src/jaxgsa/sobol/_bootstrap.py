@@ -36,9 +36,16 @@ for the result's public ``ci.replicates`` field.
 A trailing chunk narrower than the rest would trace the jitted resampler a
 second time, so it is padded back to the full width and the answer is sliced
 back. The padded lanes are separate, so this too is exact.
+
+With ``near_constant=True`` the resampler also counts, per slice and resample,
+the draws that :func:`jaxgsa.sobol._estimators.count_near_constant` finds. The
+denominators come from the sums the draws are made from, so no output is read
+again. The count is a second compiled program. Inside the resampler, more reads
+of the denominators changed how XLA fuses the Janon-Monod and Martinez draws,
+and so their last bits.
 """
 
-from functools import lru_cache
+from functools import lru_cache, partial
 
 import jax
 import jax.numpy as jnp
@@ -46,25 +53,41 @@ from jax import Array
 
 from jaxgsa._core.bootstrap import draw_rows
 from jaxgsa.sobol._chunking import pad_slice_axis
-from jaxgsa.sobol._estimators import check_exact_count, moment_form
+from jaxgsa.sobol._estimators import (
+    check_exact_count,
+    count_near_constant,
+    moment_form,
+    moment_shares,
+)
+
+
+@partial(jax.jit, static_argnames=("estimator", "n"))
+def _count_near_constant(
+    S1: Array, ST: Array, S2: Array | None, sums: Array, estimator: str, n: int
+) -> Array:
+    """Count the large draws of each slice and resample from the resampler's output."""
+    shares = jax.vmap(lambda s: moment_shares(estimator, s, n, S1.shape[-1]))(sums)
+    return count_near_constant(S1, ST, S2, *shares)
 
 
 @lru_cache(maxsize=None)
-def _resample_kernel(estimator: str, calc_second_order: bool, n_params: int):
+def _resample_kernel(estimator: str, calc_second_order: bool, n_params: int, near_constant: bool):
     """Build the jitted bootstrap resampler for one estimator and design.
 
     Args:
         estimator: The estimator name, as validated by ``analyze``.
         calc_second_order: Whether the design carries the BA blocks.
         n_params: Number of input parameters, ``D``.
+        near_constant: Whether to return the weighted sums too.
 
     Returns:
-        A jitted function ``(keys, A, AB, BA, B) -> (S1, ST, S2)``. ``keys``
+        A jitted function ``(keys, A, AB, BA, B) -> (S1, ST, S2, near)``. ``keys``
         has shape ``(R_chunk,)``. ``A`` and ``B`` have shape ``(C, N)`` and
         ``AB`` and ``BA`` have shape ``(C, N, D)`` for a chunk of ``C``
         slices. ``BA`` is ``None`` without second order, and ``S2`` is then
         ``None``. Outputs have shape ``(C, R_chunk, D)`` and
-        ``(C, R_chunk, D, D)``.
+        ``(C, R_chunk, D, D)``. ``near`` holds the weighted sums ``C @ F``,
+        shape ``(C, R_chunk, P)``, or ``None`` when ``near_constant`` is false.
     """
     features, finalize = moment_form(estimator, calc_second_order, n_params)
     highest = jax.lax.Precision.HIGHEST
@@ -85,7 +108,8 @@ def _resample_kernel(estimator: str, calc_second_order: bool, n_params: int):
             )(BA, AB)
         else:
             cross = None
-        return jax.vmap(lambda s, c: finalize(s, c, n))(sums, cross)
+        S1, ST, S2 = jax.vmap(lambda s, c: finalize(s, c, n))(sums, cross)
+        return S1, ST, S2, sums if near_constant else None
 
     return jax.jit(resample)
 
@@ -100,7 +124,8 @@ def _bootstrap_indices(
     estimator: str,
     *,
     resample_chunk_size: int | None = None,
-) -> tuple[Array, Array, Array | None]:
+    near_constant: bool,
+) -> tuple[Array, Array, Array | None, Array | None]:
     """Bootstrap Sobol indices over every output slice.
 
     Iterates over the output slices in chunks of ``slice_chunk_size`` and the
@@ -123,11 +148,14 @@ def _bootstrap_indices(
             ``None`` keeps all keys together for compatibility with direct
             internal callers; the analysis path resolves this width from the
             transient memory budget before calling here.
+        near_constant: Whether to count the large draws of each resample. The
+            outputs must then be standardized to variance 1 per slice.
 
     Returns:
         ``S1_boot``, ``ST_boot``: first- and total-order indices per slice
         and resample, shape ``(S, R, D)``. ``S2_boot``: second-order indices,
         shape ``(S, R, D, D)``, or ``None`` when ``BA`` is ``None``.
+        ``near``: the counts, shape ``(S, R)``, or ``None``.
     """
     calc_second_order = BA is not None
     n_slices = A.shape[0]
@@ -138,9 +166,9 @@ def _bootstrap_indices(
         if resample_chunk_size is None
         else max(1, min(resample_chunk_size, n_bootstrap))
     )
-    resample = _resample_kernel(estimator, calc_second_order, AB.shape[2])
+    resample = _resample_kernel(estimator, calc_second_order, AB.shape[2], near_constant)
 
-    s1_parts, st_parts, s2_parts = [], [], []
+    s1_parts, st_parts, s2_parts, near_parts = [], [], [], []
     for start in range(0, n_slices, cs):
         end = min(start + cs, n_slices)
         actual = end - start
@@ -150,7 +178,7 @@ def _bootstrap_indices(
         AB_chunk = pad_slice_axis(AB[start:end], cs)
         B_chunk = pad_slice_axis(B[start:end], cs)
         BA_chunk = None if BA is None else pad_slice_axis(BA[start:end], cs)
-        s1_draws, st_draws, s2_draws = [], [], []
+        s1_draws, st_draws, s2_draws, near_draws = [], [], [], []
         for resample_start in range(0, n_bootstrap, rs):
             resample_end = min(resample_start + rs, n_bootstrap)
             n_real = resample_end - resample_start
@@ -160,17 +188,22 @@ def _bootstrap_indices(
                 # copies of the first key. The padded draws are sliced away
                 # below, and draw r depends on keys[r] alone.
                 key_chunk = jnp.concatenate([key_chunk, jnp.repeat(key_chunk[:1], rs - n_real)])
-            s1, st, s2 = resample(key_chunk, A_chunk, AB_chunk, BA_chunk, B_chunk)
+            s1, st, s2, near = resample(key_chunk, A_chunk, AB_chunk, BA_chunk, B_chunk)
             s1_draws.append(s1[:, :n_real])
             st_draws.append(st[:, :n_real])
             if s2 is not None:
                 s2_draws.append(s2[:, :n_real])
+            if near is not None:
+                counts = _count_near_constant(s1, st, s2, near, estimator, A.shape[1])
+                near_draws.append(counts[:, :n_real])
         s1_parts.append(jnp.concatenate(s1_draws, axis=1)[:actual])
         st_parts.append(jnp.concatenate(st_draws, axis=1)[:actual])
         if calc_second_order:
             s2_parts.append(jnp.concatenate(s2_draws, axis=1)[:actual])
+        if near_constant:
+            near_parts.append(jnp.concatenate(near_draws, axis=1)[:actual])
 
     S1 = jnp.concatenate(s1_parts)
     ST = jnp.concatenate(st_parts)
     S2 = jnp.concatenate(s2_parts) if calc_second_order else None
-    return S1, ST, S2
+    return S1, ST, S2, jnp.concatenate(near_parts) if near_constant else None

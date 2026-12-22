@@ -383,8 +383,8 @@ def test_the_bootstrap_batches_slices_and_resamples(monkeypatch):
     resample_widths: list[int] = []
     real_get = sobol_bootstrap._resample_kernel
 
-    def recording_get(estimator: str, calc_second_order: bool, n_params: int):
-        kernel = real_get(estimator, calc_second_order, n_params)
+    def recording_get(estimator: str, calc_second_order: bool, n_params: int, near_constant: bool):
+        kernel = real_get(estimator, calc_second_order, n_params, near_constant)
 
         def recorder(keys, A, AB, BA, B):
             widths.append(int(A.shape[0]))
