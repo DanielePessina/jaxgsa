@@ -1,7 +1,7 @@
 """eFAST per-curve zero-variance warning: it names exactly the NaN entries.
 
 The kernel gives a search curve NaN ``S1`` and ``ST`` when the curve is
-constant (``max == min``) or when its power spectrum is 0 in the working
+constant (``max == min``) or when its spread underflows to 0 in the working
 dtype (the CPU flushes values below the smallest normal float). The
 per-curve warning used ``var == 0`` instead. A constant curve of 0.1 or 0.3
 has a variance of about 1e-33 (float64) or 1e-15 (float32), not 0, so its
@@ -9,6 +9,11 @@ indices were NaN with no warning. A slice whose every curve is constant, at
 different values, varies as a whole: the slice warning does not fire, and
 the per-curve warning left it out too. The kernel now returns its own flag,
 and the warning counts it.
+
+The kernel also scales each curve by a power of 2. Before, the squared
+amplitudes of a tiny output underflowed and those of a huge one overflowed:
+``1e-18 * f`` gave wrong indices in float32 and ``1e20 * f`` gave NaN, with no
+warning (``1e-153`` and ``1e155`` in float64).
 """
 
 from __future__ import annotations
@@ -127,28 +132,75 @@ def test_constant_slice_gets_only_the_slice_warning(x64):
 
 
 @X64
-def test_underflowing_curve_is_counted(x64):
-    """Curve 0 is ``s * (1 + x2)``, for scales near the smallest normal float.
+def test_tiny_curve_in_an_ordinary_slice_keeps_its_indices(x64):
+    """Curve 0 is ``s * (1 + x2)``, for scales near the root of the smallest normal float.
 
-    In a band of scales the curve's variance is a normal float, so
-    ``var == 0`` is false, but every power term of its spectrum flushes to 0
-    and the kernel gives NaN. The warning reads the kernel's flag, so its
-    count equals the number of NaN entries at every scale.
+    The curve varies, so its indices are those of ``1 + x2`` at every scale.
+    Before, its power terms flushed to 0 and the indices were NaN or wrong.
     """
     design, X, f = _design()
     root = float(np.sqrt(np.finfo(_dtype(x64)).tiny))
-    scales = np.geomspace(1e3 * root, 1e-3 * root, 241)
+    scales = np.append(np.geomspace(1e3 * root, 1e-3 * root, 24), 1.0)
     Y = np.repeat(f[:, None], scales.size, axis=1)
     Y[:N] = scales[None, :] * (1.0 + X[:N, 1:2])
+    rtol, atol = (1e-6, 1e-9) if x64 else (1e-4, 1e-5)
     with jax.enable_x64(x64):
-        Yj = jnp.asarray(Y.astype(_dtype(x64)))
-        result, caught = _analyze(design, Yj)
-        var_zero = np.asarray(jnp.var(Yj[:N], axis=0) == 0)
+        result, caught = _analyze(design, jnp.asarray(Y.astype(_dtype(x64))))
+    assert caught == []
+    for got in (np.asarray(result.S1), np.asarray(result.ST)):
+        np.testing.assert_allclose(got, np.broadcast_to(got[-1], got.shape), rtol=rtol, atol=atol)
+
+
+# Float32 and float64 scales where the old kernel underflowed or overflowed.
+SCALES = {False: (1e-18, 1e20), True: (1e-153, 1e155)}
+
+
+@X64
+@pytest.mark.parametrize("which", [0, 1], ids=["tiny", "huge"])
+def test_scaled_output_keeps_values_and_gradient(x64, which):
+    """``s * f`` gives the indices of ``f``, and a gradient ``1 / s`` times that of ``f``."""
+    design, _, f = _design()
+    s = SCALES[x64][which]
+    rtol, atol = (1e-6, 1e-9) if x64 else (1e-4, 1e-5)
+    S1, ST = _numpy_efast(design, f)
+
+    def total(y):
+        ix = efast.indices(design, y)
+        return jnp.sum(ix.S1**2) + jnp.sum(ix.ST**2)
+
+    with jax.enable_x64(x64):
+        y1 = jnp.asarray(f.astype(_dtype(x64)))
+        ys = jnp.asarray((s * f).astype(_dtype(x64)))
+        result, caught = _analyze(design, ys)
+        batched = jax.jit(jax.vmap(lambda y: efast.indices(design, y)))(jnp.stack([y1, ys]))
+        grad = jax.jit(jax.grad(total))
+        g1 = np.asarray(grad(y1), np.float64)
+        gs = np.asarray(grad(ys), np.float64) * s
+    assert caught == []
+    np.testing.assert_allclose(np.asarray(result.S1), S1, rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(result.ST), ST, rtol=rtol, atol=atol)
+    np.testing.assert_allclose(np.asarray(batched.ST), np.stack([ST, ST]), rtol=rtol, atol=atol)
+    np.testing.assert_allclose(gs, g1, rtol=rtol, atol=atol * np.abs(g1).max())
+
+
+@X64
+def test_underflowing_slice_is_nan_where_the_slice_warning_says_so(x64):
+    """Whole slices ``s * f`` across the limit where the slice variance underflows.
+
+    The scaled kernel could give numbers there, but the slice warning says
+    NaN, so the NaN slices must be the slices it counts.
+    """
+    design, _, f = _design()
+    root = float(np.sqrt(np.finfo(_dtype(x64)).tiny))
+    scales = np.geomspace(1e2 * root, 1e-2 * root, 60)
+    with jax.enable_x64(x64):
+        result, caught = _analyze(design, jnp.asarray((f[:, None] * scales).astype(_dtype(x64))))
     nan = _nan_flags(result)
-    assert not nan[:, 1:].any()
-    assert _curve_counts(caught) == [int(nan[:, 0].sum())]
-    # The band exists in this data: more NaN curves than zero variances.
-    assert int(nan[:, 0].sum()) > int(var_zero.sum()) > 0
+    n_nan = int(nan.all(axis=1).sum())
+    assert 0 < n_nan < scales.size
+    assert int(nan.sum()) == n_nan * D
+    assert len(caught) == 1
+    assert f"{n_nan}/{scales.size} output" in str(caught[0].message)
 
 
 def _numpy_efast(design, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
