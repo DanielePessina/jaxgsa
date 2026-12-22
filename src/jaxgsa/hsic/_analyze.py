@@ -465,7 +465,8 @@ def _hsic_centered(Kc: Array, Lc: Array) -> Array:
     at ``N = 128, 2048, 4096``: every float32 ``R2`` is within ``3e-6``
     relative of float64, the dummy input (``R2`` down to ``6e-4``)
     included, and a reorder of the sample rows moves an index by at most
-    ``2e-7``. That is why :func:`analyze` does not warn in single precision.
+    ``2e-7``. An output with one or a few rare events is the exception: its
+    float32 total-order index can be wrong (see the HSIC guide).
 
     Args:
         Kc: Centred kernel matrix, shape ``(N, N)``.
@@ -1072,6 +1073,32 @@ def _warn_constant_inputs(problem: Problem, X: Array) -> None:
     )
 
 
+def _warn_lost_total(R2: Array, T: Array, stacklevel: int) -> None:
+    """Warn that ``T`` is NaN for outputs that do vary.
+
+    ``T`` divides by the HSIC of all inputs together. For a weak or rare
+    signal that value can round to 0, and :func:`_combine` then returns NaN.
+
+    Args:
+        R2: First-order indices, inputs on the last axis.
+        T: Total-order indices, same shape.
+        stacklevel: Stack level that points the warning at the caller's line.
+
+    Warns:
+        JaxgsaWarning: If any output slice has a finite ``R2`` and a NaN ``T``.
+    """
+    lost = int(jnp.sum(jnp.any(jnp.isfinite(R2) & jnp.isnan(T), axis=-1)))
+    if lost == 0:
+        return
+    hint = " Use float64 (jax_enable_x64)." if T.dtype != jnp.float64 else ""
+    warnings.warn(
+        f"jaxgsa.hsic: T is NaN for {lost} output slice(s) that vary, because the HSIC "
+        f"of all inputs together rounds to 0. R2 and p_values are not affected.{hint}",
+        stacklevel=stacklevel,
+        category=JaxgsaWarning,
+    )
+
+
 _NEAR_COLLAPSE_RATIO = 1e-6
 """Warn when the median non-zero squared distance is below this share of the variance."""
 
@@ -1524,6 +1551,9 @@ def analyze(
         key=key,
         bandwidth=bandwidth,
     )
+
+    if on_invalid != "skip":
+        _warn_lost_total(r2_all, t_all, _user_stacklevel())
 
     r2_all = ctx.squeeze(r2_all)
     t_all = ctx.squeeze(t_all)

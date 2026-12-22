@@ -399,11 +399,17 @@ same indices as `Y`. The one limit is a slice whose variance underflows to 0
 in the working dtype (in float32, a spread below about 1e-19). That slice
 counts as zero-variance: its indices are NaN, with the zero-variance warning.
 
-float32 is safe for HSIC. jaxgsa computes the index as one sum over the
+For most outputs, float32 is accurate for HSIC. jaxgsa computes the index as one sum over the
 product of two centred kernels, so no large sums cancel. On Ishigami up to
 N = 4096, float32 stays within 3e-6 relative of float64 for every parameter.
 This includes a dummy input with R2 near 6e-4. The p-values are the same in
 both precisions.
+
+Use float64 for `T` when an output has only one or a few rare events, for
+example one failure in the whole sample. In float32, `T` was then off by up to
+4.2 at N = 2048, and by up to 0.33 with two failures. It can also be NaN;
+`analyze` warns about the NaN, but not about the wrong value. `R2` and the
+p-values do not have this problem.
 
 Correlated inputs are fine. HSIC is a dependence measure and assumes nothing
 about input independence, so a declared `problem.correlation` does not

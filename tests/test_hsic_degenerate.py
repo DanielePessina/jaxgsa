@@ -32,6 +32,7 @@ from numpy.typing import ArrayLike
 
 from jaxgsa import JaxgsaWarning, hsic
 from jaxgsa.hsic import HSICResult
+from jaxgsa.hsic._analyze import _warn_lost_total
 from jaxgsa.problem import Problem
 
 D = 3
@@ -228,3 +229,42 @@ def test_gradient_scales_with_the_output(x64):
         g1 = np.asarray(grad(jnp.asarray(f.astype(dt))), np.float64)
         gs = np.asarray(grad(jnp.asarray((s * f).astype(dt))), np.float64) * s
     np.testing.assert_allclose(gs, g1, rtol=rtol, atol=atol * np.abs(g1).max())
+
+
+@pytest.mark.parametrize("policy", ["raise", "skip"])
+def test_lost_total_index_warns(policy):
+    """A NaN ``T`` beside a finite ``R2`` is reported, except under skip."""
+    n = 4096
+    rng = np.random.default_rng(0)
+    X = rng.random((n, D)).astype(np.float32)
+    Y = np.zeros(n, dtype=np.float32)
+    Y[7] = 1.0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = hsic.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            key=0,
+            n_perms=1,
+            verbose=False,
+            on_invalid=policy,
+        )
+    assert isinstance(r, HSICResult)
+    assert np.isfinite(np.asarray(r.R2)).all()
+    lost = bool(np.isnan(np.asarray(r.T)).any())
+    said = [w for w in caught if "T is NaN for 1 output slice(s)" in str(w.message)]
+    # Whether T rounds to NaN here can depend on the CPU; the report must not.
+    assert len(said) == int(lost and policy != "skip")
+
+
+def test_lost_total_warning_counts_slices():
+    """Only slices with a finite ``R2`` and a NaN ``T`` count."""
+    nan = np.nan
+    R2 = jnp.array([[0.1, 0.2], [0.1, 0.2], [nan, nan]])
+    T = jnp.array([[0.3, 0.4], [nan, nan], [nan, nan]])
+    with pytest.warns(JaxgsaWarning, match=r"T is NaN for 1 output slice\(s\)"):
+        _warn_lost_total(R2, T, 2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _warn_lost_total(R2[::2], T[::2], 2)
