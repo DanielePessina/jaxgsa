@@ -97,9 +97,8 @@ def _compute_indices(
     # The curve is first multiplied by a power of 2 that brings its spread
     # into [0.5, 1), so the squared amplitudes below cannot underflow or
     # overflow. The product is exact, and S1 and ST are ratios, so the scale
-    # cancels exactly. The limit is a spread (max - min) that is itself above
-    # the largest float: the scale is then 1 and the indices are NaN. The
-    # spread of (highest, lowest) is the spread of the curve.
+    # cancels exactly. The spread of (highest, lowest) is the spread of the
+    # curve.
     highest, lowest = jnp.max(Y_curve), jnp.min(Y_curve)
     Y_scaled = Y_curve * _moments.power_of_two_scale(jnp.stack([highest, lowest]))
     f = jnp.fft.fft(Y_scaled - jnp.mean(Y_scaled))

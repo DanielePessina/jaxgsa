@@ -19,6 +19,7 @@ from jaxgsa.hsic._analyze import (
     _hsic_v,
     _median_bandwidth_sq,
     _pairwise_quantile_by_selection,
+    _tie_tolerance,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.sampling import monte_carlo
@@ -1215,3 +1216,10 @@ def test_a_near_tie_does_not_count():
     assert np.any(statistic == observed - 1)
     expected = (1 + (statistic >= observed).sum()) / (1 + n_perms)
     np.testing.assert_allclose(float(result.p_values[0]), expected, rtol=1e-5)
+
+
+def test_tie_tolerance_follows_the_coarser_dtype():
+    f32, f64 = jnp.float32, jnp.float64
+    assert _tie_tolerance(60, f32, f64) == _tie_tolerance(60, f64, f32)
+    assert _tie_tolerance(60, f64, f32) == _tie_tolerance(60, f32, f32)
+    assert _tie_tolerance(60, f64, f64) < 1e-8 * _tie_tolerance(60, f32, f32)
