@@ -656,21 +656,32 @@ def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     return pick(X_unit), pick(Y_cols)
 
 
-_TIE_EPS = 2.0**14
-"""Tie tolerance of the permutation test, in units of ``eps / N``.
+def _tie_tolerance(n: int, dtype: DTypeLike) -> float:
+    """Tie tolerance of the permutation test, as a share of the HSIC scale.
 
-A permutation counts when its HSIC is at least the unpermuted one minus
-``_TIE_EPS * eps / N * sqrt(HSIC(x, x) * HSIC(y, y))``. Inputs and outputs with
-repeated values (0/1 flags, categories, counts) give many permutations that tie
-with the unpermuted HSIC in exact arithmetic. Without the tolerance, rounding
-decided each tie, and the p-value came out too small.
+    A permutation counts when its HSIC is at least the unpermuted one minus
+    this tolerance times ``sqrt(HSIC(x, x) * HSIC(y, y))``. Inputs and outputs
+    with repeated values (0/1 flags, categories, counts) give many
+    permutations that tie with the unpermuted HSIC in exact arithmetic.
+    Without the tolerance, rounding decided each tie, and the p-value came
+    out too small.
 
-The rounding spread of exact ties on 0/1 data, checked against integer counts
-for N = 20 to 3000, was at most ``8800 * eps / N`` of that square root for
-N < 64, and below ``100 * eps / N`` from N = 200. For independent data the HSIC
-of a permutation varies by about ``1 / N`` of the square root. So the tolerance
-is a fixed small share of that at every N: 0.2 % in float32, 4e-12 in float64.
-"""
+    The numbers bound the rounding spread of exact ties, measured on CPU
+    against integer counts for bandwidth multipliers up to 50. The spread was
+    at most ``8800 * eps / n`` for n < 64, and ``250 * eps / n`` for n from 64
+    to 4096. XLA adds the terms of a small matrix in one long run and those
+    of a larger one in blocks, which rounds less. A wide tolerance is not
+    safe either: two different values of the HSIC of 0/1 data can differ by
+    only about ``1 / n**3``, and float32 cannot always tell them apart.
+
+    Args:
+        n: Number of samples.
+        dtype: Dtype of the kernels.
+
+    Returns:
+        The tolerance.
+    """
+    return (2.0**14 if n < 64 else 2.0**10) * float(jnp.finfo(dtype).eps) / n
 
 
 @partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk"))
@@ -718,7 +729,7 @@ def _first_order_pass(
         ``(total,)``, the input self-HSIC ``(D,)``, ``HSIC(x_d, y_t)`` of
         shape ``(total, D)``, and the number of permutations whose HSIC
         reached the unpermuted one, ``(total, D)``. A permutation that ties
-        with it in exact arithmetic counts, see ``_TIE_EPS``.
+        with it in exact arithmetic counts, see :func:`_tie_tolerance`.
     """
     n, d = X_unit.shape
     total = Y_cols.shape[1]
@@ -747,7 +758,7 @@ def _first_order_pass(
         hxx = jax.lax.map(lambda K: _hsic_centered(K, K), Kc)
 
         # Two roots, because the product of two small values can underflow.
-        tie_x = _TIE_EPS * jnp.finfo(Kc.dtype).eps / n * jnp.sqrt(hxx)
+        tie_x = _tie_tolerance(n, Kc.dtype) * jnp.sqrt(hxx)
 
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
