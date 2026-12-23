@@ -408,8 +408,22 @@ both precisions.
 Use float64 for `T` when an output has only one or a few rare events, for
 example one failure in the whole sample. In float32, `T` was then off by up to
 4.2 at N = 2048, and by up to 0.33 with two failures. It can also be NaN;
-`analyze` warns about the NaN, but not about the wrong value. `R2` and the
-p-values do not have this problem.
+`analyze` warns about the NaN, but not about the wrong value. At
+the default bandwidth, `R2` and the p-values do not have this problem.
+
+Use float64 for `T` with a wide bandwidth too. With three inputs and N = 256,
+the largest float32 error of `T` over six samples was 6e-4 at `bandwidth=10`
+and 0.016 at `bandwidth=20`. At 50, `T` was wrong by up to 0.27 or NaN. `R2`
+stays accurate much longer: its error was below 1e-5 at `bandwidth=100`.
+
+At a very wide bandwidth, every entry of the kernel is so close to 1 that
+rounding error hides the signal. `R2` and its p-value are then NaN, and
+`analyze` warns. In float32 this starts near `bandwidth=500` for smooth data.
+It starts earlier for 0/1 data: near 200 to 300 when the event is common, and
+near 10 to 30 for one event in 1000 to 4096 rows. A constant input still gives
+exactly 0. The same NaN and warning appear at any bandwidth when an input lies
+so far outside its declared bounds or distribution that all its values map to
+one point.
 
 Correlated inputs are fine. HSIC is a dependence measure and assumes nothing
 about input independence, so a declared `problem.correlation` does not

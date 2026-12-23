@@ -71,7 +71,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.precision import x64_enabled
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, _zero_variance_mask, as_key
+from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
@@ -942,6 +942,16 @@ def _total_pass(
     return _total_core(X_unit, Y_cols, x_med, y_med, bandwidth, chunk)
 
 
+_MIN_KERNEL_RMS_EPS = 32.0
+"""Smallest usable RMS of a centred kernel, in units of machine epsilon.
+
+A wide bandwidth makes every kernel entry close to 1. The rounding of those
+entries is then as large as the kernel itself. Measured at N = 64 to 2048: at
+32 and above, R2 was within 4e-3 of the reference. At 8 the error was up to
+0.04, and at 4 up to 0.27.
+"""
+
+
 @partial(jax.jit, static_argnames=("n_perms",))
 def _combine(
     hsic_yy: Array,
@@ -951,6 +961,7 @@ def _combine(
     hsic_compls: Array,
     hsic_full: Array,
     zero_var: Array,
+    constant_input: Array,
     *,
     n_perms: int,
 ) -> tuple[Array, Array, Array, Array]:
@@ -964,30 +975,43 @@ def _combine(
         hsic_compls: Complement-product HSIC, shape ``(total, D)``.
         hsic_full: Full-product HSIC, shape ``(total,)``.
         zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
+        constant_input: Mask of the input columns with ``max == min``, shape
+            ``(D,)``.
         n_perms: Number of permutations (static).
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
     eps = jnp.finfo(hsic_xy.dtype).eps
-    # NaN exactly on the slices the zero-variance warning names. The test is
-    # on the outputs (max == min, or a variance that underflows to 0), not
-    # on the rounded hsic_yy: compared with eps, hsic_yy made a varying
-    # output NaN, with no warning, once the kernel was nearly constant.
+    # The zero-variance test is on the outputs (max == min, or a variance
+    # that underflows to 0), not on the rounded hsic_yy: compared with eps,
+    # hsic_yy made a varying output NaN once the kernel was nearly constant.
     zero_var = zero_var[:, None]
     # A constant input column has an all-ones kernel whose centred form is
     # exactly 0, and it provably depends on no output. Those parameters
-    # report exactly 0 (matching PAWN), not the NaN of a degenerate output,
-    # so only zero_var (the output's own degeneracy) yields NaN.
-    zero_input = (hsic_xx < eps)[None, :]
-    denoms = jnp.sqrt(jnp.maximum(hsic_xx[None, :] * hsic_yy[:, None], eps**2))
-    r2 = jnp.where(zero_var, jnp.nan, jnp.where(zero_input, 0.0, hsic_xy / denoms))
+    # report exactly 0 (matching PAWN), not NaN. This test is on the inputs
+    # for the same reason: hsic_xx also rounds to 0 for a varying input with a
+    # wide bandwidth, and 0 would then be a wrong answer.
+    constant = constant_input[None, :]
+    # A self-HSIC is the mean square of a centred kernel. Below this limit
+    # the kernel is mostly rounding error, so R2 and its p-value are NaN.
+    limit = (_MIN_KERNEL_RMS_EPS * eps) ** 2
+    lost_x, lost_y = hsic_xx < limit, hsic_yy < limit
+    lost = (lost_x[None, :] | lost_y[:, None]) & ~constant
+    # Two roots, because the product of two small values can underflow. The
+    # replaced values keep the gradient finite where R2 is masked.
+    root_x = jnp.sqrt(jnp.where(lost_x, 1.0, hsic_xx))
+    root_y = jnp.sqrt(jnp.where(lost_y, 1.0, hsic_yy))
+    ratio = hsic_xy / (root_x[None, :] * root_y[:, None])
+    r2 = jnp.where(zero_var | lost, jnp.nan, jnp.where(constant, 0.0, ratio))
     full_safe = jnp.where(jnp.abs(hsic_full) < eps, jnp.nan, hsic_full)[:, None]
     t_hsic = jnp.where(zero_var, jnp.nan, 1.0 - hsic_compls / full_safe)
     p_vals = (counts.astype(hsic_xy.dtype) + 1.0) / (n_perms + 1.0)
     # A degenerate output has no dependence to test: R2 and T are NaN, so the
     # p-value is NaN too, not a confident 1.0.
-    p_vals = jnp.where(zero_var, jnp.nan, p_vals)
+    # A NaN statistic is never exceeded, so its count of 0 would read as the
+    # smallest possible p-value.
+    p_vals = jnp.where(zero_var | lost | jnp.isnan(hsic_xy), jnp.nan, p_vals)
     return r2, t_hsic, p_vals, hsic_xy
 
 
@@ -995,6 +1019,7 @@ def _run_kernel(
     X_unit: Array,
     Y_cols: Array,
     zero_var: Array,
+    constant_input: Array,
     keys: Array,
     n_perms: int,
     bandwidth: float,
@@ -1013,6 +1038,7 @@ def _run_kernel(
         Y_cols: Output columns, scaled by :func:`_scaled_outputs`, shape
             ``(N, total)``.
         zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
+        constant_input: Mask of the constant input columns, shape ``(D,)``.
         keys: One PRNG key per output slice, shape ``(total,)``.
         n_perms: Number of permutations.
         bandwidth: Multiplier on the median-heuristic bandwidth.
@@ -1036,7 +1062,15 @@ def _run_kernel(
         X_unit, Y_cols, x_med, y_med, bandwidth=bandwidth, chunk=plan.total_chunk
     )
     return _combine(
-        hsic_yy, hsic_xx, hsic_xy, counts, hsic_compls, hsic_full, zero_var, n_perms=n_perms
+        hsic_yy,
+        hsic_xx,
+        hsic_xy,
+        counts,
+        hsic_compls,
+        hsic_full,
+        zero_var,
+        constant_input,
+        n_perms=n_perms,
     )
 
 
@@ -1073,7 +1107,7 @@ def _warn_constant_inputs(problem: Problem, X: Array) -> None:
     )
 
 
-def _warn_lost_total(R2: Array, T: Array, stacklevel: int) -> None:
+def _warn_lost_total(R2: Array, T: Array, raw: Array, stacklevel: int) -> None:
     """Warn that ``T`` is NaN for outputs that do vary.
 
     ``T`` divides by the HSIC of all inputs together. For a weak or rare
@@ -1082,18 +1116,53 @@ def _warn_lost_total(R2: Array, T: Array, stacklevel: int) -> None:
     Args:
         R2: First-order indices, inputs on the last axis.
         T: Total-order indices, same shape.
+        raw: Raw HSIC values, same shape. A slice with a non-finite value is
+            left out: the data held one, which has its own report.
         stacklevel: Stack level that points the warning at the caller's line.
 
     Warns:
         JaxgsaWarning: If any output slice has a finite ``R2`` and a NaN ``T``.
     """
-    lost = int(jnp.sum(jnp.any(jnp.isfinite(R2) & jnp.isnan(T), axis=-1)))
+    clean = jnp.all(jnp.isfinite(raw), axis=-1)
+    lost = int(jnp.sum(clean & jnp.any(jnp.isfinite(R2) & jnp.isnan(T), axis=-1)))
     if lost == 0:
         return
     hint = " Use float64 (jax_enable_x64)." if T.dtype != jnp.float64 else ""
     warnings.warn(
         f"jaxgsa.hsic: T is NaN for {lost} output slice(s) that vary, because the HSIC "
-        f"of all inputs together rounds to 0. R2 and p_values are not affected.{hint}",
+        f"of all inputs together rounds to 0. The finite R2 and p_values are not affected.{hint}",
+        stacklevel=stacklevel,
+        category=JaxgsaWarning,
+    )
+
+
+def _warn_lost_first_order(R2: Array, raw: Array, zero_var: Array, stacklevel: int) -> None:
+    """Warn that ``R2`` is NaN because a kernel is lost to rounding.
+
+    :func:`_combine` returns that NaN when the bandwidth is so wide that a
+    centred kernel is mostly rounding error.
+
+    Args:
+        R2: First-order indices, shape ``(T, K, D)``.
+        raw: Raw HSIC values, same shape. A non-finite value means the data
+            held one, which has its own report.
+        zero_var: Zero-variance mask of the output slices, shape ``(T * K,)``.
+            Those slices have their own warning.
+        stacklevel: Stack level that points the warning at the caller's line.
+
+    Warns:
+        JaxgsaWarning: If ``R2`` is NaN for any other reason.
+    """
+    lost_params = jnp.any(jnp.isnan(R2) & jnp.isfinite(raw), axis=-1).reshape(-1)
+    lost = int(jnp.sum(lost_params & ~zero_var))
+    if lost == 0:
+        return
+    hint = " or use float64 (jax_enable_x64)" if R2.dtype != jnp.float64 else ""
+    warnings.warn(
+        f"jaxgsa.hsic: R2 and p_values are NaN for at least one parameter in {lost} output "
+        "slice(s) that vary, because the kernel is so flat that rounding error hides it. "
+        f"If the bandwidth is wide, use a smaller one{hint}. Otherwise, check that X lies "
+        "inside its declared bounds or distribution: far outside, all values map to one point.",
         stacklevel=stacklevel,
         category=JaxgsaWarning,
     )
@@ -1337,7 +1406,7 @@ def indices(
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize
     plan = _plan(D, N, itemsize)
     r2_all, t_all, p_all, raw_all = _run_kernel(
-        X_unit, Y_cols, zero_var, keys, n_perms, bandwidth, plan
+        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan
     )
     return HSICIndices(
         R2=layout.squeeze(r2_all.reshape(T, K, D)),
@@ -1494,7 +1563,7 @@ def analyze(
     Warns:
         JaxgsaWarning: If an output slice has zero variance (all indices NaN),
             if a parameter is constant in the sample (its R2 is exactly
-            0).
+            0), or if ``R2`` or ``T`` is NaN for an output that varies.
     """
     key = as_key(key, "hsic")
     if _is_irregular_y(Y):
@@ -1553,7 +1622,11 @@ def analyze(
     )
 
     if on_invalid != "skip":
-        _warn_lost_total(r2_all, t_all, _user_stacklevel())
+        zero_var = ctx.zero_mask
+        if zero_var is None:
+            zero_var = _zero_variance_mask(ctx.Y3.reshape(ctx.Y3.shape[0], -1))
+        _warn_lost_first_order(r2_all, raw_all, zero_var, _user_stacklevel())
+        _warn_lost_total(r2_all, t_all, raw_all, _user_stacklevel())
 
     r2_all = ctx.squeeze(r2_all)
     t_all = ctx.squeeze(t_all)
