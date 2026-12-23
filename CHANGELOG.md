@@ -33,6 +33,7 @@
 - `borgonovo` gives NaN for every index and every bootstrap draw of an output that holds a NaN or an infinity, under `on_invalid="propagate"` or `"skip"`. Before, `S1` was 0.0 while `delta` was NaN, and with an infinity the resamples that missed the bad row gave a `delta` of 0. Outputs without such values do not change.
 - `borgonovo` with `on_invalid="skip"` no longer raises "delta ... left that range" when an output holds a NaN or an infinity. The other outputs keep their indices.
 - `borgonovo` gives the same `delta` and `S1` for very small and very large outputs. Before, in float32, an output multiplied by 1e20 gave `delta = 0`, and one multiplied by 1e-18 gave `S1 = 0` for the weaker inputs, with no warning.
+- `pawn` gives NaN for every index, interval and bootstrap draw of an output that holds a NaN, under `on_invalid="propagate"`. Before, the indices were finite and could depend on the order of the rows: 100 rows with 40 NaN gave 0.71 for one row order and 0.61 for another. Outputs without a NaN do not change.
 
 ### Changed
 
