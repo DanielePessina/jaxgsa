@@ -1018,7 +1018,10 @@ def _combine(
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
-    eps = jnp.finfo(hsic_xy.dtype).eps
+    # Each kernel has the dtype of its own data. With float32 inputs and a
+    # float64 output (or the reverse), the promoted dtype of hsic_xy would let
+    # a float32 kernel pass that has lost its digits.
+    eps_x, eps_y = (float(jnp.finfo(h.dtype).eps) for h in (hsic_xx, hsic_yy))
     # The zero-variance test is on the outputs (max == min, or a variance
     # that underflows to 0), not on the rounded hsic_yy: compared with eps,
     # hsic_yy made a varying output NaN once the kernel was nearly constant.
@@ -1031,8 +1034,8 @@ def _combine(
     constant = constant_input[None, :]
     # A self-HSIC is the mean square of a centred kernel. Below this limit
     # the kernel is mostly rounding error, so R2 and its p-value are NaN.
-    limit = (_MIN_KERNEL_RMS_EPS * eps) ** 2
-    lost_x, lost_y = hsic_xx < limit, hsic_yy < limit
+    lost_x = hsic_xx < (_MIN_KERNEL_RMS_EPS * eps_x) ** 2
+    lost_y = hsic_yy < (_MIN_KERNEL_RMS_EPS * eps_y) ** 2
     lost = (lost_x[None, :] | lost_y[:, None]) & ~constant
     # Two roots, because the product of two small values can underflow. The
     # replaced values keep the gradient finite where R2 is masked.
@@ -1040,7 +1043,7 @@ def _combine(
     root_y = jnp.sqrt(jnp.where(lost_y, 1.0, hsic_yy))
     ratio = hsic_xy / (root_x[None, :] * root_y[:, None])
     r2 = jnp.where(zero_var | lost, jnp.nan, jnp.where(constant, 0.0, ratio))
-    full_safe = jnp.where(jnp.abs(hsic_full) < eps, jnp.nan, hsic_full)[:, None]
+    full_safe = jnp.where(jnp.abs(hsic_full) < max(eps_x, eps_y), jnp.nan, hsic_full)[:, None]
     t_hsic = jnp.where(zero_var, jnp.nan, 1.0 - hsic_compls / full_safe)
     p_vals = (counts.astype(hsic_xy.dtype) + 1.0) / (n_perms + 1.0)
     # A degenerate output has no dependence to test: R2 and T are NaN, so the
@@ -1260,6 +1263,10 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
     for c in range(values.shape[1]):
         col = values[:, c].astype(np.float64)
         col = col[np.isfinite(col)]
+        if col.size:
+            # The test is a ratio, so a scale does not change it. Without one,
+            # the squares of a very large column overflow.
+            col = np.ldexp(col, -int(np.frexp(np.abs(col).max())[1]))
         var = float(np.var(col)) if col.size else 0.0
         if var == 0.0:
             continue
