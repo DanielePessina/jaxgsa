@@ -504,7 +504,12 @@ def _get_delta_kernel(
             y_r = y[r]  # resampled column
             # Double where, as in _group_stats: a constant column must give a
             # zero gradient, not NaN.
-            degenerate = y_r.max() == y_r.min()
+            # A non-finite output has no indices: every one of them, in every
+            # draw, is NaN. Its mean is non-finite, and the centring has
+            # already spread that to all its rows. Without this, a NaN
+            # variance fails ``> 0`` below and would read as S1 = 0.
+            finite = jnp.isfinite(centre)
+            degenerate = finite & (y_r.max() == y_r.min())
             flat = zero | degenerate
             var_r = jnp.var(y_r, ddof=1)
             pos_var_r = (var_r > 0) & ~flat
@@ -523,7 +528,9 @@ def _get_delta_kernel(
             delta = jnp.where(flat, 0.0, jnp.concatenate([o[0] for o in outs]))
             Vi = jnp.concatenate([o[1] for o in outs])
             s1 = jnp.where(pos_var, Vi / safe_var, 0.0)
-            floored = jnp.stack([o[2] for o in outs]).any()
+            floored = finite & jnp.stack([o[2] for o in outs]).any()
+            delta = jnp.where(finite, delta, jnp.nan)
+            s1 = jnp.where(finite, s1, jnp.nan)
             return delta, s1, degenerate, floored
 
         # Rematerialise each column in reverse mode. Without this, the column
