@@ -614,7 +614,7 @@ def check_invalid(
         warnings.warn(
             f"{method}: {n_invalid} of {n_units} {unit.plural} hold a non-finite "
             f"value in {_and_list(sources)}. on_invalid='propagate', so the value "
-            "reaches the indices and they will be non-finite too. "
+            "reaches the indices. Those it affects are non-finite, or finite and wrong. "
             f"{_positions_line(report)}",
             category=JaxgsaWarning,
             skip_file_prefixes=(_PACKAGE_DIR,),
