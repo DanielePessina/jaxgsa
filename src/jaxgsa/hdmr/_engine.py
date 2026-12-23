@@ -69,7 +69,8 @@ def _bspline_basis(x: Array, m: int) -> Array:
     val = jnp.maximum(val * (m**3), 0.0)
     # Every comparison with NaN is false, and an infinity is outside every
     # support, so such a point would get a row of zeros and a finite fit.
-    return jnp.where(jnp.isfinite(u), val, jnp.nan)
+    # ``x - x`` is NaN there and 0 elsewhere, so finite rows keep their digits.
+    return val + (x - x)[:, None]
 
 
 def _build_B1(X_n: Array, m: int) -> Array:
