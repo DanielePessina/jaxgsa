@@ -60,10 +60,7 @@ def test_raise_is_the_default_and_names_the_rows(method):
 def test_propagate_warns_and_keeps_the_row(method):
     """'propagate' computes anyway, loudly, and drops nothing.
 
-    HSIC, Borgonovo and OT average over the whole sample, so one NaN reaches
-    every index. PAWN reads Y through an ECDF, so a NaN there shifts the index
-    instead of poisoning it. For PAWN the row counts as kept when the result
-    differs from the result with the row removed.
+    One NaN in the output reaches the indices of every method.
     """
     problem, X, Y = invalid_sample(N_ROWS)
     Y = Y.at[BAD_Y_ROW].set(jnp.nan)
@@ -74,13 +71,7 @@ def test_propagate_warns_and_keeps_the_row(method):
     assert result.invalid.unit_indices == (BAD_Y_ROW,)
 
     got = _main_index(method, result)
-    if method == "pawn":
-        keep = np.ones(N_ROWS, dtype=bool)
-        keep[BAD_Y_ROW] = False
-        without = _analyze(method, problem, X[keep], Y[keep])
-        assert not np.array_equal(got, _main_index(method, without))
-    else:
-        assert not np.all(np.isfinite(got))
+    assert not np.all(np.isfinite(got))
 
 
 @each_method
