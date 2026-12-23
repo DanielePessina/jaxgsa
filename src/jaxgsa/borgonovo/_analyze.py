@@ -63,6 +63,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
@@ -392,6 +393,12 @@ def _get_delta_kernel(
         # N=1000 float32 copies of 0.0539).
         flat_cols = _zero_variance_mask(Y_cols)
         Y_cols = Y_cols.astype(dtype)
+        # Delta and S1 do not depend on the scale of a column. A power of 2
+        # brings its spread into [0.5, 1), so the variances and the densities
+        # below cannot underflow or overflow. The product is exact. The column
+        # walk multiplies one column at a time, so no scaled copy of all of Y
+        # is built.
+        scales = _moments.power_of_two_scale(Y_cols, axis=0)
         N = Y_cols.shape[0]  # every row belongs to exactly one class per parameter
         # Every column is centred on its sample mean. Delta and S1 are both
         # shift-invariant, and the output grid moves with the data. Without
@@ -400,13 +407,13 @@ def _get_delta_kernel(
         # by 5.9e-4 at an offset of 1e5, by 4.6e-3 at 1e6). The column walk
         # subtracts the mean one column at a time, so no centred copy of all
         # of Y is ever built.
-        centres = Y_cols.mean(axis=0)
+        centres = (Y_cols * scales).mean(axis=0)
 
         # The output grids depend only on the original sample, so every
         # replicate reuses them. SALib does the same. Subtraction is
         # monotone, so ``min(y) - c`` is the minimum of the centred column.
-        y_min = Y_cols.min(axis=0) - centres
-        y_max = Y_cols.max(axis=0) - centres
+        y_min = Y_cols.min(axis=0) * scales - centres
+        y_max = Y_cols.max(axis=0) * scales - centres
         steps = jnp.linspace(0.0, 1.0, grid_size, dtype=dtype)
         grids = y_min[:, None] + steps[None, :] * (y_max - y_min)[:, None]  # (C, G)
 
@@ -474,21 +481,24 @@ def _get_delta_kernel(
             Vi = (counts_b / N * (mean - y_mean) ** 2).sum(axis=-1)
             return delta, Vi, floored_cls.any()
 
-        def _col_stats(y: Array, grid: Array, centre: Array, zero: Array, r: Array, layouts):
+        def _col_stats(
+            y: Array, grid: Array, scale: Array, centre: Array, zero: Array, r: Array, layouts
+        ):
             """Delta, S1, degeneracy and floor flags for one column/replicate.
 
             The per-replicate column statistics are the resampled column,
             the full KDE, the mean and the variance. This function computes
             them once and shares them with every partition group. It then
             concatenates the group results on the parameter axis in group
-            order. ``y`` arrives raw and is centred on ``centre`` here.
+            order. ``y`` arrives raw. It is multiplied by ``scale`` and
+            centred on ``centre`` here.
             ``zero`` is the column's zero-variance flag from the warning's
             test. A flagged column, or a resample with one repeated value,
             gets delta and S1 of exactly 0. Every guard below switches on
             that flag before any division, so the zeros carry a zero
             gradient rather than a NaN.
             """
-            y = y - centre
+            y = y * scale - centre
             y_r = y[r]  # resampled column
             # Double where, as in _group_stats: a constant column must give a
             # zero gradient, not NaN.
@@ -538,12 +548,12 @@ def _get_delta_kernel(
                 layouts.append((cls_r, mask_r, counts_r.astype(dtype)))
             if col_batch is None or col_batch >= Y_cols.shape[1]:
                 d, s1, degen, floored = jax.vmap(
-                    lambda y, grid, c, z: _col_stats_remat(y, grid, c, z, r, layouts)
-                )(Y_cols.T, grids, centres, flat_cols)
+                    lambda y, grid, s, c, z: _col_stats_remat(y, grid, s, c, z, r, layouts)
+                )(Y_cols.T, grids, scales, centres, flat_cols)
             else:
                 d, s1, degen, floored = jax.lax.map(
-                    lambda ygc: _col_stats_remat(ygc[0], ygc[1], ygc[2], ygc[3], r, layouts),
-                    (Y_cols.T, grids, centres, flat_cols),
+                    lambda col: _col_stats_remat(*col, r, layouts),
+                    (Y_cols.T, grids, scales, centres, flat_cols),
                     batch_size=col_batch,
                 )
             return carry, (d, s1, degen, floored)
@@ -1402,8 +1412,9 @@ def analyze(
     # them. The user asked for the non-finite value to reach the indices and
     # was warned that it would, so this check must not answer that with a
     # bandwidth complaint. It still enforces the [0, 1] range on the finite
-    # entries.
-    propagated = invalid.any_invalid
+    # entries. "skip" does not look for non-finite values, so its report is
+    # empty, and it lets them through in the same way.
+    propagated = invalid.any_invalid or ctx.policy == "skip"
     _raise_delta_out_of_range(
         problem,
         delta,
@@ -1638,7 +1649,7 @@ def _out_of_range_columns(
         values: Estimates with the parameter axis last ``(..., D)``.
         n_params: Number of parameters D.
         allow_non_finite: Treat a non-finite estimate as acceptable. Set
-            only under ``on_invalid="propagate"``, where the caller asked
+            only under ``on_invalid="propagate"`` or ``"skip"``, where the caller asked
             for the bad value to reach the indices and already has a
             warning that says so. Refusing it here would answer a
             deliberate request with an unrelated bandwidth complaint.
@@ -1687,7 +1698,7 @@ def _raise_delta_out_of_range(
             turn. It is called only when this function raises, so the
             caller pays for the diagnostic only on a failed run.
         allow_non_finite: Accept a non-finite estimate. Set only under
-            ``on_invalid="propagate"``; see :func:`_out_of_range_columns`.
+            ``on_invalid="propagate"`` or ``"skip"``; see :func:`_out_of_range_columns`.
 
     Raises:
         ValueError: If any estimate is below ``-_DELTA_RANGE_TOL``, above
@@ -1727,7 +1738,7 @@ def _warn_conf_out_of_range(
         delta_conf: Bootstrap interval ``(2, ..., D)`` with the lower bound
             first.
         allow_non_finite: Accept a non-finite bound. Set only under
-            ``on_invalid="propagate"``; see :func:`_out_of_range_columns`.
+            ``on_invalid="propagate"`` or ``"skip"``; see :func:`_out_of_range_columns`.
 
     Warns:
         JaxgsaWarning: If a bound leaves the range, naming the parameters and
