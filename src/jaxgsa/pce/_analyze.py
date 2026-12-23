@@ -67,6 +67,7 @@ from jaxgsa.pce._engine import (
     ridge_sensitivity,
     sobol_from_coefficients,
     truncated_gaussian_family,
+    whitened_refit,
 )
 from jaxgsa.pce._result import PCEResult
 from jaxgsa.problem import (
@@ -1130,70 +1131,92 @@ def _fit_pce_core(
     )
 
 
-def _indices_and_share(
+@partial(jax.jit, static_argnames=("problem", "order"))
+def _design_factors(problem: Problem, X: Array, *, order: int) -> tuple[Array, Array]:
+    """Return the reduced QR ``(Q, R)`` of the design matrix of ``X``."""
+    X_ref, input_types = _map_to_reference(X, problem, order)
+    Phi = build_design_matrix(
+        X_ref, build_multi_index(problem.n_params, order), input_types, order
+    )
+    Q, R = jnp.linalg.qr(jax.lax.optimization_barrier(Phi), mode="reduced")
+    return Q, R
+
+
+def _bootstrap_operands(
     problem: Problem,
     X: Array,
     Y_3d: Array,
     *,
-    order: int,
-    ridge: float | None,
-    fit_ratio: float,
-    batch_size: int | None,
-    ridge_check: bool = True,
-) -> tuple[Array, Array, Array, Array, Array | None]:
-    """Fit the expansion and read the indices and the rank share off it.
+    order: int = 3,
+    fit_ratio: float = 0.5,
+    batch_size: int | None = None,
+) -> tuple[Array, ...]:
+    """The arrays a bootstrap refit reads: ``(X, Y_3d)`` or ``(X, Y_3d, Q, R)``.
 
-    The shared body of :func:`indices` and of one bootstrap replicate. It
-    takes ``Y`` already promoted to ``(N, T, K)`` and returns ``(T, K, ...)``
-    arrays, so neither caller squeezes twice. Neither caller reads
-    ``loo_flat`` or ``rmse_flat``, so the fit skips them
-    (``diagnostics=False``); a bootstrap run is ``n_bootstrap`` of these.
+    ``Q`` and ``R`` factor the design of the full sample, so that
+    :func:`_resampled_fit` can skip the QR of each resample. They are left
+    out when the fit streams, because ``Q`` would not fit the budget, and
+    when the design has more terms than rows. The defaults are those of
+    :func:`_fit_pce_core`.
+    """
+    work = jnp.result_type(X.dtype, Y_3d.dtype)
+    if not jnp.issubdtype(work, jnp.floating):
+        work = default_float_dtype()
+    X, Y_3d = X.astype(work), Y_3d.astype(work)
+    N, D = X.shape
+    M = Y_3d.shape[1] * Y_3d.shape[2]
+    effective = _auto_order(D, N, order, fit_ratio)
+    n_terms = build_multi_index(D, effective).shape[0]
+    streamed, _ = _resolve_fit_width(N, D, n_terms, M, work.itemsize, batch_size, False)
+    if streamed or n_terms > N:
+        return X, Y_3d
+    return X, Y_3d, *_design_factors(problem, X, order=effective)
+
+
+def _resampled_fit(
+    rows: Array,
+    X: Array,
+    Y_3d: Array,
+    Q: Array | None = None,
+    R: Array | None = None,
+    *,
+    problem: Problem,
+    order: int = 3,
+    ridge: float | None = None,
+    fit_ratio: float = 0.5,
+    batch_size: int | None = None,
+) -> tuple[Array, Array, Array, Array]:
+    """Fit the expansion on the rows ``rows`` of the full sample.
+
+    With the factors ``Q`` and ``R`` of :func:`_bootstrap_operands`, the fit
+    is :func:`jaxgsa.pce._engine.whitened_refit`, and a resample it cannot
+    serve is fitted by QR. Without them every resample is fitted by QR.
 
     Returns:
-        ``(S1, ST, S2, pivot_share, ridge_ratio)``. The share is the rank
-        diagnostic of :func:`jaxgsa.pce._engine.r_pivot_share`, and the ratio
-        that of :func:`jaxgsa.pce._engine.ridge_sensitivity`. A bootstrap
-        replicate returns both so :func:`analyze` can count the resamples
-        that fitted a near-singular design or one the ridge dominates. The
-        ratio is ``None`` when ``ridge_check`` is false: it costs a refit of
-        the ``(n_terms, n_terms)`` factor, which :func:`indices` cannot use.
+        ``(coefficients, R, lam, pivot_share)`` of the fit, with coefficients
+        of shape ``(T, K, n_terms)``.
     """
-    fit = _fit_pce_core(
-        problem,
-        X,
-        Y_3d,
-        order=order,
-        ridge=ridge,
-        fit_ratio=fit_ratio,
-        batch_size=batch_size,
-        diagnostics=False,
-    )
-    assert fit.pivot_share is not None
-    assert fit.R is not None and fit.lam is not None
-    # A resample whose outputs in a slice are all equal (a 0.1 or 0.3 output
-    # that drew only 0.1) has NaN indices there. Its coefficients are a fit
-    # to rounding error, so the ridge test skips that slice too.
-    ratio = (
-        ridge_sensitivity(
-            fit.R,
-            fit.coefficients,
-            fit.lam,
-            fit.multi_index,
-            jnp.max(Y_3d, axis=0) == jnp.min(Y_3d, axis=0),
+
+    def by_qr() -> tuple[Array, Array, Array, Array]:
+        fit = _fit_pce_core(
+            problem,
+            X[rows],
+            Y_3d[rows],
+            order=order,
+            ridge=ridge,
+            fit_ratio=fit_ratio,
+            batch_size=batch_size,
+            diagnostics=False,
         )
-        if ridge_check
-        else None
-    )
-    Y_p, n_rows = _pad_y(Y_3d)
-    S1, ST, S2 = _sobol_from_fit(
-        fit.coefficients,
-        Y_p,
-        n_rows,
-        D=problem.n_params,
-        order=fit.order,
-        budget=get_memory_budget(),
-    )
-    return S1, ST, S2, fit.pivot_share, ratio
+        assert fit.R is not None and fit.lam is not None and fit.pivot_share is not None
+        return fit.coefficients, fit.R, fit.lam, fit.pivot_share
+
+    if Q is None or R is None:
+        return by_qr()
+    N, T, K = Y_3d.shape
+    (flat, R1, lam, share), ok = whitened_refit(Q, R, Y_3d.reshape(N, T * K), rows, ridge)
+    whitened = (flat.T.reshape(T, K, -1), R1, lam, share)
+    return jax.lax.cond(ok, lambda: whitened, by_qr)
 
 
 def _indices_3d(
@@ -1208,10 +1231,13 @@ def _indices_3d(
 ) -> tuple[Array, Array, Array]:
     """Fit the expansion and read the indices off it, in canonical layout.
 
-    See :func:`_indices_and_share`. This drops the rank share, which
-    :func:`indices` cannot act on: it traces, so it cannot raise.
+    It takes ``Y`` already promoted to ``(N, T, K)`` and returns
+    ``(T, K, ...)`` arrays. The caller reads neither ``loo_flat`` nor
+    ``rmse_flat``, so the fit skips them (``diagnostics=False``). It drops the
+    rank share, which :func:`indices` cannot act on: it traces, so it cannot
+    raise.
     """
-    S1, ST, S2, _, _ = _indices_and_share(
+    fit = _fit_pce_core(
         problem,
         X,
         Y_3d,
@@ -1219,15 +1245,25 @@ def _indices_3d(
         ridge=ridge,
         fit_ratio=fit_ratio,
         batch_size=batch_size,
-        ridge_check=False,
+        diagnostics=False,
     )
-    return S1, ST, S2
+    Y_p, n_rows = _pad_y(Y_3d)
+    return _sobol_from_fit(
+        fit.coefficients,
+        Y_p,
+        n_rows,
+        D=problem.n_params,
+        order=fit.order,
+        budget=get_memory_budget(),
+    )
 
 
 def _pce_replicate(
     rows: Array,
     X: Array,
     Y_3d: Array,
+    Q: Array | None = None,
+    R: Array | None = None,
     *,
     problem: Problem,
     order: int,
@@ -1235,17 +1271,37 @@ def _pce_replicate(
     fit_ratio: float,
     batch_size: int | None,
 ) -> tuple[Array, Array, Array, Array, Array]:
-    """Refit the expansion on the rows ``rows``; see :func:`_indices_and_share`."""
-    S1, ST, S2, share, ratio = _indices_and_share(
-        problem,
-        X[rows],
-        Y_3d[rows],
+    """Refit the expansion on the rows ``rows`` and read its indices.
+
+    Returns:
+        ``(S1, ST, S2, pivot_share, ridge_ratio)``. The share is the rank
+        diagnostic of :func:`jaxgsa.pce._engine.r_pivot_share`, and the ratio
+        that of :func:`jaxgsa.pce._engine.ridge_sensitivity`. :func:`analyze`
+        counts from them the resamples that fitted a near-singular design or
+        one the ridge dominates.
+    """
+    coefficients, R1, lam, share = _resampled_fit(
+        rows,
+        X,
+        Y_3d,
+        Q,
+        R,
+        problem=problem,
         order=order,
         ridge=ridge,
         fit_ratio=fit_ratio,
         batch_size=batch_size,
     )
-    assert ratio is not None
+    multi_index = build_multi_index(
+        problem.n_params, _auto_order(problem.n_params, X.shape[0], order, fit_ratio)
+    )
+    # A resample whose outputs in a slice are all equal (a 0.1 or 0.3 output
+    # that drew only 0.1) has NaN indices there. Its coefficients are a fit
+    # to rounding error, so the ridge test skips that slice too.
+    drawn = Y_3d[rows]
+    constant = jnp.max(drawn, axis=0) == jnp.min(drawn, axis=0)
+    ratio = ridge_sensitivity(R1, coefficients, lam, multi_index, constant)
+    S1, ST, S2 = sobol_from_coefficients(coefficients, multi_index, constant)
     return S1, ST, S2, share, ratio
 
 
@@ -1263,13 +1319,11 @@ def _bootstrap_indices(
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Refit the expansion on ``n_bootstrap`` row resamples.
 
-    One replicate is a full refit: the rows are drawn with replacement, the
-    design matrix is rebuilt on them and the least squares is solved
-    again. Nothing about a PCE index survives a resample without that — the
-    indices are functions of the coefficients, not of any per-row statistic
-    the point estimate already computed. So the replicates run as a sequential
-    ``lax.map`` over independent fits rather than as a vmapped reduction, and the
-    cost is ``n_bootstrap`` fits.
+    One replicate is a full refit: the rows are drawn with replacement and
+    the least squares is solved again (:func:`_resampled_fit`). A PCE index is
+    a function of the coefficients, not of any per-row statistic, so nothing
+    cheaper can be resampled. The replicates run as a sequential ``lax.map``
+    over independent fits, and the cost is ``n_bootstrap`` fits.
 
     The row draw is shared by every output slice, exactly as the point
     estimate shares one basis across slices.
@@ -1296,7 +1350,9 @@ def _bootstrap_indices(
         key,
         n_bootstrap,
         _pce_replicate,
-        (X, Y_3d),
+        _bootstrap_operands(
+            problem, X, Y_3d, order=order, fit_ratio=fit_ratio, batch_size=batch_size
+        ),
         static=(
             ("problem", problem),
             ("order", order),

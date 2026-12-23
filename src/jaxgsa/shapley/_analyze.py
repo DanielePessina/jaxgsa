@@ -402,13 +402,27 @@ def _shapley_replicate(
     rows: Array,
     X: Array,
     Y_3d: Array,
-    *,
+    *factors: Array,
     problem: "Problem",
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: tuple[tuple[str, Any], ...],
 ) -> tuple[Array, Array, Array]:
-    """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``."""
+    """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``.
+
+    ``factors`` is the design factorisation of
+    :func:`jaxgsa.pce._analyze._bootstrap_operands`, for the PCE backend.
+    """
+    if backend == "pce":
+        from jaxgsa.pce._analyze import _auto_order, _resampled_fit
+        from jaxgsa.pce._engine import build_multi_index
+
+        kwargs = dict(backend_kwargs)
+        coefficients = _resampled_fit(rows, X, Y_3d, *factors, problem=problem, **kwargs)[0]
+        N, D = X.shape
+        order = _auto_order(D, N, kwargs.get("order", 3), kwargs.get("fit_ratio", 0.5))
+        membership = np.asarray(build_multi_index(D, order)[1:] > 0)
+        return _pce_allocation(coefficients, Y_3d[rows], membership)
     return _indices_3d(
         problem,
         X[rows],
@@ -461,7 +475,13 @@ def _bootstrap_indices(
         length ``n_bootstrap`` followed by the canonical ``(T, K, D)`` shape.
     """
     run = bootstrap_draws
-    if backend == "hdmr":
+    operands: tuple[Array, ...] = (X, Y_3d)
+    if backend == "pce":
+        from jaxgsa.pce._analyze import _bootstrap_operands
+
+        fit_kwargs = {k: v for k, v in backend_kwargs.items() if k != "ridge"}
+        operands = _bootstrap_operands(problem, X, Y_3d, **fit_kwargs)
+    else:
         from jaxgsa.hdmr._analyze import _jit_replicates
 
         N, D = X.shape
@@ -484,7 +504,7 @@ def _bootstrap_indices(
         key,
         n_bootstrap,
         _shapley_replicate,
-        (X, Y_3d),
+        operands,
         static=(
             ("problem", problem),
             ("backend", backend),
