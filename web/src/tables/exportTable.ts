@@ -173,7 +173,8 @@ const CONFIG_LIMITS = {
   efast: { nPerCurve: 1e6, M: 100 },
 } satisfies Record<DesignMethod, Record<string, number>>;
 
-function checkRecipe(raw: Partial<DesignRecipe>): DesignRecipe | null {
+/** Check settings that came from a file or from storage. Null when anything is off. */
+export function checkRecipe(raw: Partial<DesignRecipe>): DesignRecipe | null {
   const { method, config, problem, outputs } = raw;
 
   if (!method || !Object.hasOwn(CONFIG_LIMITS, method) || !config || !problem) return null;

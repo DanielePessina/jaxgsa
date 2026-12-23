@@ -311,11 +311,12 @@ function isCounter(column: TableColumn, value: (row: number) => number | string,
 export function guessRoles(
   sheet: RawSheet,
   table: Interpretation,
-  known?: { inputs: string[] },
+  known?: { inputs: string[]; outputs?: string[] },
 ): Map<number, RoleGuess> {
   const roles = new Map<number, RoleGuess>();
   const open: TableColumn[] = [];
   const knownInputs = new Set(known?.inputs.map(matchName));
+  const knownOutputs = new Set(known?.outputs?.map(matchName));
 
   for (const c of table.columns) {
     const ignore = (reason: string) => roles.set(c.index, { role: "ignore", reason });
@@ -324,6 +325,8 @@ export function guessRoles(
     if (matchName(c.name) === RUN_ID) ignore("used to match rows");
     else if (knownInputs.has(matchName(c.name))) {
       roles.set(c.index, { role: "input", reason: "an input of your study" });
+    } else if (knownOutputs.has(matchName(c.name))) {
+      roles.set(c.index, { role: "output", reason: "a result of your study" });
     } else if (c.kind === "empty") ignore("no values");
     else if (c.kind === "date") ignore("dates");
     else if (c.kind === "text") ignore("text, not numbers");
