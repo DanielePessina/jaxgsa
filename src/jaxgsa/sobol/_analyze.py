@@ -77,8 +77,8 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
+    resolve_bootstrap_widths,
     resolve_point_chunk_size,
-    resolve_resample_chunk_size,
 )
 from jaxgsa.sobol._estimators import (
     DEFAULT_ESTIMATOR,
@@ -88,7 +88,6 @@ from jaxgsa.sobol._estimators import (
     Estimator,
     check_exact_count,
     first_total_kernel,
-    moment_width,
     requires_second_order_design,
     second_order_kernel,
 )
@@ -1024,28 +1023,17 @@ def _analyze_bootstrap(
     # across (T, K) slices so every output sees the same resamples.
     draw_keys = resample_keys(key, n_bootstrap)
 
-    cs = resolve_point_chunk_size(
+    # The input arrays and the final result remain resident, so the two widths
+    # bound the transient of a call, not the process memory.
+    cs, rs = resolve_bootstrap_widths(
         slice_chunk_size,
         total,
-        base_n,
-        D,
-        calc_second_order,
-        slices.dtype.itemsize,
-        n_bootstrap=n_bootstrap,
-    )
-
-    # A slice chunk can be large enough for the point path but still leave an
-    # unbounded R axis in the bootstrap gather. Resolve the second width from
-    # the same transient working-set model. The input/resample arrays and the
-    # final result remain resident, so this bounds the estimator transient.
-    rs = resolve_resample_chunk_size(
         n_bootstrap,
         base_n,
         D,
         calc_second_order,
         slices.dtype.itemsize,
-        cs,
-        moment_width(estimator, calc_second_order, base_n, D),
+        estimator,
     )
 
     point_s1, point_st, point_s2 = [], [], []
@@ -1352,20 +1340,16 @@ def analyze(
             ``n_bootstrap > 0``.
         slice_chunk_size: Memory/speed trade-off for batched computation.
             It is the number of (T, K) output slices per vmap batch on both
-            paths. On the bootstrap path the resample axis is batched too;
-            its width is derived from the transient memory budget after this
-            slice width is chosen. ``None`` (the default) derives the slice
-            width from that budget, on both paths: a slice costs about
-            ``2 * N * (D + 2)`` elements first-order-only, and
-            ``2 * N * (2D + 2)`` with second order. Both orders are now
-            linear in ``D``: the second-order cross-moment is written as a
-            matrix product (``BA.T @ AB``), so the ``(N, D, D)`` outer
-            product earlier versions materialised no longer exists. The
-            bootstrap transient is sized for the product of slice width and
-            resample width. Resident inputs, the pre-generated index matrix,
-            and final results are outside this estimate. Give an integer to
-            cap the slice width yourself if you hit device out-of-memory
-            errors; the resample width remains budget-bounded.
+            paths. ``None`` (the default) derives it from the memory budget
+            (:func:`jaxgsa.config.set_memory_budget`). Without a bootstrap, a
+            slice costs about ``3 * N * (D + 2)`` elements, and
+            ``3 * N * (2D + 2)`` with second order. With a bootstrap the
+            resample axis is batched too, and the two widths are chosen
+            together. A wide slice batch is faster there, because every slice
+            batch draws the resamples again. The input arrays and the final
+            result are outside this estimate. Give an integer to cap the
+            slice width yourself if you hit device out-of-memory errors; the
+            resample width still follows the budget.
 
             It changes no index beyond floating-point noise. The estimator
             sums over the sample axis, and XLA schedules that reduction
@@ -1548,37 +1532,23 @@ def analyze(
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        # Same resolver the point kernel ran, on the same shapes: cheap
+        # The same resolvers the kernels ran, on the same shapes: cheap
         # arithmetic, reported rather than re-derived by hand.
-        cs = resolve_point_chunk_size(
-            slice_chunk_size,
-            T * K,
-            int(Y.shape[0]) // step,
-            D,
-            samples.calc_second_order,
-            Y.dtype.itemsize,
-            n_bootstrap=max(n_bootstrap, 1),
-        )
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        notes = [f"slice_chunk_size: {cs} ({origin})", f"estimator: {estimator}"]
+        boot_n, itemsize = int(Y.shape[0]) // step, Y.dtype.itemsize
+        second = samples.calc_second_order
+        notes = [f"estimator: {estimator}"]
         if n_bootstrap > 0:
-            # The bootstrap path resolves both axes from the transient model.
-            # ``cs`` is the slice width; ``boot_rs`` is the resample width
-            # after accounting for that chosen slice width.
-            boot_n = int(Y.shape[0]) // step
-            boot_rs = resolve_resample_chunk_size(
-                n_bootstrap,
-                boot_n,
-                D,
-                samples.calc_second_order,
-                Y.dtype.itemsize,
-                cs,
-                moment_width(estimator, samples.calc_second_order, boot_n, D),
+            cs, rs = resolve_bootstrap_widths(
+                slice_chunk_size, T * K, n_bootstrap, boot_n, D, second, itemsize, estimator
             )
             # Not a keyword: an internal width, always from the memory budget.
             notes.insert(
-                1, f"bootstrap resamples per call: {boot_rs} (resolved from the memory budget)"
+                0, f"bootstrap resamples per call: {rs} (resolved from the memory budget)"
             )
+        else:
+            cs = resolve_point_chunk_size(slice_chunk_size, T * K, boot_n, D, second, itemsize)
+        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+        notes.insert(0, f"slice_chunk_size: {cs} ({origin})")
         _verbose.analysis_summary(
             method="jaxgsa.sobol.analyze",
             problem=samples.problem,
