@@ -51,7 +51,7 @@ function RowProblems({ study, onShowRow }: { study: Study; onShowRow: (row: numb
       <Check checked={study.leaveOut} onChange={study.setLeaveOut}>
         Leave {count === 1 ? "this row" : `these ${count.toLocaleString("en")} rows`} out
       </Check>
-      {!study.leaveOut && <p className="text-muted-foreground">Or correct your file and add it again.</p>}
+      {!study.leaveOut && <p className="text-muted-foreground">Or correct your file and replace the table.</p>}
     </Box>
   );
 }

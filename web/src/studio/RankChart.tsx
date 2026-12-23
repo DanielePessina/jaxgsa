@@ -218,7 +218,7 @@ export function RankChart({
         >
           Chart (.png)
         </Button>
-        {failed && <span role="alert" className="text-sm text-destructive">The image could not be made. Download the results instead.</span>}
+        {failed && <span role="alert" className="text-sm text-destructive-text">The image could not be made. Download the results instead.</span>}
       </div>
     </div>
   );

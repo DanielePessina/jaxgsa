@@ -51,7 +51,7 @@ export function RangeFields({
           {field("gHigh", "Upper limit", "no limit")}
         </span>
       )}
-      {error && <span className="block text-xs text-destructive">{error}</span>}
+      {error && <span className="block text-xs text-destructive-text">{error}</span>}
     </span>
   );
 }

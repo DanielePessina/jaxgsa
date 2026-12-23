@@ -167,7 +167,7 @@ export function DataGrid({ study, target }: { study: Study; target: RowTarget | 
                       title={full.length > 10 ? full : undefined}
                       className={`max-w-40 truncate border-r border-b border-border/60 px-2.5 py-1 ${c.kind === "number" ? "text-right tabular-nums" : ""} ${
                         role === "ignore" ? "bg-muted/40 text-muted-foreground" : ""
-                      } ${bad ? "bg-destructive/15 font-medium text-destructive" : ""}`}
+                      } ${bad ? "bg-destructive/15 font-medium text-destructive-text" : ""}`}
                     >
                       {(isNumber(cell) && full.length > 10 ? Number(cell.toPrecision(6)) : full) || (bad ? "blank" : full)}
                     </td>
@@ -227,14 +227,14 @@ export function ReadingOptions({ study }: { study: Study }) {
       {raw.sheets.length > 1 && (
         <label className="flex items-center gap-2">
           Sheet
-          <select className={`${FIELD} max-w-48 cursor-pointer`} value={study.sheetIndex} onChange={(e) => study.setSheet(Number(e.target.value))}>
+          <select aria-label="Sheet" className={`${FIELD} max-w-48 cursor-pointer`} value={study.sheetIndex} onChange={(e) => study.setSheet(Number(e.target.value))}>
             {raw.sheets.map((s, i) => <option key={s.name} value={i}>{s.name}{s.hidden ? " (hidden)" : ""}</option>)}
           </select>
         </label>
       )}
       <label className="flex items-center gap-2">
         Column names are in row
-        <select className={`${FIELD} cursor-pointer`} value={table.headerRow ?? -1} onChange={(e) => study.setHeaderRow(Number(e.target.value) < 0 ? null : Number(e.target.value))}>
+        <select aria-label="Column names are in row" className={`${FIELD} cursor-pointer`} value={table.headerRow ?? -1} onChange={(e) => study.setHeaderRow(Number(e.target.value) < 0 ? null : Number(e.target.value))}>
           <option value={-1}>none</option>
           {sheet.rows.slice(0, Math.max(30, (table.headerRow ?? 0) + 1)).map((_, i) => <option key={i} value={i}>{i + 1}</option>)}
         </select>
@@ -242,7 +242,7 @@ export function ReadingOptions({ study }: { study: Study }) {
       {raw.format === "text" && (
         <label className="flex items-center gap-2">
           Decimals
-          <select className={`${FIELD} cursor-pointer`} value={table.decimalMark} onChange={(e) => study.setDecimalMark(e.target.value === "comma" ? "comma" : "point")}>
+          <select aria-label="Decimals" className={`${FIELD} cursor-pointer`} value={table.decimalMark} onChange={(e) => study.setDecimalMark(e.target.value === "comma" ? "comma" : "point")}>
             <option value="point">1.5</option>
             <option value="comma">1,5</option>
           </select>

@@ -136,7 +136,7 @@ export class Studio {
   }
 
   async drop(upload: UploadFile | string): Promise<void> {
-    await this.page.getByLabel(/^Drop (your table|the filled-in table) here$/).setInputFiles(upload);
+    await this.page.getByLabel(/^(Drop (your table|the filled-in table) here|Replace this table)$/).setInputFiles(upload);
   }
 
   async chooseMethods(names: string[]): Promise<void> {
