@@ -334,13 +334,18 @@ def _sinkhorn_w2(
     g_safe, err = jax.lax.custom_root(
         _residual, jnp.zeros(log_b.shape, dtype=dtype), _solve, _tangent_solve, has_aux=True
     )
-    log_f = _f_from_g(g_safe)
     log_g = jnp.where(valid, g_safe, neg_inf)
 
-    log_plan = log_f[:, None] + log_K + log_g[None, :]
+    # The source half-update makes each row of the plan its source weight
+    # times a softmax. The softmax sums to 1 after rounding too. Written as
+    # exp(log_f + log_K + log_g), the three terms cancel. With |log_K| near
+    # 1e5 (an outlier, a small epsilon) that moved float32 indices by up to
+    # 5e-3.
+    rows = jax.nn.softmax(log_K + log_g[None, :], axis=1)
     # <P, C> on the scaled cost, mapped back to the original scale. Since
     # log_K = -(C / scale) / epsilon, C / scale = -epsilon * log_K, so the
-    # cost reads off log_K and C need not stay live. exp of -inf (padded
-    # columns) is exactly 0, and log_K is finite there, so pads add nothing.
-    cost = -(jnp.exp(log_plan) * log_K).sum() * (scale * epsilon)
+    # cost reads off log_K and C need not stay live. The softmax of -inf
+    # (padded columns) is exactly 0, and log_K is finite there, so pads add
+    # nothing.
+    cost = -(jnp.exp(log_a) * (rows * log_K).sum(axis=1)).sum() * (scale * epsilon)
     return cost, err

@@ -1316,3 +1316,29 @@ class TestJointMemoryWarning:
             warnings.simplefilter("always")
             self._run()
         assert not [w for w in caught if "expected to need" in str(w.message)]
+
+
+@pytest.mark.parametrize("epsilon", [0.03, 0.001])
+def test_float32_matches_float64_with_an_outlier(epsilon):
+    """The final cost must not lose digits when the kernel exponents are large."""
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 2))
+    Y = np.stack([np.sin(6 * X[:, 0]) + X[:, 1], X[:, 1] ** 2 + X[:, 0]], axis=1)
+    Y[0] *= 1000.0
+    problem = jaxgsa.Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0)})
+    values = []
+    with jax.enable_x64(True):
+        for dtype in (jnp.float32, jnp.float64):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+                result = analyze(
+                    problem,
+                    jnp.asarray(X, dtype),
+                    jnp.asarray(Y, dtype),
+                    mode="multivariate",
+                    epsilon=epsilon,
+                    n_classes=10,
+                    verbose=False,
+                )
+            values.append(np.asarray(result.ot, np.float64))
+    np.testing.assert_allclose(values[0], values[1], atol=2e-5)

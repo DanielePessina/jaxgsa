@@ -354,7 +354,7 @@ def _subsample_draws(
         Y_3d,
         m,
         width,
-        draw_together=draw_width(n_resamples, n) >= n_resamples,
+        draw_together=draw_width(key, n_resamples, n) >= n_resamples,
     )
     # A subsample whose outputs are all equal has a NaN index, which is right
     # for that subsample. A plain mean would carry the NaN into every draw
