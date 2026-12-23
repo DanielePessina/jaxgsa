@@ -12,7 +12,7 @@ npm run test:e2e
 
 The first run builds the app into `e2e/.build` (served at `/`) and starts `vite preview`.
 The tests see the production bundle.
-Locally, a preview server already on port 4173 is reused. Stop it to force a fresh build.
+The tests always build and serve their own copy, on port 4187.
 
 | Variable | Effect |
 | --- | --- |
