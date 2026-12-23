@@ -1,6 +1,6 @@
 /** What each method measures and needs. Facts only: the studio gives no advice. */
 
-import type { DesignMethod, GivenDataMethod } from "@/site/engine";
+import type { DesignMethod, GivenDataMethod } from "@/site/model";
 
 export type MethodKey = DesignMethod | GivenDataMethod;
 

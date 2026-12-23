@@ -1,15 +1,14 @@
 /**
- * Pure logic behind the design form in the data panel: defaults, inline
- * validation, the config sent to `generateDesign`, and the check that the
- * form still matches the design in use.
+ * Pure logic behind the size of a study: defaults, inline checks, and the
+ * settings that make the design.
  */
 
 import { minNPerCurve } from "@/jaxgsa/efast/sample";
-import { kucherenkoBaseN, kucherenkoRuns } from "@/jaxgsa/kucherenko/sample";
+import { kucherenkoRuns } from "@/jaxgsa/kucherenko/sample";
 import { isPowerOfTwo } from "@/jaxgsa/sampling";
 import { saltelliStep } from "@/jaxgsa/sobol/sample";
 import { EFAST_LOW_N } from "./analysisGuards";
-import type { DesignConfig, DesignMethod, GeneratedDesign } from "./engine";
+import type { DesignConfig, DesignMethod } from "./model";
 
 /** Every design field, kept as text so a cleared input stays cleared. */
 export interface DesignForm {
@@ -148,77 +147,4 @@ export function plannedRuns(method: DesignMethod, form: DesignForm, D: number): 
   if (method === "kucherenko") return kucherenkoRuns(Number(form.nSamples), D);
 
   return Number(form.nPerCurve || efastDefaultPoints(D)) * D;
-}
-
-function summaryValue(design: GeneratedDesign, key: string): string | undefined {
-  return design.summary.find(([k]) => k === key)?.[1];
-}
-
-/** Short text for the settings a generated design was built with. */
-export function describeDesign(method: DesignMethod, design: GeneratedDesign): string {
-  if (method === "sobol" || method === "kucherenko") {
-    return `base N ${summaryValue(design, "base_n")}`;
-  }
-
-  if (method === "morris") {
-    return (
-      `${summaryValue(design, "trajectories")} trajectories, ` +
-      `${summaryValue(design, "n_levels")} levels`
-    );
-  }
-
-  return `${summaryValue(design, "n_per_curve")} points per curve`;
-}
-
-/** Short text for the same settings, read from the form. */
-export function describeForm(method: DesignMethod, form: DesignForm, D: number): string {
-  if (method === "sobol") return `base N ${form.baseN}`;
-
-  if (method === "kucherenko") {
-    return `base N ${kucherenkoBaseN(Number(form.nSamples), D)}`;
-  }
-
-  if (method === "morris") {
-    return `${form.nTrajectories} trajectories, ${form.nLevels} levels`;
-  }
-
-  return `${form.nPerCurve || efastDefaultPoints(D)} points per curve`;
-}
-
-/**
- * A sentence when the form shows settings that differ from the design in use,
- * else null. The seed is not stored in a design, so it is not compared.
- */
-export function designMismatch(
-  method: DesignMethod,
-  form: DesignForm,
-  design: GeneratedDesign,
-  D: number,
-  active = true,
-): string | null {
-  if (Object.keys(designFormErrors(method, form, D)).length > 0) return null;
-
-  const inUse = describeDesign(method, design);
-  const shown = describeForm(method, form, D);
-
-  if (inUse === shown) return null;
-
-  const lead = active ? "Design in use" : "This design";
-
-  return `${lead}: ${inUse}. The form shows ${shown}. Press "Regenerate design" to apply it.`;
-}
-
-/** Sentence about duplicate points dropped from the design, or null when none. */
-export function duplicatesNote(design: GeneratedDesign): string | null {
-  if (summaryValue(design, "duplicates removed") !== undefined) return null;
-
-  const expanded = Number(summaryValue(design, "n_expanded"));
-  const removed = expanded - design.nRuns;
-
-  if (!Number.isFinite(removed) || removed <= 0) return null;
-
-  return (
-    `${removed} duplicate points were removed: ${expanded} planned, ` +
-    `${design.nRuns} unique. Evaluate only the ${design.nRuns} rows in the CSV.`
-  );
 }

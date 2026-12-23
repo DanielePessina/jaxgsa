@@ -56,16 +56,6 @@ export function usePersistentState<T>(key: string, initial: T) {
   return [value, setValue] as const;
 }
 
-/** Read a persisted value once, outside React (e.g. to seed a reducer). */
-export function readPersisted<T>(key: string, initial: T): T {
-  return read(key, initial);
-}
-
-/** Save a value outside React (e.g. from a reducer effect). */
-export function writePersisted<T>(key: string, value: T): void {
-  write(key, value);
-}
-
 /** Remove every autosaved studio key (the "reset session" button). */
 export function clearPersistedSession(): void {
   try {

@@ -1,7 +1,10 @@
-/** The contract between the page and the code that computes. */
+/**
+ * The contract between the page and the code that computes. The page asks an
+ * engine which methods it has and never learns how the numbers are made.
+ */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import type { AnalysisResult, GeneratedDesign, YData } from "@/site/engine";
+import type { AnalysisResult, GeneratedDesign, YData } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import type { MethodKey } from "./methodFacts";
 
@@ -26,7 +29,9 @@ export interface Progress {
   slices: number;
 }
 
-export interface Runner {
+export interface Engine {
+  /** The methods this engine can compute. */
+  readonly methods: readonly MethodKey[];
   generate: (recipe: DesignRecipe) => Promise<GeneratedDesign>;
   /** Resolves to false when the job was cancelled. Rejects when a method fails. */
   run: (
