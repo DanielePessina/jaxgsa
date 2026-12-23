@@ -5,8 +5,8 @@
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { classifyYColumn, yColumnLabel, type YColumn } from "@/site/model";
-import { isNumber, type RawSheet } from "./cells";
-import { matchName, readNumber, RUN_ID, type BadCell, type Interpretation, type Role, type TableColumn } from "./interpret";
+import { cellText, isNumber, type RawSheet } from "./cells";
+import { findColumn, matchName, readNumber, RUN_ID, type BadCell, type Interpretation, type Role, type TableColumn } from "./interpret";
 
 export interface TableData {
   inputNames: string[];
@@ -48,6 +48,8 @@ export function findRowProblems(
     }
   }
 
+  for (const [row, label] of findSummaryRows(sheet, table)) add(row, `Row ${row + 1} looks like a summary ("${label}"), not a run.`);
+
   for (const c of table.columns) {
     const role = roles.get(c.index);
 
@@ -57,6 +59,31 @@ export function findRowProblems(
   }
 
   return [...byRow].sort((a, b) => a[0] - b[0]).map(([row, problems]) => ({ row, problems }));
+}
+
+const SUMMARY_RE =
+  /^(?:mean|average|avg\.?|median|mode|sum|total|count|n|min(?:imum)?|max(?:imum)?|range|variance|var|sd|std\.?|std\.? ?dev\.?|st\.? ?dev\.?|standard deviation|rsd|cv|25 ?%|50 ?%|75 ?%|q[13]|mittelwert|moyenne|media)\s*:?$/i;
+
+/**
+ * Rows below the data that hold statistics ("Average", "Max"). Only rows at
+ * the end count, with a label that no other row has: "max" can also be a level.
+ */
+export function findSummaryRows(sheet: RawSheet, table: Interpretation): Map<number, string> {
+  const out = new Map<number, string>();
+  const seen = new Map<string, number>();
+  const labels = (row: number) => sheet.rows[row].map((c) => cellText(c).trim()).filter((t) => SUMMARY_RE.test(t));
+
+  for (const row of table.dataRows) for (const l of new Set(labels(row))) seen.set(l, (seen.get(l) ?? 0) + 1);
+
+  for (let i = table.dataRows.length - 1; i >= 0; i--) {
+    const row = table.dataRows[i];
+    const label = labels(row).find((l) => seen.get(l) === 1);
+
+    if (label === undefined) break;
+    out.set(row, label);
+  }
+
+  return out;
 }
 
 export function describeBadCell(bad: BadCell, column: string): string {
@@ -234,9 +261,7 @@ export function matchRuns(
   const idColumn = table.columns.find((c) => matchName(c.name) === RUN_ID);
   const outputs = columnsWith(roles, table, "output");
 
-  const inputColumns = design.problem.names.map((n) =>
-    table.columns.find((c) => matchName(c.name) === matchName(n)),
-  );
+  const inputColumns = design.problem.names.map((n) => findColumn(table.columns, n));
 
   const spans = design.problem.names.map((_, j) => {
     let low = Infinity;
@@ -374,6 +399,22 @@ export function matchRuns(
   }
 
   return { how, rowOfRun, missing, errors, notes };
+}
+
+/** What a returned table lacks. The match can stand, but the user should know. */
+export function findMissingColumns(table: Interpretation, inputs: string[], outputs: string[], how: RunMatch["how"]): string[] {
+  const absent = (names: string[]) => names.filter((n) => !findColumn(table.columns, n)).map((n) => `"${n}"`);
+  const list = (names: string[]) => (names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", "));
+  const [noInput, noOutput] = [absent(inputs), absent(outputs)];
+  const out: string[] = [];
+
+  if (how === "run_id" && noInput.length > 0) {
+    out.push(`The table does not hold ${list(noInput)}, so the studio cannot check that your model ran with the planned values.`);
+  }
+
+  if (noOutput.length > 0) out.push(`Your study also has the result ${list(noOutput)}, which is not in this table.`);
+
+  return out;
 }
 
 function lowerBound(sorted: number[], value: number): number {

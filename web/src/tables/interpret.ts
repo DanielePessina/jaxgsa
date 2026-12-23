@@ -197,6 +197,8 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
   // Blank rows after the last data row are not worth a note.
   const inner = blankRows - (rows.length - 1 - lastFilled);
 
+  if (headerRow === null) notes.push("No row with column names was found, so row 1 is read as data.");
+
   if (inner > 0) notes.push(`${inner} blank row${inner === 1 ? " was" : "s were"} skipped.`);
 
   const guess = guessDecimalMark(dataRows.map((r) => rows[r]));
@@ -289,14 +291,21 @@ export interface RoleGuess {
   role: Role;
   /** Why, in a few words the user can check. */
   reason: string;
+  /** Set when the name does not settle the role: a sentence that asks for a check. */
+  doubt?: string;
 }
 
 export const RUN_ID = "run_id";
 
-const ID_RE = /^(?:(?:sample|run|exp|experiment|trial|case|test|row|batch|sim|simulation)[\s_.-]*)?(?:id|no\.?|nr\.?|num|number|index|idx|#)$|^(?:run|trial|case|row|index|unnamed: 0)$/i;
+const ID_RE = /^(?:(?:sample|run|exp|experiment|trial|case|test|row|batch|sim|simulation)[\s_.-]*)?(?:id|no\.?|nr\.?|num|number|index|idx|#)$|^(?:run|trial|case|row|index|unnamed: 0|samples?|specimens?|replicates?|rep|batch|experiments?|measurement|plate|well|vial)$/i;
 
 const OUTPUT_RE =
   /^y\d*$|^y[_\s]|^f\(x\)$|\b(?:outputs?|results?|responses?|targets?|objectives?|yields?|purity|conversion|selectivity|costs?|loss|error|efficiency|quality|score|kpi|qoi)\b|_t[+-]?\d+(?:\.\d+)?$/i;
+
+/** "product_yield" and "productYield" both hold the word "yield". */
+const words = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_.]+/g, " ");
+
+const soundsLikeOutput = (name: string) => OUTPUT_RE.test(name) || OUTPUT_RE.test(words(name));
 
 function isCounter(column: TableColumn, value: (row: number) => number | string, rows: number[]): boolean {
   if (column.bad.length > 0 || rows.length < 3) return false;
@@ -317,46 +326,107 @@ export function guessRoles(
 ): Map<number, RoleGuess> {
   const roles = new Map<number, RoleGuess>();
   const open: TableColumn[] = [];
-  const knownInputs = new Set(known?.inputs.map(matchName));
-  const knownOutputs = new Set(known?.outputs?.map(matchName));
+  const indexOf = (name: string) => findColumn(table.columns, name)?.index;
+  const knownInputs = new Set(known?.inputs.map(indexOf));
+  const knownOutputs = new Set(known?.outputs?.map(indexOf));
+  const counters = new Set<number>();
 
   for (const c of table.columns) {
     const ignore = (reason: string) => roles.set(c.index, { role: "ignore", reason });
     const cellAt = (r: number) => readNumber(sheet.rows[r][c.index], table.decimalMark);
 
     if (matchName(c.name) === RUN_ID) ignore("used to match rows");
-    else if (knownInputs.has(matchName(c.name))) {
+    else if (knownInputs.has(c.index)) {
       roles.set(c.index, { role: "input", reason: "an input of your study" });
-    } else if (knownOutputs.has(matchName(c.name))) {
+    } else if (knownOutputs.has(c.index)) {
       roles.set(c.index, { role: "output", reason: "a result of your study" });
     } else if (c.kind === "empty") ignore("no values");
     else if (c.kind === "date") ignore("dates");
-    else if (c.kind === "text") ignore("text, not numbers");
+    else if (c.kind === "text") {
+      ignore("text, not numbers");
+      const grouped = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim()).filter((t) => GROUPED_RE.test(t));
+
+      if (grouped.length > table.dataRows.length / 4) {
+        roles.set(c.index, {
+          role: "ignore",
+          reason: "numbers with a comma that can mean two things",
+          doubt: `"${c.name}" is ignored, because "${grouped[0]}" can mean two different numbers. Remove the thousands commas in your file, or set Decimals to 1,5.`,
+        });
+      }
+    }
     else if (ID_RE.test(c.name)) ignore("looks like a row number or ID");
     else if (c.constant) ignore("the same value in every row");
-    else if (isCounter(c, cellAt, table.dataRows)) ignore("counts the rows");
-    else open.push(c);
+    else {
+      const counts = isCounter(c, cellAt, table.dataRows);
+
+      // A real input can also go 0, 1, 2, so only a column without a name is dropped.
+      if (counts && c.name === `Column ${c.letter}`) ignore("counts the rows");
+      else {
+        if (counts) counters.add(c.index);
+        open.push(c);
+      }
+    }
   }
 
   if (known) {
-    for (const c of open) roles.set(c.index, { role: "output", reason: "not an input of your study" });
+    // With the study's own result column there, any other column is an extra.
+    const found = [...roles.values()].some((g) => g.role === "output");
+
+    for (const c of open) {
+      roles.set(
+        c.index,
+        found || counters.has(c.index)
+          ? { role: "ignore", reason: "not part of your study", doubt: `"${c.name}" is not part of your study, so it is ignored.` }
+          : { role: "output", reason: "not an input of your study", doubt: `"${c.name}" is not in your study. It is used as a result.` },
+      );
+    }
 
     return roles;
   }
 
-  const firstNamed = open.findIndex((c) => OUTPUT_RE.test(c.name));
+  const firstNamed = open.findIndex((c) => soundsLikeOutput(c.name));
 
   open.forEach((c, i) => {
     let guess: RoleGuess;
 
-    if (OUTPUT_RE.test(c.name)) guess = { role: "output", reason: "the name sounds like a result" };
-    else if (firstNamed > 0 && i > firstNamed) guess = { role: "output", reason: `comes after "${open[firstNamed].name}"` };
-    else if (firstNamed < 0 && i === open.length - 1 && i > 0) guess = { role: "output", reason: "the last number column" };
-    else guess = { role: "input", reason: "a number column" };
+    if (soundsLikeOutput(c.name)) guess = { role: "output", reason: "the name sounds like a result" };
+    else if (firstNamed > 0 && i > firstNamed) {
+      guess = {
+        role: "output",
+        reason: `comes after "${open[firstNamed].name}"`,
+        doubt: `"${c.name}" is used as an output only because it comes after "${open[firstNamed].name}". Set it to Input if you chose its values.`,
+      };
+    }
+    else if (firstNamed < 0 && i === open.length - 1 && i > 0) {
+      guess = {
+        role: "output",
+        reason: "the last number column",
+        doubt: `No column name sounds like a result, so only the last number column, "${c.name}", is used as an output. Check the use of each column.`,
+      };
+    } else if (counters.has(c.index)) {
+      guess = {
+        role: "input",
+        reason: "a number column",
+        doubt: `"${c.name}" goes up by 1 in every row, like a row number. It is used as an input.`,
+      };
+    } else guess = { role: "input", reason: "a number column" };
     roles.set(c.index, guess);
   });
 
   return roles;
+}
+
+/** Only letters and digits. R and MATLAB turn "Catalyst (g/L)" into "Catalyst..g.L.". */
+const looseName = (name: string) => matchName(name).replace(/[^\p{L}\p{N}]/gu, "");
+
+/** The column called `name`. A name that lost its punctuation counts when only one fits. */
+export function findColumn(columns: TableColumn[], name: string): TableColumn | undefined {
+  const exact = columns.find((c) => matchName(c.name) === matchName(name));
+
+  if (exact) return exact;
+  const loose = columns.filter((c) => looseName(c.name) !== "" && looseName(c.name) === looseName(name));
+
+  return loose.length === 1 ? loose[0] : undefined;
 }
 
 /** Names compare without case, outer spaces, or the quote that guards exports. */
