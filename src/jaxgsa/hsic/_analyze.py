@@ -656,7 +656,7 @@ def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     return pick(X_unit), pick(Y_cols)
 
 
-def _tie_tolerance(n: int, dtype: DTypeLike) -> float:
+def _tie_tolerance(n: int, x_dtype: DTypeLike, y_dtype: DTypeLike) -> float:
     """Tie tolerance of the permutation test, as a share of the HSIC scale.
 
     A permutation counts when its HSIC is at least the unpermuted one minus
@@ -676,12 +676,15 @@ def _tie_tolerance(n: int, dtype: DTypeLike) -> float:
 
     Args:
         n: Number of samples.
-        dtype: Dtype of the kernels.
+        x_dtype: Dtype of the input kernels.
+        y_dtype: Dtype of the output kernel. The coarser dtype of the two sets
+            the rounding.
 
     Returns:
         The tolerance.
     """
-    return (2.0**14 if n < 64 else 2.0**10) * float(jnp.finfo(dtype).eps) / n
+    eps = max(float(jnp.finfo(x_dtype).eps), float(jnp.finfo(y_dtype).eps))
+    return (2.0**14 if n < 64 else 2.0**10) * eps / n
 
 
 @partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk"))
@@ -758,7 +761,7 @@ def _first_order_pass(
         hxx = jax.lax.map(lambda K: _hsic_centered(K, K), Kc)
 
         # Two roots, because the product of two small values can underflow.
-        tie_x = _tie_tolerance(n, Kc.dtype) * jnp.sqrt(hxx)
+        tie_x = _tie_tolerance(n, Kc.dtype, Y_cols.dtype) * jnp.sqrt(hxx)
 
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args

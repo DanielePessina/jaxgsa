@@ -122,8 +122,15 @@ def power_of_two_scale(x: Array, axis: int = 0) -> Array:
     x = jax.lax.stop_gradient(x)
     if not jnp.issubdtype(x.dtype, jnp.floating):
         return jnp.ones_like(jnp.max(x, axis=axis))
-    spread = jnp.max(x, axis=axis) - jnp.min(x, axis=axis)
-    _, exponent = jnp.frexp(jnp.where(jnp.isfinite(spread), spread, 0.0))
+    high, low = jnp.max(x, axis=axis), jnp.min(x, axis=axis)
+    spread = high - low
+    # Finite values of both signs near the largest float have a spread that
+    # overflows. Half of it does not.
+    half = high / 2 - low / 2
+    use_half = jnp.isinf(spread) & jnp.isfinite(half)
+    spread = jnp.where(use_half, half, jnp.where(jnp.isfinite(spread), spread, 0.0))
+    _, exponent = jnp.frexp(spread)
+    exponent = exponent + use_half
     info = jnp.finfo(x.dtype)
     exponent = jnp.clip(exponent, -(info.maxexp - 1), -info.minexp)
     return jnp.ldexp(jnp.ones_like(spread), -exponent)
