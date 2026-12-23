@@ -513,6 +513,85 @@ def _bootstrap_closed(
     return out
 
 
+# A one-pass resample variance or covariance, ``mean(ab) - mean(a) mean(b)``,
+# loses digits when the products are large against the variance. It is used
+# where no squared output is above this many resample variances. Its error is
+# then at most about 1e-12 of the variance.
+_ONE_PASS_RATIO = 1e4
+
+
+def _bootstrap_moments(
+    W: np.ndarray,
+    g_a: np.ndarray,
+    g_b: np.ndarray | None,
+    f_blocks: np.ndarray,
+    shift: np.ndarray,
+    peak_sq: np.ndarray,
+    constant: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Resample variance and closed estimates of every block for a chunk of resamples.
+
+    Most slices need matrix products with ``W`` only. A slice where a one-pass
+    moment would lose digits (see ``_ONE_PASS_RATIO``), or that holds a
+    non-finite output or a constant resample, takes the two-pass route, whose
+    temporaries have shape ``(r, N, S)``.
+
+    Args:
+        W: Count weights, shape ``(r, N)``.
+        g_a: Joint block minus ``shift``, shape ``(N, S)``.
+        g_b: Second joint block minus ``shift`` for ``subsets="all"``, shape
+            ``(N, S)``, or ``None``. The variance then pools both blocks.
+        f_blocks: Block outputs, shape ``(M, N, S)``.
+        shift: Global centring constant, shape ``(S,)``.
+        peak_sq: Largest squared output of any block about ``shift``, shape
+            ``(S,)``.
+        constant: True where the resample variance is exactly zero, shape
+            ``(r, S)``.
+
+    Returns:
+        ``(safe_variance, closed)``, shapes ``(r, S)`` (see
+        :func:`_safe_variance`) and ``(r, M, S)``.
+    """
+    m_a = W @ g_a
+    if g_b is None:
+        var = W @ g_a**2 - m_a**2
+    else:
+        var = 0.5 * (W @ (g_a**2 + g_b**2)) - (0.5 * (m_a + W @ g_b)) ** 2
+    # False for a NaN, which leaves the slice to the two-pass route.
+    one_pass = (peak_sq <= _ONE_PASS_RATIO * var).all(axis=0)
+    closed = np.empty((W.shape[0], f_blocks.shape[0], g_a.shape[1]))
+    if not one_pass.all():
+        rest = np.flatnonzero(~one_pass) if one_pass.any() else slice(None)
+        a = g_a[:, rest]
+        c_a = a[None] - m_a[:, None, rest]  # about each resample's mean
+        if g_b is None:
+            var[:, rest] = np.einsum("rn,rns,rns->rs", W, c_a, c_a)
+        else:
+            # Variance of the pooled A and B rows of the resample, about
+            # the pooled mean.
+            b = g_b[:, rest]
+            pooled = 0.5 * (m_a[:, rest] + W @ b)
+            ca = a[None] - pooled[:, None, :]
+            cb = b[None] - pooled[:, None, :]
+            var[:, rest] = 0.5 * (
+                np.einsum("rn,rns,rns->rs", W, ca, ca) + np.einsum("rn,rns,rns->rs", W, cb, cb)
+            )
+            del ca, cb
+        safe = _safe_variance(var, constant)
+        closed[:, :, rest] = _bootstrap_closed(
+            W, c_a, f_blocks[:, :, rest], safe[:, rest], shift[rest]
+        )
+        del c_a
+    else:
+        safe = _safe_variance(var, constant)
+    cols = slice(None) if one_pass.all() else np.flatnonzero(one_pass)
+    a, m_a, safe_cols = g_a[:, cols], m_a[:, cols], safe[:, cols]
+    for m in range(f_blocks.shape[0]):
+        b = f_blocks[m][:, cols] - shift[cols]
+        closed[:, m, cols] = (W @ (a * b) - m_a * (W @ b)) / safe_cols
+    return safe, closed
+
+
 def _bootstrap_jansen(
     W: np.ndarray, f_a: np.ndarray, f_blocks: np.ndarray, safe_variance: np.ndarray
 ) -> np.ndarray:
@@ -562,6 +641,9 @@ def _bootstrap_estimates(
     shift = f_joint.mean(axis=0)
     g_a = f_joint - shift
     g_b = None if f_other is None else f_other - shift
+    peak_sq = np.max(g_a**2, axis=0)
+    for block in (*f_blocks, *(() if f_other is None else (f_other,))):
+        peak_sq = np.maximum(peak_sq, np.max((block - shift) ** 2, axis=0))
     max_copies = _max_copies(f_joint)
     # The weight matrix is (r, N); the centred temporaries are (r, N, S) and
     # about four are live at once, so r is bounded by both.
@@ -578,21 +660,7 @@ def _bootstrap_estimates(
         # covers the point variance.
         constant = _resample_is_constant(counts, chunk_rows, f_joint, f_other, max_copies)
         W = counts / n
-        c_a = g_a[None] - (W @ g_a)[:, None, :]  # about each resample's mean
-        if g_b is None:
-            var = np.einsum("rn,rns,rns->rs", W, c_a, c_a)
-        else:
-            # Variance of the pooled A and B rows of the resample, about
-            # the pooled mean.
-            pooled = 0.5 * (W @ g_a + W @ g_b)
-            ca = g_a[None] - pooled[:, None, :]
-            cb = g_b[None] - pooled[:, None, :]
-            var = 0.5 * (
-                np.einsum("rn,rns,rns->rs", W, ca, ca) + np.einsum("rn,rns,rns->rs", W, cb, cb)
-            )
-            del ca, cb
-        safe = _safe_variance(var, constant)
-        closed = _bootstrap_closed(W, c_a, f_blocks, safe, shift)
+        safe, closed = _bootstrap_moments(W, g_a, g_b, f_blocks, shift, peak_sq, constant)
         if f_other is None:
             assert f_total is not None
             first_parts.append(closed)

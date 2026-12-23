@@ -530,7 +530,11 @@ class TestBootstrapMatchesGather:
             np.testing.assert_allclose(second[r], total, rtol=1e-6, atol=1e-8)
 
     def test_resample_that_misses_far_outliers_matches_gather(self):
-        """Two outliers 1e8 sigma away: a resample that drops them stays exact."""
+        """Two outliers 1e8 sigma away: a resample that drops them stays exact.
+
+        The second slice has no outlier, so one call takes both the one-pass
+        and the two-pass route.
+        """
         from jaxgsa.kucherenko._analyze import _bootstrap_estimates, _estimate
 
         D, n = 3, 40
@@ -538,8 +542,8 @@ class TestBootstrapMatchesGather:
         rows = rng.integers(0, n, size=(400, n))
         missed = ~np.isin(rows, [0, 1]).any(axis=1)
         assert missed.any()
-        F = rng.normal(size=(2 * D + 1, n, 1))
-        F[:, :2] += 1e8
+        F = rng.normal(size=(2 * D + 1, n, 2))
+        F[:, :2, 0] += 1e8
         fj, ff, ft = F[0], F[1 : D + 1], F[D + 1 :]
         first, second = _bootstrap_estimates(rows, fj, ff, ft, None, D)
         ref = [_estimate(fj[i], ff[:, i], ft[:, i]) for i in rows]
