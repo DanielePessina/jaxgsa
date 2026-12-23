@@ -815,6 +815,83 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
     return coefficients, R, lam, share
 
 
+# Limits on the margin of whitened_refit, a lower bound on the smallest
+# eigenvalue of Q^T W Q. Below the first (float64, float32) the resample is
+# refitted by QR. Below the last a float32 fit gets one refinement step.
+# Measured largest relative errors of the coefficients on 11 designs, 35 to
+# 455 terms: float64 5e-15 at margin 1e-3, 7e-12 at 1e-6, 6e-10 at 2e-8.
+# float32 1e-6 at 4e-2, 7e-6 at 1e-3 and 4e-3 at 1e-6; with the refinement
+# step below 1e-6 down to 9e-5, and 5e-5 at 1e-6.
+WHITENED_MARGIN_MIN = (1e-7, 3e-5)
+WHITENED_REFINE_BELOW = 1e-2
+
+
+def whitened_refit(
+    Q: Array, R: Array, Y: Array, rows: Array, ridge: float | None
+) -> tuple[tuple[Array, Array, Array, Array], Array]:
+    """The fit of :func:`ridge_qr` on a row resample, without a QR of its rows.
+
+    ``Phi = Q R`` is the reduced QR of the full design. With ``W`` the number
+    of times each row was drawn, the Gram matrix of the resampled design is
+    ``R^T (Q^T W Q) R``. So the Cholesky factor ``L`` of ``Q^T W Q`` gives the
+    resampled triangular factor ``L^T R``. The columns of ``Q`` are
+    orthonormal, so ``Q^T W Q`` is well conditioned whatever the condition of
+    ``Phi``, and nothing is squared that QR would have kept. One matrix
+    product replaces the QR of the resampled rows.
+
+    The bad case is a resample that nearly loses a direction of the design,
+    for example with fewer distinct rows than terms. The norms of ``L^-1``
+    bound the smallest eigenvalue of ``Q^T W Q`` from below, and the caller
+    must refit by :func:`ridge_qr` when that bound is too small. The pivots
+    of ``L`` do not show this: at order 12, N = 1200 the smallest squared
+    pivot is 0.11 and the smallest eigenvalue 3e-6.
+
+    Args:
+        Q: Orthonormal factor of the full design, ``(N, n_terms)``.
+        R: Triangular factor of the full design, ``(n_terms, n_terms)``.
+        Y: Outputs, ``(N, M)``, in the dtype of ``Q``.
+        rows: Drawn row indices, ``(N,)``.
+        ridge: As in :func:`ridge_qr`.
+
+    Returns:
+        ``(fit, ok)``: ``fit`` as :func:`ridge_qr` returns it, and a boolean
+        scalar that is false when the fit must not be used.
+    """
+    weights = jnp.zeros(Q.shape[0], Q.dtype).at[rows].add(1.0)[:, None]
+    # A row that was not drawn must not enter, not even as 0 * NaN.
+    drawn = weights > 0
+    weighted = jnp.where(drawn, weights * Y, 0.0)
+    # The rounding error of L is multiplied by the size of Y. So the mean of
+    # the resample is taken out here and put back exactly below: the first
+    # basis column is the constant 1. Without this, a float32 output with an
+    # offset of 1e4 times its spread moved the draws of ST by up to 0.4.
+    mean = jnp.sum(weighted, axis=0) / rows.shape[0]
+    weighted = jnp.where(drawn, weights * (Y - mean), 0.0)
+    L = jnp.linalg.cholesky(Q.T @ (weights * Q))
+    z = solve_triangular(L, Q.T @ weighted, lower=True)
+    # |L^-1|_1 |L^-1|_inf >= |L^-1|_2^2 = 1 / (smallest eigenvalue of L L^T).
+    inverse = jnp.abs(solve_triangular(L, jnp.eye(L.shape[0], dtype=L.dtype), lower=True))
+    margin = 1.0 / (jnp.max(jnp.sum(inverse, axis=0)) * jnp.max(jnp.sum(inverse, axis=1)))
+    double = Q.dtype == jnp.float64
+    if not double:
+
+        def refined() -> Array:
+            fitted = Q @ solve_triangular(L, z, lower=True, trans=1)
+            return z + solve_triangular(L, Q.T @ (weighted - weights * fitted), lower=True)
+
+        z = jax.lax.cond(margin < WHITENED_REFINE_BELOW, refined, lambda: z)
+    R0 = L.T @ R
+    # Y = mean * Phi[:, 0] has the right-hand side mean * R0[:, 0].
+    z = z + R0[:, :1] * mean
+    lam, share = resolve_ridge(ridge, R0)
+    R1, z1 = fold_ridge(R0, z, lam)
+    if ridge is not None or not double:
+        share = r_pivot_share(R1)
+    # A failed Cholesky factor is NaN, and NaN fails this test too.
+    ok = margin > WHITENED_MARGIN_MIN[0 if double else 1]
+    return (solve_triangular(R1, z1, lower=False), R1, lam, share), ok
+
+
 def loo_fit(R: Array, coefficients: Array, lam: Array) -> tuple[Array, Array, Array]:
     """The fallback fit for leave-one-out rows the fit interpolates.
 
