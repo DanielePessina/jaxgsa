@@ -58,7 +58,7 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws
+from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws, resample_counts
 from jaxgsa._core.entry import _user_stacklevel, bootstrap_checks, positive_int, prepare
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
@@ -410,24 +410,6 @@ _KUCHERENKO_LIVE_COPIES = 6
 _BOOT_WEIGHT_ELEMENTS = 1 << 22
 
 
-def _resample_counts(rows: np.ndarray, n: int) -> np.ndarray:
-    """Resample counts: ``counts[r, k]`` is how often resample r draws base point k.
-
-    Args:
-        rows: Resample indices, shape ``(R, n)``.
-        n: Number of base points.
-
-    Returns:
-        Integer array of shape ``(R, n)``. The counts are exact, so the tests
-        on them are exact too. ``counts / n`` are the weights: the mean of any
-        per-point quantity ``x`` over resample ``r`` is ``(counts[r] / n) @ x``.
-    """
-    counts = np.empty((rows.shape[0], n), dtype=np.int64)
-    for r, row in enumerate(rows):
-        counts[r] = np.bincount(row, minlength=n)
-    return counts
-
-
 def _max_copies(f: np.ndarray) -> np.ndarray:
     """Per slice, how many base points share the most repeated output.
 
@@ -469,7 +451,7 @@ def _resample_is_constant(
     outputs have ``max_copies`` 1, so they skip the comparisons.
 
     Args:
-        counts: Resample counts, shape ``(r, N)``, from :func:`_resample_counts`.
+        counts: Resample counts, shape ``(r, N)``, from :func:`resample_counts`.
         rows: The same resamples as indices, shape ``(r, N)``.
         f_a: Joint-block outputs, shape ``(N, S)``.
         f_b: Second joint block for ``subsets="all"``, shape ``(N, S)``, or
@@ -589,7 +571,7 @@ def _bootstrap_estimates(
     second_parts: list[np.ndarray] = []
     for start in range(0, rows.shape[0], chunk):
         chunk_rows = rows[start : start + chunk]
-        counts = _resample_counts(chunk_rows, n)
+        counts = resample_counts(chunk_rows, n)
         # Exact test for a zero resample variance. Its boolean (r, N, S)
         # temporaries are gone before the float64 ones below exist. A
         # constant full sample makes every resample constant, so this also

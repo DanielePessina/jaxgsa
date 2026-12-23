@@ -216,7 +216,7 @@ def test_skipped_slices_give_the_same_constant_test(seed, pooled):
     rows = rng.integers(0, n, size=(300, n))
     rows[:40] = rng.integers(0, 3, size=(40, n))  # few distinct points
     rows[40:50] = rng.integers(0, n, size=(10, 1))  # a single point
-    counts = _analyze._resample_counts(rows, n)
+    counts = _analyze.resample_counts(rows, n)
     always = np.full(f_a.shape[1], n)  # forces every comparison
     exact = _analyze._resample_is_constant(counts, rows, f_a, f_b, always)
     max_copies = _analyze._max_copies(f_a)
