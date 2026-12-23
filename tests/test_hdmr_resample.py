@@ -1,0 +1,131 @@
+"""The order-2 HDMR refit of a resample from one Gram matrix, against a full fit."""
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import jaxgsa
+from jaxgsa.hdmr import _analyze
+
+FIELDS = ("Sa", "Sb", "S", "ST")
+
+
+def _data(D: int = 3, N: int = 400, shape: tuple[int, ...] = (2,), low: float = 0.0):
+    rng = np.random.default_rng(0)
+    X = rng.random((N, D))
+    X[:, 0] = low + (1 - low) * X[:, 0]
+    c = np.arange(1, 1 + int(np.prod(shape)))
+    Y = np.sin(3 * X[:, :1]) * c + X[:, 1:2] * X[:, 2:3] + 0.1 * rng.normal(size=(N, 1)) + 5
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(D)})
+    return problem, jnp.asarray(X), jnp.asarray(Y.reshape(N, *shape))
+
+
+def _both(problem, X, Y, **options: Any):
+    """Return the refit from the Gram matrix and the full fit, for three resamples."""
+    basis = _analyze._bootstrap_basis(problem, X, Y, n_intervals=options.get("n_intervals", 2))
+    assert basis
+    kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
+    kwargs |= {"slice_chunk_size": None, "batch_size": None, "problem": problem} | options
+    for seed in range(3):
+        rows = jnp.asarray(np.random.default_rng(seed).integers(0, len(X), len(X)))
+        yield (
+            _analyze._hdmr_replicate(rows, X, Y, *basis, **kwargs),
+            _analyze._hdmr_replicate(rows, X, Y, **kwargs),
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"n_intervals": 1}, {"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01}, {"max_iter": 1}],
+    ids=str,
+)
+@pytest.mark.parametrize("shape", [(), (2,), (3, 2)])
+def test_refit_equals_a_full_fit(shape, options):
+    with jax.enable_x64(True):
+        for got, want in _both(*_data(N=700, shape=shape), **options):
+            for name in FIELDS:
+                assert got[name].shape == want[name].shape
+                np.testing.assert_allclose(got[name], want[name], atol=1e-7, err_msg=name)
+
+
+@pytest.mark.parametrize("low", [0.5, 0.999])
+def test_an_input_that_does_not_fill_its_bounds(low):
+    with jax.enable_x64(True):
+        for got, want in _both(*_data(D=4, N=800, low=low)):
+            for name in FIELDS:
+                np.testing.assert_allclose(got[name], want[name], atol=1e-6, err_msg=name)
+
+
+def test_the_order_of_the_rows_does_not_matter():
+    """With an input on (0.72, 0.8) of (0, 1), S moved by 6e-7 here before."""
+    with jax.enable_x64(True):
+        problem, X, Y = _data(D=4, N=800, low=0.9)
+        X = X.at[:, 0].multiply(0.8)
+        order = np.random.default_rng(1).permutation(800)
+        a = _analyze._hdmr_core(problem, X, Y)
+        b = _analyze._hdmr_core(problem, X[order], Y[order])
+        np.testing.assert_allclose(a.S, b.S, atol=1e-8)
+
+
+@pytest.mark.parametrize("scale", [1e-150, 1e150])
+def test_the_units_of_the_output_do_not_matter(scale):
+    with jax.enable_x64(True):
+        problem, X, Y = _data()
+        for (small, _), (one, _) in zip(
+            _both(problem, X, Y * scale), _both(problem, X, Y), strict=True
+        ):
+            for name in FIELDS:
+                np.testing.assert_allclose(small[name], one[name], atol=1e-7, err_msg=name)
+
+
+def test_constant_and_missing_outputs():
+    with jax.enable_x64(True):
+        problem, X, Y = _data(shape=(3,))
+        Y = Y.at[:, 0].set(0.1).at[7, 0].set(0.3).at[7, 1].set(jnp.nan)
+        kinds = set()
+        for got, want in _both(problem, X, Y):
+            nan = np.isnan(np.asarray(got["S"])).all(axis=-1)[0]
+            np.testing.assert_array_equal(np.isnan(got["S"]), np.isnan(want["S"]))
+            np.testing.assert_allclose(got["S"], want["S"], atol=1e-7)
+            # Row 7 is the only one that makes column 0 vary and column 1 NaN.
+            assert nan[0] != nan[1] and not nan[2]
+            kinds.add(bool(nan[0]))
+        assert kinds == {True, False}
+
+
+@pytest.mark.parametrize("correlative", [False, True])
+def test_shapley_intervals_do_not_change(correlative, monkeypatch):
+    with jax.enable_x64(True):
+        problem, X, Y = _data()
+
+        def run():
+            return jaxgsa.shapley.analyze(
+                problem,
+                X,
+                Y,
+                backend="hdmr",
+                include_correlative=correlative,
+                n_bootstrap=10,
+                key=0,
+                verbose=False,
+            )
+
+        new = run()
+        monkeypatch.setattr(_analyze, "_bootstrap_basis", lambda *a, **k: ())
+        old = run()
+        for name in ("Sh_conf", "S1_conf", "ST_conf"):
+            np.testing.assert_allclose(getattr(new, name), getattr(old, name), atol=1e-7)
+
+
+def test_which_fits_use_it():
+    with jax.enable_x64(True):
+        problem, X, Y = _data()
+        assert _analyze._bootstrap_basis(problem, X, Y)
+        assert not _analyze._bootstrap_basis(problem, X, Y, order=1)
+        assert not _analyze._bootstrap_basis(problem, X, Y, batch_size=100)
+        assert not _analyze._bootstrap_basis(problem, X, Y, slice_chunk_size=1)
+        assert not _analyze._bootstrap_basis(problem, X[:60], Y[:60])  # more columns than rows
+        assert not _analyze._bootstrap_basis(problem, X.astype("float32"), Y.astype("float32"))

@@ -400,22 +400,35 @@ def _get_gram_higher_solver(m_basis: int, ridge: float):
 
 
 @jax.jit
-def _first_order_pinv(G1: Array) -> Array:
-    """Pseudo-inverse of the flat first-order Gram matrix.
+def _project_on_first_order(G1: Array, G12: Array) -> Array:
+    """Least-squares coefficients of the pair basis on the first-order basis.
 
-    The first-order bases of different inputs share the constant function (each
-    sums to one), so the Gram has a null space. Eigenvalues below
-    ``sqrt(eps)`` of the largest are dropped.
+    This is ``pinv(G1) @ G12``. The first-order bases of different inputs
+    share the constant function (each sums to one), so ``G1`` has a null
+    space. Eigenvalues below ``sqrt(eps)`` of the largest are dropped.
+
+    In float64 the eigenvector factors are applied one after the other. The
+    pseudo-inverse as one matrix loses digits when an input fills a part of
+    its bounds: with one input on (0.5, 0.6) of (0, 1), N = 800, a new order
+    of the rows moved S by 1.5e-6, against 3e-10 this way. In float32 the
+    same change made some cases better and some worse, so float32 keeps the
+    product.
 
     Args:
-        G1: Flat Gram, shape ``(P, P)`` with ``P = m1 * n1``.
+        G1: Flat first-order Gram, shape ``(P, P)`` with ``P = m1 * n1``.
+        G12: First-order to pair cross-Gram, shape ``(P, m2, n2)``.
 
     Returns:
-        The pseudo-inverse, shape ``(P, P)``.
+        The coefficients, shape ``(P, m2, n2)``.
     """
     w, V, keep = _eigen_cut(G1)
     inv = jnp.where(keep, 1.0 / jnp.where(keep, w, 1.0), 0.0)
-    return (V * inv[None, :]) @ V.T
+    flat = G12.reshape(G12.shape[0], -1)
+    if G1.dtype == jnp.float64:
+        A = V @ (inv[:, None] * (V.T @ flat))
+    else:
+        A = ((V * inv[None, :]) @ V.T) @ flat
+    return A.reshape(G12.shape)
 
 
 def _pair_normal_pass(
@@ -1125,7 +1138,7 @@ def _dual_pair_solve(
     n1 = B1.shape[2]
 
     # Orthonormal basis of the first-order span, with the eigenvalue cut of
-    # _first_order_pinv; a dropped direction gets a zero column.
+    # _project_on_first_order; a dropped direction gets a zero column.
     w, V, keep = _eigen_cut(G1_flat)
     U = B1.reshape(N, -1) @ (V * jnp.where(keep, 1.0 / jnp.sqrt(jnp.where(keep, w, 1.0)), 0.0))
 
@@ -2016,7 +2029,7 @@ def _fit_hdmr(
         if term_order == 2:
             # Project the pair basis off the first-order space, so a pair term
             # holds only what no sum of 1-D functions can explain.
-            A = (_first_order_pinv(G1_flat) @ G12.reshape(P, -1)).reshape(G12.shape)
+            A = _project_on_first_order(G1_flat, G12)
             # The projection's round-off scales with the unprojected Gram.
             raw_scale = _ridge_scale(BtB)
             BtB = BtB - jnp.einsum("pmj,pnj->jmn", A, G12)
