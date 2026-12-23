@@ -393,6 +393,36 @@ class TestPAWNInvalidInput:
             result = analyze(problem, X, Y, on_invalid="propagate")
         assert result.invalid.unit_indices == (5,)
 
+    @pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
+    def test_a_propagated_nan_output_gives_nan_for_that_output_only(self, ci_method):
+        """T4: a NaN in one output makes its indices, interval and draws NaN.
+
+        The kernel sorts the NaN rows last in an order that depends on the row
+        order, so before this rule two orders of the same rows gave two
+        different finite indices. The other output keeps its values.
+        """
+        problem, X, Y = invalid_sample()
+        clean = jnp.stack([Y, Y * Y], axis=1)
+        bad = clean.at[:40, 0].set(jnp.nan)
+        kwargs: dict[str, Any] = dict(
+            n_bootstrap=20,
+            key=jax.random.key(0),
+            ci_method=ci_method,
+            keep_replicates=True,
+            verbose=False,
+        )
+        expected = analyze(problem, X, clean, **kwargs)
+        with pytest.warns(JaxgsaWarning, match="reaches the indices"):
+            got = analyze(problem, X, bad, on_invalid="propagate", **kwargs)
+
+        for a, b in (
+            (got.pawn, expected.pawn),
+            (got.pawn_conf, expected.pawn_conf),
+            (got.ci.replicates["pawn"], expected.ci.replicates["pawn"]),
+        ):
+            assert np.all(np.isnan(a[..., 0, :]))
+            np.testing.assert_allclose(a[..., 1, :], b[..., 1, :], atol=1e-6)
+
 
 class TestPureCore:
     def test_indices_is_a_named_tuple(self, given_ishigami_xy):
