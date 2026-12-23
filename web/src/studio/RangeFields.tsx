@@ -22,7 +22,7 @@ export function RangeFields({
       aria-invalid={error !== null}
       placeholder={placeholder}
       title={label}
-      className={`${FIELD} w-full px-1.5 text-xs tabular-nums`}
+      className={`${FIELD} w-full px-1 text-xs tabular-nums`}
       value={range[key]}
       onChange={(e) => onChange({ ...range, [key]: e.target.value })}
     />
@@ -30,7 +30,7 @@ export function RangeFields({
 
   return (
     <span className="block space-y-1.5">
-      <span className="flex items-center gap-1.5">
+      <span className="flex items-center gap-1">
         {range.dist === "uniform" ? (
           <>
             {field("low", "Lowest value")}
@@ -45,7 +45,7 @@ export function RangeFields({
         )}
       </span>
       {range.dist === "gaussian" && (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1">
           {field("gLow", "Lower limit", "no limit")}
           <span className="text-xs text-muted-foreground">to</span>
           {field("gHigh", "Upper limit", "no limit")}

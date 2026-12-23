@@ -403,7 +403,7 @@ export function matchRuns(
 
 /** What a returned table lacks. The match can stand, but the user should know. */
 export function findMissingColumns(table: Interpretation, inputs: string[], outputs: string[], how: RunMatch["how"]): string[] {
-  const absent = (names: string[]) => names.filter((n) => !findColumn(table.columns, n)).map((n) => `"${n}"`);
+  const absent = (names: string[]) => names.flatMap((n) => (findColumn(table.columns, n) ? [] : [`"${n}"`]));
   const list = (names: string[]) => (names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", "));
   const [noInput, noOutput] = [absent(inputs), absent(outputs)];
   const out: string[] = [];
