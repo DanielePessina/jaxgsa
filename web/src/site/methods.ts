@@ -33,7 +33,7 @@ export const DESIGN_METHOD_META: Record<DesignMethod, MethodMeta> = {
     input: { kind: "dedicated", design: "sobol" },
     blurb:
       "Estimate each input's share of output variation alone (S1) and with interactions (ST). " +
-      "Use it when you can evaluate your model at the inputs generated here.",
+      "Needs model runs at the inputs generated here.",
   },
   kucherenko: {
     name: "kucherenko",
@@ -41,14 +41,14 @@ export const DESIGN_METHOD_META: Record<DesignMethod, MethodMeta> = {
     input: { kind: "dedicated", design: "kucherenko" },
     blurb:
       "Variance decomposition (S1, ST) on a purpose-built conditional-copula design — the dedicated-design alternative to Saltelli. " +
-      "It targets correlated inputs; correlation sampling isn't ported yet, and for independent inputs the Python package warns that sobol reaches the same indices in fewer runs.",
+      "The browser version samples independent inputs only. For independent inputs, sobol estimates the same indices from fewer runs.",
   },
   morris: {
     name: "morris",
     tag: "trajectory screening · mu, mu*, sigma",
     input: { kind: "dedicated", design: "morris" },
     blurb:
-      "Screen many inputs with fewer model runs. " +
+      "Measure the average change in the output when one input moves. Needs model runs along the paths generated here. " +
       "Mu-star ranks overall influence; sigma suggests interactions or nonlinear effects.",
   },
   efast: {
@@ -68,7 +68,7 @@ export const GIVEN_METHOD_META: Record<GivenDataMethod, MethodMeta> = {
     input: { kind: "given" },
     blurb:
       "Fit a polynomial approximation to model runs you already have, then estimate S1 and ST. " +
-      "Best for smooth models; check the fit before trusting its indices.",
+      "The indices describe the fit, so the result card shows how well it matches your runs.",
   },
   shapley: {
     name: "shapley",
@@ -76,7 +76,7 @@ export const GIVEN_METHOD_META: Record<GivenDataMethod, MethodMeta> = {
     input: { kind: "given" },
     blurb:
       "Allocate the fitted model's output variation across inputs, including interactions. " +
-      "The shares sum to one; check the PCE fit before interpreting them.",
+      "The shares sum to one. They describe the PCE fit, which the result card reports.",
   },
   borgonovo: {
     name: "borgonovo",
@@ -84,7 +84,7 @@ export const GIVEN_METHOD_META: Record<GivenDataMethod, MethodMeta> = {
     input: { kind: "given" },
     blurb:
       "Measure how much fixing a parameter shifts the whole output distribution, " +
-      "not just its variance. Useful when the output is skewed or multimodal.",
+      "not just its variance. Needs any set of model runs.",
   },
   pawn: {
     name: "pawn",
@@ -92,7 +92,7 @@ export const GIVEN_METHOD_META: Record<GivenDataMethod, MethodMeta> = {
     input: { kind: "given" },
     blurb:
       "Compare each parameter's conditioned output distributions with the overall one " +
-      "by the Kolmogorov-Smirnov distance. A screening complement to variance indices.",
+      "by the Kolmogorov-Smirnov distance. Needs any set of model runs.",
   },
 };
 
