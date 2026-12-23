@@ -905,6 +905,18 @@ def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
         assert np.isfinite(np.asarray(values)[:, 0, 0, 1]).all()
 
 
+def test_effects_whose_squares_overflow_do_not_give_a_zero_sigma():
+    """Float32 effects near 1e20: sigma is not representable, and must not read as 0."""
+    from jaxgsa._core.bootstrap import draw_row_matrix
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    effects = np.random.default_rng(0).normal(size=(64, 3, 1, 1)) * 1e20
+    rows = draw_row_matrix(jax.random.key(0), 20, 64)
+    mu, mu_star, sigma = _bootstrap_draws(jnp.asarray(effects, jnp.float32), rows, None)
+    assert np.isfinite(mu).all() and np.isfinite(mu_star).all()
+    assert not np.isfinite(sigma).any()
+
+
 def test_float32_outputs_stay_float32_under_x64():
     """The design's float64 ``ee_delta`` does not promote float32 outputs under x64.
 

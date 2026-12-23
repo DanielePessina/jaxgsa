@@ -516,7 +516,11 @@ def _bootstrap_draws(
         ``(mu, mu_star, sigma)`` draws, each shape ``(R, T, K, D)``.
     """
     n_bootstrap = resample_idx.shape[0]
-    use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(jnp.isfinite(ee).all())
+    # The counts kernel needs finite effects, and finite sums of their squares.
+    # Where the squares overflow, it would report a sigma of 0.
+    use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(
+        jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+    )
     cs = _resample_width(
         ee.shape,
         ee.dtype.itemsize,
