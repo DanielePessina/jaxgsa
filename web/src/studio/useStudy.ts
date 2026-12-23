@@ -18,8 +18,8 @@ import {
   type StoredForm,
 } from "@/site/designForm";
 import { downloadBlob, downloadText } from "@/site/download";
-import type { AnalysisResult, DesignMethod, GeneratedDesign } from "@/site/engine";
-import { blankRow, isProblemRows, rowToSpec, type ProblemRow } from "@/site/problemRows";
+import type { AnalysisResult, DesignMethod, GeneratedDesign } from "@/site/model";
+import { blankRow, isProblemRows, rowsFromProblem, rowToSpec, type ProblemRow } from "@/site/problemRows";
 import { usePersistentState } from "@/site/session";
 import type { RawTable } from "@/tables/cells";
 import {
@@ -56,7 +56,7 @@ import {
 } from "@/tables/study";
 import { exampleTable, EXAMPLES, filledRunTable, type Example } from "./examples";
 import { DESIGN_METHODS, GIVEN_METHODS, type MethodKey } from "./methodFacts";
-import type { Progress, Runner } from "./runner";
+import type { Progress, Engine } from "./engineApi";
 
 export type Kind = "data" | "runs";
 
@@ -76,7 +76,7 @@ function guessSheet(raw: RawTable): number {
 
 /** Turn range fields into a marginal, or say what is wrong with them. */
 export function readRange(range: InputRange): { spec: MarginalSpec | null; error: string | null } {
-  return rowToSpec({ ...range, name: "x" });
+  return rowToSpec(range);
 }
 
 /** What stops the study form from making a run table, or null. */
@@ -99,13 +99,31 @@ export function studyFormProblem(inputs: ProblemRow[], outputs: string[]): strin
   return null;
 }
 
+const isTextList = (v: string[] | null): v is string[] =>
+  Array.isArray(v) && v.length > 0 && v.every((t) => Object.prototype.toString.call(t) === "[object String]");
+
+/** True when a study is exactly the one of an example, so its model can fill the table. */
+export function matchesExample(e: Example, recipe: DesignRecipe | null): boolean {
+  const key = (names: string[], specs: (MarginalSpec | null)[], outputs: string[]) =>
+    JSON.stringify([names, specs, outputs]);
+
+  return (
+    recipe !== null &&
+    key(recipe.problem.names, recipe.problem.marginals, recipe.outputs) ===
+      key(e.inputs.map((i) => i.name), e.inputs.map((i) => readRange(i).spec), [e.output])
+  );
+}
+
 function hasTruncatedNormal(problem: ProblemSpec | null): boolean {
   return problem?.marginals.some((m) => m.kind === "gaussian" && (m.low !== undefined || m.high !== undefined)) ?? false;
 }
 
-export function useStudy(runner: Runner) {
+export function useStudy(engine: Engine) {
   const [kind, setKind] = useState<Kind | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const designMethods = DESIGN_METHODS.filter((m) => engine.methods.includes(m));
+  const givenMethods = GIVEN_METHODS.filter((m) => engine.methods.includes(m));
 
   // The table and how it is read.
   const [raw, setRaw] = useState<RawTable | null>(null);
@@ -123,27 +141,34 @@ export function useStudy(runner: Runner) {
 
   // The study form, kept between visits.
   const [storedInputs, setInputs] = usePersistentState<ProblemRow[]>("study-inputs", [blankRow()]);
-  const [outputs, setOutputs] = usePersistentState<string[]>("study-outputs", [""]);
+  const [storedOutputs, setOutputs] = usePersistentState<string[]>("study-outputs", [""]);
   const [storedMethod, setMethod] = usePersistentState<DesignMethod | null>("study-method", null);
   const [storedForm, setStoredForm] = usePersistentState<StoredForm>("study-size", DEFAULT_DESIGN_FORM);
   const [storedRecipe, setStoredRecipe] = usePersistentState<DesignRecipe | null>("study-recipe", null);
   const [recipe, setRecipe] = useState<DesignRecipe | null>(null);
   const [design, setDesign] = useState<GeneratedDesign | null>(null);
   const [making, setMaking] = useState(false);
-  const [example, setExample] = useState<Example | null>(null);
   const [filledByExample, setFilledByExample] = useState(false);
 
   // Methods and results.
-  const [order, setOrder] = usePersistentState("pce-order", "3");
+  const [storedOrder, setOrder] = usePersistentState("pce-order", "3");
+  const order = String(storedOrder);
   const [picked, setPicked] = usePersistentState<MethodKey[]>("methods", [...GIVEN_METHODS]);
   const [results, setResults] = useState<AnalysisResult[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
+  /** Marks the current computation; older ones are dropped. */
   const token = useRef(0);
+  /** The same for files being opened. */
+  const opens = useRef(0);
 
+  // Storage can hold anything, so every stored value is checked before use.
   const inputs = isProblemRows(storedInputs) ? storedInputs : [blankRow()];
-  const method = DESIGN_METHODS.find((m) => m === storedMethod) ?? null;
+  const outputs = isTextList(storedOutputs) ? storedOutputs : [""];
+  const method = designMethods.find((m) => m === storedMethod) ?? null;
   const form = mergeStoredForm(storedForm);
   const savedRecipe = useMemo(() => (storedRecipe ? checkRecipe(storedRecipe) : null), [storedRecipe]);
+
+  const example = useMemo(() => EXAMPLES.find((e) => matchesExample(e, recipe)) ?? null, [recipe]);
 
   // ------------------------------------------------------- reading the table
 
@@ -262,9 +287,9 @@ export function useStudy(runner: Runner) {
   // A complete run table starts with the method it was made for.
   const [extra, setExtra] = useState<MethodKey[]>([]);
 
-  const wanted: MethodKey[] = complete && design ? [design.method, ...extra] : picked;
+  const wanted: MethodKey[] = complete && design ? [design.method, ...extra] : Array.isArray(picked) ? picked : [...GIVEN_METHODS];
 
-  const methods = [...DESIGN_METHODS, ...GIVEN_METHODS].filter((m) => wanted.includes(m) && unavailable(m) === null);
+  const methods = engine.methods.filter((m) => wanted.includes(m) && unavailable(m) === null);
 
   const usesOrder = methods.includes("pce") || methods.includes("shapley");
   const parsedOrder = parseOrder(order);
@@ -275,14 +300,17 @@ export function useStudy(runner: Runner) {
   /** Stop any work and drop the results. Call it on every change to the data. */
   const drop = useCallback(() => {
     token.current++;
-    runner.cancel();
+    engine.cancel();
     setProgress(null);
     setResults([]);
     setError(null);
-  }, [runner]);
+  }, [engine]);
 
   const clearTable = useCallback(() => {
     drop();
+    opens.current++;
+    setOpening(null);
+    setMaking(false);
     setRaw(null);
     setSheetIndex(0);
     setHeaderRowState(undefined);
@@ -295,7 +323,7 @@ export function useStudy(runner: Runner) {
     setFilledByExample(false);
   }, [drop]);
 
-  useEffect(() => () => runner.cancel(), [runner]);
+  useEffect(() => () => engine.cancel(), [engine]);
 
   // --------------------------------------------------------------- the design
 
@@ -305,13 +333,18 @@ export function useStudy(runner: Runner) {
     setMaking(true);
 
     try {
-      const made = await runner.generate(next);
+      const made = await engine.generate(next);
 
       if (mine !== token.current) return null;
       setRecipe(next);
       setDesign(made);
       setExtra([]);
       setStoredRecipe(next);
+      // "Change the study" must show this study, also when it came from a file.
+      setInputs(rowsFromProblem(next.problem));
+      setOutputs(next.outputs);
+      setMethod(next.method);
+      setStoredForm(mergeStoredForm(Object.fromEntries(Object.entries(next.config).map(([k, v]) => [k, String(v)]))));
       setKind("runs");
 
       return made;
@@ -348,16 +381,14 @@ export function useStudy(runner: Runner) {
   // --------------------------------------------------------------- the table
 
   const adopt = async (next: RawTable, byExample = false) => {
+    const found = findRecipe(next);
     let current = design;
 
-    if (!current) {
-      const found = findRecipe(next);
+    // A workbook made here says which study it belongs to. That beats the one on screen.
+    if (found && JSON.stringify(found) !== JSON.stringify(recipe)) {
+      current = await make(found);
 
-      if (found) {
-        current = await make(found);
-
-        if (!current) return;
-      }
+      if (!current) return;
     }
 
     clearTable();
@@ -369,18 +400,18 @@ export function useStudy(runner: Runner) {
 
   const open = async (file: File | undefined) => {
     if (!file) return;
-    const mine = ++token.current;
+    const mine = ++opens.current;
     setOpening(file.name);
     setError(null);
 
     try {
       const next = await openFile(file);
 
-      if (mine === token.current) await adopt(next);
+      if (mine === opens.current) await adopt(next);
     } catch (err) {
-      if (mine === token.current) setError(message(err instanceof Error ? err : String(err)));
-    } finally {
+      if (mine !== opens.current) return;
       setOpening(null);
+      setError(message(err instanceof Error ? err : String(err)));
     }
   };
 
@@ -419,7 +450,7 @@ export function useStudy(runner: Runner) {
     setProgress({ method: methods[0], step: 0, steps: methods.length, slice: 0, slices: columns.length });
 
     try {
-      await runner.run(
+      await engine.run(
         {
           problem,
           design: complete ? design : null,
@@ -466,8 +497,6 @@ export function useStudy(runner: Runner) {
     goTo: setKind,
     reset: () => {
       clearTable();
-      setMaking(false);
-      setOpening(null);
       setDesign(null);
       setRecipe(null);
       setKind(null);
@@ -555,24 +584,16 @@ export function useStudy(runner: Runner) {
       const next = EXAMPLES.find((e) => e.id === id);
 
       if (!next) return;
-      setExample(next);
       setInputs(next.inputs);
       setOutputs([next.output]);
     },
     /** The example whose model can fill in this design, or null. */
-    example:
-      example && recipe && JSON.stringify(recipe.problem.names) === JSON.stringify(example.inputs.map((i) => i.name)) && recipe.outputs[0] === example.output
-        ? example
-        : null,
+    example,
     fillExample: () => {
       if (design && example) void adopt(readText(filledRunTable(example, design), "example-runs.csv"), true);
     },
     /** Exact indices, only when the outputs came from the unchanged benchmark. */
-    reference:
-      filledByExample && example?.reference && design &&
-      JSON.stringify(design.problem.marginals) === JSON.stringify(example.inputs.map((i) => readRange(i).spec))
-        ? example.reference
-        : null,
+    reference: filledByExample ? (example?.reference ?? null) : null,
     downloadRuns: (format: "xlsx" | "csv") =>
       void guard(async () => {
         if (!design || !recipe) return;
@@ -581,7 +602,7 @@ export function useStudy(runner: Runner) {
         else downloadBlob("runs.xlsx", await toWorkbook(runWorkbook(design, recipe)));
       }),
     // analysis
-    problem, methods, unavailable,
+    problem, methods, unavailable, designMethods, givenMethods,
     toggleMethod: (m: MethodKey) => {
       drop();
       const flip = (list: MethodKey[]) => (list.includes(m) ? list.filter((k) => k !== m) : [...list, m]);
@@ -595,9 +616,10 @@ export function useStudy(runner: Runner) {
       setOrder(v);
     },
     usesOrder, orderError, ready, run, progress, results, rowsLeftOut,
+    rowsUsed: design ? usableRuns.length : (data?.rows.length ?? 0),
     cancel: () => {
       token.current++;
-      runner.cancel();
+      engine.cancel();
       setProgress(null);
     },
     downloadResults: (format: "xlsx" | "csv") =>

@@ -128,11 +128,3 @@ export function demoById(id: DemoId): Demo {
 
   return demo;
 }
-
-/** The demo whose problem definition matches `problem`, if any. */
-export function demoForProblem(problem: ProblemSpec | null): Demo | null {
-  if (!problem) return null;
-  const key = JSON.stringify(problem);
-
-  return DEMOS.find((d) => JSON.stringify(d.problem) === key) ?? null;
-}

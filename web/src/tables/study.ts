@@ -4,7 +4,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { classifyYColumn, type YColumn } from "@/site/engine";
+import { classifyYColumn, yColumnLabel, type YColumn } from "@/site/model";
 import { isNumber, type RawSheet } from "./cells";
 import { matchName, readNumber, RUN_ID, type BadCell, type Interpretation, type Role, type TableColumn } from "./interpret";
 
@@ -80,6 +80,17 @@ export function findColumnProblems(
 
   if (returned && outputs.length > 0 && outputs.every((c) => c.numbers === 0)) {
     return ["The result column is still empty. Run your model once per row, write each result in that column, and add the table again."];
+  }
+
+  const slices = new Map<string, string>();
+
+  for (const c of outputs) {
+    const { output, time } = classifyYColumn(c.name);
+    const label = yColumnLabel(output, time);
+    const twin = slices.get(label);
+
+    if (twin !== undefined) out.push(`"${twin}" and "${c.name}" both mean ${output} at time ${time}. Ignore one of them.`);
+    slices.set(label, c.name);
   }
 
   for (const c of returned ? outputs : [...inputs, ...outputs]) {
@@ -345,6 +356,13 @@ export function matchRuns(
         ...changed.slice(1).map((t) => `${t}.`),
       );
     }
+  }
+
+  // A stray delimiter moves values into the wrong column.
+  const used = new Set(rowOfRun);
+
+  for (const row of sheet.raggedRows) {
+    if (used.has(row)) errors.push(`Row ${row + 1} has a different number of cells from the other rows, so values may be in the wrong column.`);
   }
 
   const missing: number[] = [];

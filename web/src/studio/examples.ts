@@ -2,7 +2,7 @@
 
 import { DEMOS } from "@/site/demos";
 import { rowsFromProblem, type ProblemRow } from "@/site/problemRows";
-import type { GeneratedDesign } from "@/site/engine";
+import type { GeneratedDesign } from "@/site/model";
 import { runTable, toCsv, type OutCell } from "@/tables/exportTable";
 
 export interface Example {

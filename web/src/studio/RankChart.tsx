@@ -8,7 +8,7 @@ import { scaleLinear } from "d3-scale";
 import { Button } from "@/components/ui/button";
 import { downloadBlob } from "@/site/download";
 import { formatIndex } from "@/site/format";
-import type { ResultSlice } from "@/site/engine";
+import type { ResultSlice } from "@/site/model";
 
 const WIDTH = 460;
 

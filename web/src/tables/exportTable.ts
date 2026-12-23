@@ -7,13 +7,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import {
-  yColumnLabel,
-  type AnalysisResult,
-  type DesignConfig,
-  type DesignMethod,
-  type GeneratedDesign,
-} from "@/site/engine";
+import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign } from "@/site/model";
 import { isText, type RawTable } from "./cells";
 import { RUN_ID } from "./interpret";
 

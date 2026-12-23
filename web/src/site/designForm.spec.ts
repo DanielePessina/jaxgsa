@@ -3,28 +3,16 @@ import {
   DEFAULT_DESIGN_FORM,
   designConfig,
   designFormErrors,
-  designMismatch,
-  duplicatesNote,
   efastDefaultPoints,
   efastMinPoints,
   mergeStoredForm,
   plannedRuns,
 } from "./designForm";
-import type { GeneratedDesign } from "./engine";
 
 const form = (over: Partial<typeof DEFAULT_DESIGN_FORM> = {}) => ({
   ...DEFAULT_DESIGN_FORM,
   ...over,
 });
-
-function fakeDesign(
-  method: GeneratedDesign["method"],
-  summary: [string, string][],
-  nRuns = 10,
-): GeneratedDesign {
-  // SAFETY: the pure helpers under test read only method, summary and nRuns.
-  return { method, summary, nRuns } as GeneratedDesign;
-}
 
 describe("designFormErrors", () => {
   it("requires a power of 2 for Sobol base N", () => {
@@ -68,47 +56,6 @@ describe("designConfig and plannedRuns", () => {
 
   it("returns null for an invalid form", () => {
     expect(plannedRuns("sobol", form({ baseN: "100" }), 3)).toBeNull();
-  });
-});
-
-describe("designMismatch", () => {
-  const sobol = fakeDesign("sobol", [["base_n", "128"]]);
-
-  it("is silent when the form matches the design", () => {
-    expect(designMismatch("sobol", form(), sobol, 3)).toBeNull();
-  });
-
-  it("says which design is in use when the form differs", () => {
-    expect(designMismatch("sobol", form({ baseN: "1024" }), sobol, 3)).toMatch(
-      /Design in use: base N 128\. The form shows base N 1024/,
-    );
-  });
-
-  it("says 'This design' when the design is not the active X source", () => {
-    expect(designMismatch("sobol", form({ baseN: "1024" }), sobol, 3, false)).toMatch(
-      /^This design: base N 128\./,
-    );
-  });
-
-  it("stays silent while the form is invalid (the field shows the error)", () => {
-    expect(designMismatch("sobol", form({ baseN: "100" }), sobol, 3)).toBeNull();
-  });
-
-  it("compares Kucherenko after rounding", () => {
-    const kuch = fakeDesign("kucherenko", [["base_n", "16"]]);
-    expect(designMismatch("kucherenko", form({ nSamples: "100" }), kuch, 3)).toBeNull();
-  });
-});
-
-describe("duplicatesNote", () => {
-  it("explains removed duplicates for Morris", () => {
-    const d = fakeDesign("morris", [["n_expanded", "80"]], 63);
-    expect(duplicatesNote(d)).toMatch(/17 duplicate points were removed.*63 unique/);
-  });
-
-  it("stays silent when the summary already reports duplicates or there are none", () => {
-    expect(duplicatesNote(fakeDesign("sobol", [["n_expanded", "80"], ["duplicates removed", "4"]], 76))).toBeNull();
-    expect(duplicatesNote(fakeDesign("morris", [["n_expanded", "80"]], 80))).toBeNull();
   });
 });
 

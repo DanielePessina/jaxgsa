@@ -1,7 +1,8 @@
 import { deflateRawSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
 import { writeXlsx } from "hucre/xlsx";
-import { analyzeCloud, analyzeGenerated, generateDesign, initEngine, type GeneratedDesign } from "@/site/engine";
+import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "@/site/engine";
+import { type GeneratedDesign } from "@/site/model";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { address, columnLetter, isNote, type Cell, type RawTable } from "./cells";
 import { csvCell, findRecipe, resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe } from "./exportTable";
