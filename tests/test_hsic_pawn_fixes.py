@@ -11,6 +11,7 @@ import jaxgsa.hsic as hsic
 import jaxgsa.hsic._analyze as hsic_impl
 from jaxgsa._core.batching import _set_memory_budget as _set_budget
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_width
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic import HSICResult
 from jaxgsa.problem import Problem
@@ -296,7 +297,8 @@ _FACTOR_OUTPUTS = {
 
 
 @pytest.mark.parametrize("bandwidth", [1.0, 0.05, 1000.0])
-def test_factor_counts_match_the_full_matrix_counts(bandwidth: float) -> None:
+@pytest.mark.parametrize("impl", ["threefry2x32", "rbg"])
+def test_factor_counts_match_the_full_matrix_counts(bandwidth: float, impl: str) -> None:
     """The permutation counts from thin factors equal those from (N, N) kernels.
 
     At the median bandwidth every output must go through the factors. A very
@@ -312,11 +314,15 @@ def test_factor_counts_match_the_full_matrix_counts(bandwidth: float) -> None:
         jnp.asarray(np.stack([f(z) for f in _FACTOR_OUTPUTS.values()], axis=1))
     )
     x_med, y_med = hsic_impl._medians(X, Y)
-    keys = jax.random.split(jax.random.key(1), Y.shape[1])
+    keys = jax.random.split(jax.random.key(1, impl=impl), Y.shape[1])
     args = (X, Y, x_med, y_med, keys)
+    # 20 leaves a short last block. rbg draws depend on the batch, so its width is 1.
+    width = min(20, draw_width(keys, 50, n))
     counts, ok = (
         np.asarray(a)
-        for a in hsic_impl._count_with_factors(*args, n_perms=50, bandwidth=bandwidth, chunk=2)
+        for a in hsic_impl._count_with_factors(
+            *args, n_perms=50, bandwidth=bandwidth, chunk=2, width=width
+        )
     )
     exact = np.asarray(
         hsic_impl._first_order_pass(*args, n_perms=50, bandwidth=bandwidth, chunk=2)[3]

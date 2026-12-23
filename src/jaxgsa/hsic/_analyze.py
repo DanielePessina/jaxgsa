@@ -60,6 +60,7 @@ from jax.typing import DTypeLike
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.entry import _user_stacklevel, at_least, prepare, require
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
@@ -695,6 +696,9 @@ _OUTPUT_RANKS = (32, 64, 128)
 that holds the kernel. In float64 a normal output needs about 23, a lognormal
 one 49 and a Cauchy one 107."""
 
+_MIN_DRAW_BLOCK = 32
+"""Fewest permutations held at once, for a generator that draws one at a time."""
+
 _FACTOR_MIN_N = 512
 """Fewest samples for the factors. Below it they save less than 20 ms a call and
 add about 0.3 s to the first one."""
@@ -748,7 +752,7 @@ def _kernel_factor(
     return G, rank, rms, ~(jnp.max(left) > 64 * eps * rms)
 
 
-@partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk"))
+@partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk", "width"))
 def _count_with_factors(
     X_unit: Array,
     Y_cols: Array,
@@ -759,6 +763,7 @@ def _count_with_factors(
     n_perms: int,
     bandwidth: float,
     chunk: int,
+    width: int,
 ) -> tuple[Array, Array]:
     """Count the permutations that reach the unpermuted HSIC, from factors.
 
@@ -777,6 +782,8 @@ def _count_with_factors(
         n_perms: Number of permutations (static).
         bandwidth: Multiplier on the median-heuristic bandwidth (static).
         chunk: Input factors held at once (static).
+        width: Permutations drawn together (static), from
+            :func:`jaxgsa._core.bootstrap.draw_width`.
 
     Returns:
         ``(counts, ok)``, both of shape ``(total, D)``. A count is valid only
@@ -802,28 +809,35 @@ def _count_with_factors(
 
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
-            # One batch: XLA then sorts on several threads. The draws are the
-            # same as one at a time.
-            perms = jax.vmap(lambda k: jax.random.permutation(k, n))(pkeys)
             B, rank, rms_y, ok_y = _kernel_factor(
                 Y_cols[:, t], y_med[t], bandwidth, _OUTPUT_RANKS[-1]
             )
 
-            def count(width: int) -> Array:
-                """Counts from the first ``width`` columns of the output factor."""
-                Bw = B[:, :width]
+            def count(rank: int) -> Array:
+                """Counts from the first ``rank`` columns of the output factor."""
+                Bw = B[:, :rank]
                 reached = score(Bw) - tie * rms_x * rms_y
 
                 def body(counts: Array, perm: Array) -> tuple[Array, None]:
                     Bp = jnp.take(Bw, perm, axis=0)
                     return counts + (score(Bp) >= reached).astype(counts.dtype), None
 
-                return jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), perms)[0]
+                def block(counts: Array, block_keys: Array) -> tuple[Array, None]:
+                    # XLA sorts a batch of draws on several threads.
+                    draws = map_draws(lambda k: jax.random.permutation(k, n), block_keys, width)
+                    return jax.lax.scan(body, counts, draws)[0], None
+
+                # The permutations of one block are held at once.
+                size = min(n_perms, max(width, _MIN_DRAW_BLOCK))
+                full = n_perms // size * size
+                blocks = pkeys[:full].reshape(-1, size, *pkeys.shape[1:])
+                counts, _ = jax.lax.scan(block, jnp.zeros((chunk,), dtype=jnp.int32), blocks)
+                return counts if full == n_perms else block(counts, pkeys[full:])[0]
 
             ok = ok_x & ok_y
             # The last branch leaves the slice to the exact pass.
             leave = partial(jnp.zeros, (chunk,), jnp.int32)
-            branches = [*(partial(count, width) for width in _OUTPUT_RANKS), leave]
+            branches = [*(partial(count, r) for r in _OUTPUT_RANKS), leave]
             which = jnp.sum(rank > jnp.asarray(_OUTPUT_RANKS))
             counts = jax.lax.switch(jnp.where(jnp.any(ok), which, len(_OUTPUT_RANKS)), branches)
             return counts, ok
@@ -1259,6 +1273,7 @@ def _run_kernel(
             n_perms=n_perms,
             bandwidth=bandwidth,
             chunk=max(1, min(d, get_memory_budget() // factor_bytes)),
+            width=draw_width(keys, n_perms, n),
         )
     hsic_yy, hsic_xx, hsic_xy, counts = _first_order_pass(
         X_unit,
