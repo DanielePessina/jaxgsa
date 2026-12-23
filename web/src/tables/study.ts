@@ -64,16 +64,25 @@ export function describeBadCell(bad: BadCell, column: string): string {
 }
 
 /** Problems with the choice of columns itself, in the order to fix them. */
-export function findColumnProblems(table: Interpretation, roles: Map<number, Role>): string[] {
+export function findColumnProblems(
+  table: Interpretation,
+  roles: Map<number, Role>,
+  /** A returned run table: the study says what the inputs are. */
+  returned = false,
+): string[] {
   const out: string[] = [];
   const inputs = columnsWith(roles, table, "input");
   const outputs = columnsWith(roles, table, "output");
 
-  if (inputs.length === 0) out.push("Choose at least one input column.");
+  if (!returned && inputs.length === 0) out.push("Choose at least one input column.");
 
   if (outputs.length === 0) out.push("Choose at least one output column.");
 
-  for (const c of [...inputs, ...outputs]) {
+  if (returned && outputs.length > 0 && outputs.every((c) => c.numbers === 0)) {
+    return ["The result column is still empty. Run your model once per row, write each result in that column, and add the table again."];
+  }
+
+  for (const c of returned ? outputs : [...inputs, ...outputs]) {
     if (c.kind !== "number") {
       out.push(`"${c.name}" does not hold numbers. The studio can only use number columns. Ignore it to continue.`);
     } else if (c.constant) {

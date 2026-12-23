@@ -1,0 +1,99 @@
+/** What each method measures and needs. Facts only: the studio gives no advice. */
+
+import type { DesignMethod, GivenDataMethod } from "@/site/engine";
+
+export type MethodKey = DesignMethod | GivenDataMethod;
+
+export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as const satisfies readonly DesignMethod[];
+
+export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn"] as const satisfies readonly GivenDataMethod[];
+
+interface MethodFacts {
+  title: string;
+  /** Key of the index that ranks the inputs. */
+  main: string;
+  measures: string;
+  needs: string;
+  /** How to read the numbers. */
+  reading: string;
+  docs: string;
+}
+
+const DOCS = "https://danielepessina.github.io/jaxgsa/guide/methods/";
+
+const SHARES = "S1 is the share of output variation from one input alone. ST also counts its interactions with other inputs. The difference is the part from interactions.";
+
+export const METHOD_FACTS = {
+  sobol: {
+    title: "Sobol",
+    main: "ST",
+    measures: "Share of output variation from each input, alone (S1) and with interactions (ST).",
+    needs: "Runs from a Sobol run table (Saltelli column-swap scheme).",
+    reading: `${SHARES} With few runs, S1 can land slightly above ST or below 0.`,
+    docs: `${DOCS}sobol`,
+  },
+  morris: {
+    title: "Morris",
+    main: "mu_star",
+    measures: "Average size of the output change when one input moves (mu*), and how uneven it is (sigma).",
+    needs: "Runs from a Morris run table.",
+    reading: "mu* is the average size of the effect, in units of the output. mu keeps the sign. A sigma that is large next to mu* means that the effect changes with the other inputs or is curved.",
+    docs: `${DOCS}morris`,
+  },
+  kucherenko: {
+    title: "Kucherenko",
+    main: "ST",
+    measures: "Shares of output variation (S1, ST) from a conditional design.",
+    needs: "Runs from a Kucherenko run table. The studio samples independent inputs only.",
+    reading: SHARES,
+    docs: `${DOCS}kucherenko`,
+  },
+  efast: {
+    title: "eFAST",
+    main: "ST",
+    measures: "Shares of output variation (S1, ST), read from sine-wave sweeps of each input.",
+    needs: "Runs from an eFAST run table.",
+    reading: SHARES,
+    docs: `${DOCS}efast`,
+  },
+  pce: {
+    title: "PCE",
+    main: "ST",
+    measures: "Shares of output variation (S1, ST) from a polynomial fitted to your rows.",
+    needs: "Any set of rows. Uses your ranges. Assumes independent inputs.",
+    reading: `${SHARES} The numbers describe the fitted polynomial, so read them together with the fit.`,
+    docs: `${DOCS}pce`,
+  },
+  shapley: {
+    title: "Shapley",
+    main: "Sh",
+    measures: "Output variation split between the inputs, so that the shares add up to 1.",
+    needs: "Any set of rows. Uses your ranges and the same fit as PCE. Assumes independent inputs.",
+    reading: "Sh is the share of each input. Interactions are split evenly between the inputs that take part. The numbers describe the fitted polynomial.",
+    docs: `${DOCS}shapley`,
+  },
+  borgonovo: {
+    title: "Borgonovo",
+    main: "delta",
+    measures: "How much the whole output distribution moves when an input is fixed (delta).",
+    needs: "Any set of rows. Does not use your ranges.",
+    reading: "delta is 0 when fixing the input changes nothing, and grows as the output distribution moves further. S1 is the share of output variation from the input alone.",
+    docs: `${DOCS}borgonovo`,
+  },
+  pawn: {
+    title: "PAWN",
+    main: "pawn",
+    measures: "Largest gap between the output distributions with an input fixed and not fixed.",
+    needs: "Any set of rows. Uses your ranges.",
+    reading: "PAWN is between 0 and 1. 0 means that fixing the input changes nothing.",
+    docs: `${DOCS}pawn`,
+  },
+} satisfies Record<MethodKey, MethodFacts>;
+
+export function isMethodKey(method: string): method is MethodKey {
+  return Object.hasOwn(METHOD_FACTS, method);
+}
+
+export function factsOf(method: string): MethodFacts | null {
+  return isMethodKey(method) ? METHOD_FACTS[method] : null;
+}

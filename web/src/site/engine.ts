@@ -838,6 +838,9 @@ function result(
   return { method, parameters, slices, notes, settings, warnings };
 }
 
+/** Called before each (output, time) slice: slices done, and slices in total. */
+export type OnSlice = (done: number, total: number) => void;
+
 /**
  * Run the analysis for a generated design. `y` carries one or more output
  * columns in run_id order (use `parseYColumns` + `alignColumnsByRunId` after
@@ -845,11 +848,17 @@ function result(
  * the scalar ports. Fresh device arrays are built per port call; nothing is
  * reused.
  */
-export async function analyzeGenerated(gen: GeneratedDesign, y: YData): Promise<AnalysisResult> {
+export async function analyzeGenerated(
+  gen: GeneratedDesign,
+  y: YData,
+  onSlice?: OnSlice,
+): Promise<AnalysisResult> {
   const params = gen.problem.names;
   const slices: ResultSlice[] = [];
 
-  for (const col of y.columns) {
+  for (const [k, col] of y.columns.entries()) {
+    onSlice?.(k, y.columns.length);
+
     if (gen.method === "sobol") {
       // SAFETY: the generated design's method discriminator matches its Sobol port.
       const design = gen.port as SobolDesign;
@@ -947,6 +956,7 @@ export function analyzeCloud(
   x: Float64Array | number[],
   y: YData,
   order: number,
+  onSlice?: OnSlice,
 ): AnalysisResult {
   const usesOrder = method === "pce" || method === "shapley";
 
@@ -968,7 +978,9 @@ export function analyzeCloud(
   const fits: SliceFit[] = [];
   let effectiveOrder = order;
 
-  for (const col of y.columns) {
+  for (const [k, col] of y.columns.entries()) {
+    onSlice?.(k, y.columns.length);
+
     if (col.values.length !== N) {
       throw new Error(
         `x has ${N} rows but output "${col.output}" (t${col.time}) has ${col.values.length} values`,
