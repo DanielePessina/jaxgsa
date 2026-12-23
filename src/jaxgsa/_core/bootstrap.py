@@ -95,22 +95,45 @@ def draw_rows(key: Array, n: int) -> Array:
 _DRAW_BYTES_PER_INDEX = 16
 
 
-def draw_width(n_bootstrap: int, n: int) -> int:
+def draw_width(key: Array, n_bootstrap: int, n: int) -> int:
     """Return how many resamples to draw together.
 
     Drawing them one at a time is 10x to 27x slower for 1000 resamples. A
     block may use a quarter of the memory budget, because the caller holds
-    its own arrays next to it. The width changes no draw.
+    its own arrays next to it. The width changes no draw: for JAX's default
+    generator a batch of keys gives the numbers of each key alone. The other
+    generators (``rbg``, ``unsafe_rbg``) do not promise that, so their draws
+    are made one at a time.
 
     Args:
+        key: The caller's PRNG key. Only its generator is read.
         n_bootstrap: Number of resamples, ``R``.
         n: Number of rows each one draws.
 
     Returns:
         A width between 1 and ``n_bootstrap``.
     """
+    if str(jax.random.key_impl(key)) != "threefry2x32":
+        return 1
     width = get_memory_budget() / 4 / (_DRAW_BYTES_PER_INDEX * max(n, 1))  # can be infinite
     return max(1, int(min(n_bootstrap, width)))
+
+
+def map_draws(draw: Callable[[Array], Array], keys: Array, width: int) -> Array:
+    """Run ``draw`` on every key, ``width`` keys at a time.
+
+    A width of 1 uses no ``vmap``, so the numbers are those of ``draw(key)``
+    for every generator (see :func:`draw_width`).
+
+    Args:
+        draw: Function of one key.
+        keys: Keys, shape ``(R,)``.
+        width: Keys per batch, from :func:`draw_width`.
+
+    Returns:
+        The draws, stacked along a new first axis.
+    """
+    return jax.lax.map(draw, keys, batch_size=width if width > 1 else None)
 
 
 def draw_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
@@ -130,14 +153,14 @@ def draw_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
     Returns:
         An ``int32`` array of shape ``(R, n)``.
     """
-    return _draw_row_matrix(key, n_bootstrap, n, draw_width(n_bootstrap, n))
+    return _draw_row_matrix(key, n_bootstrap, n, draw_width(key, n_bootstrap, n))
 
 
 @partial(jax.jit, static_argnames=("n_bootstrap", "n", "width"))
 def _draw_row_matrix(key: Array, n_bootstrap: int, n: int, width: int) -> Array:
     """Draw the rows of :func:`draw_row_matrix`, ``width`` resamples at a time."""
     keys = resample_keys(key, n_bootstrap)
-    return jax.lax.map(lambda k: draw_rows(k, n), keys, batch_size=width)
+    return map_draws(lambda k: draw_rows(k, n), keys, width)
 
 
 @partial(jax.jit, static_argnames=("replicate_fn", "static", "n_bootstrap", "budget"))
