@@ -121,7 +121,7 @@ around. JAX creates the directory lazily on the first write.
 enable_compilation_cache(
     path,
     *,
-    min_compile_time_secs=1.0,
+    min_compile_time_secs=0.0,
     min_entry_size_bytes=0,
 )
 ```
@@ -129,7 +129,7 @@ enable_compilation_cache(
 | Argument | Meaning |
 | --- | --- |
 | `path` | Cache directory. `~` is expanded, the result is made absolute. |
-| `min_compile_time_secs` | Only persist kernels whose compile took at least this long, so trivially cheap kernels are skipped. Default `1.0`. |
+| `min_compile_time_secs` | Only store kernels whose compile took at least this many seconds. Default `0`, which stores all of them. An analysis compiles many small kernels, and most take less than 1 s, so a high value stores little or nothing. |
 | `min_entry_size_bytes` | Minimum serialized executable size, in bytes. `0` lets the filesystem default decide. Coerced to `int`. |
 
 ::: warning
@@ -138,6 +138,39 @@ make this process load and run arbitrary compiled code. Never point it at a
 world-writable or shared, untrusted location. Keep it somewhere only you
 control, such as `~/.cache/jaxgsa-jax`.
 :::
+
+If JAX warns that it cannot read a cache entry, delete the cache directory. You
+can delete it at any time. A process that is killed while it writes can leave a
+broken entry, and JAX does not repair it. The analysis still finishes, because
+JAX compiles that kernel again. If you turn warnings into errors, the analysis
+raises until you delete the directory.
+
+Processes that start together on an empty cache can also give this warning. One
+process then reads an entry that another process is still writing. The results
+are correct, and the finished entry is good. Fill the cache first to avoid the
+warning.
+
+### Fill the cache before the real runs
+
+This is useful for a container image, a CI job, or a cluster job with many
+processes. Run the analysis once on dummy data, in one process, before you start
+the others. A compiled kernel depends on the shapes and the dtype of the arrays,
+not on their values. So use the number of rows, inputs and outputs of the real
+data, and the same options:
+
+```python
+import numpy as np
+import jaxgsa
+
+jaxgsa.config.enable_compilation_cache("~/.cache/jaxgsa-jax")
+problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(4)})
+X = np.random.default_rng(0).random((400, 4))
+Y = X[:, 0] + X[:, 1] * X[:, 2]
+jaxgsa.pce.analyze(problem, X, Y, n_bootstrap=100, key=0, verbose=False)
+```
+
+The cache also depends on the JAX version and on the machine. Fill it again
+after an upgrade or on a different type of processor.
 
 ## Memory budget
 

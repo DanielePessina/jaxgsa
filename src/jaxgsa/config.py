@@ -47,7 +47,7 @@ _UNIT_BYTES: dict[str, int] = {
 def enable_compilation_cache(
     path: str | _Path,
     *,
-    min_compile_time_secs: float = 1.0,
+    min_compile_time_secs: float = 0.0,
     min_entry_size_bytes: int = 0,
 ) -> str:
     """Enable JAX's persistent, on-disk compilation cache.
@@ -65,7 +65,9 @@ def enable_compilation_cache(
             location does not depend on the process's working directory. Created
             lazily by JAX on the first cache write.
         min_compile_time_secs: Only cache executables whose compilation took at
-            least this many seconds, so trivially cheap kernels are not persisted.
+            least this many seconds. ``0`` (default) caches all of them. An
+            analysis compiles many small programs, and most take less than 1 s,
+            so a high value stores little or nothing.
         min_entry_size_bytes: Minimum serialized executable size, in bytes, to
             cache. ``0`` allows a filesystem-specific default. Coerced to ``int``.
 
@@ -76,6 +78,12 @@ def enable_compilation_cache(
         The cache directory is effectively executable: anyone who can write to it
         can make this process load and run arbitrary compiled code. Never point it
         at a world-writable or shared, untrusted location.
+
+    Note:
+        A process that is killed while it writes can leave a broken entry. JAX
+        then warns that it cannot read the entry and compiles the program
+        again. With warnings turned into errors, the analysis raises. JAX does
+        not repair the entry. Delete the cache directory to fix it.
     """
     # expanduser() handles ``~``; absolute() pins the cache to a fixed location
     # independent of cwd (JAX would otherwise resolve a relative path at each write).

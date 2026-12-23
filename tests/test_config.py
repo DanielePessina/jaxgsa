@@ -48,6 +48,8 @@ def test_enable_compilation_cache_sets_config_and_expands_user(tmp_path, monkeyp
     monkeypatch.setenv("HOME", str(tmp_path))
     returned = jaxgsa.config.enable_compilation_cache("~/jaxgsa-cache")
     assert returned == str(tmp_path / "jaxgsa-cache")
+    # The default stores every program: most compile in less than 1 s.
+    assert getattr(jax.config, "jax_persistent_cache_min_compile_time_secs") == 0.0
 
 
 @pytest.fixture
