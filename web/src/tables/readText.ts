@@ -59,7 +59,11 @@ export function splitRecords(
   let quoteRow = 0;
   let cells = 0;
 
+  // Counted while reading, so a hostile file stops before it fills the memory.
   const endField = () => {
+    if (++cells > LIMITS.cells || record.length >= LIMITS.columns) checkTableSize(records.length + 1, record.length + 1, "The table");
+
+    if (cells > LIMITS.cells) throw new Error(`The table is too large. The limit is ${LIMITS.cells.toLocaleString("en")} cells.`);
     record.push(wasQuoted ? field : field.trim());
     field = "";
     wasQuoted = false;
@@ -67,11 +71,8 @@ export function splitRecords(
 
   const endRecord = () => {
     endField();
-    cells += record.length;
 
-    if (cells > LIMITS.cells) checkTableSize(records.length + 1, record.length, "The table");
-
-    if (cells > LIMITS.cells * 2) throw new Error("The table is too large.");
+    if (records.length >= LIMITS.rows) checkTableSize(records.length + 1, 1, "The table");
     records.push(record);
     record = [];
   };

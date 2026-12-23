@@ -1,8 +1,8 @@
-/** Parquet to a raw table. Unlike `site/upload.ts`, text columns are kept. */
+/** Parquet to a raw table. Text columns are kept. */
 
 import { parquetMetadata, parquetReadObjects } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
-import { checkTableSize, type Cell, type RawTable } from "./cells";
+import { checkTableSize, LIMITS, type Cell, type RawTable } from "./cells";
 
 type ParquetValue = Awaited<ReturnType<typeof parquetReadObjects>>[number][string];
 
@@ -30,9 +30,22 @@ export async function readParquet(buffer: ArrayBuffer, source: string): Promise<
   try {
     const meta = parquetMetadata(buffer);
 
-    checkTableSize(Number(meta.num_rows), Math.max(meta.schema.length - 1, 1), source);
+    const total = Number(meta.num_rows);
+    checkTableSize(total, Math.max(meta.schema.length - 1, 1), source);
+
+    // The file states its size in more than one place. They must agree.
+    if (meta.row_groups.reduce((n, g) => n + Number(g.num_rows), 0) !== total) throw new Error("the file is damaged.");
+
+    const unpacked = meta.row_groups
+      .flatMap((g) => g.columns)
+      .reduce((n, c) => n + Number(c.meta_data?.total_uncompressed_size ?? 0), 0);
+
+    if (unpacked > LIMITS.unzippedBytes) {
+      throw new Error(`the file holds more than ${Math.round(LIMITS.unzippedBytes / 1024 / 1024)} MB of data once unpacked.`);
+    }
+
     const names = meta.schema.slice(1).filter((s) => (s.num_children ?? 0) === 0).map((s) => s.name);
-    const objects = await parquetReadObjects({ file: buffer, compressors });
+    const objects = await parquetReadObjects({ file: buffer, compressors, rowEnd: total });
     const headers = objects.length > 0 ? Object.keys(objects[0]) : names;
     const rows: Cell[][] = [headers, ...objects.map((o) => headers.map((h) => toCell(o[h])))];
 

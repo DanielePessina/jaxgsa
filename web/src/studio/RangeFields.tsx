@@ -22,7 +22,7 @@ export function RangeFields({
       aria-invalid={error !== null}
       placeholder={placeholder}
       title={label}
-      className={`${FIELD} w-full tabular-nums`}
+      className={`${FIELD} w-full px-1.5 text-xs tabular-nums`}
       value={range[key]}
       onChange={(e) => onChange({ ...range, [key]: e.target.value })}
     />
@@ -60,12 +60,12 @@ export function DistSelect({ name, range, onChange }: { name: string; range: Inp
   return (
     <select
       aria-label={`Distribution of ${name}`}
-      className={`${FIELD} w-full cursor-pointer`}
+      className={`${FIELD} w-full cursor-pointer px-1`}
       value={range.dist}
       onChange={(e) => onChange({ ...range, dist: e.target.value === "gaussian" ? "gaussian" : "uniform" })}
     >
-      <option value="uniform">Any value in a range</option>
-      <option value="gaussian">Normal distribution</option>
+      <option value="uniform">Range</option>
+      <option value="gaussian">Normal</option>
     </select>
   );
 }

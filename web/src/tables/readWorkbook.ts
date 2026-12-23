@@ -6,7 +6,7 @@
  */
 
 import { readXlsx } from "hucre/xlsx";
-import { checkTableSize, type Cell, type RawTable } from "./cells";
+import { checkTableSize, LIMITS, type Cell, type RawTable } from "./cells";
 import { checkZip } from "./zipGuard";
 
 function dateText(d: Date): string {
@@ -33,7 +33,7 @@ export async function readWorkbook(
 ): Promise<RawTable> {
   try {
     await checkZip(bytes);
-    const book = await readXlsx(bytes);
+    const book = await readXlsx(bytes, { maxDecompressedBytes: LIMITS.unzippedBytes });
 
     const sheets = book.sheets.map((s) => {
       const width = s.rows.reduce((w, r) => Math.max(w, r.length), 0);

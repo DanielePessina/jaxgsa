@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { clearPersistedSession } from "@/site/session";
 import { AddTable, usePasteTable } from "@/studio/AddTable";
-import { DataGrid, ReadingOptions, RunsGrid, type RowTarget } from "@/studio/DataGrid";
+import { ColumnSummary, DataGrid, ReadingOptions, RunsGrid, type RowTarget } from "@/studio/DataGrid";
 import { factsOf, METHOD_FACTS } from "@/studio/methodFacts";
 import { Cautions, ErrorNote, Problems } from "@/studio/Problems";
 import { Results } from "@/studio/Results";
@@ -60,6 +60,11 @@ function TableScreen({ study }: { study: Study }) {
   const { raw, design, recipe } = study;
   const busyOrDone = study.progress !== null || study.results.length > 0;
 
+  // The button that starts a run goes away, so focus moves on to the results.
+  useEffect(() => {
+    if (busyOrDone) document.getElementById("results-heading")?.focus();
+  }, [busyOrDone]);
+
   return (
     <div className="grid items-start gap-5 py-5 xl:grid-cols-[minmax(0,1fr)_27rem]">
       <div className="min-w-0 space-y-3">
@@ -77,6 +82,7 @@ function TableScreen({ study }: { study: Study }) {
             </button>
           </p>
         )}
+        {raw && <ColumnSummary study={study} />}
         <Notes study={study} />
         {raw ? <DataGrid study={study} target={target} /> : design && recipe && <RunsGrid design={design} outputs={recipe.outputs} />}
       </div>
@@ -84,9 +90,10 @@ function TableScreen({ study }: { study: Study }) {
         <ErrorNote study={study} />
         {raw ? (
           <>
-            <Problems study={study} onShowRow={(row) => setTarget({ row })} />
+            {!busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
             <Cautions study={study} />
             <Results study={study} />
+            {busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
             {busyOrDone ? (
               <details>
                 <summary className="cursor-pointer text-sm font-medium text-primary">Methods and settings</summary>

@@ -81,6 +81,8 @@ export const LIMITS = {
   unzippedBytes: 250 * 1024 * 1024,
   /** Rows times columns of one table. */
   cells: 5_000_000,
+  /** Rows of one table, as in Excel. Many short rows cost more than their cells. */
+  rows: 1_048_576,
   /** Columns of one table. */
   columns: 5_000,
 };
@@ -88,6 +90,10 @@ export const LIMITS = {
 export function checkTableSize(rows: number, columns: number, where: string): void {
   if (columns > LIMITS.columns) {
     throw new Error(`${where} has ${columns} columns. The limit is ${LIMITS.columns}.`);
+  }
+
+  if (rows > LIMITS.rows) {
+    throw new Error(`${where} has more than ${LIMITS.rows.toLocaleString("en")} rows, which is the limit.`);
   }
 
   if (rows * columns > LIMITS.cells) {

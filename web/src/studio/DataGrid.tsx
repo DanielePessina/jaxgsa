@@ -57,8 +57,8 @@ function ColumnHead({ study, sheet, table, column }: { study: Study; sheet: RawS
   const guess = study.guesses?.get(column.index);
 
   return (
-    <th scope="col" className={`min-w-40 border-t-4 border-r border-b border-border p-2.5 text-left align-top font-normal ${ROLE_EDGE[role]} ${role === "ignore" ? "bg-muted" : "bg-card"}`}>
-      <span className="mb-1.5 flex max-w-52 items-baseline justify-between gap-2">
+    <th scope="col" className={`border-t-4 border-r border-b border-border p-2.5 text-left align-top font-normal ${ROLE_EDGE[role]} ${role === "ignore" ? "bg-muted" : "bg-card"}`}>
+      <span className="mb-1.5 flex w-36 items-baseline justify-between gap-2">
         <span className="truncate font-medium" title={column.name}>{column.name}</span>
         <span className="text-xs text-muted-foreground" title="Column in your file">{column.letter}</span>
       </span>
@@ -73,24 +73,22 @@ function ColumnHead({ study, sheet, table, column }: { study: Study; sheet: RawS
         <option value="ignore">Ignored</option>
       </select>
       {role !== "ignore" && column.kind === "number" && (
-        <span className="mt-2 block w-44 space-y-1.5">
+        <span className="mt-2 block w-36 space-y-1.5">
           <Spark sheet={sheet} table={table} column={column} className={role === "input" ? "text-primary/60" : "text-output/70"} />
-          <span className="block text-xs text-muted-foreground">
-            {short(column.min)} to {short(column.max)} in your table
-          </span>
+          {!range && <span className="block text-xs text-muted-foreground">{short(column.min)} to {short(column.max)}</span>}
         </span>
       )}
       {range && (
-        <span className="mt-2 block w-44 space-y-1.5">
-          <DistSelect name={column.name} range={range.range} onChange={(next) => study.setRange(column.name, next)} />
+        <span className="mt-2 block w-36 space-y-1.5">
           <RangeFields name={column.name} range={range.range} error={range.error} onChange={(next) => study.setRange(column.name, next)} />
           <span className={`block text-xs ${range.guessed && !study.confirmed ? "text-output-text" : "text-muted-foreground"}`}>
-            {range.guessed ? (study.confirmed ? "Range from your table" : "Range is a guess from your table") : "Range set by you"}
+            {range.guessed ? (study.confirmed ? "From your table" : "A guess from your table") : "Set by you"}
           </span>
+          <DistSelect name={column.name} range={range.range} onChange={(next) => study.setRange(column.name, next)} />
         </span>
       )}
       {(role === "ignore" || column.kind !== "number") && guess?.role === role && (
-        <span className="mt-2 block max-w-44 text-xs text-muted-foreground">{guess.reason}</span>
+        <span className="mt-2 block max-w-36 text-xs text-muted-foreground">{guess.reason}</span>
       )}
     </th>
   );
@@ -141,7 +139,7 @@ export function DataGrid({ study, target }: { study: Study; target: RowTarget | 
 
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
-      <div role="region" aria-label="Your table" tabIndex={0} className="max-h-[72vh] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <div role="region" aria-label="Your table" tabIndex={0} className="max-h-[64vh] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <table className="border-separate border-spacing-0 text-sm">
           <thead className="sticky top-0 z-20">
             <tr>
@@ -161,14 +159,17 @@ export function DataGrid({ study, target }: { study: Study; target: RowTarget | 
                   const used = role === "output" || (role === "input" && !study.design);
                   const bad = used && !isNumber(readNumber(cell, table.decimalMark));
 
+                  const full = cellText(cell);
+
                   return (
                     <td
                       key={c.index}
-                      className={`max-w-52 truncate border-r border-b border-border/60 px-2.5 py-1 ${c.kind === "number" ? "text-right tabular-nums" : ""} ${
+                      title={full.length > 10 ? full : undefined}
+                      className={`max-w-40 truncate border-r border-b border-border/60 px-2.5 py-1 ${c.kind === "number" ? "text-right tabular-nums" : ""} ${
                         role === "ignore" ? "bg-muted/40 text-muted-foreground" : ""
                       } ${bad ? "bg-destructive/15 font-medium text-destructive" : ""}`}
                     >
-                      {cellText(cell) || (bad ? "blank" : "")}
+                      {(isNumber(cell) && full.length > 10 ? Number(cell.toPrecision(6)) : full) || (bad ? "blank" : full)}
                     </td>
                   );
                 })}
@@ -193,6 +194,25 @@ export function DataGrid({ study, target }: { study: Study; target: RowTarget | 
         </span>
       </div>
     </div>
+  );
+}
+
+/** The use of every column in words, because a wide table hides some of them. */
+export function ColumnSummary({ study }: { study: Study }) {
+  const named = (role: Role) => (study.table?.columns ?? []).filter((c) => study.roles.get(c.index) === role).map((c) => c.name);
+
+  const text = (names: string[]) => (names.length > 8 ? `${names.slice(0, 7).join(", ")} and ${names.length - 7} more` : names.join(", ") || "none");
+  const parts: [string, string[]][] = [["Inputs", named("input")], ["Outputs", named("output")], ["Ignored", named("ignore")]];
+
+  return (
+    <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+      {parts.map(([label, names]) => (
+        <div key={label} className="flex min-w-0 gap-1.5">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="font-medium break-words">{text(names)}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

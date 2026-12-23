@@ -8,6 +8,7 @@
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign } from "@/site/model";
+import { MAX_DESIGN_CELLS, runsOf, SIZE_KEY } from "@/site/designForm";
 import { isText, type RawTable } from "./cells";
 import { RUN_ID } from "./interpret";
 
@@ -142,7 +143,7 @@ export function findRecipe(table: RawTable): DesignRecipe | null {
   for (const sheet of table.sheets) {
     const text = sheet.rows.find((r) => r[0] === RECIPE_LABEL)?.[1];
 
-    if (text === undefined || text === null || !isText(text)) continue;
+    if (text === undefined || text === null || !isText(text) || text.length > MAX_CELL_TEXT) continue;
 
     try {
       // SAFETY: every field is checked below before the value is returned.
@@ -158,6 +159,8 @@ export function findRecipe(table: RawTable): DesignRecipe | null {
 
   return null;
 }
+
+const MAX_OUTPUTS = 2_000;
 
 /** Design settings and the largest value accepted from a file. */
 const CONFIG_LIMITS = {
@@ -180,6 +183,9 @@ export function checkRecipe(raw: Partial<DesignRecipe>): DesignRecipe | null {
   const D = problem.names.length;
 
   if (D < 1 || D > 2_000 || problem.marginals.length !== D || new Set(problem.names).size !== D) return null;
+
+  // One long table per output over time is fine. A hundred thousand columns are not.
+  if (outputs.length < 1 || outputs.length > MAX_OUTPUTS || new Set(outputs).size !== outputs.length) return null;
 
   const marginals: ProblemSpec["marginals"] = [];
 
@@ -208,6 +214,9 @@ export function checkRecipe(raw: Partial<DesignRecipe>): DesignRecipe | null {
     if (!Number.isInteger(v) || v < 1 || v > limit) return null;
   }
 
+  // Each value can be fine while together they ask for gigabytes.
+  if (runsOf(method, Number(values.get(SIZE_KEY[method])), D) * D > MAX_DESIGN_CELLS) return null;
+
   return { method, config, problem: { names: problem.names, marginals }, outputs };
 }
 
@@ -224,7 +233,12 @@ export interface ResultsContext {
   leftOut: string[];
   /** The jaxgsa version the studio mirrors. */
   version: string;
+  /** The rows that were used, with a header row. */
+  data: OutCell[][];
 }
+
+/** Larger tables are not copied into the results, so the download stays quick. */
+const MAX_DATA_CELLS = 500_000;
 
 const RESULTS_HEADER = ["method", "output", "time", "input"];
 
@@ -261,12 +275,14 @@ export function resultsTable(results: AnalysisResult[]): OutCell[][] {
   ];
 }
 
-/** One sheet per method, plus an "About" sheet with everything needed to repeat it. */
+/** One sheet per method, an "About" sheet with the settings, and the rows that were used. */
 export function resultsWorkbook(results: AnalysisResult[], context: ResultsContext): OutSheet[] {
   const settings = (r: AnalysisResult) =>
     Object.entries(r.settings)
       .map(([k, v]) => `${k}: ${String(v)}`)
       .join(", ");
+
+  const withData = context.data.length * (context.data[0]?.length ?? 0) <= MAX_DATA_CELLS;
 
   return [
     ...results.map((r) => ({
@@ -280,6 +296,7 @@ export function resultsWorkbook(results: AnalysisResult[], context: ResultsConte
         ["Data", context.source],
         ["Rows used", context.rowsUsed],
         ["Rows left out", context.leftOut.length],
+        ...(withData ? [] : [["Rows used as numbers", "Not included, because the table is large."]]),
         ...context.leftOut.map((t): OutCell[] => [null, t]),
         [],
         ["Input", "Distribution", "Low", "High"],
@@ -296,5 +313,6 @@ export function resultsWorkbook(results: AnalysisResult[], context: ResultsConte
         ]),
       ],
     },
+    ...(withData ? [{ name: "Data", rows: context.data }] : []),
   ];
 }
