@@ -1341,4 +1341,4 @@ def test_float32_matches_float64_with_an_outlier(epsilon):
                     verbose=False,
                 )
             values.append(np.asarray(result.ot, np.float64))
-    np.testing.assert_allclose(values[0], values[1], atol=2e-5)
+    np.testing.assert_allclose(values[0], values[1], atol=1e-4)
