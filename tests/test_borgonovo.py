@@ -1109,3 +1109,29 @@ class TestDiscreteScreen:
         exact = full <= _DISCRETE_MAX_DISTINCT
         np.testing.assert_array_equal(screened[exact], full[exact])
         assert np.all(screened[~exact] > _DISCRETE_MAX_DISTINCT)
+
+
+@pytest.mark.parametrize("bad", [jnp.nan, jnp.inf, -jnp.inf])
+def test_every_index_of_a_non_finite_output_is_nan(bad):
+    """`propagate` promises non-finite indices: delta, S1 and every draw."""
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    X = jaxgsa.sampling.monte_carlo(problem, 300, seed=2)
+    Y = X[:, :1] ** 2 * jnp.arange(1, 4) + X[:, 1:]
+    with pytest.warns(JaxgsaWarning, match="non-finite"):
+        r = analyze(
+            problem,
+            X,
+            Y.at[5, 1].set(bad),
+            n_bootstrap=20,
+            key=0,
+            keep_replicates=True,
+            on_invalid="propagate",
+            verbose=False,
+        )
+    assert isinstance(r, jaxgsa.borgonovo.BorgonovoResult)
+    assert r.ci is not None and r.ci.replicates is not None
+    for name in ("delta", "S1"):
+        for values in (getattr(r, name), r.ci.replicates[name]):
+            values = np.asarray(values)
+            assert np.isnan(values[..., 1, :]).all(), name
+            assert np.isfinite(values[..., [0, 2], :]).all(), name
