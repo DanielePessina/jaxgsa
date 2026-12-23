@@ -274,19 +274,19 @@ def _positive_ratio(numerator: Array, denominator: Array, zero: Array | None = N
     return jnp.where(ok, numerator / jnp.where(ok, denominator, 1.0), jnp.nan)
 
 
-def _pooled_inv_var(A: Array, B: Array) -> Array:
-    """Return ``1 / Var(concat(A, B))``, or NaN where that variance is not usable.
+def _pooled_inv_var(A: Array, B: Array) -> tuple[Array, Array]:
+    """Return ``1 / Var(concat(A, B))`` and whether that variance is not usable.
 
     Centering before squaring avoids the catastrophic cancellation that
     afflicts the naive ``E[x^2] - E[x]^2`` form for large-magnitude outputs.
     The divisor is ``2N``, matching ``jnp.var``'s ``ddof=0`` convention.
 
-    The result is NaN where every value of ``A`` and ``B`` is the same value,
+    It is not usable where every value of ``A`` and ``B`` is the same value,
     so the exact pooled variance is 0. An equality test finds these outputs.
     The computed variance does not: it is centred on a rounded mean, so it
     comes out tiny and positive. On 16 base points of a 0/1 output whose A
     and B values are all 0, it gave a Jansen ``ST`` of 8.2e32 in float64
-    before this test. The result is also NaN where the computed variance is
+    before this test. It is also not usable where the computed variance is
     not above zero, for outputs that differ by less than its rounding.
     Elsewhere it is ``1 / var`` of a positive ``var``, so it is never
     negative.
@@ -296,14 +296,19 @@ def _pooled_inv_var(A: Array, B: Array) -> Array:
         B: Model outputs from the B base matrix, shape ``(N,)``.
 
     Returns:
-        Scalar Array with the reciprocal pooled variance.
+        ``(inv_var, undefined)``, two scalars. ``inv_var`` is 1 where
+        ``undefined`` is true, and the caller must set its result to NaN
+        there. A NaN factor instead would make the reverse-mode gradient of
+        the whole slice NaN, also for a loss that does not read the slice.
     """
     N = A.shape[0]
     pooled_mean = (jnp.mean(A) + jnp.mean(B)) / 2.0
     A_c = A - pooled_mean
     B_c = B - pooled_mean
     var = (jnp.sum(A_c**2) + jnp.sum(B_c**2)) / (2 * N)
-    return _positive_ratio(jnp.ones_like(var), var, _pooled_is_constant(A, B))
+    inv_var = _positive_ratio(jnp.ones_like(var), var, _pooled_is_constant(A, B))
+    undefined = jnp.isnan(inv_var)
+    return jnp.where(undefined, 1.0, inv_var), undefined
 
 
 def _column_cross_moment(u: Array, v: Array) -> Array:
@@ -447,10 +452,10 @@ def _jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     Returns:
         ``(S1, ST)``, each of shape ``(D,)``.
     """
-    inv_var = _pooled_inv_var(A, B)
+    inv_var, undefined = _pooled_inv_var(A, B)
     S1 = 1.0 - 0.5 * jnp.mean((B[:, None] - AB) ** 2, axis=0) * inv_var
     ST = 0.5 * jnp.mean((A[:, None] - AB) ** 2, axis=0) * inv_var
-    return S1, ST
+    return jnp.where(undefined, jnp.nan, S1), jnp.where(undefined, jnp.nan, ST)
 
 
 def _janon_monod(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
@@ -527,11 +532,11 @@ def _mauntz_kucherenko(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     Returns:
         ``(S1, ST)``, each of shape ``(D,)``.
     """
-    inv_var = _pooled_inv_var(A, B)
+    inv_var, undefined = _pooled_inv_var(A, B)
     N = A.shape[0]
     S1 = ((B @ AB - B @ A) / N) * inv_var
     ST = ((A @ A - A @ AB) / N) * inv_var
-    return S1, ST
+    return jnp.where(undefined, jnp.nan, S1), jnp.where(undefined, jnp.nan, ST)
 
 
 def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Array]:
@@ -685,7 +690,7 @@ def second_order_kernel(
             S1, ST = _azzini_rosati(A, AB, BA, B)
         else:
             S1, ST = _FIRST_TOTAL[estimator](A, AB, B)
-        inv_var = _pooled_inv_var(A, B)
+        inv_var, undefined = _pooled_inv_var(A, B)
         # Vjk = E[BA_j AB_k] - E[A B], over the sample axis. The cross-moment
         # E[BA_j AB_k] is written as an explicit matrix product, ``BA.T @ AB``,
         # instead of a materialised ``(N, D, D)`` outer product followed by a
@@ -700,7 +705,7 @@ def second_order_kernel(
         # forward-mode gradients to ~7e-18.
         N = A.shape[0]
         Vjk = (BA.T @ AB / N - jnp.mean(A * B)) * inv_var
-        S2 = Vjk - S1[:, None] - S1[None, :]
+        S2 = jnp.where(undefined, jnp.nan, Vjk) - S1[:, None] - S1[None, :]
         return S1, ST, S2
 
     return kernel
