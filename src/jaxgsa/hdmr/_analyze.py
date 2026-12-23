@@ -70,6 +70,7 @@ from jaxgsa.hdmr._fit import (
     _resolve_fit_widths,
     pair_solve_warning,
 )
+from jaxgsa.hdmr._resample import build_basis, can_resample, refit
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
 from jaxgsa.problem import Problem
 
@@ -1057,10 +1058,44 @@ def indices(
     return HDMRIndices(*(core.layout.squeeze(getattr(core, name)) for name in _INDEX_FIELDS))
 
 
+def _bootstrap_basis(
+    problem: Problem,
+    X: Array,
+    Y: Array,
+    *,
+    order: int = 2,
+    n_intervals: int = 2,
+    slice_chunk_size: int | None = None,
+    batch_size: int | None = None,
+) -> tuple[Array, ...]:
+    """The bases a resample can be refitted from, or nothing.
+
+    The defaults are those of :func:`_hdmr_core`.
+
+    Returns:
+        ``(B,)``, the bases of the sample, when
+        :func:`jaxgsa.hdmr._resample.refit` serves the fit. Otherwise ``()``:
+        each resample is then a fit from the rows, as the point estimate is.
+        A caller's own row batch or slice chunk also gives ``()``.
+    """
+    N, D = X.shape
+    L = math.prod(Y.shape[1:])
+    if (batch_size or N) < N or (slice_chunk_size or L) < L or X.dtype != Y.dtype:
+        return ()
+    order = min(order, D)
+    if not can_resample(N, D, L, order=order, n_intervals=n_intervals, dtype=Y.dtype):
+        return ()
+    static = _get_hdmr_static_data(D, order, n_intervals)
+    X_n = cdf_to_unit_interval(X, problem)
+    c2, beta2 = jnp.asarray(static.c2, dtype=int), jnp.asarray(static.beta2, dtype=int)
+    return (build_basis(X_n, c2, beta2, n_intervals=n_intervals),)
+
+
 def _hdmr_replicate(
     rows: Array,
     X: Array,
     Y: Array,
+    B: Array | None = None,
     *,
     problem: Problem,
     order: int,
@@ -1070,7 +1105,29 @@ def _hdmr_replicate(
     slice_chunk_size: int | None,
     batch_size: int | None,
 ) -> dict[str, Array]:
-    """Refit the expansion on the rows ``rows`` and return the index fields."""
+    """Refit the expansion on the rows ``rows`` and return the index fields.
+
+    ``B`` holds the bases of :func:`_bootstrap_basis`, if it gave them.
+    """
+    if B is not None:
+        D = X.shape[1]
+        Y_3d, _ = _prepare_Y(Y)
+        N, T, K = Y_3d.shape
+        Sa, Sb, S = (
+            a.reshape(T, K, -1)
+            for a in refit(
+                rows,
+                B,
+                Y_3d.reshape(N, T * K),
+                D=D,
+                n_intervals=n_intervals,
+                max_iter=max_iter,
+                ridge=float(ridge),
+            )
+        )
+        c2 = jnp.asarray(_get_hdmr_static_data(D, 2, n_intervals).c2, dtype=int)
+        no_triples = jnp.zeros((0, 3), dtype=int)
+        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _compute_ST(S, c2, no_triples, D)}
     core = _hdmr_core(
         problem,
         X[rows],
@@ -1160,11 +1217,11 @@ def _bootstrap_indices(
 ) -> dict[str, Array]:
     """Refit the expansion on ``n_bootstrap`` row resamples.
 
-    One replicate is a full refit: the rows are drawn with replacement, the
-    B-spline bases are rebuilt on them, the backfitting runs again and the
-    F-test is redone. No part of an HDMR index survives a resample without
-    that, so the cost is ``n_bootstrap`` fits — an order of magnitude above a
-    method that only re-reduces per-row numbers it already holds.
+    One replicate is a full refit: the rows are drawn with replacement and
+    the expansion is fitted again. The cost is ``n_bootstrap`` fits. An
+    order-2 float64 fit that uses the dense pair solve refits from one
+    weighted Gram matrix per resample (:mod:`jaxgsa.hdmr._resample`), in one
+    jitted ``lax.map``. The rest of this text is about the other fits.
 
     How the replicates run depends on the fit's size; the row draws are the
     same either way (see :func:`_jit_replicates`). A small fit runs all
@@ -1210,11 +1267,20 @@ def _bootstrap_indices(
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
     )
-    return (bootstrap_draws if jit_ok else bootstrap_draws_host)(
+    basis = _bootstrap_basis(
+        problem,
+        X,
+        Y,
+        order=order,
+        n_intervals=n_intervals,
+        slice_chunk_size=slice_chunk_size,
+        batch_size=batch_size,
+    )
+    return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
         key,
         n_bootstrap,
         _hdmr_replicate,
-        (X, Y),
+        (X, Y, *basis),
         static=(
             ("problem", problem),
             ("order", order),
