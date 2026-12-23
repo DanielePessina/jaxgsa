@@ -578,6 +578,42 @@ def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array
     return map_draws(one, resample_keys(key, n_bootstrap), width)
 
 
+# A replicate variance below this fraction of the mean square it comes from has
+# lost digits to the subtraction. The bootstrap computes it again from the rows.
+_CANCELLED_FRACTION = 1e-2
+
+# Rows times replicates that :func:`exact_variances` holds in one block.
+_EXACT_BLOCK = 2**22
+
+
+def exact_variances(counts: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Compute the output variance of some replicates from the rows they drew.
+
+    Each replicate is centred on one of its own rows first, so a replicate
+    whose rows all have the same output gives exactly 0. The arithmetic is
+    float64 on the host.
+
+    Args:
+        counts: Draw counts of the replicates, shape ``(R, N)``.
+        y: One output slice, shape ``(N,)``.
+
+    Returns:
+        The variances (ddof=0), shape ``(R,)``, float64.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    n = y.shape[0]
+    out = np.empty(counts.shape[0])
+    step = max(1, _EXACT_BLOCK // n)
+    for start in range(0, counts.shape[0], step):
+        c = counts[start : start + step]
+        with np.errstate(over="ignore", invalid="ignore"):
+            # A row the replicate did not draw must not add 0 * inf.
+            dev = np.where(c > 0, y - y[np.argmax(c > 0, axis=1)][:, None], 0.0)
+            dev -= (np.sum(c * dev, axis=1) / n)[:, None]
+            out[start : start + step] = np.sum(c * dev**2, axis=1) / n
+    return out
+
+
 def _output_shift(Y_chunk: Array) -> Array:
     """Return one constant per output slice, to centre the output sums on.
 
