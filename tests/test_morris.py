@@ -938,3 +938,29 @@ def test_float32_outputs_stay_float32_under_x64():
         sigma = np.asarray(res.sigma)
     np.testing.assert_allclose(mu_star, np.asarray(ref.mu_star), rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(sigma, np.asarray(ref.sigma), rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("extra", [1e4, 1e8, 1e12])
+def test_bootstrap_keeps_its_digits_next_to_one_large_effect(dtype, extra):
+    """A resample without the large effect has its own mean and sigma.
+
+    The matrix product centres all resamples on one mean. That mean lies far
+    from such a resample, and its sigma came out as 0.
+    """
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    rng = np.random.default_rng(0)
+    with jax.enable_x64(dtype is np.float64):
+        ee = rng.normal(size=(64, 3, 1, 2)).astype(dtype)
+        ee[7, 1, 0, 0] += extra
+        ee[:, 2] = 0.1  # a constant effect stays at a sigma of 0
+        idx = rng.integers(0, 64, size=(100, 64))
+        got = _bootstrap_draws(jnp.asarray(ee), jnp.asarray(idx), None)
+    drawn = ee.astype(np.float64)[idx]  # (R, r, D, T, K)
+    want = (drawn.mean(1), np.abs(drawn).mean(1), drawn.std(1, ddof=1))
+    rtol, atol = (1e-10, 1e-12) if dtype is np.float64 else (1e-4, 1e-5)
+    for values, reference in zip(got, want, strict=True):
+        np.testing.assert_allclose(
+            np.asarray(values), np.moveaxis(reference, 1, -1), rtol=rtol, atol=atol
+        )
