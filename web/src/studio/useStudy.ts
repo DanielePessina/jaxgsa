@@ -430,6 +430,13 @@ export function useStudy(engine: Engine) {
   };
 
   const load = async (name: string, read: () => Promise<RawTable>) => {
+    // A study still being made for an earlier file must not land on top of this one.
+    if (making) {
+      token.current++;
+      engine.cancel();
+      setMaking(false);
+    }
+
     const mine = ++opens.current;
     setOpening(name);
     setError(null);
@@ -467,8 +474,10 @@ export function useStudy(engine: Engine) {
   const used = () => {
     if (design && sheet && table && match) {
       const D = design.nParams;
-      const x = new Float64Array(usableRuns.length * D);
-      usableRuns.forEach((r, i) => x.set(design.samples.subarray(r * D, (r + 1) * D), i * D));
+      // The whole design as it is: the worker then gets one copy of it, not two.
+      const x = complete ? design.samples : new Float64Array(usableRuns.length * D);
+
+      if (!complete) usableRuns.forEach((r, i) => x.set(design.samples.subarray(r * D, (r + 1) * D), i * D));
 
       return { columns: readRunOutputs(sheet, table, roles, match, usableRuns), x, rowCount: usableRuns.length, ids: usableRuns };
     }

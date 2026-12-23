@@ -1,17 +1,84 @@
-import { computeDesign, computeJob } from "./compute";
-import { DESIGN_METHODS, GIVEN_METHODS } from "./methodFacts";
-import type { Engine } from "./engineApi";
+/**
+ * The engine the page uses. Every request gets a new worker, which ends with
+ * the request. Memory never builds up between requests, and stopping is
+ * immediate: a worker that is computing cannot read a message.
+ */
 
-/** PLACEHOLDER: computes on the page until the worker is in. */
+import type { GeneratedDesign } from "@/site/model";
+import type { AnalysisReply, AnalysisRequest } from "./analysis.worker";
+import type { Engine } from "./engineApi";
+import { DESIGN_METHODS, GIVEN_METHODS } from "./methodFacts";
+
+const CRASHED = "The calculation stopped. The table may be too large for this browser.";
+
 export function createWorkerEngine(): Engine {
+  /** Ends the open request, or null when nothing is running. */
+  let stop: (() => void) | null = null;
+
+  const cancel = () => stop?.();
+
+  /** Send one request. `onReply` returns true on the last reply. Resolves to false when cancelled. */
+  const ask = (request: AnalysisRequest, onReply: (reply: AnalysisReply) => boolean): Promise<boolean> => {
+    cancel();
+
+    return new Promise<boolean>((resolve, reject) => {
+      const worker = new Worker(new URL("./analysis.worker.ts", import.meta.url), { type: "module" });
+      let open = true;
+
+      const close = (settle: () => void) => {
+        if (!open) return;
+        open = false;
+        stop = null;
+        worker.terminate();
+        settle();
+      };
+
+      const fail = (text: string) => close(() => reject(new Error(text)));
+
+      stop = () => close(() => resolve(false));
+
+      worker.onmessage = (event: MessageEvent<AnalysisReply>) => {
+        // Replies already on their way when the request ended are dropped.
+        if (!open) return;
+        const reply = event.data;
+
+        if (reply.kind === "failed") fail(reply.message);
+        else if (onReply(reply)) close(() => resolve(true));
+      };
+
+      worker.onerror = () => fail(CRASHED);
+      worker.onmessageerror = () => fail(CRASHED);
+
+      try {
+        worker.postMessage(request);
+      } catch {
+        fail(CRASHED);
+      }
+    });
+  };
+
   return {
     methods: [...DESIGN_METHODS, ...GIVEN_METHODS],
-    generate: computeDesign,
-    run: async (job, onProgress, onResult) => {
-      await computeJob(job, onProgress, onResult);
+    cancel,
+    generate: async (recipe) => {
+      const made: GeneratedDesign[] = [];
 
-      return true;
+      await ask({ kind: "generate", recipe }, (reply) => {
+        if (reply.kind === "design") made.push(reply.design);
+
+        return reply.kind === "design";
+      });
+
+      if (made.length === 0) throw new Error("Stopped.");
+
+      return made[0];
     },
-    cancel: () => {},
+    run: (job, onProgress, onResult) =>
+      ask({ kind: "run", job }, (reply) => {
+        if (reply.kind === "progress") onProgress(reply.progress);
+        else if (reply.kind === "result") onResult(reply.result);
+
+        return reply.kind === "done";
+      }),
   };
 }

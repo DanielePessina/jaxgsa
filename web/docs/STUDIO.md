@@ -18,6 +18,7 @@ The page has one screen: the user's table, with the study beside it. There are t
 ## Rules
 
 - No data leaves the browser. There is no server.
+- The page never computes. Every calculation gets its own worker (`studio/workerEngine.ts`), which ends with the calculation. Stop ends it at once.
 - An uploaded file is hostile: it opens in a worker, with limits on size, rows, columns and time (`tables/cells.ts`). Formulas never run. Text that looks like a formula is made harmless in exports.
 - Nothing is dropped or changed without a word. Every guess shows on the page. Rows are left out only when the user agrees.
 - Input ranges are a guess until the user confirms them.

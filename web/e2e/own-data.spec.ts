@@ -212,3 +212,11 @@ for (const [title, method, labels] of GOLDENS) {
     }
   });
 }
+
+test("own data: summary rows and columns that are easy to misread are pointed out", async ({ studio, page }) => {
+  const rows = lab.slice(1, 60).map((r, i) => [i + 1, r[2], r[3], r[7]]);
+  await studio.drop(file("s.csv", toText([["Sample", "Flow", "EC50", "Pressure"], ...rows, ["Average", 75, 1.5, 60]])));
+  await expect(page.getByRole("checkbox", { name: /Leave this row out/ })).toBeVisible();
+  await expect(studio.summary("Ignored")).toHaveText("Sample");
+  await expect(page.getByText(/Pressure/).first()).toBeVisible();
+});

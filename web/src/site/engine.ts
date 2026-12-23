@@ -49,10 +49,11 @@ let started: Promise<void> | null = null;
 
 /**
  * Start the jax-js runtime once, on the `wasm` device. It computes in float64,
- * which the comparison with Python needs. WebGPU has float32 only.
+ * which the comparison with Python needs. WebGPU has float32 only, so the
+ * graphics card is never asked for.
  */
 export function initEngine(): Promise<void> {
-  started ??= init().then(() => {
+  started ??= init("wasm").then(() => {
     defaultDevice("wasm");
   });
 

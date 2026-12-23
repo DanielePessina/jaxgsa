@@ -172,7 +172,8 @@ export function Results({ study }: { study: Study }) {
             aria-label="Progress"
             className="h-2 w-full accent-primary"
             max={progress.steps * progress.slices}
-            value={progress.step * progress.slices + progress.slice}
+            // One method on one output has no steps to count, so the bar only shows that it works.
+            value={progress.steps * progress.slices === 1 ? undefined : progress.step * progress.slices + progress.slice}
           />
         </div>
       )}
@@ -181,7 +182,7 @@ export function Results({ study }: { study: Study }) {
           <p className="text-muted-foreground">
             From {plural(study.rowsUsed, "row")}.
             {study.rowsLeftOut > 0 && ` ${plural(study.rowsLeftOut, "row")} left out. The Excel file lists them.`}
-            {!progress && results.length < study.methods.length && " You stopped before the other methods ran."}
+            {!progress && results.length < study.methods.length && " The other methods did not finish."}
           </p>
           {results.length > 1 && (
             <div role="group" aria-label="Method" className="flex flex-wrap gap-1.5">
