@@ -1191,3 +1191,27 @@ def test_p_values_count_exact_ties(n, ones):
     permuted = np.abs(n * (y[perms] @ X) - X.sum(axis=0) * y.sum())
     count = (permuted >= observed).sum(axis=0)
     np.testing.assert_allclose(np.asarray(result.p_values), (1 + count) / (1 + n_perms), rtol=1e-5)
+
+
+def test_a_near_tie_does_not_count():
+    """The next value of ``|n * n11 - nx * ny|`` below the observed one is 1 less."""
+    n, nx, ny, both, n_perms = 401, 199, 134, 72, 200
+    x = np.arange(n) < nx
+    y = (np.arange(n) < both) | ((np.arange(n) >= nx) & (np.arange(n) < nx + ny - both))
+    problem = Problem.from_dict({"x": (0.0, 1.0)})
+    key = jax.random.key(1)
+    result = analyze(
+        problem,
+        jnp.asarray(x[:, None], float),
+        jnp.asarray(y, float),
+        n_perms=n_perms,
+        key=key,
+        verbose=False,
+    )
+    draws = jax.random.split(jax.random.fold_in(key, 0), n_perms)
+    perms = np.asarray(jax.vmap(lambda k: jax.random.permutation(k, n))(draws))
+    statistic = np.abs(n * (x & y[perms]).sum(axis=1) - nx * ny)
+    observed = abs(n * both - nx * ny)
+    assert np.any(statistic == observed - 1)
+    expected = (1 + (statistic >= observed).sum()) / (1 + n_perms)
+    np.testing.assert_allclose(float(result.p_values[0]), expected, rtol=1e-5)
