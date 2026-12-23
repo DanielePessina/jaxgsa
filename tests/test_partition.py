@@ -11,6 +11,7 @@ from jaxgsa import Problem, borgonovo, optimal_transport
 from jaxgsa._core import batching
 from jaxgsa._core.partition import (
     _bucket_width,
+    _build_class_indices,
     _class_layout,
     plan_partition,
     replicate_blocks,
@@ -206,3 +207,23 @@ def test_ot_blocks_match_one_block(tiny_budget, mode, x64):
     np.testing.assert_allclose(
         np.asarray(ref.ot_dummy), np.asarray(blocked.ot_dummy), rtol=_RTOL[x64], atol=_ATOL[x64]
     )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("N", [50, 1000, 2**16, 2**16 + 1])
+def test_class_indices_are_a_stable_argsort_of_each_resample(N, dtype):
+    """Ties, NaN and signed zeros keep the row order of the resample."""
+    rng = np.random.default_rng(0)
+    X = rng.random((N, 4)).astype(dtype)
+    X[:, 1] = np.floor(X[:, 1] * 7)
+    X[:, 2] = np.where(X[:, 2] < 0.1, np.nan, X[:, 2])
+    X[:, 3] = rng.choice(np.array([-1.0, -0.0, 0.0]), N)
+    all_idx = np.concatenate([np.arange(N)[None], rng.integers(0, N, (2, N))]).astype(np.int32)
+    take, _ = _class_layout(N, 7)
+    with jax.enable_x64(dtype == "float64"):
+        got = np.asarray(
+            _build_class_indices(jnp.asarray(X), jnp.asarray(all_idx), jnp.asarray(take))
+        )
+    for r, rows in zip(got, all_idx, strict=True):
+        orders = np.argsort(X[rows], axis=0, kind="stable")
+        np.testing.assert_array_equal(r, rows[orders].T[:, take])

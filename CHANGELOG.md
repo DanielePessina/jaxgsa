@@ -25,6 +25,7 @@
 
 ### Changed
 
+- `borgonovo.analyze` and `optimal_transport.analyze` are faster with a bootstrap, and every value stays the same. With 8 inputs, 10 outputs, N = 8192 and 40 resamples, `borgonovo.analyze` takes 1.3 s instead of 4.3 s (float64) and 0.61 s instead of 1.0 s (float32) on an M1 Pro. With one output, N = 2048 and 100 resamples it takes 119 ms instead of 146 ms (float64) and 76 ms instead of 114 ms (float32). XLA merged a division into the density sum, which made the sum slower. From 4 outputs per batch, the kernel now keeps the two apart. The step that sorts each resample into classes now sorts integers and takes less than half the time, up to N = 65536. With one output, N = 8192 and 100 resamples, `optimal_transport.analyze` takes 182 ms instead of 278 ms (float64).
 - `kucherenko.analyze`, `dgsm.analyze` and the per-curve check of `efast.analyze` no longer warn about a constant output slice or search curve under `on_invalid="skip"`. Every other method already skipped this warning under `"skip"`, as the docs say. The indices and bounds of that slice are still NaN.
 - The two bootstrap replicate warnings of `vkoga` now say that the draws are "left out of the confidence intervals", in the words of the shared warning. The warning about singular kernel fits now starts with `jaxgsa.vkoga:`.
 - `sobol` bootstrap with `"martinez"` or `"janon-monod"` is up to about 70% (many outputs, float32) and 15% slower, from the extra columns of the exact test. The memory model counts them.

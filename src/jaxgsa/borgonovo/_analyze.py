@@ -226,6 +226,14 @@ _MAX_AUTO_COL_BATCH = 16
 _MIN_GRID_TILE = 2
 
 
+# Narrowest column batch that keeps the class-density sum apart from the
+# division by the bandwidth. XLA (0.11.2, CPU) otherwise fuses the division
+# into the sum. In batches of 8 and 16 columns that made ``analyze`` 1.2x to
+# 2.8x slower, for N = 2048 and 8192 in both precisions. A batch of 4 was
+# slower by up to 1.6x or the same. For one column the fused kernel can be
+# the faster one, so a narrow batch leaves the choice to XLA.
+_MIN_SPLIT_BATCH = 4
+
 # Fewest samples that still build two conditioning classes with a density
 # each. Below this there is nothing to compare.
 _MIN_KEPT = 4
@@ -393,6 +401,7 @@ def _get_delta_kernel(
         flat_cols = _zero_variance_mask(Y_cols)
         Y_cols = Y_cols.astype(dtype)
         N = Y_cols.shape[0]  # every row belongs to exactly one class per parameter
+        split = min(col_batch or Y_cols.shape[1], Y_cols.shape[1]) >= _MIN_SPLIT_BATCH
         # Every column is centred on its sample mean. Delta and S1 are both
         # shift-invariant, and the output grid moves with the data. Without
         # this, a float32 output with a large mean loses S1 to cancellation:
@@ -464,7 +473,10 @@ def _get_delta_kernel(
                     ..., None, None
                 ]
                 k = jnp.exp(-0.5 * u * u) * mask_b[..., None, :]
-                return k.sum(axis=-1) / (safe_counts[..., None] * safe_h[..., None] * _SQRT_2PI)
+                total = k.sum(axis=-1)
+                if split:
+                    total = jax.lax.optimization_barrier(total)
+                return total / (safe_counts[..., None] * safe_h[..., None] * _SQRT_2PI)
 
             fyc = _over_grid(_density_tile, grid)
             fyc = jnp.where((h > 0)[..., None], fyc, 0.0)  # (Dg, M, G)
