@@ -50,7 +50,7 @@ function Order({ study }: { study: Study }) {
           onChange={(e) => study.setOrder(e.target.value)}
         />
       </label>
-      <p id={`${id}-help`} className={study.orderError ? "text-destructive" : "text-muted-foreground"}>
+      <p id={`${id}-help`} className={study.orderError ? "text-destructive-text" : "text-muted-foreground"}>
         {study.orderError ?? "Used by PCE and Shapley. The fit lowers it when there are too few rows, and says so."}
       </p>
     </div>
@@ -94,7 +94,7 @@ export function Setup({ study }: { study: Study }) {
           )}
         </div>
       )}
-      {badRange && <p className="text-destructive">{badRange.name}: {badRange.error}.</p>}
+      {badRange && <p className="text-destructive-text">{badRange.name}: {badRange.error}.</p>}
       <Button
         type="button"
         size="lg"

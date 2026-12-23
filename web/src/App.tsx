@@ -5,7 +5,7 @@ import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { clearPersistedSession } from "@/site/session";
-import { AddTable, usePasteTable } from "@/studio/AddTable";
+import { AddTable, FileButton, useAnywhere } from "@/studio/AddTable";
 import { ColumnSummary, DataGrid, ReadingOptions, RunsGrid, type RowTarget } from "@/studio/DataGrid";
 import { factsOf, METHOD_FACTS } from "@/studio/methodFacts";
 import { Cautions, ErrorNote, Problems } from "@/studio/Problems";
@@ -58,6 +58,8 @@ function TakeAway({ study }: { study: Study }) {
 function TableScreen({ study }: { study: Study }) {
   const [target, setTarget] = useState<RowTarget | null>(null);
   const { raw, design, recipe } = study;
+  /** The run table came back without results. */
+  const waiting = design !== null && study.table !== null && study.unfilled;
   const busyOrDone = study.progress !== null || study.results.length > 0;
 
   // The button that starts a run goes away, so focus moves on to the results.
@@ -72,7 +74,10 @@ function TableScreen({ study }: { study: Study }) {
           <h1 tabIndex={-1} className="min-w-0 text-xl font-medium break-words outline-none">
             {raw ? raw.source : `${design ? METHOD_FACTS[design.method].title : ""} run table`}
           </h1>
-          <ReadingOptions study={study} />
+          <span className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <ReadingOptions study={study} />
+            {raw && !waiting && <FileButton study={study} label="Replace this table">Replace the table</FileButton>}
+          </span>
         </div>
         {design && (
           <p className="text-sm text-muted-foreground">
@@ -91,6 +96,7 @@ function TableScreen({ study }: { study: Study }) {
         {raw ? (
           <>
             {!busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
+            {waiting && <AddTable study={study} title="Drop the filled-in table here" />}
             <Cautions study={study} />
             <Results study={study} />
             {busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
@@ -132,7 +138,7 @@ export default function App() {
   const screen = study.raw ? `table:${study.raw.source}` : study.design ? "runs" : study.kind === "runs" ? "form" : "start";
   const shown = useRef(screen);
 
-  usePasteTable(study, screen !== "form");
+  useAnywhere(study, screen !== "form");
 
   // Move focus with the page, so keyboard and screen reader users follow it.
   useEffect(() => {

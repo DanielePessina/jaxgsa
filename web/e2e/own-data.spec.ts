@@ -31,7 +31,7 @@ for (const [name, make] of FILES) {
 }
 
 /** From the comma-separated version. The point is that all versions agree. */
-const REFERENCE_ST: number[] = [];
+const REFERENCE_ST = [0.5412651613160521, 0.15620798588410648, 0.3135641740113275, 0.0020278559029636503];
 
 test("own data: an Excel workbook with several sheets and title rows", async ({ studio, page }) => {
   await studio.drop("e2e/fixtures/campaign.xlsx");
@@ -99,6 +99,21 @@ test("own data: ranges are a guess until the user confirms them, and they change
   await page.getByLabel("Lowest value of pH").fill("9");
   await expect(studio.compute).toBeDisabled();
   await expect(page.getByText(/lowest value must be below/).first()).toBeVisible();
+});
+
+test("own data: a corrected copy of the file keeps the ranges, and can be dropped anywhere", async ({ studio, page }) => {
+  const broken = labTable();
+  broken[5][2] = "";
+  await studio.drop(file("lab.csv", toText(broken)));
+  await page.getByLabel("Lowest value of pH").fill("5");
+  await page.evaluate((text) => {
+    const data = new DataTransfer();
+    data.items.add(new File([text], "lab-fixed.csv"));
+    document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+  }, toText(lab));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("lab-fixed.csv");
+  await expect(page.getByText(/cannot be used/)).toHaveCount(0);
+  await expect(page.getByLabel("Lowest value of pH")).toHaveValue("5");
 });
 
 test("own data: roles can be changed, and a bad choice is explained", async ({ studio, page }) => {

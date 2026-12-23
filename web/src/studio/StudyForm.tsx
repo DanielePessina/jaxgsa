@@ -132,7 +132,7 @@ function Settings({ study, method }: { study: Study; method: DesignMethod }) {
         aria-describedby={sizeErrors[key] ? `${id}-${key}-error` : undefined}
         onChange={(e) => study.setForm({ [key]: e.target.value })}
       />
-      {sizeErrors[key] && <p id={`${id}-${key}-error`} className="text-xs text-destructive">{sizeErrors[key]}</p>}
+      {sizeErrors[key] && <p id={`${id}-${key}-error`} className="text-xs text-destructive-text">{sizeErrors[key]}</p>}
     </div>
   );
 

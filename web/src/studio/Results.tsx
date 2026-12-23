@@ -88,7 +88,7 @@ function ResultView({ study, result }: { study: Study; result: AnalysisResult })
           {outputs.length > 1 && (
             <label className="flex min-w-0 items-center gap-2">
               Output
-              <select className={`${FIELD} max-w-48 cursor-pointer`} value={slice.output} onChange={(e) => setOutput(e.target.value)}>
+              <select aria-label="Output" className={`${FIELD} max-w-48 cursor-pointer`} value={slice.output} onChange={(e) => setOutput(e.target.value)}>
                 {outputs.map((o) => <option key={o}>{o}</option>)}
               </select>
             </label>
@@ -96,7 +96,7 @@ function ResultView({ study, result }: { study: Study; result: AnalysisResult })
           {shown.length > 1 && (
             <label className="flex items-center gap-2">
               Time
-              <select className={`${FIELD} cursor-pointer`} value={slice.time} onChange={(e) => setTime(Number(e.target.value))}>
+              <select aria-label="Time" className={`${FIELD} cursor-pointer`} value={slice.time} onChange={(e) => setTime(Number(e.target.value))}>
                 {shown.map((s) => <option key={s.time} value={s.time}>{s.time}</option>)}
               </select>
             </label>

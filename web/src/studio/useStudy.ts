@@ -40,6 +40,7 @@ import {
   matchName,
   roundOutward,
   RUN_ID,
+  type Interpretation,
   type DecimalMark,
   type Role,
 } from "@/tables/interpret";
@@ -74,6 +75,8 @@ function guessSheet(raw: RawTable): number {
 
   return Math.max(0, size.indexOf(Math.max(...size)));
 }
+
+const columnKey = (t: Interpretation) => JSON.stringify(t.columns.map((c) => [c.index, c.name]));
 
 /** Turn range fields into a marginal, or say what is wrong with them. */
 export function readRange(range: InputRange): { spec: MarginalSpec | null; error: string | null } {
@@ -199,6 +202,11 @@ export function useStudy(engine: Engine) {
   const columnProblems = useMemo(
     () => (table ? findColumnProblems(table, roles, design !== null) : []),
     [table, roles, design],
+  );
+
+  const unfilled = useMemo(
+    () => (table?.columns ?? []).every((c) => roles.get(c.index) !== "output" || c.numbers === 0),
+    [table, roles],
   );
 
   const rowProblems = useMemo(
@@ -392,9 +400,17 @@ export function useStudy(engine: Engine) {
       if (!current) return;
     }
 
+    const index = guessSheet(next);
     clearTable();
     setRaw(next);
-    setSheetIndex(guessSheet(next));
+    setSheetIndex(index);
+
+    // A corrected copy of the same table keeps the choices made on it.
+    if (!current && table && columnKey(interpretSheet(next.sheets[index])) === columnKey(table)) {
+      setChosen(chosen);
+      setRanges(ranges);
+    }
+
     setFilledByExample(byExample);
     setKind(current ? "runs" : "data");
   };
@@ -517,7 +533,7 @@ export function useStudy(engine: Engine) {
       void adopt(readText(exampleTable(), "example-lab-export.csv"));
     },
     // table
-    raw, sheet, sheetIndex, table, guesses, roles, columnProblems, rowProblems, data, linked, outside, inputRanges, source,
+    raw, sheet, sheetIndex, table, guesses, roles, columnProblems, unfilled, rowProblems, data, linked, outside, inputRanges, source,
     setSheet: (i: number) => {
       const keep = raw;
       clearTable();
