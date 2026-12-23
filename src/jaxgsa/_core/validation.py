@@ -867,6 +867,29 @@ def _join_capped(labels: list[str], *, limit: int = 5) -> str:
     return f"{shown}, ... and {len(labels) - limit} more"
 
 
+def _slice_labels(
+    flat: list[int], trailing: tuple[int, ...], output_names: tuple[str, ...] | None
+) -> list[str]:
+    """Name output slices by their flat index, for a warning.
+
+    Args:
+        flat: Flat slice indices, row-major over ``trailing``.
+        trailing: The output axes of ``Y``: ``(K,)`` or ``(T, K)``.
+        output_names: One name per output, or ``None``.
+
+    Returns:
+        One label per slice, such as ``k=1 ('mass')`` or ``(t=0, k=1)``.
+    """
+    K = trailing[-1]
+
+    def name(k: int) -> str:
+        return f"k={k}" if output_names is None else f"k={k} ('{output_names[k]}')"
+
+    if len(trailing) == 1:
+        return [name(i) for i in flat]
+    return [f"(t={i // K}, {name(i % K)})" for i in flat]
+
+
 def _warn_zero_variance_slices(
     Y: Array,
     output_names: tuple[str, ...] | None = None,
@@ -921,11 +944,6 @@ def _warn_zero_variance_slices(
         # Diagnostics should not mask the entrypoint's primary shape error.
         output_names = None
 
-    def _fmt_k(k: int) -> str:
-        if output_names is not None:
-            return f"k={k} ('{output_names[k]}')"
-        return f"k={k}"
-
     # Two different slices turn every index into 0/0 = NaN, and both must be
     # caught. A slice that is exactly constant: tested with _is_constant_slice,
     # because a constant float32 slice rarely has a bit-exact zero variance.
@@ -953,7 +971,7 @@ def _warn_zero_variance_slices(
     zero_indices = [int(i) for i in jnp.where(zero_mask)[0]]
 
     if len(trailing) == 1:  # single-timestep: flat index equals output index k
-        labels = [_fmt_k(k) for k in zero_indices]
+        labels = _slice_labels(zero_indices, trailing, output_names)
         warnings.warn(
             f"{method}: {n_zero}/{n_outputs} output(s) have zero variance "
             f"({_join_capped(labels)}) — {plural_tail}",
@@ -961,7 +979,7 @@ def _warn_zero_variance_slices(
             category=JaxgsaWarning,
         )
     elif len(trailing) == 2:  # multi-timestep: flat index encodes (t, k) in row-major order
-        affected = [f"(t={idx // K}, {_fmt_k(idx % K)})" for idx in zero_indices]
+        affected = _slice_labels(zero_indices, trailing, output_names)
         warnings.warn(
             f"{method}: {n_zero}/{n_outputs} output slice(s) have zero variance "
             f"[{_join_capped(affected)}] — {plural_tail}",
