@@ -962,6 +962,23 @@ def moment_width(estimator: str, calc_second_order: bool, n: int, D: int) -> int
     return _N_SCALAR_COLUMNS + _N_BLOCKS[estimator] * D + tests
 
 
+def moment_feature_copies(estimator: str) -> int:
+    """Return how many copies of the feature matrix its construction holds.
+
+    Janon-Monod and Martinez have a block of digit columns per input, and XLA
+    builds it next to the concatenated matrix. The columns of the other
+    estimators are written straight into it. Measured from the temporary size
+    of the compiled resampler (jax 0.11, CPU).
+
+    Args:
+        estimator: One of :data:`ESTIMATORS`.
+
+    Returns:
+        2 for the pair estimators, 1 for the others.
+    """
+    return 2 if estimator in _PAIR_ESTIMATORS else 1
+
+
 def _test_features(blocks: tuple[str, ...], A: Array, AB: Array, B: Array) -> Array:
     """Feature columns that find the resamples with a zero denominator.
 

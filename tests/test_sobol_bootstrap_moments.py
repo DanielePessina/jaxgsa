@@ -8,8 +8,10 @@ import pytest
 import jaxgsa
 from jaxgsa._core.bootstrap import draw_rows, resample_keys
 from jaxgsa.problem import Problem
+from jaxgsa.sobol import _chunking
 from jaxgsa.sobol._analyze import _separate_output_values
-from jaxgsa.sobol._bootstrap import _bootstrap_indices
+from jaxgsa.sobol._bootstrap import _bootstrap_indices, _resample_kernel
+from jaxgsa.sobol._chunking import resolve_bootstrap_widths
 from jaxgsa.sobol._estimators import (
     ESTIMATORS,
     first_total_kernel,
@@ -94,6 +96,39 @@ def test_draws_do_not_depend_on_resample_chunk_width(near_constant):
         assert whole[3].shape == parts[3].shape == (1, 10)
     else:
         assert whole[3] is None and parts[3] is None
+
+
+@pytest.mark.parametrize("n_bootstrap", [1000, 5000])
+def test_resamples_do_not_narrow_the_slice_width(n_bootstrap):
+    """One bootstrap call carries many output slices at the default budget.
+
+    The kernel gathers no copy of the data per resample. A width of 1, as
+    before, draws all the resamples again for every output slice.
+    """
+    cs, rs = resolve_bootstrap_widths(None, 100, n_bootstrap, 8192, 8, False, 8, "saltelli-jansen")
+    assert cs == 100
+    assert rs >= 128
+
+
+@pytest.mark.parametrize("itemsize", [4, 8])
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize("n, d", [(256, 2), (8192, 8), (65536, 30)])
+def test_resampler_memory_stays_near_the_budget(monkeypatch, n, d, second, estimator, itemsize):
+    """The compiled resampler's temporary memory fits the budget it was sized for."""
+    if requires_second_order_design(estimator) and not second:
+        pytest.skip("needs a second-order design")
+    budget = 2**30
+    monkeypatch.setattr(_chunking, "get_memory_budget", lambda: budget)
+    cs, rs = resolve_bootstrap_widths(None, 2000, 1000, n, d, second, itemsize, estimator)
+    with jax.enable_x64(itemsize == 8):
+        dtype = {4: jnp.float32, 8: jnp.float64}[itemsize]
+        y, z = (jax.ShapeDtypeStruct((cs, n, *t), dtype) for t in ((), (d,)))
+        keys = jax.eval_shape(lambda: resample_keys(jax.random.key(0), rs))
+        kernel = _resample_kernel(estimator, second, d, True)
+        stats = kernel.lower(keys, y, z, z if second else None, y).compile().memory_analysis()
+    used = stats.temp_size_in_bytes + stats.argument_size_in_bytes + stats.output_size_in_bytes
+    assert used <= 1.25 * budget
 
 
 def test_inert_input_first_order_replicates_are_exactly_zero():

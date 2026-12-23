@@ -20,9 +20,11 @@ two live working copies. Second order used to be quadratic in ``D``
 because every second-order estimator formed an ``(N, D, D)`` outer product;
 since ``_estimators.second_order_kernel`` writes the cross-moment as an
 explicit matrix product (``BA.T @ AB``), that term no longer materialises and
-the per-slice cost is linear in ``D`` for both orders. Bootstrap also derives
-a resample width from the same model, so a small output chunk cannot leave
-an arbitrarily large ``R`` axis in one device call.
+the per-slice cost is linear in ``D`` for both orders.
+
+The bootstrap has its own model, :func:`resolve_bootstrap_widths`. Its kernel
+gathers no copy of the data per resample, so its slice width does not shrink
+with ``R``. It chooses the slice width and the resample width together.
 
 The budget is a transient working-set estimate. Resident input arrays
 and already assembled results are not included, so it is a sizing aid
@@ -35,15 +37,32 @@ import jax.numpy as jnp
 from jax import Array
 
 from jaxgsa._core.batching import balanced_width, get_memory_budget
+from jaxgsa.sobol._estimators import moment_feature_copies, moment_width
 
 # A chunk holds its inputs plus about two working copies of them at its peak:
 # the standardized columns inside the front half, then the centred products
 # and reduction temporaries inside the estimator. So the input term of the
 # per-slice estimate carries a factor of three. With a factor of two the
 # measured transient ran about 1.3-1.4x over the budget (D=8, N=4096, 1000
-# and 5000 slices, float32 and float64, 2026-10-25). The bootstrap model in
-# ``_bootstrap.py`` uses the same factor, one resample per slice apart.
+# and 5000 slices, float32 and float64, 2026-10-25).
 _POINT_LIVE_COPIES = 3
+
+# The slice width of a bootstrap chunk leaves room for at least this many
+# resamples per device call. Every slice chunk draws all R resamples again, so
+# a wide slice chunk is cheaper. Every device call builds the feature matrix
+# again, so a wide resample chunk is cheaper too. At 128 the features are a
+# small part of a call: D=8, N=8192, 96 slices, 512 resamples took 3.7 s at 4
+# resamples per call, 0.35 s at 64, 0.24 s at 128 and 0.16 s at 512.
+_MIN_RESAMPLES_PER_CALL = 128
+
+# Bytes per row that one resample draw needs besides its count: the int32 row
+# index (4) and the transient inside randint (about 6x that, jax 0.11).
+_DRAW_BYTES_PER_ROW = 28
+
+# Copies of the finished draws of one slice chunk that are alive together:
+# the per-call parts, their concatenation, the copy with the resample axis
+# first, and the sorted copy of the quantile step.
+_DRAW_LIVE_COPIES = 4
 
 
 def pad_slice_axis(a: Array, width: int) -> Array:
@@ -67,6 +86,13 @@ def pad_slice_axis(a: Array, width: int) -> Array:
     return jnp.concatenate([a, pad], axis=0)
 
 
+def _explicit_width(slice_chunk_size: int, n_slices: int) -> int:
+    """Return the caller's slice width, capped at the number of slices."""
+    if slice_chunk_size < 1:
+        raise ValueError(f"slice_chunk_size must be >= 1, got {slice_chunk_size}")
+    return min(slice_chunk_size, n_slices)
+
+
 def resolve_point_chunk_size(
     slice_chunk_size: int | None,
     n_slices: int,
@@ -74,10 +100,8 @@ def resolve_point_chunk_size(
     D: int,
     calc_second_order: bool,
     itemsize: int,
-    *,
-    n_bootstrap: int = 1,
 ) -> int:
-    """Resolve how many output slices one device call may carry.
+    """Resolve how many output slices one point-estimate call may carry.
 
     An explicit value is an upper bound the caller chose and is honoured as
     given, capped at the number of slices there are. ``None`` derives a width
@@ -87,14 +111,6 @@ def resolve_point_chunk_size(
     elements, plus the estimator's own intermediates. See
     :func:`slice_elements` for what that comes to, and why second order is
     not merely twice first order.
-
-    This one resolver serves both the point-estimate path (default
-    ``n_bootstrap=1``) and the bootstrap path (``n_bootstrap=R``). A
-    bootstrap chunk is the point-estimate working set of one slice, ``R``
-    times over: every resample of a slice rides inside the same device call,
-    so its working set is ``slice_elements(...) * R``. The two paths used to
-    resolve this width through separate functions that could drift apart;
-    now there is one model, scaled by the multiplier that tells them apart.
 
     Args:
         slice_chunk_size: Caller's cap on slices per chunk, honoured as
@@ -107,9 +123,6 @@ def resolve_point_chunk_size(
         D: Number of input parameters.
         calc_second_order: Whether the design carries the BA blocks.
         itemsize: Bytes per element of the output dtype.
-        n_bootstrap: R, the number of bootstrap resamples riding inside one
-            chunk. ``1`` (the default) is the point-estimate case: no
-            resample axis, so no extra factor.
 
     Returns:
         A chunk width in ``[1, n_slices]``.
@@ -118,65 +131,90 @@ def resolve_point_chunk_size(
         ValueError: If ``slice_chunk_size`` is given and is below 1.
     """
     if slice_chunk_size is not None:
-        if slice_chunk_size < 1:
-            raise ValueError(f"slice_chunk_size must be >= 1, got {slice_chunk_size}")
-        return max(1, min(slice_chunk_size, n_slices))
-    bytes_per_slice = slice_elements(base_n, D, calc_second_order) * itemsize * n_bootstrap
+        return _explicit_width(slice_chunk_size, n_slices)
+    bytes_per_slice = slice_elements(base_n, D, calc_second_order) * itemsize
     budget = max(1, get_memory_budget() // max(bytes_per_slice, 1))
     # Even chunks: a ragged last chunk is padded back to full width.
     return balanced_width(n_slices, max(1, min(n_slices, budget)))
 
 
-def resolve_resample_chunk_size(
+def resolve_bootstrap_widths(
+    slice_chunk_size: int | None,
+    n_slices: int,
     n_bootstrap: int,
     base_n: int,
     D: int,
     calc_second_order: bool,
     itemsize: int,
-    slice_chunk_size: int,
-    n_features: int,
-) -> int:
-    """Resolve bootstrap resamples per device call for one slice chunk.
+    estimator: str,
+) -> tuple[int, int]:
+    """Resolve the output slices and the resamples one bootstrap call may carry.
 
-    The output-slice resolver sizes ``slice_chunk_size`` for the point path
-    and, when bootstrapping, may already have accounted for all ``R`` draws.
-    That is not enough when a caller explicitly asks for a narrow slice chunk:
-    the resampler would still carry every draw for that slice. This resolver
-    applies the transient budget to the product of the chosen slice width and
-    one resample, then caps the resulting width at ``n_bootstrap``.
+    The two widths share one budget. What the kernel holds, in elements:
+
+    * per slice, for any number of resamples: the A, B, AB (and BA) blocks,
+      the ``(N, P)`` feature matrix, and the finished draws of all ``R``
+      resamples;
+    * per resample, shared by the slices: the row draw and the count row;
+    * per slice and resample: a row of weighted sums and the indices;
+    * per slice, with second order: the intermediate of the three-operand
+      product ``counts, BA, AB``. XLA contracts the smaller pair first, so it
+      is ``(N, D)`` per resample up to ``D`` resamples and one ``(N, D, D)``
+      array above that.
+
+    The slice width is the widest that leaves room for
+    ``_MIN_RESAMPLES_PER_CALL`` resamples (or all ``R``, if fewer). The
+    resample width then takes what is left of the budget.
 
     Args:
+        slice_chunk_size: Caller's cap on slices per chunk, honoured as
+            given, or ``None`` to derive one from the memory budget.
+        n_slices: Total number of flattened (T, K) output slices.
         n_bootstrap: Total number of bootstrap resamples, ``R``.
         base_n: Number of base sample evaluations, ``N``.
         D: Number of input parameters.
-        calc_second_order: Whether the design carries the BA blocks, which
-            adds an ``(N, D)`` array to the per-slice input set.
+        calc_second_order: Whether the design carries the BA blocks.
         itemsize: Bytes per output element.
-        slice_chunk_size: Number of output slices carried by one call.
-        n_features: ``P``, the feature columns of one slice, from
-            :func:`jaxgsa.sobol._estimators.moment_width`. It includes the
-            columns of the exact test for zero denominators, which grow with
-            ``log2(N)`` and, for Martinez, with ``D log2(N)``.
+        estimator: The estimator name. It sets the number of feature columns,
+            see :func:`jaxgsa.sobol._estimators.moment_width`.
 
     Returns:
-        A resample width in ``[1, n_bootstrap]``.
+        ``(slice_width, resample_width)``, in ``[1, n_slices]`` and
+        ``[1, n_bootstrap]``.
+
+    Raises:
+        ValueError: If ``slice_chunk_size`` is given and is below 1.
     """
-    cs = max(1, slice_chunk_size)
-    # Per resample: the int32 draw (4 bytes per row), the transient inside
-    # randint (about 6x the row, measured on jax 0.11, so 24), and the count
-    # row in the output dtype. The count row is shared by every slice in the
-    # chunk. Each slice adds its row of weighted sums (P) and its indices
-    # (2D, plus D^2 with second order). Second order also adds the weighted
-    # BA rows, (N, D) per slice.
-    per_slice = n_features + 2 * D + (D * D if calc_second_order else 0)
-    bytes_per_resample = base_n * (4 + 24 + itemsize) + cs * per_slice * itemsize
-    if calc_second_order:
-        bytes_per_resample += base_n * D * itemsize * cs
-    # The feature matrix, (N, P) per slice, is built once per chunk and does
-    # not grow with the resample width, so it comes off the budget first.
-    features = cs * base_n * n_features * itemsize
-    left = max(get_memory_budget() - features, bytes_per_resample)
-    return max(1, min(n_bootstrap, left // bytes_per_resample))
+    budget = get_memory_budget()
+    n_features = moment_width(estimator, calc_second_order, base_n, D)
+    n_indices = 2 * D + (D * D if calc_second_order else 0)
+    blocks = base_n * (2 * D + 2 if calc_second_order else D + 2)
+    features = base_n * n_features * moment_feature_copies(estimator)
+    draws = n_bootstrap * n_indices * _DRAW_LIVE_COPIES
+    slice_bytes = (blocks + features + draws) * itemsize
+    resample_bytes = base_n * (_DRAW_BYTES_PER_ROW + itemsize)
+    pair_bytes = (n_features + n_indices) * itemsize
+    cross_bytes = base_n * D * itemsize if calc_second_order else 0
+
+    if slice_chunk_size is not None:
+        cs = _explicit_width(slice_chunk_size, n_slices)
+    else:
+        rs = min(n_bootstrap, _MIN_RESAMPLES_PER_CALL)
+        per_slice = slice_bytes + rs * pair_bytes + min(rs, D) * cross_bytes
+        fit = (budget - rs * resample_bytes) // per_slice
+        # Even chunks: a ragged last chunk is padded back to full width.
+        cs = balanced_width(n_slices, max(1, min(n_slices, fit)))
+
+    # When the slices alone fill the budget, a narrow resample width saves
+    # little memory and rebuilds the features on every call. So the resamples
+    # always get at least an eighth of what the slices hold.
+    left = max(budget - cs * slice_bytes, cs * slice_bytes // 8)
+    per_resample = resample_bytes + cs * pair_bytes
+    if left >= D * (per_resample + cs * cross_bytes):
+        rs = (left - D * cs * cross_bytes) // per_resample
+    else:
+        rs = left // (per_resample + cs * cross_bytes)
+    return cs, balanced_width(n_bootstrap, max(1, min(n_bootstrap, rs)))
 
 
 def slice_elements(base_n: int, D: int, calc_second_order: bool) -> int:
@@ -207,7 +245,7 @@ def slice_elements(base_n: int, D: int, calc_second_order: bool) -> int:
             adds the ``(N, D)`` BA array to the input set.
 
     Returns:
-        Live elements for one slice, for one resample.
+        Live elements for one slice.
     """
     inputs = base_n * (2 * D + 2 if calc_second_order else D + 2)
     return _POINT_LIVE_COPIES * inputs

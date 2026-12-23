@@ -24,7 +24,7 @@ from jaxgsa._core.irregular import IrregularResult
 from jaxgsa.problem import Problem
 from jaxgsa.sobol import SobolSamples
 from jaxgsa.sobol._analyze import SobolIndices
-from jaxgsa.sobol._chunking import resolve_resample_chunk_size
+from jaxgsa.sobol._chunking import resolve_bootstrap_widths
 from jaxgsa.sobol._estimators import (
     ESTIMATORS,
     Estimator,
@@ -177,17 +177,18 @@ def test_clean_bootstrap_does_not_warn():
         jaxgsa.sobol.analyze(s, Y, n_bootstrap=200, key=0, verbose=False)
 
 
-def test_resample_width_counts_the_feature_columns():
-    """The resample width shrinks when the moment form has more columns.
+def test_slice_width_counts_the_feature_columns():
+    """The automatic slice width shrinks when the moment form has more columns.
 
     Martinez carries ``D * log2(N)`` test columns, so at the same budget it
-    gets fewer resamples per call than Saltelli-Jansen.
+    gets fewer slices per call than Saltelli-Jansen.
     """
-    base_n, D, itemsize, cs = 4096, 16, 4, 64
+    base_n, D, itemsize = 4096, 16, 4
     widths = {}
     for est in ("saltelli-jansen", "martinez"):
-        P = moment_width(est, False, base_n, D)
-        widths[est] = resolve_resample_chunk_size(10**6, base_n, D, False, itemsize, cs, P)
+        widths[est], _ = resolve_bootstrap_widths(
+            None, 5000, 1000, base_n, D, False, itemsize, est
+        )
     assert moment_width("martinez", False, base_n, D) > moment_width(
         "saltelli-jansen", False, base_n, D
     )

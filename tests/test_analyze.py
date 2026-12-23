@@ -362,21 +362,24 @@ def test_the_bootstrap_batches_slices_and_resamples(monkeypatch):
     )
 
     from jaxgsa.sobol import _chunking as sobol_chunking
-    from jaxgsa.sobol._estimators import moment_width
 
-    per_slice = sobol_chunking.slice_elements(sr.base_n, sr.n_params, sr.calc_second_order)
-    # The resample width follows the count-row cost model: the draw, the
-    # randint transient and the count row, plus per slice its row of weighted
-    # sums and its indices, and the weighted BA rows. The feature matrix of
-    # the four slices comes off the budget first.
-    D, itemsize = sr.n_params, Y.dtype.itemsize
-    P = moment_width("saltelli-jansen", sr.calc_second_order, sr.base_n, D)
-    indices_per_slice = 2 * D + (D * D if sr.calc_second_order else 0)
-    per_resample = sr.base_n * (28 + itemsize) + 4 * (P + indices_per_slice) * itemsize
-    if sr.calc_second_order:
-        per_resample += sr.base_n * D * itemsize * 4
-    budget = 4 * sr.base_n * P * itemsize + per_resample * 2
-    assert per_slice > 0
+    # Find a budget at which the four requested slices leave room for exactly
+    # two resamples per call (7 resamples in 4 calls).
+    def widths_at(budget: int) -> tuple[int, int]:
+        with monkeypatch.context() as m:
+            m.setattr(sobol_chunking, "get_memory_budget", lambda: budget)
+            return sobol_chunking.resolve_bootstrap_widths(
+                4,
+                6,
+                7,
+                sr.base_n,
+                sr.n_params,
+                sr.calc_second_order,
+                Y.dtype.itemsize,
+                "saltelli-jansen",
+            )
+
+    budget = next(b for b in range(0, 2**24, 2**12) if widths_at(b) == (4, 2))
     monkeypatch.setattr(sobol_chunking, "get_memory_budget", lambda: budget)
 
     widths: list[int] = []

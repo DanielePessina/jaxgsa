@@ -25,6 +25,7 @@
 
 ### Changed
 
+- `sobol.analyze` with `n_bootstrap` and many outputs is faster at the default `slice_chunk_size`. With 100 outputs, 8 inputs, `base_n=8192` and 1000 resamples, the call takes 0.38 s instead of 5.4 s (float64) and 0.20 s instead of 2.3 s (float32) on an M1 Pro. Before, the automatic slice width was sized as if each resample held its own copy of the data. It came out as 1, and the resamples were drawn again for every output. The slice width and the resample width now share one memory model that matches what the kernel holds. The draws for a given key are the same, and the intervals move by at most 4.4e-16 (float64) and 3.0e-7 (float32). A call can use more memory than before, up to the memory budget.
 - `kucherenko.analyze`, `dgsm.analyze` and the per-curve check of `efast.analyze` no longer warn about a constant output slice or search curve under `on_invalid="skip"`. Every other method already skipped this warning under `"skip"`, as the docs say. The indices and bounds of that slice are still NaN.
 - The two bootstrap replicate warnings of `vkoga` now say that the draws are "left out of the confidence intervals", in the words of the shared warning. The warning about singular kernel fits now starts with `jaxgsa.vkoga:`.
 - `sobol` bootstrap with `"martinez"` or `"janon-monod"` is up to about 70% (many outputs, float32) and 15% slower, from the extra columns of the exact test. The memory model counts them.
