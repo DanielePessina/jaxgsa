@@ -853,6 +853,58 @@ def test_resample_stats_temp_memory_matches_estimate():
     assert temp <= 1.1 * _resample_temp_bytes((r, D, T, K), 4, chunk)
 
 
+@pytest.mark.parametrize("shape", [(200, 8, 3, 5), (2000, 8, 1, 1), (500, 4, 1, 100)])
+@pytest.mark.parametrize("chunk", [6, 1000])
+def test_count_stats_memory_stays_within_its_estimate(shape, chunk):
+    import jax
+
+    from jaxgsa.morris._analyze import _count_stats, _count_temp_bytes
+
+    ee = jax.ShapeDtypeStruct(shape, jnp.float32)
+    counts = jax.ShapeDtypeStruct((chunk, shape[0]), jnp.float32)
+    memory = _count_stats.lower(counts, ee).compile().memory_analysis()
+    used = memory.temp_size_in_bytes + memory.output_size_in_bytes + 4 * chunk * shape[0]
+    assert used <= 1.1 * _count_temp_bytes(shape, 4, chunk)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_count_bootstrap_matches_gathered_resamples(dtype):
+    """Both kernels see the same draws, at any offset and scale of the effects."""
+    import jax
+
+    from jaxgsa._core.bootstrap import draw_row_matrix
+    from jaxgsa.morris._analyze import _bootstrap_draws, _resample_stats
+
+    rng = np.random.default_rng(0)
+    ee = rng.normal(size=(64, 3, 2, 4)) * np.logspace(-6, 6, 4) + np.array([0.0, 1.0, -50.0, 3.0])
+    ee[:, 1, 0] = 0.1  # a linear input: every effect is equal
+    ee[:, 2, 0] = np.where(np.arange(64) == 7, 1.0, 0.0)[:, None]  # one trajectory matters
+    with jax.enable_x64(dtype == "float64"):
+        ee = jnp.asarray(ee, dtype=dtype)
+        idx = draw_row_matrix(jax.random.key(0), 300, 64)
+        want = _resample_stats(idx, ee)
+        for chunk in (None, 7):
+            for a, b in zip(_bootstrap_draws(ee, idx, chunk), want, strict=True):
+                scale = np.moveaxis(np.abs(np.asarray(ee)).max(axis=0), 0, -1)
+                tol = 1e-3 if dtype == "float32" else 1e-7
+                assert (np.abs(np.asarray(a) - np.asarray(b)) / scale).max() < tol
+
+
+def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
+    import jax
+
+    from jaxgsa._core.bootstrap import draw_row_matrix
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    ee = jnp.asarray(np.random.default_rng(0).normal(size=(64, 2, 1, 1))).at[5, 0].set(jnp.nan)
+    idx = draw_row_matrix(jax.random.key(0), 100, 64)
+    drawn = np.asarray((idx == 5).any(axis=1))
+    assert 0 < drawn.sum() < 100
+    for values in _bootstrap_draws(ee, idx, None):
+        np.testing.assert_array_equal(np.isnan(np.asarray(values)[:, 0, 0, 0]), drawn)
+        assert np.isfinite(np.asarray(values)[:, 0, 0, 1]).all()
+
+
 def test_float32_outputs_stay_float32_under_x64():
     """The design's float64 ``ee_delta`` does not promote float32 outputs under x64.
 
