@@ -156,11 +156,10 @@ def resolve_bootstrap_widths(
       the ``(N, P)`` feature matrix, and the finished draws of all ``R``
       resamples;
     * per resample, shared by the slices: the row draw and the count row;
-    * per slice and resample: a row of weighted sums and the indices;
-    * per slice, with second order: the intermediate of the three-operand
-      product ``counts, BA, AB``. XLA contracts the smaller pair first, so it
-      is ``(N, D)`` per resample up to ``D`` resamples and one ``(N, D, D)``
-      array above that.
+    * per slice and resample: a row of weighted sums and the indices.
+
+    The feature matrix is counted with the columns of the exact constant
+    test. Most calls run without them, but a call that needs them must fit too.
 
     The slice width is the widest that leaves room for
     ``_MIN_RESAMPLES_PER_CALL`` resamples (or all ``R``, if fewer). The
@@ -186,21 +185,24 @@ def resolve_bootstrap_widths(
         ValueError: If ``slice_chunk_size`` is given and is below 1.
     """
     budget = get_memory_budget()
-    n_features = moment_width(estimator, calc_second_order, base_n, D)
+    n_moments = moment_width(estimator, calc_second_order, base_n, D)
+    # Second order adds one product column per pair. XLA builds that block
+    # next to the concatenated matrix, so it counts twice while it is built.
+    n_pairs = D * (D - 1) // 2 if calc_second_order else 0
+    n_features = n_moments + n_pairs
     n_indices = 2 * D + (D * D if calc_second_order else 0)
     blocks = base_n * (2 * D + 2 if calc_second_order else D + 2)
-    features = base_n * n_features * moment_feature_copies(estimator)
+    features = base_n * (n_moments * moment_feature_copies(estimator) + 2 * n_pairs)
     draws = n_bootstrap * n_indices * _DRAW_LIVE_COPIES
     slice_bytes = (blocks + features + draws) * itemsize
     resample_bytes = base_n * (_DRAW_BYTES_PER_ROW + itemsize)
     pair_bytes = (n_features + n_indices) * itemsize
-    cross_bytes = base_n * D * itemsize if calc_second_order else 0
 
     if slice_chunk_size is not None:
         cs = _explicit_width(slice_chunk_size, n_slices)
     else:
         rs = min(n_bootstrap, _MIN_RESAMPLES_PER_CALL)
-        per_slice = slice_bytes + rs * pair_bytes + min(rs, D) * cross_bytes
+        per_slice = slice_bytes + rs * pair_bytes
         fit = (budget - rs * resample_bytes) // per_slice
         # Even chunks: a ragged last chunk is padded back to full width.
         cs = balanced_width(n_slices, max(1, min(n_slices, fit)))
@@ -209,11 +211,7 @@ def resolve_bootstrap_widths(
     # little memory and rebuilds the features on every call. So the resamples
     # always get at least an eighth of what the slices hold.
     left = max(budget - cs * slice_bytes, cs * slice_bytes // 8)
-    per_resample = resample_bytes + cs * pair_bytes
-    if left >= D * (per_resample + cs * cross_bytes):
-        rs = (left - D * cs * cross_bytes) // per_resample
-    else:
-        rs = left // (per_resample + cs * cross_bytes)
+    rs = left // (resample_bytes + cs * pair_bytes)
     return cs, balanced_width(n_bootstrap, max(1, min(n_bootstrap, rs)))
 
 

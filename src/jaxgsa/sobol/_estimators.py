@@ -1152,8 +1152,66 @@ def _moment_first_total(estimator: str, m: Array, D: int, zero: _ExactZero) -> t
     return blocks[:, 0] * inv_var, blocks[:, 1] * inv_var  # mauntz-kucherenko
 
 
+def constant_draw_tolerance(n: int, dtype: jnp.dtype) -> float:
+    """Return the tolerance of :func:`may_have_zero_denominator`.
+
+    Take a resample whose drawn values all equal ``x``. Its raw-moment
+    variance ``E[x^2] - E[x]^2`` is a difference of weighted sums of ``n``
+    terms. Each sum has a relative rounding error of at most about ``n u``,
+    in any summation order, with ``u`` the unit roundoff. The difference is
+    then at most about ``3 n u x^2``. The tolerance is ``4 (n + 4) u``.
+    """
+    return 2.0 * (n + 4) * float(jnp.finfo(dtype).eps)
+
+
+def may_have_zero_denominator(
+    estimator: str, calc_second_order: bool, sums: Array, n: int, D: int
+) -> Array:
+    """Whether any resample could have a denominator that is exactly zero.
+
+    This is a cheap one-sided test on the moment columns alone. False means
+    that no resample needs the exact test columns of :func:`_test_features`:
+    every computed variance is larger than the rounding error of a zero
+    variance (:func:`constant_draw_tolerance`). True means that the exact test
+    must decide. A variance that is NaN, or whose mean square is 0, gives a
+    NaN index in any case, so it does not count. That is the case for every
+    resample of a constant output slice.
+
+    Args:
+        estimator: One of :data:`ESTIMATORS`.
+        calc_second_order: Whether the design carries the BA blocks.
+        sums: Count-weighted sums ``C @ F``, shape ``(R, P)``. Only the moment
+            columns are read.
+        n: Number of base points, ``N``.
+        D: Number of input parameters.
+
+    Returns:
+        A boolean scalar.
+    """
+    m = sums[:, : _N_SCALAR_COLUMNS + _N_BLOCKS[estimator] * D] / n
+    tol = constant_draw_tolerance(n, sums.dtype)
+
+    def tiny(mean: Array, square: Array) -> Array:
+        return jnp.any((square > 0) & (jnp.abs(square - mean**2) <= tol * square))
+
+    mA, mB, mA2, mB2 = (m[:, i, None] for i in range(4))
+    tests = _test_blocks(estimator, calc_second_order)
+    found = [jnp.array(False)]
+    if "a_ne_b" in tests:
+        found.append(tiny((mA + mB) / 2.0, (mA2 + mB2) / 2.0))
+    if estimator in _PAIR_ESTIMATORS:
+        blocks = m[:, _N_SCALAR_COLUMNS:].reshape(m.shape[0], -1, D)
+        mAB, mAB2 = blocks[:, 0], blocks[:, 1]
+        if estimator == "janon-monod":
+            found.append(tiny((mA + mAB) / 2.0, (mA2 + mAB2) / 2.0))
+            found.append(tiny((mB + mAB) / 2.0, (mB2 + mAB2) / 2.0))
+        else:
+            found += [tiny(mA, mA2), tiny(mB, mB2), tiny(mAB, mAB2)]
+    return jnp.any(jnp.stack(found))
+
+
 def moment_form(
-    estimator: str, calc_second_order: bool, D: int
+    estimator: str, calc_second_order: bool, D: int, *, exact_test: bool = True
 ) -> tuple[MomentFeatures, MomentFinalize]:
     """Return the weighted-moment form of a named estimator, for the bootstrap.
 
@@ -1174,6 +1232,9 @@ def moment_form(
         estimator: One of :data:`ESTIMATORS`.
         calc_second_order: Whether the design carries the BA blocks.
         D: Number of input parameters.
+        exact_test: Whether ``F`` carries the exact test columns. Without
+            them the matrix product is up to 5 times faster, but the result
+            is right only where :func:`may_have_zero_denominator` is false.
 
     Returns:
         The ``(features, finalize)`` pair. ``S2`` is ``None`` when
@@ -1185,13 +1246,17 @@ def moment_form(
 
     def features(A: Array, AB: Array, B: Array, BA: Array | None) -> Array:
         cols = _scalar_features(A, B) + blocks_fn(A, AB, B, BA)
-        if tests:
+        if tests and exact_test:
             cols.append(_test_features(tests, A, AB, B))
         return jnp.concatenate(cols, axis=1)
 
     def finalize(sums: Array, cross: Array | None, n: int) -> tuple[Array, Array, Array | None]:
         m = sums[:, :n_moments] / n
-        zero = _exact_zero(tests, sums[:, n_moments:], n, D)
+        if exact_test:
+            zero = _exact_zero(tests, sums[:, n_moments:], n, D)
+        else:
+            never = jnp.zeros((m.shape[0], 1), dtype=bool)
+            zero = _ExactZero(never[:, 0], never, never)
         S1, ST = _moment_first_total(estimator, m, D, zero)
         if not calc_second_order:
             return S1, ST, None

@@ -379,15 +379,15 @@ def test_the_bootstrap_batches_slices_and_resamples(monkeypatch):
                 "saltelli-jansen",
             )
 
-    budget = next(b for b in range(0, 2**24, 2**12) if widths_at(b) == (4, 2))
+    budget = next(b for b in range(0, 2**22, 2**8) if widths_at(b) == (4, 2))
     monkeypatch.setattr(sobol_chunking, "get_memory_budget", lambda: budget)
 
     widths: list[int] = []
     resample_widths: list[int] = []
     real_get = sobol_bootstrap._resample_kernel
 
-    def recording_get(estimator: str, calc_second_order: bool, n_params: int, near_constant: bool):
-        kernel = real_get(estimator, calc_second_order, n_params, near_constant)
+    def recording_get(estimator: str, calc_second_order: bool, n_params: int, exact_test: bool):
+        kernel = real_get(estimator, calc_second_order, n_params, exact_test)
 
         def recorder(keys, A, AB, BA, B):
             widths.append(int(A.shape[0]))
