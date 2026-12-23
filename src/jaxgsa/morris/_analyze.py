@@ -30,6 +30,7 @@ from jaxgsa._core.bootstrap import (
     _bootstrap_ci_endpoints,
     draw_row_matrix,
     report_dropped_draws,
+    resample_counts,
 )
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
@@ -259,9 +260,9 @@ def _resample_temp_bytes(ee_shape: tuple[int, ...], itemsize: int, chunk: int) -
 # Live (n_expanded,)-sized arrays per output slice while one slice chunk is
 # turned into screening measures: the standardized column, the two gathered
 # rows, the effects, and the |ee| or centred copy the reduction reads. The
-# bootstrap adds one gathered copy of the effects and its |ee| or centred twin.
+# bootstrap adds at most two copies of three features of the effects.
 _MORRIS_LIVE_ARRAYS = 5
-_MORRIS_BOOT_ARRAYS = 2
+_MORRIS_BOOT_ARRAYS = 6
 
 
 def _slice_width(
@@ -410,15 +411,77 @@ def _mapped_measures(
     return mu, mu_star, sigma
 
 
+# Fewest trajectories for which the bootstrap uses resample counts. Below it,
+# gathering the effects is as fast, and a resample is more likely to hold one
+# trajectory only, where the gathered effects give a sigma of exactly 0.
+_MIN_COUNT_TRAJECTORIES = 32
+
+
+@jax.jit
+def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array]:
+    """Compute the Morris statistics of one chunk of resamples from their counts.
+
+    A resample's mean of any quantity is its counts times that quantity,
+    divided by r. So one matrix product gives the means of the effects, their
+    absolute values and their squares, for every resample at once. The effects
+    are centred on their mean first, so the variance loses few digits.
+
+    Args:
+        counts: How often each resample draws each trajectory, ``(C, r)``, in
+            the dtype of ``ee``.
+        ee: Finite elementary effects, shape ``(r, D, T, K)``. A non-finite
+            one would reach the resamples that do not draw it, as 0 * NaN.
+
+    Returns:
+        As :func:`_resample_stats`, to within rounding.
+    """
+    r = ee.shape[0]
+    centre = ee.mean(axis=0)
+    dev = ee - centre
+    features = jnp.stack([dev, jnp.abs(ee), dev**2], axis=1).reshape(r, -1)
+    means = (counts @ features / r).reshape(-1, 3, *ee.shape[1:])
+    mean, mu_star, square = means[:, 0], means[:, 1], means[:, 2]
+    # A variance below the rounding error of its two terms is a zero.
+    var = square - mean**2
+    var = jnp.where(var > 8 * jnp.finfo(ee.dtype).eps * square, var, 0.0)
+    sigma = jnp.sqrt(var * r / (r - 1))
+    # (C, D, T, K) -> (C, T, K, D)
+    return (
+        jnp.moveaxis(mean + centre, 1, -1),
+        jnp.moveaxis(mu_star, 1, -1),
+        jnp.moveaxis(sigma, 1, -1),
+    )
+
+
+def _count_temp_bytes(ee_shape: tuple[int, ...], itemsize: int, chunk: int) -> int:
+    """Estimate the XLA temporary bytes and the input counts of :func:`_count_stats`.
+
+    Args:
+        ee_shape: Shape ``(r, D, T, K)`` of the elementary effects.
+        itemsize: Bytes per element of ``ee``.
+        chunk: Resamples per call.
+
+    Returns:
+        Two copies of the three features (stacked, and packed for the
+        product), three copies of the ``(chunk, 3, D, T, K)`` means and the
+        ``(chunk, r)`` counts.
+    """
+    n_out = int(np.prod(ee_shape[1:]))
+    return (6 * int(np.prod(ee_shape)) + chunk * (9 * n_out + ee_shape[0])) * itemsize
+
+
 def _resample_width(
-    ee_shape: tuple[int, ...], itemsize: int, n_bootstrap: int, resample_chunk_size: int | None
+    ee_shape: tuple[int, ...],
+    itemsize: int,
+    n_bootstrap: int,
+    resample_chunk_size: int | None,
+    temp_bytes: Callable[[tuple[int, ...], int, int], int] = _resample_temp_bytes,
 ) -> int:
     """Resolve the bootstrap resamples processed per call.
 
-    One chunk holds a single gathered copy of the ``(r, D, T, K)`` effects
-    tensor (the resamples run in sequence) plus three ``(T, K, D)`` results
-    per resample. The copy is a fixed cost, so the budget left after it sets
-    how many resamples fit in a chunk.
+    One chunk holds copies of the ``(r, D, T, K)`` effects tensor plus the
+    results of each resample. The copies are a fixed cost, so the budget left
+    after them sets how many resamples fit in a chunk.
 
     Args:
         ee_shape: Shape ``(r, D, T, K)`` of the effects one call sees.
@@ -426,12 +489,13 @@ def _resample_width(
         n_bootstrap: Bootstrap replicates in total.
         resample_chunk_size: The caller's resamples per call, or ``None`` to
             derive one from the memory budget.
+        temp_bytes: Memory estimate of the kernel that runs.
 
     Returns:
         The resamples per call, between 1 and ``n_bootstrap``.
     """
-    fixed = _resample_temp_bytes(ee_shape, itemsize, 0)
-    per_resample = _resample_temp_bytes(ee_shape, itemsize, 1) - fixed
+    fixed = temp_bytes(ee_shape, itemsize, 0)
+    per_resample = temp_bytes(ee_shape, itemsize, 1) - fixed
     if resample_chunk_size is None:
         return max(1, min(n_bootstrap, (get_memory_budget() - fixed) // per_resample))
     return resolve_batch_size(per_resample, n_bootstrap, resample_chunk_size)
@@ -452,7 +516,18 @@ def _bootstrap_draws(
         ``(mu, mu_star, sigma)`` draws, each shape ``(R, T, K, D)``.
     """
     n_bootstrap = resample_idx.shape[0]
-    cs = _resample_width(ee.shape, ee.dtype.itemsize, n_bootstrap, resample_chunk_size)
+    # The counts kernel needs finite effects, and finite sums of their squares.
+    # Where the squares overflow, it would report a sigma of 0.
+    use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(
+        jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+    )
+    cs = _resample_width(
+        ee.shape,
+        ee.dtype.itemsize,
+        n_bootstrap,
+        resample_chunk_size,
+        _count_temp_bytes if use_counts else _resample_temp_bytes,
+    )
     mu_parts: list[Array] = []
     mu_star_parts: list[Array] = []
     sigma_parts: list[Array] = []
@@ -465,7 +540,11 @@ def _bootstrap_draws(
             # compiles one shape only. The padding rows are sliced off.
             pad = jnp.broadcast_to(idx_chunk[:1], (cs - n_real, idx_chunk.shape[1]))
             idx_chunk = jnp.concatenate([idx_chunk, pad], axis=0)
-        m, ms, sd = _resample_stats(idx_chunk, ee)
+        if not use_counts:
+            m, ms, sd = _resample_stats(idx_chunk, ee)
+        else:
+            counts = resample_counts(np.asarray(idx_chunk), ee.shape[0])
+            m, ms, sd = _count_stats(jnp.asarray(counts, dtype=ee.dtype), ee)
         mu_parts.append(m[:n_real])
         mu_star_parts.append(ms[:n_real])
         sigma_parts.append(sd[:n_real])

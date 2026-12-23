@@ -8,8 +8,10 @@ import pytest
 import jaxgsa
 from jaxgsa._core.bootstrap import draw_rows, resample_keys
 from jaxgsa.problem import Problem
+from jaxgsa.sobol import _bootstrap, _chunking
 from jaxgsa.sobol._analyze import _separate_output_values
-from jaxgsa.sobol._bootstrap import _bootstrap_indices
+from jaxgsa.sobol._bootstrap import _bootstrap_indices, _resample_kernel
+from jaxgsa.sobol._chunking import resolve_bootstrap_widths
 from jaxgsa.sobol._estimators import (
     ESTIMATORS,
     first_total_kernel,
@@ -94,6 +96,39 @@ def test_draws_do_not_depend_on_resample_chunk_width(near_constant):
         assert whole[3].shape == parts[3].shape == (1, 10)
     else:
         assert whole[3] is None and parts[3] is None
+
+
+@pytest.mark.parametrize("n_bootstrap", [1000, 5000])
+def test_resamples_do_not_narrow_the_slice_width(n_bootstrap):
+    """One bootstrap call carries many output slices at the default budget.
+
+    The kernel gathers no copy of the data per resample. A width of 1, as
+    before, draws all the resamples again for every output slice.
+    """
+    cs, rs = resolve_bootstrap_widths(None, 100, n_bootstrap, 8192, 8, False, 8, "saltelli-jansen")
+    assert cs == 100
+    assert rs >= 128
+
+
+@pytest.mark.parametrize("itemsize", [4, 8])
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize("n, d", [(256, 2), (8192, 8), (65536, 30)])
+def test_resampler_memory_stays_near_the_budget(monkeypatch, n, d, second, estimator, itemsize):
+    """The compiled resampler's temporary memory fits the budget it was sized for."""
+    if requires_second_order_design(estimator) and not second:
+        pytest.skip("needs a second-order design")
+    budget = 2**30
+    monkeypatch.setattr(_chunking, "get_memory_budget", lambda: budget)
+    cs, rs = resolve_bootstrap_widths(None, 2000, 1000, n, d, second, itemsize, estimator)
+    with jax.enable_x64(itemsize == 8):
+        dtype = {4: jnp.float32, 8: jnp.float64}[itemsize]
+        y, z = (jax.ShapeDtypeStruct((cs, n, *t), dtype) for t in ((), (d,)))
+        keys = jax.eval_shape(lambda: resample_keys(jax.random.key(0), rs))
+        kernel = _resample_kernel(estimator, second, d, True)
+        stats = kernel.lower(keys, y, z, z if second else None, y).compile().memory_analysis()
+    used = stats.temp_size_in_bytes + stats.argument_size_in_bytes + stats.output_size_in_bytes
+    assert used <= 1.25 * budget
 
 
 def test_inert_input_first_order_replicates_are_exactly_zero():
@@ -365,3 +400,86 @@ def test_pair_ratios_are_nan_for_a_variance_that_is_not_positive(estimator):
         assert np.isnan(out[0]) and np.isnan(out[2]) and np.isfinite(out[1])
     else:
         assert np.isnan(out[2]) and np.isfinite(out[1])
+
+
+def _hard_outputs(n: int, d: int, second: bool) -> np.ndarray:
+    """Outputs, one per column, with many constant or nearly constant resamples."""
+    rng = np.random.default_rng(5)
+    rows = n * (2 * d + 2 if second else d + 2)
+    group = np.repeat(np.arange(n), rows // n)
+    rare = (group == 3).astype(float)  # missed by about 37% of the resamples
+    one_row = np.zeros(rows)
+    one_row[7] = 1.0
+    noise = rng.normal(size=rows)
+    columns = [
+        rare,
+        one_row,
+        0.1 + 0.2 * rare,
+        1e6 * rare + 0.3,
+        rare + 1e-3 * noise,
+        rare + 1e-7 * noise,
+        np.full(rows, 0.3),
+        noise,
+    ]
+    return np.stack(columns, axis=1)
+
+
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize("n", [8, 49, 1024])
+def test_the_exact_test_runs_whenever_it_matters(monkeypatch, n, second, estimator, x64):
+    """Skipping the exact columns behind the cheap test changes no NaN and no draw.
+
+    Each output is analyzed alone, so one hard output cannot make the exact
+    test run for the others.
+    """
+    if requires_second_order_design(estimator) and not second:
+        pytest.skip("needs a second-order design")
+    d = 3
+    with jax.enable_x64(x64):
+        keys = resample_keys(jax.random.key(0), 200)
+        for column in _hard_outputs(n, d, second).T:
+            blocks = _separate_output_values(jnp.asarray(column), d, second)
+            A, AB, BA, B = (None if x is None else x[None] for x in blocks)
+            assert A is not None and AB is not None and B is not None
+
+            def draws(A=A, AB=AB, BA=BA, B=B):
+                return _bootstrap_indices(keys, A, AB, BA, B, 1, estimator, near_constant=False)
+
+            got = draws()
+            with monkeypatch.context() as m:
+                m.setattr(_bootstrap, "constant_draw_tolerance", lambda n, dtype: 1.0)
+                want = draws()
+            for g, w in zip(got[:3], want[:3], strict=True):
+                if w is None:
+                    assert g is None
+                    continue
+                g, w = np.asarray(g), np.asarray(w)
+                np.testing.assert_array_equal(np.isnan(g), np.isnan(w))
+                # Draws of the noisy columns divide by a small variance, so the
+                # rounding of the sums shows. The very large ones are round-off.
+                ordinary = np.abs(w) < 10
+                np.testing.assert_allclose(g[ordinary], w[ordinary], rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("estimator", ["saltelli-jansen", "martinez"])
+def test_an_ordinary_output_skips_the_exact_test(monkeypatch, estimator):
+    """An ordinary output next to a constant one pays for the moment columns only."""
+    A, AB, BA, B = (jnp.stack([x, jnp.zeros_like(x)]) for x in _data())
+    asked = []
+    real = _bootstrap._resample_kernel
+
+    def recording(estimator, second, n_params, exact_test):
+        kernel = real(estimator, second, n_params, exact_test)
+
+        def call(*args):
+            asked.append(exact_test)
+            return kernel(*args)
+
+        return call
+
+    monkeypatch.setattr(_bootstrap, "_resample_kernel", recording)
+    keys = resample_keys(jax.random.key(1), 50)
+    _bootstrap_indices(keys, A, AB, BA, B, 2, estimator, near_constant=False)
+    assert asked == [False]

@@ -90,15 +90,36 @@ def draw_rows(key: Array, n: int) -> Array:
     return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
 
 
-@partial(jax.jit, static_argnames=("n_bootstrap", "n"))
+# Compiled temporary bytes per index while a block of rows is drawn together:
+# measured 12 for a full block (65 MB of indices use 197 MB), rounded up.
+_DRAW_BYTES_PER_INDEX = 16
+
+
+def draw_width(n_bootstrap: int, n: int) -> int:
+    """Return how many resamples to draw together.
+
+    Drawing them one at a time is 10x to 27x slower for 1000 resamples. A
+    block may use a quarter of the memory budget, because the caller holds
+    its own arrays next to it. The width changes no draw.
+
+    Args:
+        n_bootstrap: Number of resamples, ``R``.
+        n: Number of rows each one draws.
+
+    Returns:
+        A width between 1 and ``n_bootstrap``.
+    """
+    width = get_memory_budget() / 4 / (_DRAW_BYTES_PER_INDEX * max(n, 1))  # can be infinite
+    return max(1, int(min(n_bootstrap, width)))
+
+
 def draw_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
     """Draw all bootstrap resamples as an ``(R, n)`` ``int32`` index matrix.
 
     Row ``r`` is :func:`draw_rows` of ``resample_keys(key, R)[r]``. The rows
-    are drawn one at a time with ``lax.map``, so the transient of the random
-    bit generator is one row, not the whole matrix (measured 6x the matrix
-    for a single batched ``randint``). Use this where the method needs the
-    full index matrix. Methods that can chunk should call
+    are drawn in blocks of :func:`draw_width`, so the transient of the random
+    bit generator stays inside the memory budget. Use this where the method
+    needs the full index matrix. Methods that can chunk should call
     :func:`resample_keys` and :func:`draw_rows` per chunk.
 
     Args:
@@ -109,7 +130,14 @@ def draw_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
     Returns:
         An ``int32`` array of shape ``(R, n)``.
     """
-    return jax.lax.map(lambda k: draw_rows(k, n), resample_keys(key, n_bootstrap))
+    return _draw_row_matrix(key, n_bootstrap, n, draw_width(n_bootstrap, n))
+
+
+@partial(jax.jit, static_argnames=("n_bootstrap", "n", "width"))
+def _draw_row_matrix(key: Array, n_bootstrap: int, n: int, width: int) -> Array:
+    """Draw the rows of :func:`draw_row_matrix`, ``width`` resamples at a time."""
+    keys = resample_keys(key, n_bootstrap)
+    return jax.lax.map(lambda k: draw_rows(k, n), keys, batch_size=width)
 
 
 @partial(jax.jit, static_argnames=("replicate_fn", "static", "n_bootstrap", "budget"))
@@ -525,3 +553,21 @@ def report_dropped_draws(
     for name in draws:
         hit |= np.asarray(found[name][1], dtype=bool)
     warn_dropped_draws(method, counts, int(hit.sum()), n_bootstrap, cause=cause)
+
+
+def resample_counts(rows: np.ndarray, n: int) -> np.ndarray:
+    """Resample counts: ``counts[r, k]`` is how often resample r draws unit k.
+
+    Args:
+        rows: Resample indices, shape ``(R, n)``.
+        n: Number of resampled units.
+
+    Returns:
+        Integer array of shape ``(R, n)``. The counts are exact, so the tests
+        on them are exact too. ``counts / n`` are the weights: the mean of any
+        per-unit quantity ``x`` over resample ``r`` is ``(counts[r] / n) @ x``.
+    """
+    counts = np.empty((rows.shape[0], n), dtype=np.int64)
+    for r, row in enumerate(rows):
+        counts[r] = np.bincount(row, minlength=n)
+    return counts
