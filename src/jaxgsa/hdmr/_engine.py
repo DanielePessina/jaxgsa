@@ -29,7 +29,7 @@ def _bspline_basis(x: Array, m: int) -> Array:
         m: Number of B-spline intervals.
 
     Returns:
-        B: Basis matrix, shape ``(N, m+3)``.
+        B: Basis matrix, shape ``(N, m+3)``. The row of a non-finite point is NaN.
     """
     n_basis = m + 3
     i = jnp.arange(n_basis, dtype=x.dtype)
@@ -66,7 +66,10 @@ def _bspline_basis(x: Array, m: int) -> Array:
     # Scale by m^3: SALib convention so that integral over [0,1] of each basis
     # function is O(1) regardless of the number of knot intervals m.
     # Clamp negatives from floating-point undershoot at support boundaries.
-    return jnp.maximum(val * (m**3), 0.0)
+    val = jnp.maximum(val * (m**3), 0.0)
+    # Every comparison with NaN is false, and an infinity is outside every
+    # support, so such a point would get a row of zeros and a finite fit.
+    return jnp.where(jnp.isfinite(u), val, jnp.nan)
 
 
 def _build_B1(X_n: Array, m: int) -> Array:

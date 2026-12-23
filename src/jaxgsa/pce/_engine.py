@@ -859,7 +859,14 @@ def whitened_refit(
     """
     weights = jnp.zeros(Q.shape[0], Q.dtype).at[rows].add(1.0)[:, None]
     # A row that was not drawn must not enter, not even as 0 * NaN.
-    weighted = jnp.where(weights > 0, weights * Y, 0.0)
+    drawn = weights > 0
+    weighted = jnp.where(drawn, weights * Y, 0.0)
+    # The rounding error of L is multiplied by the size of Y. So the mean of
+    # the resample is taken out here and put back exactly below: the first
+    # basis column is the constant 1. Without this, a float32 output with an
+    # offset of 1e4 times its spread moved the draws of ST by up to 0.4.
+    mean = jnp.sum(weighted, axis=0) / rows.shape[0]
+    weighted = jnp.where(drawn, weights * (Y - mean), 0.0)
     L = jnp.linalg.cholesky(Q.T @ (weights * Q))
     z = solve_triangular(L, Q.T @ weighted, lower=True)
     # |L^-1|_1 |L^-1|_inf >= |L^-1|_2^2 = 1 / (smallest eigenvalue of L L^T).
@@ -874,6 +881,8 @@ def whitened_refit(
 
         z = jax.lax.cond(margin < WHITENED_REFINE_BELOW, refined, lambda: z)
     R0 = L.T @ R
+    # Y = mean * Phi[:, 0] has the right-hand side mean * R0[:, 0].
+    z = z + R0[:, :1] * mean
     lam, share = resolve_ridge(ridge, R0)
     R1, z1 = fold_ridge(R0, z, lam)
     if ridge is not None or not double:

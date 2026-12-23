@@ -5,10 +5,11 @@ A and B row has the same flag, the denominator is about ``eps**2``, while some
 AB rows carry the other flag. The index is then huge in exact arithmetic too.
 ``analyze`` keeps it and warns, for bootstrap draws and for point estimates.
 
-An index counts if its denominator is below 1e-5 of the output variance and
-its absolute value is above 10. The expected counts use float64 variances of
-the raw outputs over the same rows, computed here, so they do not depend on
-the moment form the bootstrap uses.
+A point estimate counts if its absolute value is above 10. A bootstrap draw
+counts if its denominator is also below 1e-5 of the output variance. The
+expected draw counts use float64 variances of the raw outputs over the same
+rows, computed here, so they do not depend on the moment form the bootstrap
+uses.
 """
 
 import re
@@ -29,10 +30,8 @@ from jaxgsa.sobol._result import SobolResult
 
 PROBLEM = Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0), "x3": (0.0, 1.0)})
 D = 3
-DRAWS = re.compile(
-    r"jaxgsa\.sobol\.analyze: (\d+) bootstrap draws, from (\d+) of (\d+) resamples, are above 10 "
-)
-POINTS = re.compile(r"jaxgsa\.sobol\.analyze: (\d+) point estimates are above 10 ")
+DRAWS = re.compile(r"(\d+) bootstrap draws, from (\d+) of (\d+) resamples, are above 10 ")
+POINTS = re.compile(r"(\d+) point estimates are above 10 ")
 
 CASES: list[tuple[Estimator, bool]] = [
     ("saltelli-jansen", False),
@@ -119,6 +118,15 @@ def _expected(
     return count
 
 
+def _n_large(r: SobolResult) -> int:
+    """Count the point estimates above 10 in absolute value, each S2 pair once."""
+    with np.errstate(invalid="ignore"):
+        n = sum(int((np.abs(np.asarray(v)) > 10).sum()) for v in (r.S1, r.ST))
+        if r.S2 is not None:
+            n += int(np.triu(np.abs(np.asarray(r.S2)) > 10, 1).sum())
+    return n
+
+
 def _resample_rows(n: int, R: int, key: int) -> np.ndarray:
     keys = resample_keys(jax.random.key(key), R)
     return np.asarray(jax.vmap(lambda k: draw_rows(k, n))(keys))
@@ -151,7 +159,7 @@ def test_large_draws_warn_with_their_count(estimator, second, flag, seed, x64, c
         count = _expected(s, Y, estimator, _resample_rows(16, R, key), dict(r.ci.replicates))
     assert count.any()
     assert len(messages) == 1, messages
-    match = DRAWS.match(messages[0])
+    match = DRAWS.search(messages[0])
     assert match is not None, messages[0]
     assert [int(g) for g in match.groups()] == [count.sum(), np.count_nonzero(count), R]
     assert f"the {ci_method!r} intervals" in messages[0]
@@ -176,7 +184,7 @@ def test_reproduction(x64):
     n_nan = int(np.isnan(ST).any(axis=1).sum())
     n_large = int((np.nan_to_num(np.abs(ST), nan=0.0) > 1e6).any(axis=1).sum())
     assert n_nan + n_large == 3
-    match = DRAWS.match(messages[0]) if messages else None
+    match = DRAWS.search(messages[0]) if messages else None
     assert (int(match.group(2)) if match else 0) == n_large
     if x64:
         assert n_large == 3
@@ -205,7 +213,7 @@ def test_multi_output_counts_each_slice():
                 for k in range(3)
             )
             assert len(messages) == 1
-            match = DRAWS.match(messages[0])
+            match = DRAWS.search(messages[0])
             assert match is not None
             assert [int(g) for g in match.groups()] == [np.sum(count), np.count_nonzero(count), R]
 
@@ -270,17 +278,26 @@ def test_large_point_estimates_warn(estimator, second, n_bootstrap, x64):
         r, messages = _analyze(
             s, Y, x64, estimator=estimator, n_bootstrap=n_bootstrap, key=1, slice_chunk_size=2
         )
-        fields = {"S1": r.S1, "ST": r.ST} | ({"S2": r.S2} if second else {})
-        count = _expected(
-            s,
-            y,
-            estimator,
-            np.arange(16)[None],
-            {name: np.asarray(v)[:1] for name, v in fields.items() if v is not None},
-        )
-    points = [m for m in map(POINTS.match, messages) if m]
-    assert count.any()
-    assert [int(m.group(1)) for m in points] == [2 * count.sum()]
+    assert len(messages) == 1
+    match = POINTS.search(messages[0])
+    assert match is not None and int(match.group(1)) == _n_large(r) > 0
+    assert "outputs: k=0, k=2)" in messages[0]
+    assert "between 0 and 1" in messages[0]
+
+
+def test_large_point_estimate_with_a_larger_denominator_warns():
+    """The denominator is above 1e-5 of the output variance, the index is about 1900."""
+    problem = Problem.from_dict(dict.fromkeys(PROBLEM.names, (0.0, 1.0)), output_names=("mass",))
+    s = jaxgsa.sobol.sample(problem, base_n=32, calc_second_order=False, seed=3, verbose=False)
+    X = _x(s)
+    y = ((X[:, 0] > 0.97) & (X[:, 1] > 0.5)) + 0.01 * X[:, 2]
+    r, messages = _analyze(s, y[:, None], False)
+    large = (np.abs(np.asarray(r.S1)) > 10) | (np.abs(np.asarray(r.ST)) > 10)
+    names = ", ".join(np.array(problem.names)[large.reshape(-1, D).any(axis=0)])
+    assert len(messages) == 1
+    assert f"{_n_large(r)} point estimates are above 10 " in messages[0]
+    assert f"(inputs: {names}; outputs: k=0 ('mass'))" in messages[0]
+    assert _analyze(s, y[:, None], False, on_invalid="skip")[1] == []
 
 
 def test_large_azzini_rosati_point_estimate_warns():
@@ -293,12 +310,10 @@ def test_large_azzini_rosati_point_estimate_warns():
         y = np.zeros(s.n_runs)
         y[np.asarray(s.expanded_to_unique)] = g.ravel()
         r, messages = _analyze(s, y, True, estimator="azzini-rosati")
-        fields = {name: np.asarray(getattr(r, name))[None] for name in ("S1", "ST", "S2")}
-        count = _expected(s, y, "azzini-rosati", np.arange(4)[None], fields)
-    assert np.abs(fields["S1"]).min() > 1e6
+    assert np.abs(np.asarray(r.S1)).min() > 1e6
     assert len(messages) == 1
-    match = POINTS.match(messages[0])
-    assert match is not None and int(match.group(1)) == count.sum() > 0
+    match = POINTS.search(messages[0])
+    assert match is not None and int(match.group(1)) == _n_large(r) > 0
 
 
 @pytest.mark.parametrize("estimator", ["janon-monod", "martinez"])
@@ -316,8 +331,8 @@ def test_rounded_bounded_estimators_are_counted(estimator):
             r, messages = _analyze(s, Y, False, estimator=estimator)
             fields = {name: np.asarray(getattr(r, name))[None] for name in ("S1", "ST")}
             count = int(_expected(s, Y, estimator, np.arange(1024)[None], fields).sum())
-            assert count == sum(int((np.abs(v) > 10).sum()) for v in fields.values())
-            assert [int(m.group(1)) for m in map(POINTS.match, messages) if m] == [count] * (
+            assert count == _n_large(r)
+            assert [int(m.group(1)) for m in map(POINTS.search, messages) if m] == [count] * (
                 count > 0
             )
 
@@ -341,7 +356,7 @@ def test_dropped_groups_and_time_axis():
         Y[np.argmin(_and(X, 0.8)), 0, 0] = np.nan
         r, messages = _analyze(s, Y, True, on_invalid="drop")
     n_large = int((np.abs(np.stack([r.S1, r.ST])) > 10).sum())
-    points = [m for m in map(POINTS.match, messages) if m]
+    points = [m for m in map(POINTS.search, messages) if m]
     assert r.S1.shape == (2, 1, D)
     assert [int(m.group(1)) for m in points] == [n_large] and n_large > 0
 
@@ -359,7 +374,7 @@ def test_no_check_under_skip_indices_and_jit(n_bootstrap):
             warnings.simplefilter("error")
             jaxgsa.sobol.indices(s, Y)
             jax.jit(lambda y: jaxgsa.sobol.indices(s, y))(Y)
-    assert len(messages) == (2 if n_bootstrap else 1) and none == []
+    assert len(messages) == 1 and none == []
     for name in ("S1", "ST") + (("S1_conf", "ST_conf") if n_bootstrap else ()):
         np.testing.assert_allclose(
             np.asarray(getattr(checked, name)),
