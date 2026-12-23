@@ -991,6 +991,13 @@ def _standardize_outputs(Y: Array) -> tuple[Array, Array, Array, Array]:
     # applies this unconditionally). Scaling on top of it puts slices of
     # different magnitude on one numerical footing, and matches what SALib
     # does, so a comparison against SALib is exact rather than equivalent.
+    # The square of a spread above about 1e19 (float32) or 1e154 (float64)
+    # overflows, so such a slice is first multiplied by a power of 2. That is
+    # exact and cancels in ``Y_norm``. Small slices are not scaled up: one
+    # whose variance underflows stays a zero-variance slice, as the warning
+    # says.
+    shrink = jnp.minimum(moments.power_of_two_scale(Y, axis=0), 1)
+    Y = Y * shrink
     y_mean = jnp.mean(Y, axis=0)
     # ``jnp.std`` is ``sqrt(var)``, so this is the same value bit for bit. It
     # is spelt out so the square root never sees a zero: sqrt has an infinite
@@ -1011,7 +1018,7 @@ def _standardize_outputs(Y: Array) -> tuple[Array, Array, Array, Array]:
     constant = _is_constant_slice(flat).reshape(Y.shape[1:])
     safe_scale = jnp.where(constant | (y_std == 0), jnp.ones_like(y_std), y_std)
     Y_norm = (Y - y_mean) / safe_scale
-    return Y_norm, y_mean, y_std, safe_scale
+    return Y_norm, y_mean / shrink, y_std / shrink, safe_scale / shrink
 
 
 @overload
