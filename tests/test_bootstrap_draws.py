@@ -10,11 +10,12 @@ from jaxgsa._core.bootstrap import draw_row_matrix, draw_rows, draw_width, resam
 from jaxgsa.dgsm._core import draw_counts
 
 
+@pytest.mark.parametrize("impl", ["threefry2x32", "rbg", "unsafe_rbg"])
 @pytest.mark.parametrize("budget", [1, 50_000, 2**31, float("inf")])
-def test_the_budget_changes_no_draw(budget, monkeypatch):
+def test_the_budget_changes_no_draw(budget, impl, monkeypatch):
     R, n = 13, 100
     monkeypatch.setattr(bootstrap, "get_memory_budget", lambda: budget)
-    key = jax.random.key(4)
+    key = jax.random.key(4, impl=impl)
     want = np.stack([np.asarray(draw_rows(k, n)) for k in resample_keys(key, R)])
     np.testing.assert_array_equal(np.asarray(draw_row_matrix(key, R, n)), want)
     counts = np.stack([np.bincount(row, minlength=n) for row in want])
@@ -24,7 +25,7 @@ def test_the_budget_changes_no_draw(budget, monkeypatch):
 def test_the_width_follows_the_budget(monkeypatch):
     for budget, width in ((1, 1), (6400 * 5, 5), (float("inf"), 1000)):
         monkeypatch.setattr(bootstrap, "get_memory_budget", lambda b=budget: b)
-        assert draw_width(1000, 100) == width
+        assert draw_width(jax.random.key(0), 1000, 100) == width
 
 
 @pytest.mark.parametrize("width", [16, 64, 1000])
