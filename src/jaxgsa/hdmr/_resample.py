@@ -24,10 +24,10 @@ from jaxgsa._core.batching import get_memory_budget
 from jaxgsa.hdmr._engine import _build_B1, _build_B2
 from jaxgsa.hdmr._fit import (
     _dense_pair_solve,
-    _first_order_pinv,
     _get_gram_backfit,
     _lane_setup,
     _pair_solver,
+    _project_on_first_order,
     _ridge_scale,
 )
 
@@ -136,7 +136,7 @@ def refit(
 
     # Pairs: projected off the first-order space, then solved together.
     term_ridge = max(ridge, float(jnp.finfo(B.dtype).eps) ** 0.5)
-    A = (_first_order_pinv(G1) @ G12.reshape(P, -1)).reshape(G12.shape)
+    A = _project_on_first_order(G1, G12)
     pairs = jnp.arange(n2)
     BtB = G22.reshape(n2, m2, n2, m2)[pairs, :, pairs, :]
     raw_scale = _ridge_scale(BtB)

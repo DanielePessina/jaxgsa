@@ -59,6 +59,17 @@ def test_an_input_that_does_not_fill_its_bounds(low):
                 np.testing.assert_allclose(got[name], want[name], atol=1e-6, err_msg=name)
 
 
+def test_the_order_of_the_rows_does_not_matter():
+    """With an input on (0.72, 0.8) of (0, 1), S moved by 6e-7 here before."""
+    with jax.enable_x64(True):
+        problem, X, Y = _data(D=4, N=800, low=0.9)
+        X = X.at[:, 0].multiply(0.8)
+        order = np.random.default_rng(1).permutation(800)
+        a = _analyze._hdmr_core(problem, X, Y)
+        b = _analyze._hdmr_core(problem, X[order], Y[order])
+        np.testing.assert_allclose(a.S, b.S, atol=1e-8)
+
+
 @pytest.mark.parametrize("scale", [1e-150, 1e150])
 def test_the_units_of_the_output_do_not_matter(scale):
     with jax.enable_x64(True):
