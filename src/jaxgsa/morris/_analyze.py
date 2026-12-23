@@ -420,15 +420,22 @@ def _mapped_measures(
 # trajectory only, where the gathered effects give a sigma of exactly 0.
 _MIN_COUNT_TRAJECTORIES = 32
 
+# A resample variance below this fraction of the mean square it comes from has
+# lost digits to the subtraction, and the effects are gathered instead.
+_CANCELLED_FRACTION = 1e-2
+
 
 @jax.jit
-def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array]:
+def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array, Array]:
     """Compute the Morris statistics of one chunk of resamples from their counts.
 
     A resample's mean of any quantity is its counts times that quantity,
     divided by r. So one matrix product gives the means of the effects, their
     absolute values and their squares, for every resample at once. The effects
-    are centred on their mean first, so the variance loses few digits.
+    are centred on their mean first, so the variance loses few digits when the
+    resamples have about that mean. They do not when one effect is much larger
+    than the rest: a resample without it lies far from the common centre. The
+    last return value reports such a chunk.
 
     Args:
         counts: How often each resample draws each trajectory, ``(C, r)``, in
@@ -437,23 +444,28 @@ def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array]:
             one would reach the resamples that do not draw it, as 0 * NaN.
 
     Returns:
-        As :func:`_resample_stats`, to within rounding.
+        ``(mu, mu_star, sigma, cancelled)``. The first three are as from
+        :func:`_resample_stats`, to within rounding, unless the scalar
+        boolean ``cancelled`` is True. Then some of them have lost digits, and
+        the caller must use :func:`_resample_stats`.
     """
     r = ee.shape[0]
-    centre = ee.mean(axis=0)
+    # The mean of equal effects can be one rounding step off. Their own value
+    # gives deviations of exactly 0.
+    centre = jnp.where((ee == ee[0]).all(axis=0), ee[0], ee.mean(axis=0))
     dev = ee - centre
     features = jnp.stack([dev, jnp.abs(ee), dev**2], axis=1).reshape(r, -1)
     means = (counts @ features / r).reshape(-1, 3, *ee.shape[1:])
     mean, mu_star, square = means[:, 0], means[:, 1], means[:, 2]
-    # A variance below the rounding error of its two terms is a zero.
     var = square - mean**2
-    var = jnp.where(var > 8 * jnp.finfo(ee.dtype).eps * square, var, 0.0)
-    sigma = jnp.sqrt(var * r / (r - 1))
+    cancelled = (var < _CANCELLED_FRACTION * square).any()
+    sigma = jnp.sqrt(jnp.maximum(var, 0.0) * r / (r - 1))
     # (C, D, T, K) -> (C, T, K, D)
     return (
         jnp.moveaxis(mean + centre, 1, -1),
         jnp.moveaxis(mu_star, 1, -1),
         jnp.moveaxis(sigma, 1, -1),
+        cancelled,
     )
 
 
@@ -544,11 +556,13 @@ def _bootstrap_draws(
             # compiles one shape only. The padding rows are sliced off.
             pad = jnp.broadcast_to(idx_chunk[:1], (cs - n_real, idx_chunk.shape[1]))
             idx_chunk = jnp.concatenate([idx_chunk, pad], axis=0)
+        if use_counts:
+            counts = resample_counts(np.asarray(idx_chunk), ee.shape[0])
+            m, ms, sd, cancelled = _count_stats(jnp.asarray(counts, dtype=ee.dtype), ee)
+            # Effects that cancel in one chunk do so in most others.
+            use_counts = not bool(cancelled)
         if not use_counts:
             m, ms, sd = _resample_stats(idx_chunk, ee)
-        else:
-            counts = resample_counts(np.asarray(idx_chunk), ee.shape[0])
-            m, ms, sd = _count_stats(jnp.asarray(counts, dtype=ee.dtype), ee)
         mu_parts.append(m[:n_real])
         mu_star_parts.append(ms[:n_real])
         sigma_parts.append(sd[:n_real])
