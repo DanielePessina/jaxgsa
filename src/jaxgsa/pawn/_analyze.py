@@ -131,12 +131,8 @@ def _count_valid_bins(bin_idx: Array, n_eff: int) -> np.ndarray:
     A bin contributes only when it holds at least two samples; the KS kernel
     returns ``NaN`` for anything smaller and the nan-aware aggregation drops
     it. Bin occupancy depends on the inputs alone (never on ``Y``), so the
-    count is computed once per analysis, on the host. The count stays exact
-    even under ``on_invalid="propagate"`` with a NaN in ``Y``: the KS kernel
-    reads ranks, not values, and ``jnp.argsort`` places a NaN row at the end
-    of the sort deterministically, so it still lands in a well-defined group
-    and the KS statistic stays finite. A propagated NaN in ``Y`` does not
-    make the index NaN.
+    count is computed once per analysis, on the host. A NaN in ``Y`` does not
+    change it.
 
     Args:
         bin_idx: Conditioning-bin indices from :func:`_bin_indices`, shape
@@ -719,6 +715,25 @@ def _pawn_bootstrap(
     return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
 
 
+def _nan_where_output_is_nan(pawn: Array, Y_3d: Array) -> Array:
+    """Set every index of an output that holds a NaN to NaN.
+
+    The KS kernel reads only the order of the outputs, and a NaN has no place
+    in that order. The sort puts the NaN rows last, in an order that depends
+    on the row order of the sample, so the kernel returns a finite number that
+    is not an index of anything.
+
+    Args:
+        pawn: Indices or bootstrap draws, shape ``(..., T, K, D)``.
+        Y_3d: Output array, shape ``(N, T, K)``.
+
+    Returns:
+        ``pawn`` with NaN for the outputs that hold a NaN.
+    """
+    has_nan = jnp.isnan(Y_3d).any(axis=0)
+    return jnp.where(has_nan[..., None], jnp.nan, pawn)
+
+
 def _warn_all_empty(n_valid: np.ndarray) -> None:
     """Warn for each parameter none of whose bins holds two samples.
 
@@ -949,7 +964,8 @@ def analyze(
         on_invalid: What to do about a row of ``X`` or ``Y`` that holds a
             non-finite value. ``"raise"`` (default) refuses the sample,
             ``"drop"`` removes those rows and analyzes the rest, and
-            ``"propagate"`` warns and computes anyway. ``X`` and ``Y`` are
+            ``"propagate"`` warns and computes anyway. Every index of an
+            output that holds a NaN is then NaN. ``X`` and ``Y`` are
             checked together, so a bad input takes its own output with it.
             See :mod:`jaxgsa._core.invalid`.
         verbose: If ``True`` (default), print a short summary to stdout: the
@@ -1042,6 +1058,11 @@ def analyze(
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
     pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
+    # Only "propagate" can reach this point with a reported bad output.
+    # "skip" checks nothing, so its report never names "Y".
+    bad_output = "Y" in invalid.sources and invalid.policy == "propagate"
+    if bad_output:
+        pawn_3d = _nan_where_output_is_nan(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
 
     pawn_conf: Array | None = None
@@ -1051,6 +1072,8 @@ def analyze(
         boot_stack = _pawn_bootstrap(
             bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
         )
+        if bad_output:
+            boot_stack = _nan_where_output_is_nan(boot_stack, Y_3d)
 
         # Squeeze the point estimate and the draws to the caller's own
         # layout first; interval() returns conf/ci already at that layout.
