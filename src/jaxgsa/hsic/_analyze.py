@@ -690,7 +690,7 @@ def _tie_tolerance(n: int, x_dtype: DTypeLike, y_dtype: DTypeLike) -> float:
 _INPUT_RANK = 24
 """Columns of an input factor. A uniform input needs about 16 in float64."""
 
-_OUTPUT_RANKS = (64, 128)
+_OUTPUT_RANKS = (32, 64, 128)
 """Widths of an output factor. The permutation loop runs at the smallest one
 that holds the kernel. In float64 a normal output needs about 23, a lognormal
 one 49 and a Cauchy one 107."""
@@ -802,6 +802,9 @@ def _count_with_factors(
 
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
+            # One batch: XLA then sorts on several threads. The draws are the
+            # same as one at a time.
+            perms = jax.vmap(lambda k: jax.random.permutation(k, n))(pkeys)
             B, rank, rms_y, ok_y = _kernel_factor(
                 Y_cols[:, t], y_med[t], bandwidth, _OUTPUT_RANKS[-1]
             )
@@ -811,11 +814,11 @@ def _count_with_factors(
                 Bw = B[:, :width]
                 reached = score(Bw) - tie * rms_x * rms_y
 
-                def body(counts: Array, pkey: Array) -> tuple[Array, None]:
-                    Bp = jnp.take(Bw, jax.random.permutation(pkey, n), axis=0)
+                def body(counts: Array, perm: Array) -> tuple[Array, None]:
+                    Bp = jnp.take(Bw, perm, axis=0)
                     return counts + (score(Bp) >= reached).astype(counts.dtype), None
 
-                return jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), pkeys)[0]
+                return jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), perms)[0]
 
             ok = ok_x & ok_y
             # The last branch leaves the slice to the exact pass.
