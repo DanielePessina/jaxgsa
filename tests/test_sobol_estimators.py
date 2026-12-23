@@ -33,6 +33,7 @@ import pytest
 import jaxgsa
 from jaxgsa.benchmarks import ishigami, sobol_g
 from jaxgsa.sobol._estimators import DEFAULT_ESTIMATOR, ESTIMATORS, Estimator
+from jaxgsa.sobol._result import SobolResult
 
 # Estimators that run on the cheaper N(D+2) design.
 FIRST_ORDER_DESIGN_ESTIMATORS: list[Estimator] = [
@@ -177,11 +178,44 @@ class TestStructuralProperties:
             sr = jaxgsa.sobol.sample(sobol_g.PROBLEM, base_n=32, seed=seed, verbose=False)
             Y = sobol_g.evaluate(jnp.asarray(sr.samples))
             S1, ST, _ = jaxgsa.sobol.indices(sr, Y, estimator="azzini-rosati")
-            assert np.all(np.asarray(S1) <= np.asarray(ST) + 1e-6)
+            assert np.all(np.asarray(S1) <= np.asarray(ST))
             for other in FIRST_ORDER_DESIGN_ESTIMATORS:
                 S1, ST, _ = jaxgsa.sobol.indices(sr, Y, estimator=other)
                 crossed_elsewhere |= bool(np.any(np.asarray(S1) > np.asarray(ST)))
         assert crossed_elsewhere, "the comparison estimators were not noisy enough to be a control"
+
+    @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+    def test_azzini_rosati_bound_survives_rounding(self, dtype):
+        """``S1 <= ST`` holds in floating point, in the point estimate and in
+        every bootstrap draw.
+
+        On an additive model ``u_j`` and ``v_j`` are equal in exact
+        arithmetic, so ``S1_j`` and ``ST_j`` agree to the last bits. Summing
+        ``u^2 + v^2`` directly used to put ``S1`` an ulp above ``ST`` on some
+        seeds (4 of 40 in float64, 6 of 40 in float32). Computing ``ST`` as
+        ``S1`` plus a non-negative term rules that out.
+        """
+        with jax.enable_x64(dtype == jnp.float64):
+            for seed in range(40):
+                sr = jaxgsa.sobol.sample(
+                    ishigami.PROBLEM, base_n=256, calc_second_order=True, seed=seed, verbose=False
+                )
+                X = jnp.asarray(sr.samples, dtype=dtype)
+                Y = X[:, 0] + 0.3 * X[:, 1] + 1e-3 * X[:, 2]
+                result = jaxgsa.sobol.analyze(
+                    sr,
+                    Y,
+                    estimator="azzini-rosati",
+                    n_bootstrap=8,
+                    key=jax.random.key(seed),
+                    keep_replicates=True,
+                    verbose=False,
+                )
+                assert isinstance(result, SobolResult)
+                assert np.all(np.asarray(result.S1) <= np.asarray(result.ST)), seed
+                assert result.ci is not None and result.ci.replicates is not None
+                draws = result.ci.replicates
+                assert np.all(np.asarray(draws["S1"]) <= np.asarray(draws["ST"])), seed
 
     @pytest.mark.parametrize("estimator", ["saltelli-jansen", "jansen"])
     def test_jansen_total_order_is_never_negative(self, estimator):
@@ -403,3 +437,52 @@ def test_default_estimator_is_saltelli_jansen():
 def test_first_order_design_list_covers_every_non_ba_estimator():
     """The hand-written list above must not drift from ``ESTIMATORS``."""
     assert set(FIRST_ORDER_DESIGN_ESTIMATORS) == set(ESTIMATORS) - {"azzini-rosati"}
+
+
+def test_martinez_gradient_is_finite_next_to_a_constant_column():
+    """A constant AB column makes its own index NaN, not every gradient."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(
+        problem, base_n=16, calc_second_order=False, seed=0, verbose=False
+    )
+    rows = np.asarray(design.expanded_to_unique).reshape(16, -1)
+    y = np.asarray(design.samples).sum(axis=1)
+    y[np.setdiff1d(rows[:, 2], rows[:, [0, -1]])] = 0.25
+
+    def first_order(outputs):
+        return jaxgsa.sobol.indices(design, outputs, estimator="martinez")[0]
+
+    assert np.isnan(np.asarray(first_order(jnp.asarray(y)))).tolist() == [False, True, False]
+    assert np.all(np.isfinite(np.asarray(jax.jacrev(first_order)(jnp.asarray(y)))))
+
+
+def test_indices_of_a_huge_output_match_the_unscaled_ones():
+    """The variance of the scaled output overflows, but the indices do not."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(problem, base_n=64, seed=0, verbose=False)
+    X = jnp.asarray(design.samples)
+    y = X[:, 0] + 2.0 * X[:, 1] ** 2 + X[:, 0] * X[:, 2]
+    factor = float(jnp.finfo(y.dtype).max) / 100.0
+    expected = jaxgsa.sobol.analyze(design, y, verbose=False)
+    huge = jaxgsa.sobol.analyze(design, y * factor, verbose=False)
+    np.testing.assert_allclose(np.asarray(huge.S1), np.asarray(expected.S1), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(huge.ST), np.asarray(expected.ST), atol=1e-5)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_constant_output_does_not_spoil_the_gradient(estimator):
+    """The loss reads the varying output only, and its model feeds both."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(problem, base_n=16, seed=0, verbose=False)
+    X = jnp.asarray(design.samples)
+    Y = jnp.stack([X[:, 0] + X[:, 1] ** 2, jnp.full(X.shape[0], 0.3)], axis=1)
+
+    def loss(outputs):
+        S1, ST, S2 = jaxgsa.sobol.indices(design, outputs, estimator=estimator)
+        assert S2 is not None
+        return jnp.sum(S1[0]) + jnp.sum(ST[0]) + S2[0, 0, 1]
+
+    assert np.all(np.isnan(np.asarray(jaxgsa.sobol.indices(design, Y, estimator=estimator).S1[1])))
+    gradient = np.asarray(jax.grad(loss)(Y))
+    assert np.all(np.isfinite(gradient))
+    assert np.any(gradient[:, 0] != 0)

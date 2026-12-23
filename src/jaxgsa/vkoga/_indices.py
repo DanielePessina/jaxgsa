@@ -231,6 +231,7 @@ def estimate_correlated_indices(
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
     predict_group_mean: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    zero_variance: np.ndarray | None = None,
 ) -> CorrelatedIndices:
     """Estimate the five correlated variance-based indices by quasi-Monte-Carlo.
 
@@ -273,6 +274,10 @@ def estimate_correlated_indices(
             blocks of ``g`` consecutive rows, ``(U, g) -> (n / g, S)``. When
             given, ``S_TC`` takes its inner means from it instead of from
             ``predict``. ``None`` (default) averages ``predict``'s outputs.
+        zero_variance: Optional boolean mask over the output slices, ``(S,)``,
+            ``True`` where the training outputs have zero variance. Those
+            slices get NaN indices and stay out of the ``S_U`` clip check.
+            ``None`` (default) tests only the surrogate's own variance.
 
     Returns:
         A :class:`CorrelatedIndices` whose index arrays have shape ``(S, D)``.
@@ -291,7 +296,15 @@ def estimate_correlated_indices(
     variance = Y_var.var(axis=0)
     # A zero-variance slice makes every index undefined rather than zero; NaN
     # propagates that honestly, matching the convention in hdmr._fit._get_stats_step.
-    safe_variance = np.where(variance > 0.0, variance, np.nan)
+    # The surrogate of a constant training slice is fitted to round-off, so
+    # its variance is tiny but positive (about 1e-34 in float64 for a
+    # constant 0.1). The caller's exact test on the training outputs decides
+    # those slices; dividing by the round-off would give indices near 1 and a
+    # false S_U clip warning.
+    undefined = ~(variance > 0.0)
+    if zero_variance is not None:
+        undefined |= zero_variance
+    safe_variance = np.where(undefined, np.nan, variance)
 
     # Under independence f_i = E(Y|X_i) - E(Y) and E(f_i|X_-i) = 0, so
     # S_U = S_TC exactly. The fit and the f_hat accumulation are skipped.

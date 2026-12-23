@@ -475,9 +475,15 @@ def analyze(
         seed=seed,
     )
     _warn_poor_surrogate(cv_rmse, Y_centered[:, fit_cols])
+    # A constant training slice has no variance to decompose. Its surrogate
+    # variance is round-off (1.9e-34 for a constant 0.1 in float64), which
+    # divided out would give indices near 1. Use the zero-variance warning's
+    # own test, so the indices are NaN as that warning promises.
+    constant = np.asarray(_zero_variance_mask(Y_flat))
     state, indices = _fit_and_estimate(
         U,
         Y_flat[:, fit_cols],
+        zero_variance=constant[fit_cols],
         gamma=gamma_value,
         ridge=ridge_value,
         max_centers=resolved_centers,
@@ -505,11 +511,8 @@ def analyze(
             **{name: _expand(getattr(indices, name), -2) for name in _INTERVAL_FIELDS},
             variance=_expand(indices.variance, -1),
         )
-    # A constant training slice has no variance to decompose. Its surrogate
-    # variance is round-off (about 1e-30 in float64), which divided out would
-    # give small non-zero indices. Use the zero-variance warning's own test,
-    # so the indices are NaN as that warning promises.
-    constant = np.asarray(_zero_variance_mask(Y_flat))
+    # The estimator already gave the constant slices NaN indices. Their
+    # reported variance is the round-off of the surrogate; report it as 0.
     if constant.any():
         indices = indices._replace(
             **{
@@ -640,6 +643,7 @@ def _fit_and_estimate(
     U: Array,
     Y_flat: Array,
     *,
+    zero_variance: np.ndarray,
     gamma: float,
     ridge: float,
     max_centers: int,
@@ -661,6 +665,9 @@ def _fit_and_estimate(
     Args:
         U: Training inputs in unit-cube coordinates, shape ``(N, D)``.
         Y_flat: Training outputs, shape ``(N, S)``, uncentred.
+        zero_variance: Boolean mask over the slices, ``(S,)``: the test of
+            the zero-variance warning (``_zero_variance_mask``) on
+            ``Y_flat``. Those slices get NaN indices.
         gamma: RBF shape parameter to fit with.
         ridge: Kernel regularisation to fit with.
         greedy_update: ``"exact"`` or ``"incremental"``; see
@@ -702,9 +709,13 @@ def _fit_and_estimate(
     # from fit to fit (often in float32), so an exact slice would compile
     # anew for every dataset and bootstrap replicate. The slice runs on the
     # host for the same reason: an eager device slice compiles per width.
+    # The width is at least one bucket. When the centred output is exactly 0
+    # (a constant 0.0 or 1.0), the greedy selects no centre, and a width of 0
+    # breaks the reshape in _eval_group_means. The extra rows hold zero
+    # coefficients, so the surrogate is then exactly y_mean.
     width = min(
         int(state.centers.shape[0]),
-        -(-int(state.n_centers) // _CENTER_BUCKET) * _CENTER_BUCKET,
+        max(1, -(-int(state.n_centers) // _CENTER_BUCKET)) * _CENTER_BUCKET,
     )
     state = state._replace(
         centers=jnp.asarray(np.asarray(state.centers)[:width]),
@@ -721,6 +732,7 @@ def _fit_and_estimate(
         entropy=entropy,
         batch_size=batch_size,
         param_names=param_names,
+        zero_variance=zero_variance,
     )
     return state, indices
 
@@ -777,28 +789,43 @@ def _bootstrap_replicates(
         key: PRNG key the per-replicate streams are folded out of.
         n_bootstrap: Number of replicates.
         batch_size: Sample rows per device call, or ``None`` for the budget.
-        stacklevel: ``stacklevel`` for the non-finite replicate warning, from
+        stacklevel: ``stacklevel`` for the replicate warnings, from
             :func:`jaxgsa._core.entry._user_stacklevel`.
         nan_by_design: Boolean mask over the slices, ``True`` for a slice
             whose indices are NaN anyway (a constant output). Those slices do
-            not count towards the non-finite replicate warning.
+            not count towards the replicate warnings.
 
     Returns:
         Mapping from index name to an ``(n_bootstrap, S, D)`` array.
+
+    Warns:
+        JaxgsaWarning: Once with the number of replicates whose resample has
+            zero variance in some slice (their indices there are NaN), and
+            once with the number of other replicates with a non-finite
+            index (a singular kernel fit).
     """
     n_rows = int(U.shape[0])
     draws: dict[str, list[np.ndarray]] = {name: [] for name in _INTERVAL_FIELDS}
+    zero_slices: list[np.ndarray] = []
     for replicate in range(n_bootstrap):
         stream = jax.random.fold_in(key, replicate)
         row_key, index_key = jax.random.split(stream)
         rows = jax.random.randint(
             row_key, shape=(n_rows,), minval=0, maxval=n_rows, dtype=jnp.int32
         )
+        Y_rows = Y_flat[rows]
+        # The exact test on the rows this replicate drew. A resample of equal
+        # outputs has no variance even where the full sample has some: a
+        # two-valued output (0.1 or 0.3) whose resample draws only 0.1, say.
+        # Its surrogate variance is round-off, so the test decides, not that.
+        zero_variance = np.asarray(_zero_variance_mask(Y_rows))
+        zero_slices.append(zero_variance)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", JaxgsaWarning)
             _, indices = _fit_and_estimate(
                 U[rows],
-                Y_flat[rows],
+                Y_rows,
+                zero_variance=zero_variance,
                 gamma=gamma,
                 ridge=ridge,
                 max_centers=max_centers,
@@ -815,23 +842,27 @@ def _bootstrap_replicates(
             draws[name].append(np.asarray(getattr(indices, name)))
     stacked = {name: np.stack(values) for name, values in draws.items()}
     keep = np.ones(Y_flat.shape[1], dtype=bool) if nan_by_design is None else ~nan_by_design
-    n_bad = int(
-        np.sum(
-            ~np.all(
-                [
-                    np.isfinite(v[:, keep]).all(axis=tuple(range(1, v.ndim)))
-                    for v in stacked.values()
-                ],
-                axis=0,
-            )
+    # Per replicate and kept slice, (n_bootstrap, S_kept): whether the resample
+    # had zero variance there, and whether any index there is non-finite.
+    zero = np.stack(zero_slices)[:, keep]
+    nonfinite = ~np.all([np.isfinite(v[:, keep]).all(axis=-1) for v in stacked.values()], axis=0)
+    n_zero = int(np.sum(zero.any(axis=1)))
+    # A zero-variance resample is NaN by design, so it is not a singular fit.
+    n_bad = int(np.sum((nonfinite & ~zero).any(axis=1)))
+    if n_zero:
+        warnings.warn(
+            f"jaxgsa.vkoga: {n_zero} of {n_bootstrap} bootstrap replicates drew rows whose "
+            "outputs are all equal in at least one output slice. Their indices for that "
+            "slice are NaN, and they are left out of the confidence intervals.",
+            category=JaxgsaWarning,
+            stacklevel=stacklevel,
         )
-    )
     if n_bad:
         hint = "a larger ridge" if jnp.finfo(U.dtype).bits == 64 else "float64 or a larger ridge"
         warnings.warn(
-            f"{n_bad} of {n_bootstrap} bootstrap replicates have non-finite "
-            "indices (a singular kernel fit). The intervals "
-            f"skip them. Try {hint}.",
+            f"jaxgsa.vkoga: {n_bad} of {n_bootstrap} bootstrap replicates have "
+            "non-finite indices (a singular kernel fit). They are left out of the "
+            f"confidence intervals. Try {hint}.",
             category=JaxgsaWarning,
             stacklevel=stacklevel,
         )

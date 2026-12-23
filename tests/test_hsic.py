@@ -19,6 +19,7 @@ from jaxgsa.hsic._analyze import (
     _hsic_v,
     _median_bandwidth_sq,
     _pairwise_quantile_by_selection,
+    _tie_tolerance,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.sampling import monte_carlo
@@ -1161,3 +1162,96 @@ def test_collapsed_median_labels_matches_reference():
     assert 1 in got
     assert 0 not in got
     assert 3 not in got
+
+
+@pytest.mark.parametrize("n, ones", [(60, 24), (60, 3), (200, 80)])
+def test_p_values_count_exact_ties(n, ones):
+    """On 0/1 data the p-value matches a count made with integers.
+
+    HSIC of two 0/1 columns increases with ``|n * n11 - nx * ny|``, which is
+    an integer, so ties are known exactly.
+    """
+    n_perms = 200
+    rng = np.random.default_rng(n + ones)
+    X = np.stack([rng.permutation(n) < k for k in (ones, ones + 1, n // 2)], axis=1).astype(int)
+    y = (rng.permutation(n) < ones + 2).astype(int)
+    problem = Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+    key = jax.random.key(0)
+    result = analyze(
+        problem,
+        jnp.asarray(X, float),
+        jnp.asarray(y, float),
+        n_perms=n_perms,
+        key=key,
+        verbose=False,
+    )
+
+    draws = jax.random.split(jax.random.fold_in(key, 0), n_perms)
+    perms = np.asarray(jax.vmap(lambda k: jax.random.permutation(k, n))(draws))
+    observed = np.abs(n * (y @ X) - X.sum(axis=0) * y.sum())
+    permuted = np.abs(n * (y[perms] @ X) - X.sum(axis=0) * y.sum())
+    count = (permuted >= observed).sum(axis=0)
+    np.testing.assert_allclose(np.asarray(result.p_values), (1 + count) / (1 + n_perms), rtol=1e-5)
+
+
+def test_a_near_tie_does_not_count():
+    """The next value of ``|n * n11 - nx * ny|`` below the observed one is 1 less."""
+    n, nx, ny, both, n_perms = 401, 199, 134, 72, 200
+    x = np.arange(n) < nx
+    y = (np.arange(n) < both) | ((np.arange(n) >= nx) & (np.arange(n) < nx + ny - both))
+    problem = Problem.from_dict({"x": (0.0, 1.0)})
+    key = jax.random.key(1)
+    result = analyze(
+        problem,
+        jnp.asarray(x[:, None], float),
+        jnp.asarray(y, float),
+        n_perms=n_perms,
+        key=key,
+        verbose=False,
+    )
+    draws = jax.random.split(jax.random.fold_in(key, 0), n_perms)
+    perms = np.asarray(jax.vmap(lambda k: jax.random.permutation(k, n))(draws))
+    statistic = np.abs(n * (x & y[perms]).sum(axis=1) - nx * ny)
+    observed = abs(n * both - nx * ny)
+    assert np.any(statistic == observed - 1)
+    expected = (1 + (statistic >= observed).sum()) / (1 + n_perms)
+    np.testing.assert_allclose(float(result.p_values[0]), expected, rtol=1e-5)
+
+
+def test_tie_tolerance_follows_the_coarser_dtype():
+    f32, f64 = jnp.float32, jnp.float64
+    assert _tie_tolerance(60, f32, f64) == _tie_tolerance(60, f64, f32)
+    assert _tie_tolerance(60, f64, f32) == _tie_tolerance(60, f32, f32)
+    assert _tie_tolerance(60, f64, f64) < 1e-8 * _tie_tolerance(60, f32, f32)
+
+
+def test_a_lost_float32_kernel_is_nan_with_a_float64_partner():
+    """The loss test reads the dtype of each kernel, not the promoted one."""
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).random((128, 2))
+        y = np.sin(6 * X[:, 0]) + 2 * X[:, 1] ** 2
+        for x_dtype, y_dtype in ((np.float32, np.float64), (np.float64, np.float32)):
+            with pytest.warns(JaxgsaWarning, match="R2 and p_values are NaN"):
+                r = analyze(
+                    problem,
+                    jnp.asarray(X, x_dtype),
+                    jnp.asarray(y, y_dtype),
+                    n_perms=5,
+                    key=0,
+                    bandwidth=3000.0,
+                    verbose=False,
+                )
+            assert np.isnan(np.asarray(r.R2)).all()
+
+
+def test_a_huge_output_gives_no_overflow_warning():
+    """The host check of the median bandwidth squared unscaled outputs."""
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).random((64, 2))
+        y = 1e160 * (np.sin(6 * X[:, 0]) + 2 * X[:, 1] ** 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = analyze(problem, jnp.asarray(X), jnp.asarray(y), n_perms=5, key=0, verbose=False)
+        assert np.isfinite(np.asarray(r.R2)).all()

@@ -143,6 +143,47 @@ Row 0 holds the lower bounds and row 1 the upper bounds. The bootstrap treats
 the base points as an independent random sample. A scrambled Sobol' sequence
 converges faster than that, so the interval is not a calibrated 95% statement.
 At a large `base_n` it is too wide. At a small `base_n` it can be too narrow.
+An index is NaN where the denominator of its estimator is exactly 0. This is
+so for the point estimate and for every bootstrap draw. Most denominators are
+variances. An output with many equal values, such as a 0/1 failure flag, can
+make one of them 0. For example, every A and B output can be the same value. Then `S2` is NaN, and so
+are `S1` and `ST` for `"saltelli-jansen"`, `"jansen"` and
+`"mauntz-kucherenko"`, even when some AB outputs differ. The interval leaves
+NaN draws out, and `analyze` warns with the number of draws it left out.
+
+A known limitation: the A and B outputs can be nearly, but not exactly, equal.
+The denominator is then small but not 0, and the index can be huge. For
+example, take the flag `(x1 > 0.7) & (x2 > 0.7)` plus `1e-6 * x3` at
+`base_n=32` in float64. A resample whose A and B outputs all have flag 0 can
+give a Jansen `ST` draw of `3.1e11`. That is also the exact value for the
+resample, so `analyze` keeps it. In float32 such a small denominator can round
+to 0, and the draw is then NaN.
+
+`analyze` warns when a point estimate is above 10 in absolute value. A true
+Sobol index lies in `[0, 1]`, so such an estimate is not usable. The warning
+gives the count and names the inputs and outputs. The usual cause is too few
+base points for an output that is almost constant. `analyze` also warns about
+bootstrap draws above 10 whose variance is below `1e-5` times the output
+variance, with their count. One warning covers both. No value changes.
+
+- One huge draw can make a `"gaussian"` interval very wide. With `1e-12 * x3`
+  and 1000 resamples, `ST` of `x1` gets `±1.8e15`.
+- A few huge draws move an endpoint of a `"quantile"` interval outward. The
+  endpoint is huge itself only when they fill its tail, for example 25 of 1000
+  draws at the 95% level.
+- `S1` and `ST` of `"janon-monod"` and `"martinez"` are at most 2 in absolute
+  value in exact arithmetic. With a tiny denominator, rounding can still push
+  them above 10. Their `S2` has no such bound.
+- Heavy-tailed outputs can trigger the warning too. A resample that misses the
+  largest outputs has a small variance. The warning
+  depends on the estimator and the design. For `1 / x1`, `"jansen"` gave no
+  warning in the tests, and `"saltelli-jansen"` gave one in 1 of 24 runs, with
+  draws up to `50.8`.
+- The warning does not count every draw above 10. Such a draw can also come from
+  a denominator that is small but above the limit.
+
+Under `on_invalid="skip"`, and in `jaxgsa.sobol.indices`, the check does not run.
+
 The [API page](/api/sobol) gives the measured coverage. The
 [bootstrap example](/examples/bootstrap) shows the intervals in more detail.
 

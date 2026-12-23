@@ -342,6 +342,9 @@ class Context:
             expansion can ride along with the estimator instead of
             materialising the expanded array first. ``None`` when the
             preamble ran it, or when no expansion is needed.
+        zero_mask: The zero-variance mask of ``Y.reshape(N, -1)`` that the
+            zero-variance warning read, or ``None`` when the preamble did not
+            compute it for this ``Y`` (``on_invalid="skip"``, for example).
     """
 
     method: str
@@ -355,6 +358,7 @@ class Context:
     policy: OnInvalid
     extra: Mapping[str, Array] = field(default_factory=dict)
     deferred_expand: Callable[[Array], Array] | None = None
+    zero_mask: Array | None = None
 
     def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
         """Undo the promotion :func:`prepare` applied, for one result field.
@@ -612,6 +616,7 @@ def prepare(
         policy=policy,
         extra=extra_arrays,
         deferred_expand=deferred_expand,
+        zero_mask=None if zero_stats is None else zero_stats[0],
     )
 
 

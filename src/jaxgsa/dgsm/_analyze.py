@@ -25,9 +25,10 @@ import numpy as np
 import numpy.typing as npt
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints
+from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, report_dropped_draws
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
@@ -48,9 +49,11 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.dgsm._core import (
+    _CANCELLED_FRACTION,
     _jac_bytes_per_row,
     bounds_from_moments,
     draw_counts,
+    exact_variances,
     jac_batches,
     jacobian_mode,
     jacobian_sums,
@@ -116,8 +119,8 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
     too, once per call rather than once per parameter.
 
     ``upper_bound`` is deliberately left out. The Poincare inequality holds for
-    every marginal this package supports, so that bound is a certificate
-    whatever the distribution is.
+    every marginal this package supports, so that bound does not depend on
+    the marginal type the way the lower bound does.
 
     Args:
         problem: Problem definition whose marginals are checked.
@@ -140,8 +143,9 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
         "it is exact when the response is linear in that input, and it can "
         "exceed the true total index when the response is curved. Confirm "
         "anything that rests on it "
-        "with jaxgsa.sobol. upper_bound is unaffected: the Poincare bound holds "
-        "for every supported marginal.",
+        "with jaxgsa.sobol. upper_bound does not depend on this condition: the "
+        "Poincare bound holds for every supported marginal, for a model whose "
+        "derivative is square-integrable.",
         stacklevel=3,
         category=JaxgsaWarning,
     )
@@ -548,7 +552,8 @@ def indices(
         problem,
         nu=nu,
         mu=mu,
-        variance=jnp.var(Y_3d, axis=0),
+        # Two-pass centring, as in analyze, so the two agree.
+        variance=_moments.variance(Y_3d, axis=0),
         standardize_outputs=standardize_outputs,
         zero_variance=zero_mask.reshape(Y_3d.shape[1:]),
     )
@@ -593,8 +598,15 @@ def analyze(
       ``ST_i <= C_i * nu_i / Var(Y)``. ``C_i`` is the Poincare constant of
       input i's marginal distribution, the sharpest factor for which the
       inequality holds (see :mod:`jaxgsa.dgsm._poincare`). This holds for
-      every marginal this package supports, so an input whose upper bound is
-      near zero is provably negligible.
+      every marginal this package supports, for a model that is
+      differentiable in ``x_i`` and whose derivative ``df/dx_i`` is
+      square-integrable. A model with a jump, such as a threshold or a 0/1
+      flag, does not meet this condition, and the bound can fall below
+      ``ST_i``. With these ``C_i`` it is proved in Lean for uniform and
+      Gaussian marginals; a truncated Gaussian's ``C_i`` is a
+      finite-element value. The reported bound uses sample
+      estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
+      near zero, by more than the Monte Carlo error, is negligible.
     - **Lower bound**: ``Var(x_i) * mu_i^2 / Var(Y)``, with
       ``mu_i = E[df/dx_i]``, the mean (signed) derivative. Kucherenko &
       Song (2016), Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this
@@ -608,10 +620,10 @@ def analyze(
       ``p ~ U(0.1, 0.4)`` returns 1.29 for the only input of a one-input
       model, whose ``ST`` is 1 by definition.
 
-    So ``upper_bound`` is a proof and, off the Gaussian case,
-    ``lower_bound`` is a guide. Confirm anything that rests on the latter
-    with :mod:`jaxgsa.sobol`. :class:`jaxgsa.dgsm.DGSMResult` carries the
-    full statement.
+    So, for a differentiable model, ``upper_bound`` estimates a proved cap
+    and, off the Gaussian case, ``lower_bound`` is a guide. Confirm anything
+    that rests on the latter with :mod:`jaxgsa.sobol`.
+    :class:`jaxgsa.dgsm.DGSMResult` carries the full statement.
 
     There are two calling conventions, and you must use exactly one of them:
 
@@ -725,10 +737,14 @@ def analyze(
             ``n_bootstrap > 0`` and no ``key`` was given.
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes both
-            bounds for that slice NaN. Also, once per call, if any marginal is
+            bounds for that slice NaN. Under ``on_invalid="skip"`` the bounds
+            are still NaN but there is no warning. If some bootstrap draws
+            are NaN (a resample whose outputs in a slice are all equal) and
+            the interval leaves them out, with the number of such draws,
+            under every policy. Also, once per call, if any marginal is
             not an untruncated Gaussian, because ``lower_bound`` is a proven
             bound only there; the warning names the marginals that fail the
-            condition. ``upper_bound`` is never in question.
+            condition. ``upper_bound`` does not depend on this condition.
     """
     key = as_key(key, "dgsm")
     _check_x_is_array(X)
@@ -885,19 +901,33 @@ def analyze(
 
     # Var(Y) per (t, k) output slice, denominator of both bounds. A constant
     # slice makes both bounds NaN, so say so rather than returning it silently.
-    variance = jnp.var(Y_3d, axis=0)  # (T, K)
-    # One scan feeds both the warning and the bounds, so the slices the
+    # Two-pass centring: jnp.var centres on the rounded mean, and for a nearly
+    # constant slice that mean is off by about the spread, which inflates the
+    # variance and pushes the upper bound below ST (float32,
+    # Y = 1 + 1e-6 * x1, N = 256: 0.62 against 1.20 on the exact variance).
+    # The bootstrap below uses shifted raw moments, and computes the variance
+    # again from the rows where they cancel. See jaxgsa._core.moments.
+    variance = _moments.variance(Y_3d, axis=0)  # (T, K)
+    # One mask feeds both the warning and the bounds, so the slices the
     # warning names are exactly the slices reported as NaN. Y_3d flattens
-    # to the same (t, k) column order as Y_valid.
-    zero_stats = _zero_variance_stats_of(Y_3d)
-    zero_variance = zero_stats[0].reshape(Y_3d.shape[1:])
-    _warn_zero_variance_slices(
-        Y_valid,
-        output_names=problem.output_names,
-        method=_METHOD,
-        stacklevel=_user_stacklevel(),
-        zero_stats=zero_stats,
-    )
+    # to the same (t, k) column order as Y_valid. bounds_from_moments also
+    # gives NaN where this variance is exactly 0, which happens on a slice
+    # that varies but whose variance is below the smallest normal float
+    # (XLA on CPU flushes it to 0; float32, a standard deviation near
+    # 1e-19). The exact scan does not see that slice, so it is added here.
+    zero_mask = _zero_variance_stats_of(Y_3d)[0] | (variance.reshape(-1) == 0)
+    zero_stats = (zero_mask, jnp.sum(zero_mask))
+    zero_variance = zero_mask.reshape(Y_3d.shape[1:])
+    # The mask applies under every policy. The warning follows prepare()'s
+    # rule: on_invalid="skip" promises no zero-variance warning.
+    if ctx.policy != "skip":
+        _warn_zero_variance_slices(
+            Y_valid,
+            output_names=problem.output_names,
+            method=_METHOD,
+            stacklevel=_user_stacklevel(),
+            zero_stats=zero_stats,
+        )
 
     nu, mu, upper, lower, variance = bounds_from_moments(
         problem,
@@ -943,8 +973,8 @@ def analyze(
         draws = _bootstrap_draws(
             problem,
             sums=sums,
-            n_rows=n_rows,
-            slice_shape=(int(Y_3d.shape[1]), int(Y_3d.shape[2])),
+            Y_3d=Y_3d,
+            draw_counts_fn=lambda: draw_counts(key, n_bootstrap, n_rows),
             n_params=D,
             n_bootstrap=n_bootstrap,
             standardize_outputs=standardize_outputs,
@@ -967,6 +997,9 @@ def analyze(
                 if keep_replicates
                 else None
             ),
+        )
+        report_dropped_draws(
+            _METHOD, {name: draws[name] for name in _INTERVAL_FIELDS}, n_bootstrap
         )
 
     # Drop the singleton axes the preamble inserted; variance has no trailing
@@ -1080,8 +1113,8 @@ def _bootstrap_draws(
     problem: Problem,
     *,
     sums: tuple[Array, Array, Array, Array],
-    n_rows: int,
-    slice_shape: tuple[int, int],
+    Y_3d: Array,
+    draw_counts_fn: Callable[[], Array],
     n_params: int,
     n_bootstrap: int,
     standardize_outputs: bool,
@@ -1099,8 +1132,11 @@ def _bootstrap_draws(
         problem: Problem definition, for the bound constants.
         sums: The four resampled sums of :func:`resample_moment_sums`, over
             the surviving rows only.
-        n_rows: Number of surviving rows, which is also the resample size.
-        slice_shape: ``(T, K)``, the canonical output slice axes.
+        Y_3d: The outputs of those rows, shape ``(N, T, K)``. ``N`` is also
+            the resample size.
+        draw_counts_fn: Returns the ``(n_bootstrap, N)`` draw counts behind
+            ``sums``. It is called only when a replicate variance has to be
+            computed again from the rows.
         n_params: ``D``.
         n_bootstrap: Number of replicates.
         standardize_outputs: As in :func:`analyze`.
@@ -1114,7 +1150,7 @@ def _bootstrap_draws(
     """
     sum_jac, sum_jac2, sum_y, sum_y2 = sums
 
-    T, K = slice_shape
+    n_rows, T, K = Y_3d.shape
     mu = sum_jac.reshape(n_bootstrap, T, K, n_params) / n_rows
     nu = sum_jac2.reshape(n_bootstrap, T, K, n_params) / n_rows
     mean_y = sum_y.reshape(n_bootstrap, T, K) / n_rows
@@ -1125,7 +1161,24 @@ def _bootstrap_draws(
     # is the shifted mean and is used only here. Clipped at zero: the
     # raw-moment form can go a rounding step negative on a near-constant
     # slice, and a negative variance would turn into a NaN standard deviation.
-    variance = jnp.maximum(sum_y2.reshape(n_bootstrap, T, K) / n_rows - mean_y**2, 0.0)
+    mean_square = sum_y2.reshape(n_bootstrap, T, K) / n_rows
+    variance = jnp.maximum(mean_square - mean_y**2, 0.0)
+    # The shift is one constant for all replicates. A replicate whose rows all
+    # have the same output, or that misses one very large output, lies far from
+    # it for its spread. The subtraction then leaves round-off, for example
+    # 1e-18 and not 0, and the bounds divide by it. Those variances are
+    # computed again from the rows.
+    cancelled = variance < _CANCELLED_FRACTION * mean_square
+    if zero_variance is not None:
+        cancelled = cancelled & ~zero_variance
+    if bool(cancelled.any()):
+        mask = np.asarray(cancelled).reshape(n_bootstrap, T * K)
+        exact = np.array(variance).reshape(n_bootstrap, T * K)
+        counts = np.asarray(draw_counts_fn())
+        columns = np.asarray(Y_3d).reshape(n_rows, T * K)
+        for j in np.flatnonzero(mask.any(axis=0)):
+            exact[mask[:, j], j] = exact_variances(counts[mask[:, j]], columns[:, j])
+        variance = jnp.asarray(exact.reshape(n_bootstrap, T, K))
 
     # Every step below broadcasts over the leading replicate axis, so a
     # replicate runs through exactly the arithmetic the point estimate did.

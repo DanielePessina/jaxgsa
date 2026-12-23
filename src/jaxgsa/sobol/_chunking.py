@@ -134,6 +134,7 @@ def resolve_resample_chunk_size(
     calc_second_order: bool,
     itemsize: int,
     slice_chunk_size: int,
+    n_features: int,
 ) -> int:
     """Resolve bootstrap resamples per device call for one slice chunk.
 
@@ -152,19 +153,30 @@ def resolve_resample_chunk_size(
             adds an ``(N, D)`` array to the per-slice input set.
         itemsize: Bytes per output element.
         slice_chunk_size: Number of output slices carried by one call.
+        n_features: ``P``, the feature columns of one slice, from
+            :func:`jaxgsa.sobol._estimators.moment_width`. It includes the
+            columns of the exact test for zero denominators, which grow with
+            ``log2(N)`` and, for Martinez, with ``D log2(N)``.
 
     Returns:
         A resample width in ``[1, n_bootstrap]``.
     """
+    cs = max(1, slice_chunk_size)
     # Per resample: the int32 draw (4 bytes per row), the transient inside
     # randint (about 6x the row, measured on jax 0.11, so 24), and the count
     # row in the output dtype. The count row is shared by every slice in the
-    # chunk. Second order adds the weighted BA rows, (N, D) per slice.
-    bytes_per_resample = base_n * (4 + 24 + itemsize)
+    # chunk. Each slice adds its row of weighted sums (P) and its indices
+    # (2D, plus D^2 with second order). Second order also adds the weighted
+    # BA rows, (N, D) per slice.
+    per_slice = n_features + 2 * D + (D * D if calc_second_order else 0)
+    bytes_per_resample = base_n * (4 + 24 + itemsize) + cs * per_slice * itemsize
     if calc_second_order:
-        bytes_per_resample += base_n * D * itemsize * max(1, slice_chunk_size)
-    budget = max(1, get_memory_budget() // max(bytes_per_resample, 1))
-    return max(1, min(n_bootstrap, budget))
+        bytes_per_resample += base_n * D * itemsize * cs
+    # The feature matrix, (N, P) per slice, is built once per chunk and does
+    # not grow with the resample width, so it comes off the budget first.
+    features = cs * base_n * n_features * itemsize
+    left = max(get_memory_budget() - features, bytes_per_resample)
+    return max(1, min(n_bootstrap, left // bytes_per_resample))
 
 
 def slice_elements(base_n: int, D: int, calc_second_order: bool) -> int:

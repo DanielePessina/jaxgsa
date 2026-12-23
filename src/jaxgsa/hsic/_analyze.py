@@ -57,6 +57,7 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.entry import _user_stacklevel, at_least, prepare, require
@@ -70,7 +71,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.precision import x64_enabled
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, as_key
+from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
@@ -364,12 +365,20 @@ def _median_bandwidth_sq(x: Array) -> Array:
     Args:
         x: Values for one variable, shape ``(N,)``.
 
+    The median is 0 only when every pair is tied, that is for a constant
+    column. Then 1 is returned instead, so the width is never 0; the kernel of
+    a constant column is all ones at any width. There is no other floor. An
+    absolute floor (it was 1e-20) stops the width from scaling with a
+    variable whose spread is below about 1e-10, and the indices then change.
+
     Returns:
-        Scalar median of the non-zero squared distances, floored at 1e-20.
+        Scalar median of the non-zero squared distances, or 1 for a constant
+        column. NaN if ``x`` holds a non-finite value.
     """
     N = x.shape[0]
     q = (N**2 + N - 1) / (2 * (N**2 - 1))
-    return jnp.maximum(_pairwise_quantile_by_selection(x, q, skip_zero=True), 1e-20)
+    median = _pairwise_quantile_by_selection(x, q, skip_zero=True)
+    return jnp.where(median == 0, 1.0, median)
 
 
 def _center_kernel(K: Array) -> Array:
@@ -456,7 +465,8 @@ def _hsic_centered(Kc: Array, Lc: Array) -> Array:
     at ``N = 128, 2048, 4096``: every float32 ``R2`` is within ``3e-6``
     relative of float64, the dummy input (``R2`` down to ``6e-4``)
     included, and a reorder of the sample rows moves an index by at most
-    ``2e-7``. That is why :func:`analyze` does not warn in single precision.
+    ``2e-7``. An output with one or a few rare events is the exception: its
+    float32 total-order index can be wrong (see the HSIC guide).
 
     Args:
         Kc: Centred kernel matrix, shape ``(N, N)``.
@@ -602,6 +612,33 @@ def _out_kernel(Y_cols: Array, y_med: Array, t: Array, bandwidth: float) -> Arra
 
 
 @jax.jit
+def _scaled_outputs(Y_cols: Array) -> tuple[Array, Array]:
+    """Scale each output column by a power of 2, and find the constant ones.
+
+    The power of 2 brings the spread of each column into [0.5, 1)
+    (:func:`jaxgsa._core.moments.power_of_two_scale`). It multiplies every
+    value exactly, the median heuristic scales with the column, and so the
+    kernel does not change. What it prevents is float underflow and overflow
+    of the squared distances. In float32 a spread below about 1e-19 squares
+    to below the smallest normal float, which XLA on CPU flushes to 0, and a
+    spread above about 1e19 squares to infinity. No gradient flows through
+    the scale, so the gradient is still taken at a frozen bandwidth.
+
+    The zero-variance mask is the test the zero-variance warning makes
+    (:func:`jaxgsa._core.validation._zero_variance_mask`), on the caller's
+    values, so the indices are NaN exactly on the slices the warning names.
+
+    Args:
+        Y_cols: Output columns, shape ``(N, total)``.
+
+    Returns:
+        ``(Y_scaled, zero_var)``, shapes ``(N, total)`` and ``(total,)``.
+    """
+    scale = _moments.power_of_two_scale(Y_cols, axis=0)
+    return Y_cols * scale[None, :], _zero_variance_mask(Y_cols)
+
+
+@jax.jit
 def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     """Return the median-heuristic squared bandwidths of every input and output.
 
@@ -617,6 +654,37 @@ def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     """
     pick = jax.vmap(_median_bandwidth_sq, in_axes=1)
     return pick(X_unit), pick(Y_cols)
+
+
+def _tie_tolerance(n: int, x_dtype: DTypeLike, y_dtype: DTypeLike) -> float:
+    """Tie tolerance of the permutation test, as a share of the HSIC scale.
+
+    A permutation counts when its HSIC is at least the unpermuted one minus
+    this tolerance times ``sqrt(HSIC(x, x) * HSIC(y, y))``. Inputs and outputs
+    with repeated values (0/1 flags, categories, counts) give many
+    permutations that tie with the unpermuted HSIC in exact arithmetic.
+    Without the tolerance, rounding decided each tie, and the p-value came
+    out too small.
+
+    The numbers bound the rounding spread of exact ties, measured on CPU
+    against integer counts for bandwidth multipliers up to 50. The spread was
+    at most ``8800 * eps / n`` for n < 64, and ``250 * eps / n`` for n from 64
+    to 4096. XLA adds the terms of a small matrix in one long run and those
+    of a larger one in blocks, which rounds less. A wide tolerance is not
+    safe either: two different values of the HSIC of 0/1 data can differ by
+    only about ``1 / n**3``, and float32 cannot always tell them apart.
+
+    Args:
+        n: Number of samples.
+        x_dtype: Dtype of the input kernels.
+        y_dtype: Dtype of the output kernel. The coarser dtype of the two sets
+            the rounding.
+
+    Returns:
+        The tolerance.
+    """
+    eps = max(float(jnp.finfo(x_dtype).eps), float(jnp.finfo(y_dtype).eps))
+    return (2.0**14 if n < 64 else 2.0**10) * eps / n
 
 
 @partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk"))
@@ -663,7 +731,8 @@ def _first_order_pass(
         ``(hsic_yy, hsic_xx, hsic_xy, counts)``: the output self-HSIC
         ``(total,)``, the input self-HSIC ``(D,)``, ``HSIC(x_d, y_t)`` of
         shape ``(total, D)``, and the number of permutations whose HSIC
-        reached the unpermuted one, ``(total, D)``.
+        reached the unpermuted one, ``(total, D)``. A permutation that ties
+        with it in exact arithmetic counts, see :func:`_tie_tolerance`.
     """
     n, d = X_unit.shape
     total = Y_cols.shape[1]
@@ -691,10 +760,14 @@ def _first_order_pass(
 
         hxx = jax.lax.map(lambda K: _hsic_centered(K, K), Kc)
 
+        # Two roots, because the product of two small values can underflow.
+        tie_x = _tie_tolerance(n, Kc.dtype, Y_cols.dtype) * jnp.sqrt(hxx)
+
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
             Lc = _out_kernel(Y_cols, y_med, t, bandwidth)
             raw = score(Lc)
+            reached = jax.lax.stop_gradient(raw - tie_x * jnp.sqrt(hsic_yy[t]))
 
             def body(counts: Array, pkey: Array) -> tuple[Array, None]:
                 """Add one permutation draw's exceedance counts to the running total."""
@@ -703,7 +776,7 @@ def _first_order_pass(
                 # into the reduction in score(), which measured 4x faster
                 # than writing the permuted kernel out and reading it back.
                 Lp = jnp.take(jnp.take(Lc, perm, axis=0), perm, axis=1)
-                return counts + (score(Lp) >= raw).astype(counts.dtype), None
+                return counts + (score(Lp) >= reached).astype(counts.dtype), None
 
             counts, _ = jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), pkeys)
             return raw, counts
@@ -905,6 +978,16 @@ def _total_pass(
     return _total_core(X_unit, Y_cols, x_med, y_med, bandwidth, chunk)
 
 
+_MIN_KERNEL_RMS_EPS = 32.0
+"""Smallest usable RMS of a centred kernel, in units of machine epsilon.
+
+A wide bandwidth makes every kernel entry close to 1. The rounding of those
+entries is then as large as the kernel itself. Measured at N = 64 to 2048: at
+32 and above, R2 was within 4e-3 of the reference. At 8 the error was up to
+0.04, and at 4 up to 0.27.
+"""
+
+
 @partial(jax.jit, static_argnames=("n_perms",))
 def _combine(
     hsic_yy: Array,
@@ -913,6 +996,8 @@ def _combine(
     counts: Array,
     hsic_compls: Array,
     hsic_full: Array,
+    zero_var: Array,
+    constant_input: Array,
     *,
     n_perms: int,
 ) -> tuple[Array, Array, Array, Array]:
@@ -925,31 +1010,59 @@ def _combine(
         counts: Permutation exceedance counts, shape ``(total, D)``.
         hsic_compls: Complement-product HSIC, shape ``(total, D)``.
         hsic_full: Full-product HSIC, shape ``(total,)``.
+        zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
+        constant_input: Mask of the input columns with ``max == min``, shape
+            ``(D,)``.
         n_perms: Number of permutations (static).
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
-    eps = jnp.finfo(hsic_xy.dtype).eps
-    zero_var = (hsic_yy < eps)[:, None]
+    # Each kernel has the dtype of its own data. With float32 inputs and a
+    # float64 output (or the reverse), the promoted dtype of hsic_xy would let
+    # a float32 kernel pass that has lost its digits.
+    eps_x, eps_y = (float(jnp.finfo(h.dtype).eps) for h in (hsic_xx, hsic_yy))
+    # The zero-variance test is on the outputs (max == min, or a variance
+    # that underflows to 0), not on the rounded hsic_yy: compared with eps,
+    # hsic_yy made a varying output NaN once the kernel was nearly constant.
+    zero_var = zero_var[:, None]
     # A constant input column has an all-ones kernel whose centred form is
     # exactly 0, and it provably depends on no output. Those parameters
-    # report exactly 0 (matching PAWN), not the NaN of a degenerate output,
-    # so only zero_var (the output's own degeneracy) yields NaN.
-    zero_input = (hsic_xx < eps)[None, :]
-    denoms = jnp.sqrt(jnp.maximum(hsic_xx[None, :] * hsic_yy[:, None], eps**2))
-    r2 = jnp.where(zero_var, jnp.nan, jnp.where(zero_input, 0.0, hsic_xy / denoms))
-    full_safe = jnp.where(jnp.abs(hsic_full) < eps, jnp.nan, hsic_full)[:, None]
+    # report exactly 0 (matching PAWN), not NaN. This test is on the inputs
+    # for the same reason: hsic_xx also rounds to 0 for a varying input with a
+    # wide bandwidth, and 0 would then be a wrong answer.
+    constant = constant_input[None, :]
+    # A self-HSIC is the mean square of a centred kernel. Below this limit
+    # the kernel is mostly rounding error, so R2 and its p-value are NaN.
+    lost_x = hsic_xx < (_MIN_KERNEL_RMS_EPS * eps_x) ** 2
+    lost_y = hsic_yy < (_MIN_KERNEL_RMS_EPS * eps_y) ** 2
+    lost = (lost_x[None, :] | lost_y[:, None]) & ~constant
+    # Two roots, because the product of two small values can underflow. The
+    # replaced values keep the gradient finite where R2 is masked.
+    root_x = jnp.sqrt(jnp.where(lost_x, 1.0, hsic_xx))
+    root_y = jnp.sqrt(jnp.where(lost_y, 1.0, hsic_yy))
+    ratio = hsic_xy / (root_x[None, :] * root_y[:, None])
+    r2 = jnp.where(zero_var | lost, jnp.nan, jnp.where(constant, 0.0, ratio))
+    full_safe = jnp.where(jnp.abs(hsic_full) < max(eps_x, eps_y), jnp.nan, hsic_full)[:, None]
     t_hsic = jnp.where(zero_var, jnp.nan, 1.0 - hsic_compls / full_safe)
     p_vals = (counts.astype(hsic_xy.dtype) + 1.0) / (n_perms + 1.0)
     # A degenerate output has no dependence to test: R2 and T are NaN, so the
     # p-value is NaN too, not a confident 1.0.
-    p_vals = jnp.where(zero_var, jnp.nan, p_vals)
+    # A NaN statistic is never exceeded, so its count of 0 would read as the
+    # smallest possible p-value.
+    p_vals = jnp.where(zero_var | lost | jnp.isnan(hsic_xy), jnp.nan, p_vals)
     return r2, t_hsic, p_vals, hsic_xy
 
 
 def _run_kernel(
-    X_unit: Array, Y_cols: Array, keys: Array, n_perms: int, bandwidth: float, plan: _Plan
+    X_unit: Array,
+    Y_cols: Array,
+    zero_var: Array,
+    constant_input: Array,
+    keys: Array,
+    n_perms: int,
+    bandwidth: float,
+    plan: _Plan,
 ) -> tuple[Array, Array, Array, Array]:
     """Run both passes for every output slice.
 
@@ -961,7 +1074,10 @@ def _run_kernel(
 
     Args:
         X_unit: Inputs mapped to the unit interval, shape ``(N, D)``.
-        Y_cols: Output columns, shape ``(N, total)``.
+        Y_cols: Output columns, scaled by :func:`_scaled_outputs`, shape
+            ``(N, total)``.
+        zero_var: Zero-variance mask of the output slices, shape ``(total,)``.
+        constant_input: Mask of the constant input columns, shape ``(D,)``.
         keys: One PRNG key per output slice, shape ``(total,)``.
         n_perms: Number of permutations.
         bandwidth: Multiplier on the median-heuristic bandwidth.
@@ -984,7 +1100,17 @@ def _run_kernel(
     hsic_compls, hsic_full = _total_pass(
         X_unit, Y_cols, x_med, y_med, bandwidth=bandwidth, chunk=plan.total_chunk
     )
-    return _combine(hsic_yy, hsic_xx, hsic_xy, counts, hsic_compls, hsic_full, n_perms=n_perms)
+    return _combine(
+        hsic_yy,
+        hsic_xx,
+        hsic_xy,
+        counts,
+        hsic_compls,
+        hsic_full,
+        zero_var,
+        constant_input,
+        n_perms=n_perms,
+    )
 
 
 def _warn_constant_inputs(problem: Problem, X: Array) -> None:
@@ -1016,6 +1142,67 @@ def _warn_constant_inputs(problem: Problem, X: Array) -> None:
         "and R2 is exactly 0 — a constant input has provably zero "
         "dependence on any output",
         stacklevel=2,
+        category=JaxgsaWarning,
+    )
+
+
+def _warn_lost_total(R2: Array, T: Array, raw: Array, stacklevel: int) -> None:
+    """Warn that ``T`` is NaN for outputs that do vary.
+
+    ``T`` divides by the HSIC of all inputs together. For a weak or rare
+    signal that value can round to 0, and :func:`_combine` then returns NaN.
+
+    Args:
+        R2: First-order indices, inputs on the last axis.
+        T: Total-order indices, same shape.
+        raw: Raw HSIC values, same shape. A slice with a non-finite value is
+            left out: the data held one, which has its own report.
+        stacklevel: Stack level that points the warning at the caller's line.
+
+    Warns:
+        JaxgsaWarning: If any output slice has a finite ``R2`` and a NaN ``T``.
+    """
+    clean = jnp.all(jnp.isfinite(raw), axis=-1)
+    lost = int(jnp.sum(clean & jnp.any(jnp.isfinite(R2) & jnp.isnan(T), axis=-1)))
+    if lost == 0:
+        return
+    hint = " Use float64 (jax_enable_x64)." if T.dtype != jnp.float64 else ""
+    warnings.warn(
+        f"jaxgsa.hsic: T is NaN for {lost} output slice(s) that vary, because the HSIC "
+        f"of all inputs together rounds to 0. The finite R2 and p_values are not affected.{hint}",
+        stacklevel=stacklevel,
+        category=JaxgsaWarning,
+    )
+
+
+def _warn_lost_first_order(R2: Array, raw: Array, zero_var: Array, stacklevel: int) -> None:
+    """Warn that ``R2`` is NaN because a kernel is lost to rounding.
+
+    :func:`_combine` returns that NaN when the bandwidth is so wide that a
+    centred kernel is mostly rounding error.
+
+    Args:
+        R2: First-order indices, shape ``(T, K, D)``.
+        raw: Raw HSIC values, same shape. A non-finite value means the data
+            held one, which has its own report.
+        zero_var: Zero-variance mask of the output slices, shape ``(T * K,)``.
+            Those slices have their own warning.
+        stacklevel: Stack level that points the warning at the caller's line.
+
+    Warns:
+        JaxgsaWarning: If ``R2`` is NaN for any other reason.
+    """
+    lost_params = jnp.any(jnp.isnan(R2) & jnp.isfinite(raw), axis=-1).reshape(-1)
+    lost = int(jnp.sum(lost_params & ~zero_var))
+    if lost == 0:
+        return
+    hint = " or use float64 (jax_enable_x64)" if R2.dtype != jnp.float64 else ""
+    warnings.warn(
+        f"jaxgsa.hsic: R2 and p_values are NaN for at least one parameter in {lost} output "
+        "slice(s) that vary, because the kernel is so flat that rounding error hides it. "
+        f"If the bandwidth is wide, use a smaller one{hint}. Otherwise, check that X lies "
+        "inside its declared bounds or distribution: far outside, all values map to one point.",
+        stacklevel=stacklevel,
         category=JaxgsaWarning,
     )
 
@@ -1076,6 +1263,10 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
     for c in range(values.shape[1]):
         col = values[:, c].astype(np.float64)
         col = col[np.isfinite(col)]
+        if col.size:
+            # The test is a ratio, so a scale does not change it. Without one,
+            # the squares of a very large column overflow.
+            col = np.ldexp(col, -int(np.frexp(np.abs(col).max())[1]))
         var = float(np.var(col)) if col.size else 0.0
         if var == 0.0:
             continue
@@ -1253,11 +1444,13 @@ def indices(
     # so the permutation draws do not depend on how the columns are grouped.
     N = X_unit.shape[0]
     total = T * K
-    Y_cols = Y_3d.reshape(N, total)
+    Y_cols, zero_var = _scaled_outputs(Y_3d.reshape(N, total))
     keys = jax.vmap(lambda i: jax.random.fold_in(key, i))(jnp.arange(total))
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize
     plan = _plan(D, N, itemsize)
-    r2_all, t_all, p_all, raw_all = _run_kernel(X_unit, Y_cols, keys, n_perms, bandwidth, plan)
+    r2_all, t_all, p_all, raw_all = _run_kernel(
+        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan
+    )
     return HSICIndices(
         R2=layout.squeeze(r2_all.reshape(T, K, D)),
         T=layout.squeeze(t_all.reshape(T, K, D)),
@@ -1340,11 +1533,13 @@ def analyze(
         X: Input samples in physical units, shape ``(N, D)``.
         Y: Model outputs, shape ``(N,)``, ``(N, K)``, or ``(N, T, K)``.
             The indices do not depend on the units: the bandwidth tracks the
-            data, so ``Y`` and ``a*Y + b`` give the same answer. Outputs of
-            extreme magnitude are still worth rescaling by hand, because the
-            squared distances the kernel builds can overflow float32 long
-            before the index would care; ``(Y - Y.mean(0)) / Y.std(0)``
-            changes nothing else.
+            data, so ``Y`` and ``a*Y + b`` give the same answer. Each output
+            slice is scaled by a power of 2 before the kernel is built. That
+            is exact, so it changes no value, and the squared distances
+            cannot underflow or overflow for a tiny or huge output. The one
+            limit is a slice whose variance underflows to 0 in the working
+            dtype (in float32, a spread below about 1e-19). It counts as
+            zero-variance: NaN with the warning.
         n_perms: Number of random permutations for the p-value test. More
             permutations give finer p-value resolution at linearly higher
             cost. The smallest attainable p-value is ``1 / (n_perms + 1)``,
@@ -1411,7 +1606,7 @@ def analyze(
     Warns:
         JaxgsaWarning: If an output slice has zero variance (all indices NaN),
             if a parameter is constant in the sample (its R2 is exactly
-            0).
+            0), or if ``R2`` or ``T`` is NaN for an output that varies.
     """
     key = as_key(key, "hsic")
     if _is_irregular_y(Y):
@@ -1468,6 +1663,13 @@ def analyze(
         key=key,
         bandwidth=bandwidth,
     )
+
+    if on_invalid != "skip":
+        zero_var = ctx.zero_mask
+        if zero_var is None:
+            zero_var = _zero_variance_mask(ctx.Y3.reshape(ctx.Y3.shape[0], -1))
+        _warn_lost_first_order(r2_all, raw_all, zero_var, _user_stacklevel())
+        _warn_lost_total(r2_all, t_all, raw_all, _user_stacklevel())
 
     r2_all = ctx.squeeze(r2_all)
     t_all = ctx.squeeze(t_all)

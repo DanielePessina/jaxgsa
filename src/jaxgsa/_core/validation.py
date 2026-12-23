@@ -20,6 +20,7 @@ import numpy as np
 from jax import Array
 from jax.core import Tracer
 
+from jaxgsa._core import moments
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
@@ -806,6 +807,28 @@ def _zero_variance_stats_of(Y: Array) -> tuple[Array, Array]:
     return _zero_variance_stats(Y.reshape(Y.shape[0], -1))
 
 
+@jax.jit
+def _centred_zero_variance_stats_of(Y: Array) -> tuple[Array, Array]:
+    """:func:`_zero_variance_stats_of`, plus the slices whose two-pass variance is 0.
+
+    For an estimator that divides by :func:`jaxgsa._core.moments.variance`.
+    That variance does not carry the rounding error of the mean, so it can be
+    exactly 0 where ``jnp.var`` is not: on a nearly constant slice whose true
+    variance is below the smallest normal float (about 1e-38 in float32),
+    which XLA on CPU flushes to 0. Such a slice gives a NaN index, so the
+    warning has to name it too.
+
+    Args:
+        Y: Model output with 1, 2 or 3 dimensions, samples first.
+
+    Returns:
+        The mask over ``Y.reshape(N, -1)`` and its sum.
+    """
+    flat = Y.reshape(Y.shape[0], -1)
+    mask = _zero_variance_mask(flat) | (moments.variance(flat, axis=0) == 0)
+    return mask, jnp.sum(mask)
+
+
 def _promote_with_zero_stats(Y: Array) -> tuple[Array | None, Array, Array]:
     """Promote ``Y`` to ``(N, T, K)`` and compute its zero-variance stats.
 
@@ -842,6 +865,29 @@ def _join_capped(labels: list[str], *, limit: int = 5) -> str:
         return ", ".join(labels)
     shown = ", ".join(labels[:limit])
     return f"{shown}, ... and {len(labels) - limit} more"
+
+
+def _slice_labels(
+    flat: list[int], trailing: tuple[int, ...], output_names: tuple[str, ...] | None
+) -> list[str]:
+    """Name output slices by their flat index, for a warning.
+
+    Args:
+        flat: Flat slice indices, row-major over ``trailing``.
+        trailing: The output axes of ``Y``: ``(K,)`` or ``(T, K)``.
+        output_names: One name per output, or ``None``.
+
+    Returns:
+        One label per slice, such as ``k=1 ('mass')`` or ``(t=0, k=1)``.
+    """
+    K = trailing[-1]
+
+    def name(k: int) -> str:
+        return f"k={k}" if output_names is None else f"k={k} ('{output_names[k]}')"
+
+    if len(trailing) == 1:
+        return [name(i) for i in flat]
+    return [f"(t={i // K}, {name(i % K)})" for i in flat]
 
 
 def _warn_zero_variance_slices(
@@ -898,11 +944,6 @@ def _warn_zero_variance_slices(
         # Diagnostics should not mask the entrypoint's primary shape error.
         output_names = None
 
-    def _fmt_k(k: int) -> str:
-        if output_names is not None:
-            return f"k={k} ('{output_names[k]}')"
-        return f"k={k}"
-
     # Two different slices turn every index into 0/0 = NaN, and both must be
     # caught. A slice that is exactly constant: tested with _is_constant_slice,
     # because a constant float32 slice rarely has a bit-exact zero variance.
@@ -930,7 +971,7 @@ def _warn_zero_variance_slices(
     zero_indices = [int(i) for i in jnp.where(zero_mask)[0]]
 
     if len(trailing) == 1:  # single-timestep: flat index equals output index k
-        labels = [_fmt_k(k) for k in zero_indices]
+        labels = _slice_labels(zero_indices, trailing, output_names)
         warnings.warn(
             f"{method}: {n_zero}/{n_outputs} output(s) have zero variance "
             f"({_join_capped(labels)}) — {plural_tail}",
@@ -938,7 +979,7 @@ def _warn_zero_variance_slices(
             category=JaxgsaWarning,
         )
     elif len(trailing) == 2:  # multi-timestep: flat index encodes (t, k) in row-major order
-        affected = [f"(t={idx // K}, {_fmt_k(idx % K)})" for idx in zero_indices]
+        affected = _slice_labels(zero_indices, trailing, output_names)
         warnings.warn(
             f"{method}: {n_zero}/{n_outputs} output slice(s) have zero variance "
             f"[{_join_capped(affected)}] — {plural_tail}",
@@ -968,15 +1009,26 @@ def _standardize_outputs(Y: Array) -> tuple[Array, Array, Array, Array]:
     # applies this unconditionally). Scaling on top of it puts slices of
     # different magnitude on one numerical footing, and matches what SALib
     # does, so a comparison against SALib is exact rather than equivalent.
-    y_mean = jnp.mean(Y, axis=0)
-    # ``jnp.std`` is ``sqrt(var)``, so this is the same value bit for bit. It
-    # is spelt out so the square root never sees a zero: sqrt has an infinite
-    # derivative at 0, and a constant slice would turn the ``jnp.where`` guard
-    # below into ``0 * inf = NaN`` in a reverse-mode gradient. The inner
-    # ``where`` feeds sqrt a safe 1.0 where the variance is exactly 0, and the
-    # outer one puts the 0 back. A NaN variance is not 0, so it still flows
-    # through as NaN.
-    var = jnp.var(Y, axis=0)
+    # The square of a spread above about 1e19 (float32) or 1e154 (float64)
+    # overflows, so such a slice is multiplied by a power of 2. That is exact
+    # and cancels in ``Y_norm``. Small slices are not scaled up: one whose
+    # variance underflows stays a zero-variance slice, as the warning says.
+    # The mean is of the unscaled outputs, so XLA finds it in the same pass as
+    # the extremes. A mean of scaled outputs costs one more pass (Sobol, 100
+    # outputs, float64: 40 ms instead of 36 ms). The constant factor
+    # ``small`` stops the sum of huge outputs from overflowing.
+    shrink = jnp.minimum(moments.power_of_two_scale(Y, axis=0), 1)
+    n = Y.shape[0]
+    small = 0.5 ** n.bit_length()
+    y_mean = jnp.sum(Y * small, axis=0) / (n * small)
+    centred = Y * shrink - y_mean * shrink
+    # This is ``jnp.std``, the square root of the variance. It is spelt out so
+    # the square root never sees a zero: sqrt has an infinite derivative at 0,
+    # and a constant slice would turn the ``jnp.where`` guard below into
+    # ``0 * inf = NaN`` in a reverse-mode gradient. The inner ``where`` feeds
+    # sqrt a safe 1.0 where the variance is exactly 0, and the outer one puts
+    # the 0 back. A NaN variance is not 0, so it still flows through as NaN.
+    var = jnp.mean(centred**2, axis=0)
     nonzero = var != 0
     y_std = jnp.where(nonzero, jnp.sqrt(jnp.where(nonzero, var, jnp.ones_like(var))), 0.0)
     # ``jnp.std`` can leave a tiny positive residue for an exactly constant
@@ -987,8 +1039,8 @@ def _standardize_outputs(Y: Array) -> tuple[Array, Array, Array, Array]:
     flat = Y.reshape(Y.shape[0], -1)
     constant = _is_constant_slice(flat).reshape(Y.shape[1:])
     safe_scale = jnp.where(constant | (y_std == 0), jnp.ones_like(y_std), y_std)
-    Y_norm = (Y - y_mean) / safe_scale
-    return Y_norm, y_mean, y_std, safe_scale
+    Y_norm = centred / safe_scale
+    return Y_norm, y_mean, y_std / shrink, safe_scale / shrink
 
 
 @overload

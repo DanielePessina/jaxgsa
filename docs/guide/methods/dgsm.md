@@ -14,9 +14,15 @@ The two measures it works from are
 
 and the two expressions built from them are
 
-- `upper_bound_i = C_i * nu_i / Var(Y)`. This is the Poincare inequality, and it
-  is a genuine bound: `ST_i` is never above it. `C_i` is the Poincare constant of
-  input `i`'s own marginal, the smallest factor for which
+- `upper_bound_i = C_i * nu_i / Var(Y)`. This is the Poincare inequality. It
+  holds for a model that is differentiable in `x_i` and whose derivative
+  `df/dx_i` is square-integrable: then `ST_i` is never above
+  `C_i * nu_i / Var(Y)`. A model with a jump, such as a threshold or a 0/1
+  flag, does not meet this condition. Its derivative does not see the jump, so
+  the bound can fall below `ST_i`. An output that takes only a few distinct
+  float values acts in the same way. The reported bound uses sample estimates
+  of `nu_i` and `Var(Y)`, so it has Monte Carlo error. `C_i` is the Poincare
+  constant of input `i`'s own marginal, the smallest factor for which
   `Var(g(X_i)) <= C_i * E[g'(X_i)^2]` holds for every smooth `g`.
 - `lower_bound_i = Var(x_i) * mu_i^2 / Var(Y)`. Kucherenko & Song (2016)
   prove this is a lower bound on `ST_i` when input `i`'s marginal is an
@@ -25,10 +31,11 @@ and the two expressions built from them are
   degrades gracefully near linearity, but it is not safe as a floor for a
   strongly curved response. There is a worked counter-example further down.
 
-The upper bound is what makes DGSM more than a ranking heuristic. An input whose
-upper bound comes back at 1e-7 cannot be responsible for more than a
-ten-millionth of the output variance, and no amount of extra sampling will
-change that. It is a proof, not an estimate that happened to be small.
+The upper bound is what makes DGSM more than a ranking heuristic. For a model
+that meets the condition above, an input whose upper bound comes back at 1e-7
+cannot be responsible for more than about a ten-millionth of the output
+variance. The cap comes from a theorem, not from an estimate that happened to
+be small. Only the sample estimates in it have Monte Carlo error.
 
 The cost is one autodiff sweep over a plain Monte Carlo sample. No structured
 design, no `sample()` function, and no fixed relationship between the sample
@@ -193,9 +200,9 @@ lower_bound: [1.2888439]  upper_bound: [2.7395327]
 With one input the total Sobol index is 1 by definition, and the reported lower
 bound is 1.289. Any value above 1 is impossible.
 
-So the practical rule is short. Trust `upper_bound`. The Poincare inequality
-holds for every marginal jaxgsa supports, and a small upper bound is a proof
-you can act on. Trust `lower_bound` as a floor only on a Gaussian input. On a
+So the practical rule is short. Trust `upper_bound` for a differentiable model.
+The Poincare inequality holds for every marginal jaxgsa supports, and a small
+upper bound, clear of its Monte Carlo error, is safe to act on. Trust `lower_bound` as a floor only on a Gaussian input. On a
 uniform or truncated input, read it as an estimate that is right for a nearly
 linear response and optimistic for a convex or concave one, and confirm
 anything that rests on it with Sobol.
@@ -550,7 +557,8 @@ On the pre-computed path, `dfdx` mirrors `Y` with one extra trailing `(D,)`:
   `None` derives it from the active memory budget, pricing each row at roughly
   `T*K*D` floats. It never changes which algorithm runs.
 - A `variance` near zero makes both bounds a ratio of two small numbers, and
-  `analyze` warns for any output slice with zero variance.
+  `analyze` warns for any output slice with zero variance, except under
+  `on_invalid="skip"`.
 - DGSM refuses a `Problem` with categorical inputs: a derivative along an
   unordered level code has no meaning, and a categorical marginal has no
   Poincare constant. It also refuses a declared correlation, because both

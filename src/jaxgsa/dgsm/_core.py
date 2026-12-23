@@ -579,6 +579,42 @@ def _draw_counts(key: Array, n_bootstrap: int, n_rows: int) -> Array:
     return jax.lax.map(one, resample_keys(key, n_bootstrap))
 
 
+# A replicate variance below this fraction of the mean square it comes from has
+# lost digits to the subtraction. The bootstrap computes it again from the rows.
+_CANCELLED_FRACTION = 1e-2
+
+# Rows times replicates that :func:`exact_variances` holds in one block.
+_EXACT_BLOCK = 2**22
+
+
+def exact_variances(counts: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Compute the output variance of some replicates from the rows they drew.
+
+    Each replicate is centred on one of its own rows first, so a replicate
+    whose rows all have the same output gives exactly 0. The arithmetic is
+    float64 on the host.
+
+    Args:
+        counts: Draw counts of the replicates, shape ``(R, N)``.
+        y: One output slice, shape ``(N,)``.
+
+    Returns:
+        The variances (ddof=0), shape ``(R,)``, float64.
+    """
+    y = np.asarray(y, dtype=np.float64)
+    n = y.shape[0]
+    out = np.empty(counts.shape[0])
+    step = max(1, _EXACT_BLOCK // n)
+    for start in range(0, counts.shape[0], step):
+        c = counts[start : start + step]
+        with np.errstate(over="ignore", invalid="ignore"):
+            # A row the replicate did not draw must not add 0 * inf.
+            dev = np.where(c > 0, y - y[np.argmax(c > 0, axis=1)][:, None], 0.0)
+            dev -= (np.sum(c * dev, axis=1) / n)[:, None]
+            out[start : start + step] = np.sum(c * dev**2, axis=1) / n
+    return out
+
+
 def _output_shift(Y_chunk: Array) -> Array:
     """Return one constant per output slice, to centre the output sums on.
 
@@ -706,7 +742,14 @@ def bounds_from_moments(
     run this one copy of it:
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
-      which holds for every marginal this package supports.
+      which holds for every marginal this package supports, for a model that
+      is differentiable in ``x_i`` and whose derivative is square-integrable
+      (the hypotheses of the Lean theorems named below). With these ``C_i``
+      it is proved in Lean for uniform and Gaussian marginals
+      (``JaxgsaLean.totalOrder_le_of_uniformIcc`` and
+      ``JaxgsaLean.totalOrder_le_of_gaussianReal``). A truncated Gaussian's
+      ``C_i`` is a finite-element value; see
+      :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),
       Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this for a Gaussian
       marginal only. On a uniform or truncated marginal it is an estimate.
@@ -718,10 +761,10 @@ def bounds_from_moments(
     A zero-variance slice makes both bounds ``0 / 0``, so it is divided by a
     safe 1 and the bounds are then set to ``NaN``, which keeps gradients of
     the other slices finite. That is arithmetic, not policy:
-    the warning about it stays in ``analyze``. A constant float slice rarely
-    has a bit-exact zero variance (its mean rounds), so callers pass the
-    warning's own test as ``zero_variance``; without it a constant slice
-    would report bounds of ``0 / round-off = 0``.
+    the warning about it stays in ``analyze``. A constant float slice need
+    not have a bit-exact zero variance (a rounded mean can leave round-off),
+    so callers pass the warning's own test as ``zero_variance``; without it
+    a constant slice would report bounds of ``0 / round-off = 0``.
 
     Args:
         problem: Problem definition, read for the per-axis Poincare constants

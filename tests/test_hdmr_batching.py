@@ -342,8 +342,8 @@ def test_stats_step_temp_matches_slice_estimate():
     step = _fit._get_stats_step(True)
     acc = tuple(S(s, f) for s in [(cs, n), (cs, n), (cs, n), (cs, 3), (cs, n), (cs, n), (cs,)])
 
-    def run(Bl1, Bl2, C1, C2, Y, w, s, mz, mf, my, a):
-        return step([Bl1, Bl2], [C1, C2], Y, w, s, mz, mf, my, a)
+    def run(Bl1, Bl2, C1, C2, Y, w, sc, s, mz, mf, my, a):
+        return step([Bl1, Bl2], [C1, C2], Y, w, sc, s, mz, mf, my, a)
 
     compiled = (
         jax.jit(run)
@@ -354,6 +354,7 @@ def test_stats_step_temp_matches_slice_estimate():
             S((cs, m2, n2), f),
             S((b, cs), f),
             S((b,), f),
+            S((cs,), f),
             S((cs,), f),
             S((cs,), f),
             S((cs, n), f),
@@ -389,6 +390,7 @@ def test_stats_step_blocked_matches_whole():
         [r(cs, m1, D), r(cs, m2, n2)],
         r(b, cs),
         jnp.asarray((rng.uniform(size=b) > 0.2).astype(float), dtype=dt),
+        jnp.asarray(2.0 ** rng.integers(-3, 4, size=cs), dtype=dt),  # lane scale
         r(cs),
         r(cs),
         r(cs, n),

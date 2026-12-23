@@ -362,14 +362,20 @@ def test_the_bootstrap_batches_slices_and_resamples(monkeypatch):
     )
 
     from jaxgsa.sobol import _chunking as sobol_chunking
+    from jaxgsa.sobol._estimators import moment_width
 
     per_slice = sobol_chunking.slice_elements(sr.base_n, sr.n_params, sr.calc_second_order)
     # The resample width follows the count-row cost model: the draw, the
-    # randint transient and the count row, plus the weighted BA rows per slice.
-    per_resample = sr.base_n * (28 + Y.dtype.itemsize)
+    # randint transient and the count row, plus per slice its row of weighted
+    # sums and its indices, and the weighted BA rows. The feature matrix of
+    # the four slices comes off the budget first.
+    D, itemsize = sr.n_params, Y.dtype.itemsize
+    P = moment_width("saltelli-jansen", sr.calc_second_order, sr.base_n, D)
+    indices_per_slice = 2 * D + (D * D if sr.calc_second_order else 0)
+    per_resample = sr.base_n * (28 + itemsize) + 4 * (P + indices_per_slice) * itemsize
     if sr.calc_second_order:
-        per_resample += sr.base_n * sr.n_params * Y.dtype.itemsize * 4
-    budget = per_resample * 2
+        per_resample += sr.base_n * D * itemsize * 4
+    budget = 4 * sr.base_n * P * itemsize + per_resample * 2
     assert per_slice > 0
     monkeypatch.setattr(sobol_chunking, "get_memory_budget", lambda: budget)
 
@@ -377,8 +383,8 @@ def test_the_bootstrap_batches_slices_and_resamples(monkeypatch):
     resample_widths: list[int] = []
     real_get = sobol_bootstrap._resample_kernel
 
-    def recording_get(estimator: str, calc_second_order: bool, n_params: int):
-        kernel = real_get(estimator, calc_second_order, n_params)
+    def recording_get(estimator: str, calc_second_order: bool, n_params: int, near_constant: bool):
+        kernel = real_get(estimator, calc_second_order, n_params, near_constant)
 
         def recorder(keys, A, AB, BA, B):
             widths.append(int(A.shape[0]))

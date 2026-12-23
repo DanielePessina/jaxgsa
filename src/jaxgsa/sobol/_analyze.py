@@ -11,8 +11,11 @@ per named ``estimator=``. This module reaches them through exactly one seam,
 ``_indices_from_expanded``. ``analyze`` runs the host-side diagnostics and
 wraps that seam in a result object; ``indices`` calls it with nothing around
 it, so it stays traceable by ``jit``, ``vmap`` and ``jacrev``. The bootstrap
-path resamples through the same named estimator, so an interval always
-describes the quantity at its centre.
+path standardizes the outputs once, with the full-sample centre and scale,
+then resamples base points and runs the same named estimator on them. A
+draw that takes every base point once is the point estimate. A draw is not
+``analyze`` re-run on the resample: ``mauntz-kucherenko`` and ``S2`` are not
+shift invariant, so re-centring would change them.
 
 Array shape conventions used throughout:
     N: number of base Sobol samples (base_n after cleaning)
@@ -25,6 +28,7 @@ Array shape conventions used throughout:
 
 import dataclasses
 import math
+import warnings
 from functools import lru_cache
 from typing import Literal, NamedTuple, cast
 
@@ -35,7 +39,13 @@ import numpy.typing as npt
 from jax import Array
 
 from jaxgsa._core import verbose as _verbose
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, interval, resample_keys
+from jaxgsa._core.bootstrap import (
+    _bootstrap_ci_endpoints,
+    dropped_draws,
+    interval,
+    resample_keys,
+    warn_dropped_draws,
+)
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -44,6 +54,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
+from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -56,10 +67,13 @@ from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     YLayout,
+    _join_capped,
     _layout_of,
+    _slice_labels,
     _standardize_outputs,
     as_key,
 )
+from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
@@ -69,8 +83,12 @@ from jaxgsa.sobol._chunking import (
 from jaxgsa.sobol._estimators import (
     DEFAULT_ESTIMATOR,
     ESTIMATORS,
+    LARGE_INDEX,
+    NEAR_CONSTANT_RATIO,
     Estimator,
+    check_exact_count,
     first_total_kernel,
+    moment_width,
     requires_second_order_design,
     second_order_kernel,
 )
@@ -147,14 +165,13 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
 
     def fn(Y_raw: Array, index_map: Array) -> tuple[Array, Array, Array | None]:
         Y3 = jnp.take(Y_raw, index_map, axis=0).reshape(-1, 1, 1)
-        # A constant float64 slice can acquire a tiny nonzero pooled variance
-        # when XLA reassociates the fused standardization and estimator. Keep
-        # the ``on_invalid='skip'`` contract (constant output -> NaN indices)
-        # without bringing the host-side validation scan back into the hot
-        # path: this exact-equality reduction is fused into the same device
-        # executable as the gather and estimator.
-        constant = jnp.all(Y3 == Y3[0], axis=0)
-        S1, ST, S2 = _point_indices_3d(
+        # A constant output needs no guard of its own here. Every estimator
+        # tests its own denominator for an exact zero with equality
+        # comparisons, which stay exact when XLA fuses the standardization
+        # into the estimator (see jaxgsa.sobol._estimators). A guard on all
+        # rows used to stand here, and it missed outputs whose A and B rows
+        # are all one value while some AB rows differ.
+        return _point_indices_3d(
             _SeparatedSlices(Y3, D, calc_second_order),
             T=1,
             K=1,
@@ -163,11 +180,6 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
             slice_chunk_size=1,
             estimator=estimator,
         )
-        S1 = jnp.where(constant, jnp.nan, S1)
-        ST = jnp.where(constant, jnp.nan, ST)
-        if S2 is not None:
-            S2 = jnp.where(constant, jnp.nan, S2)
-        return S1, ST, S2
 
     return jax.jit(fn)
 
@@ -886,6 +898,81 @@ def indices(
     return SobolIndices(S1, ST, S2)
 
 
+# Why a Sobol draw is NaN, for the shared dropped-draw warning.
+_DROPPED_DRAW_CAUSE = (
+    "A draw is NaN where its resample has a denominator that is zero or rounds to "
+    "zero, for example where every drawn A and B output is the same value."
+)
+
+
+@jax.jit
+def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array, Array]:
+    """Find the point estimates above ``LARGE_INDEX`` in absolute value.
+
+    NaN is not large and an infinity is. A pair of ``S2`` counts once.
+
+    Args:
+        S1: First-order indices, shape ``(..., D)``.
+        ST: Total-order indices, shape ``(..., D)``.
+        S2: Second-order indices, shape ``(..., D, D)``, or ``None``.
+
+    Returns:
+        ``(count, inputs, outputs)``: the number of large estimates, a mask of
+        the inputs they belong to, shape ``(D,)``, and a mask of the output
+        slices, shape ``(n_slices,)``.
+    """
+    D = S1.shape[-1]
+    first = (jnp.abs(S1) > LARGE_INDEX).reshape(-1, D)
+    total = (jnp.abs(ST) > LARGE_INDEX).reshape(-1, D)
+    count = jnp.sum(first) + jnp.sum(total)
+    hit = first | total
+    if S2 is not None:
+        pairs = jnp.triu((jnp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
+        count = count + jnp.sum(pairs)
+        hit = hit | jnp.any(pairs, axis=-1) | jnp.any(pairs, axis=-2)
+    return count, jnp.any(hit, axis=0), jnp.any(hit, axis=1)
+
+
+def _warn_large(result: SobolResult, large_draws: str | None) -> None:
+    """Warn once about point estimates and bootstrap draws far outside [0, 1].
+
+    Args:
+        result: The analysis.
+        large_draws: The sentence about large bootstrap draws from
+            :func:`_analyze_bootstrap`, or ``None`` if there are none.
+
+    Warns:
+        JaxgsaWarning: If any point estimate is above
+            :data:`~jaxgsa.sobol._estimators.LARGE_INDEX` in absolute value,
+            or if ``large_draws`` is given.
+    """
+    count, inputs, outputs = jax.device_get(_large_points(result.S1, result.ST, result.S2))
+    parts = []
+    if count:
+        problem = result.problem
+        names = [problem.names[i] for i in np.flatnonzero(inputs)]
+        where = f"inputs: {_join_capped(names)}"
+        if result.S1.ndim > 1:
+            labels = _slice_labels(
+                np.flatnonzero(outputs).tolist(), result.S1.shape[:-1], problem.output_names
+            )
+            where += f"; outputs: {_join_capped(labels)}"
+        parts.append(
+            f"{count} point estimates are above {LARGE_INDEX:g} in absolute value ({where}). "
+            "A true Sobol index lies between 0 and 1, so do not use these estimates. The usual "
+            "cause is too few base points for an output that is almost constant. Try a larger "
+            "base_n."
+        )
+    if large_draws is not None:
+        parts.append(large_draws)
+    if parts:
+        warnings.warn(
+            f"jaxgsa.sobol.analyze: {' Also, '.join(parts)}",
+            skip_file_prefixes=(PACKAGE_DIR,),
+            category=JaxgsaWarning,
+        )
+
+
 def _analyze_bootstrap(
     samples: SobolSamples,
     Y: Array,
@@ -898,7 +985,8 @@ def _analyze_bootstrap(
     slice_chunk_size: int | None,
     invalid: InvalidReport,
     keep_replicates: bool,
-) -> SobolResult:
+    check_near_constant: bool,
+) -> tuple[SobolResult, str | None]:
     """Compute Sobol indices with bootstrap confidence intervals.
 
     The point estimates come from :func:`_point_kernel_chunk`, run on the
@@ -914,6 +1002,10 @@ def _analyze_bootstrap(
     When ``keep_replicates=False``, each output chunk is reduced to CI
     endpoints before the next chunk is processed. Keeping replicates opts in
     to assembling the full public draw arrays.
+
+    With ``check_near_constant``, the second return value is a sentence about
+    the draws that are large because their denominator is nearly 0, or
+    ``None`` if there are none. No draw changes either way.
     """
     layout = _layout_of(Y)
     D = samples.n_params
@@ -923,6 +1015,9 @@ def _analyze_bootstrap(
     slices = _SeparatedSlices(Y, D, calc_second_order)
     base_n = slices.base_n
     total = T * K
+    # Refuse a base_n whose resample counts the dtype cannot hold exactly,
+    # before any work (the resampler checks again for direct callers).
+    check_exact_count(base_n, slices.dtype)
 
     # One key per draw: draw r depends on draw_keys[r] alone, so the chunk
     # widths change no draw and no (R, N) index matrix is ever built. Shared
@@ -950,10 +1045,16 @@ def _analyze_bootstrap(
         calc_second_order,
         slices.dtype.itemsize,
         cs,
+        moment_width(estimator, calc_second_order, base_n, D),
     )
 
     point_s1, point_st, point_s2 = [], [], []
     s1_draw_parts, st_draw_parts, s2_draw_parts = [], [], []
+    dropped: dict[str, list[Array]] = {"S1": [], "ST": []}
+    if calc_second_order:
+        dropped["S2"] = []
+    dropped_resamples = jnp.zeros(n_bootstrap, dtype=bool)
+    near_parts: list[Array] = []
     s1_conf_parts, st_conf_parts, s2_conf_parts = [], [], []
     for start in range(0, total, cs):
         end = min(start + cs, total)
@@ -971,7 +1072,7 @@ def _analyze_bootstrap(
         s1_pt, st_pt = s1_pt[:actual], st_pt[:actual]
         point_s1.append(s1_pt)
         point_st.append(st_pt)
-        s1_chunk, st_chunk, s2_chunk = _bootstrap_indices(
+        s1_chunk, st_chunk, s2_chunk, near_chunk = _bootstrap_indices(
             draw_keys,
             A_chunk,
             AB_chunk,
@@ -980,9 +1081,16 @@ def _analyze_bootstrap(
             cs,
             estimator,
             resample_chunk_size=rs,
+            near_constant=check_near_constant,
         )
+        if near_chunk is not None:
+            near_parts.append(jnp.sum(near_chunk[:actual], axis=0))
         s1_draws = jnp.moveaxis(s1_chunk[:actual], 1, 0)
         st_draws = jnp.moveaxis(st_chunk[:actual], 1, 0)
+        for name, draws in (("S1", s1_draws), ("ST", st_draws)):
+            count, hit = dropped_draws(draws)
+            dropped[name].append(count)
+            dropped_resamples = dropped_resamples | hit
         if keep_replicates:
             s1_draw_parts.append(s1_draws)
             st_draw_parts.append(st_draws)
@@ -1008,6 +1116,9 @@ def _analyze_bootstrap(
             s2_pt = _symmetrize_s2(s2_pt[:actual])
             point_s2.append(s2_pt)
             s2_draws = _symmetrize_s2(jnp.moveaxis(s2_chunk[:actual], 1, 0))
+            count, hit = dropped_draws(s2_draws, pairs=True)
+            dropped["S2"].append(count)
+            dropped_resamples = dropped_resamples | hit
             if keep_replicates:
                 s2_draw_parts.append(s2_draws)
             if not keep_replicates:
@@ -1018,6 +1129,25 @@ def _analyze_bootstrap(
                     ci_method=ci_method,
                 )
                 s2_conf_parts.append(jnp.stack([s2_lo, s2_hi]))
+
+    warn_dropped_draws(
+        "jaxgsa.sobol.analyze",
+        {name: int(sum(int(c) for c in counts)) for name, counts in dropped.items()},
+        int(jnp.sum(dropped_resamples)),
+        n_bootstrap,
+        cause=_DROPPED_DRAW_CAUSE,
+    )
+    large_draws = None
+    if near_parts:
+        near = np.sum(jax.device_get(near_parts), axis=0)
+        if near.any():
+            ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
+            large_draws = (
+                f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
+                f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
+                f"the variance they divide by is below {ratio} times the output variance. "
+                f"They are kept, and they can widen the {ci_method!r} intervals."
+            )
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
     ST_out = jnp.concatenate(point_st).reshape(T, K, D)
@@ -1091,7 +1221,7 @@ def _analyze_bootstrap(
             squeezed["S2"] = layout.squeeze(ci.replicates["S2"], n_trailing=2)
         ci = dataclasses.replace(ci, replicates=squeezed)
 
-    return SobolResult(
+    result = SobolResult(
         S1=S1_out,
         ST=ST_out,
         S2=S2_out,
@@ -1103,6 +1233,7 @@ def _analyze_bootstrap(
         S2_conf=S2_conf,
         ci=ci,
     )
+    return result, large_draws
 
 
 def _expansion_is_identity(samples: SobolSamples, Y: npt.ArrayLike) -> bool:
@@ -1183,11 +1314,13 @@ def analyze(
 
                 ``"saltelli-jansen"`` (default): Sobol'-Mauntz first order,
                 Jansen (1999) total order. It is the default because Jansen's
-                total-order estimator is a mean of squares, so ``ST`` can
-                never go negative, and because it is the same pairing SALib
+                total-order estimator is a mean of squares, so the point
+                estimate of ``ST`` is never negative (it can be NaN), and
+                because it is the same pairing SALib
                 uses by default, so the two libraries agree out of the box.
-                ``"jansen"``: Jansen (1999) for both orders. ``ST`` cannot go
-                negative; ``S1`` can, and is unbounded below (see
+                ``"jansen"``: Jansen (1999) for both orders. The point
+                estimate of ``ST`` is never negative; ``S1`` can be, and is
+                unbounded below (see
                 :mod:`jaxgsa.sobol._estimators`).
                 ``"janon-monod"``: one self-consistent normaliser shared
                 between numerator and denominator. Its asymptotic variance
@@ -1197,7 +1330,8 @@ def analyze(
                 ``"mauntz-kucherenko"``: Sobol' et al. (2007) for both
                 orders. Same first order as the default.
                 ``"azzini-rosati"``: Azzini, Mara and Rosati (2021). It is
-                the only scheme that holds ``S1 <= ST`` on every sample, and
+                the only scheme that holds ``S1 <= ST`` on every sample on
+                which ``ST`` is not NaN, and
                 the only one that reads the BA blocks, so it needs a design
                 drawn with ``calc_second_order=True``.
 
@@ -1273,12 +1407,21 @@ def analyze(
             ``ci_method`` is not ``"quantile"`` or ``"gaussian"``; if
             ``n_bootstrap`` is negative; if ``slice_chunk_size`` is below 1;
             if ``conf_level`` is not in ``(0, 1)``; if the sample holds a
-            non-finite value under ``on_invalid="raise"``; or if fewer than 2
-            Saltelli groups survive a drop.
+            non-finite value under ``on_invalid="raise"``; if fewer than 2
+            Saltelli groups survive a drop; or if ``n_bootstrap > 0`` and the
+            surviving ``base_n`` is above ``2**24`` with float32 outputs, where
+            the bootstrap's resample counts are not exact.
 
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
-            indices NaN.
+            indices NaN. If some bootstrap draws of an index are NaN and
+            the interval leaves them out, with the number of such draws. If
+            some point estimates are above 10 in absolute value, with their
+            number, inputs and outputs. If some bootstrap draws are above 10
+            because they divide by a variance below 1e-5 times the output
+            variance, with their number. One warning covers both, and the
+            values are kept.
+            Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
     key = as_key(key, "sobol")
@@ -1343,6 +1486,7 @@ def analyze(
     layout = ctx.layout
     keep = ctx.keep
     deferred_expand = ctx.deferred_expand
+    check_near_constant = ctx.policy != "skip"
     # ctx.Y3 is a promoted copy of Y whenever Y has rank 1 or 2. Nothing below
     # reads it, so the context is dropped here instead of holding that copy
     # alive through the estimator.
@@ -1372,9 +1516,10 @@ def analyze(
     # The outputs are standardized inside _separate_output_values, which both
     # paths below reach, so there is nothing to do to Y here.
     t0 = _verbose.tic()
+    large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=
-        result = _analyze_bootstrap(
+        result, large_draws = _analyze_bootstrap(
             samples,
             Y,
             estimator=estimator,
@@ -1385,6 +1530,7 @@ def analyze(
             slice_chunk_size=slice_chunk_size,
             invalid=invalid,
             keep_replicates=keep_replicates,
+            check_near_constant=check_near_constant,
         )
     else:
         result = _analyze_no_bootstrap(
@@ -1397,6 +1543,8 @@ def analyze(
         )
 
     result = dataclasses.replace(result, variance=_output_variance(Y, expand_map))
+    if check_near_constant:
+        _warn_large(result, large_draws)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
@@ -1417,13 +1565,15 @@ def analyze(
             # The bootstrap path resolves both axes from the transient model.
             # ``cs`` is the slice width; ``boot_rs`` is the resample width
             # after accounting for that chosen slice width.
+            boot_n = int(Y.shape[0]) // step
             boot_rs = resolve_resample_chunk_size(
                 n_bootstrap,
-                int(Y.shape[0]) // step,
+                boot_n,
                 D,
                 samples.calc_second_order,
                 Y.dtype.itemsize,
                 cs,
+                moment_width(estimator, samples.calc_second_order, boot_n, D),
             )
             # Not a keyword: an internal width, always from the memory budget.
             notes.insert(

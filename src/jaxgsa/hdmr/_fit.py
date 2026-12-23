@@ -49,8 +49,9 @@ import jax.core
 import jax.numpy as jnp
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
-from jaxgsa._core.validation import _zero_variance_mask
+from jaxgsa._core.validation import _centred_zero_variance_stats_of
 from jaxgsa.hdmr._engine import _build_B1, _build_B2, _build_B3, term_order_map
 
 # ---------------------------------------------------------------------------
@@ -960,22 +961,29 @@ def _pair_solver(N: int, L: int, n2: int, m2: int, itemsize: int) -> str:
 
 @jax.jit
 def _residual1(
-    B1_b: Array, C1_c: Array, Y_bc: Array, w: Array, shift_c: Array, mean_z_c: Array
+    B1_b: Array,
+    C1_c: Array,
+    Y_bc: Array,
+    w: Array,
+    scale_c: Array,
+    shift_c: Array,
+    mean_z_c: Array,
 ) -> Array:
     """Return the first-order residual ``Y - f0 - B1 C1`` for one block.
 
     Args:
         B1_b: Masked first-order basis, shape ``(b, m1, n1)``.
         C1_c: First-order coefficients, shape ``(cs, m1, n1)``.
-        Y_bc: This block of Y, shape ``(b, cs)``.
+        Y_bc: This block of Y, unscaled, shape ``(b, cs)``.
         w: Row mask, shape ``(b,)``.
-        shift_c: The first row of Y for these lanes, shape ``(cs,)``.
+        scale_c: The power of 2 each lane is fitted at, shape ``(cs,)``.
+        shift_c: The first row of the scaled Y for these lanes, shape ``(cs,)``.
         mean_z_c: Mean of the shifted response per lane, shape ``(cs,)``.
 
     Returns:
         The residual, shape ``(b, cs)``, zero on padded rows.
     """
-    Y_res = (Y_bc - shift_c[None, :]) - mean_z_c[None, :]
+    Y_res = (Y_bc * scale_c[None, :] - shift_c[None, :]) - mean_z_c[None, :]
     return (Y_res - jnp.einsum("rmj,lmj->rl", B1_b, C1_c)) * w[:, None]
 
 
@@ -1245,34 +1253,37 @@ def _acc_moments1(
     B1_b: Array,
     Y_bc: Array,
     w: Array,
+    scale_c: Array,
     shift_c: Array,
-    carry: tuple[Array, Array, Array],
-) -> tuple[Array, Array, Array]:
-    """Accumulate the first-order moments and the Y statistics for one chunk.
+    carry: tuple[Array, Array],
+) -> tuple[Array, Array]:
+    """Accumulate the first-order moments and the sum of Y for one chunk.
 
     Everything here is accumulated on ``z = Y - Y[0]`` rather than on ``Y``.
-    Shifting by a constant changes neither the mean's offset nor the variance
-    nor ``B1^T (Y - f0)``, and ``Y[0]`` removes the bulk of the mean, so an
+    Shifting by a constant changes neither the mean's offset nor
+    ``B1^T (Y - f0)``, and ``Y[0]`` removes the bulk of the mean, so an
     output with a large offset does not lose its low bits to cancellation
-    when the accumulated moment is re-centred after the pass. A constant
-    slice gives ``z = 0`` exactly, so the ``V_Y == 0`` detection is exact.
+    when the accumulated moment is re-centred after the pass. The variance
+    of Y is not accumulated here: the finish step computes it from the real
+    rows in two passes (see :func:`_get_finalize`).
 
     Args:
         B1_b: Masked first-order basis, shape ``(b, m1, n1)``.
-        Y_bc: This (row batch, slice chunk) block of Y, shape ``(b, cs)``.
+        Y_bc: This (row batch, slice chunk) block of Y, unscaled, shape
+            ``(b, cs)``.
         w: Row mask, shape ``(b,)``.
-        shift_c: The first row of Y for these lanes, shape ``(cs,)``.
-        carry: Running ``(b1z, sum_z, sum_z2)``.
+        scale_c: The power of 2 each lane is fitted at, shape ``(cs,)``.
+        shift_c: The first row of the scaled Y for these lanes, shape ``(cs,)``.
+        carry: Running ``(b1z, sum_z)``.
 
     Returns:
         The updated carry.
     """
-    b1z, sum_z, sum_z2 = carry
-    Z = (Y_bc - shift_c[None, :]) * w[:, None]
+    b1z, sum_z = carry
+    Z = (Y_bc * scale_c[None, :] - shift_c[None, :]) * w[:, None]
     return (
         b1z + jnp.einsum("rmj,rl->ljm", B1_b, Z),
         sum_z + jnp.sum(Z, axis=0),
-        sum_z2 + jnp.sum(Z * Z, axis=0),
     )
 
 
@@ -1282,6 +1293,7 @@ def _acc_higher_moment(
     B_lower: list[Array],
     C_lower: list[Array],
     Y_bc: Array,
+    scale_c: Array,
     shift_c: Array,
     mean_z_c: Array,
     BtY: Array,
@@ -1297,15 +1309,16 @@ def _acc_higher_moment(
         B_new: Basis of the order being solved, shape ``(b, m_basis, n_terms)``.
         B_lower: Bases of the already-solved orders.
         C_lower: Their coefficients, each ``(cs, m_basis, n_terms)``.
-        Y_bc: This block of Y, shape ``(b, cs)``.
-        shift_c: The first row of Y for these lanes, shape ``(cs,)``.
+        Y_bc: This block of Y, unscaled, shape ``(b, cs)``.
+        scale_c: The power of 2 each lane is fitted at, shape ``(cs,)``.
+        shift_c: The first row of the scaled Y for these lanes, shape ``(cs,)``.
         mean_z_c: Mean of the shifted response per lane, shape ``(cs,)``.
         BtY: Running moments, shape ``(cs, n_terms, m_basis)``.
 
     Returns:
         The updated moments.
     """
-    Y_res = (Y_bc - shift_c[None, :]) - mean_z_c[None, :]
+    Y_res = (Y_bc * scale_c[None, :] - shift_c[None, :]) - mean_z_c[None, :]
     for B, C in zip(B_lower, C_lower, strict=True):
         Y_res = Y_res - jnp.einsum("rmj,lmj->rl", B, C)
     return BtY + jnp.einsum("rmj,rl->ljm", B_new, Y_res)
@@ -1316,6 +1329,7 @@ def _stats_step_whole(
     C_list: list[Array],
     Y_bc: Array,
     w: Array,
+    scale_c: Array,
     shift_c: Array,
     mean_z_c: Array,
     mean_f_c: Array,
@@ -1330,9 +1344,10 @@ def _stats_step_whole(
     Args:
         B_list: Bases per order, each ``(b, m_k, n_k)``.
         C_list: Coefficients per order, each ``(cs, m_k, n_k)``.
-        Y_bc: Outputs, shape ``(b, cs)``.
+        Y_bc: Outputs, unscaled, shape ``(b, cs)``.
         w: Row mask, shape ``(b,)``.
-        shift_c: Per-lane shift, shape ``(cs,)``.
+        scale_c: The power of 2 each lane is fitted at, shape ``(cs,)``.
+        shift_c: Per-lane shift, in the scaled units, shape ``(cs,)``.
         mean_z_c: Per-lane mean of the shifted output, shape ``(cs,)``.
         mean_f_c: Term means, shape ``(cs, n)``.
         mean_y0m_c: Means of the leave-one-out sums, shape ``(cs, n)``.
@@ -1355,7 +1370,7 @@ def _stats_step_whole(
     acc_cov_fy = acc_cov_fy + jnp.sum(fc * y0_w[:, :, None], axis=0)
     y0m_c = (y0[:, :, None] - F) - mean_y0m_c[None]  # leave-one-out sums
     acc_cov_fy0m = acc_cov_fy0m + jnp.sum(fc * y0m_c, axis=0)
-    r0 = ((Y_bc - shift_c[None, :]) - mean_z_c[None, :]) * w[:, None]
+    r0 = ((Y_bc * scale_c[None, :] - shift_c[None, :]) - mean_z_c[None, :]) * w[:, None]
     r1 = r0 - jnp.sum(F[:, :, :n1], axis=2)
     r2 = r1 - jnp.sum(F[:, :, n1 : n1 + n2], axis=2)
     acc_ssr = acc_ssr + jnp.stack(
@@ -1438,6 +1453,7 @@ def _get_stats_step(blocked: bool):
         C_list: list[Array],
         Y_bc: Array,
         w: Array,
+        scale_c: Array,
         shift_c: Array,
         mean_z_c: Array,
         mean_f_c: Array,
@@ -1446,7 +1462,7 @@ def _get_stats_step(blocked: bool):
     ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
         if not blocked:
             return _stats_step_whole(
-                B_list, C_list, Y_bc, w, shift_c, mean_z_c, mean_f_c, mean_y0m_c, acc
+                B_list, C_list, Y_bc, w, scale_c, shift_c, mean_z_c, mean_f_c, mean_y0m_c, acc
             )
         acc_var_f, acc_cov_fy, acc_cov_fy0m, acc_ssr, acc_cross, acc_fsq, acc_res2 = acc
         b, cs = Y_bc.shape
@@ -1480,7 +1496,8 @@ def _get_stats_step(blocked: bool):
         y0_w2_t = (y0 * w2[:, None]).T  # (cs, b)
         y0_t = y0.T
 
-        r0 = ((Y_bc - shift_c[None, :]) - mean_z_c[None, :]) * w[:, None]  # Y - f0
+        # Y - f0, in the scaled units.
+        r0 = ((Y_bc * scale_c[None, :] - shift_c[None, :]) - mean_z_c[None, :]) * w[:, None]
         # F-test for incremental model selection (Li et al., 2002). The null
         # model for a term of order k holds every term of order < k, so the
         # residuals are hierarchical.
@@ -1566,32 +1583,33 @@ def _get_finalize(n: int, n1: int, n2: int, m1: int, m2: int, m3: int, N: int):
 
     Returns:
         A jitted function
-        ``(V_Y, Y, w, acc, f_crits) -> (Sa, Sb, S, select, rmse, explained)``
-        over every lane at once, where ``w`` is the row mask marking real
-        rows. It is elementwise in the lane axis, so it does not need
-        chunking.
+        ``(V_Y, zero_var, acc, f_crits) -> (Sa, Sb, S, select, rmse,
+        explained)`` over every lane at once. ``V_Y`` is the variance of each
+        lane in the scaled units of the accumulators (see
+        :func:`_lane_scale_and_variance`); ``zero_var`` is the zero-variance
+        mask per lane. ``rmse`` is in the scaled units. It is elementwise in
+        the lane axis, so it does not need chunking.
     """
 
     @jax.jit
     def finalize(
         V_Y: Array,
-        Y: Array,
-        w: Array,
+        zero_var: Array,
         acc: tuple[Array, Array, Array, Array, Array, Array, Array],
         f_crits: Array,
     ) -> tuple[Array, Array, Array, Array, Array, Array]:
         acc_var_f, acc_cov_fy, acc_cov_fy0m, acc_ssr, acc_cross, acc_fsq, acc_res2 = acc
-        # A slice counts as zero-variance by the test the zero-variance
-        # warning makes (_zero_variance_mask: max == min, or a variance that
-        # underflows to 0), so every slice the warning names is NaN here and
-        # no other slice is. Emit NaN (matching Sobol and the warning) rather
-        # than silent zeros; the safe denominator only avoids the inf.
-        # Only the real rows count: padded rows carry arbitrary values, so
-        # they are replaced by the first row, which is always real. That
-        # leaves both extremes, and so the constant test, unchanged.
-        keep = w[:, None] == 1
-        zero_var = _zero_variance_mask(jnp.where(keep, Y, Y[0][None, :]))[:, None]
-        V_Y_safe = jnp.maximum(V_Y, 1e-30)[:, None]
+        # There is no absolute floor on V_Y: the indices are ratios of
+        # moments. A floor of 1e-30 once shrank every index of an output with
+        # Var(Y) below 1e-30 by the factor Var(Y) / 1e-30. A finite lane that
+        # zero_var does not flag has a scaled spread (max - min) of at least
+        # 0.5, so its variance is positive.
+        # NaN exactly on the slices the zero-variance warning names
+        # (zero_var, decided on the caller's values). NaN matches Sobol and
+        # the warning; the safe denominator keeps the masked lanes free of
+        # inf and of a NaN gradient.
+        zero_var = zero_var[:, None]
+        V_Y_safe = jnp.where(zero_var, 1.0, V_Y[:, None])
         Sa = jnp.where(zero_var, jnp.nan, (acc_var_f / N) / V_Y_safe)
         S = jnp.where(zero_var, jnp.nan, (acc_cov_fy / N) / V_Y_safe)
         Sb = jnp.where(zero_var, jnp.nan, (acc_cov_fy0m / N) / V_Y_safe)
@@ -1616,6 +1634,70 @@ def _get_finalize(n: int, n1: int, n2: int, m1: int, m2: int, m3: int, N: int):
         return Sa, Sb, S, select, jnp.sqrt(mse), explained
 
     return finalize
+
+
+@functools.partial(jax.jit, static_argnames=("dtype", "n_pad"))
+def _lane_setup(
+    Y_nl: Array, zero_var: Array | None, dtype: jnp.dtype, n_pad: int
+) -> tuple[Array, Array, Array, Array]:
+    """Per-lane scale, variance, zero-variance mask and shift, padded, in one program.
+
+    One compiled program reads ``Y`` once per reduction, in one dispatch, and
+    returns no scaled copy of it.
+
+    Args:
+        Y_nl: The real rows of ``Y``, unscaled, shape ``(N, L)``.
+        zero_var: The zero-variance mask, if the caller has it
+            (``hdmr.analyze`` computes it once, for its warning and for the
+            fit), or ``None`` to compute it here.
+        dtype: The dtype of the fit's accumulators.
+        n_pad: Number of padding lanes to append.
+
+    Returns:
+        ``(scale, V_Y, zero_var, shift)``, each of shape ``(L + n_pad,)``.
+        ``scale`` is :func:`jaxgsa._core.moments.power_of_two_scale`, 1 on a
+        padding lane. ``V_Y`` is the variance of ``Y * scale`` in ``dtype``,
+        by the corrected two-pass algorithm
+        (:func:`jaxgsa._core.moments.variance`), 1 on a padding lane.
+        ``zero_var`` is the test the zero-variance warning makes
+        (:func:`jaxgsa._core.validation._centred_zero_variance_stats_of`),
+        True on a padding lane. ``shift`` is the first row of ``Y * scale``,
+        0 on a padding lane.
+    """
+    scale = _moments.power_of_two_scale(Y_nl, axis=0)
+    V_Y = _moments.variance((Y_nl * scale[None, :]).astype(dtype), axis=0)
+    if zero_var is None:
+        zero_var = _centred_zero_variance_stats_of(Y_nl)[0]
+    shift = Y_nl[0] * scale
+
+    def pad(a: Array, value: float | bool) -> Array:
+        return jnp.concatenate([a, jnp.full((n_pad,), value, dtype=a.dtype)])
+
+    return pad(scale, 1.0), pad(V_Y, 1.0), pad(zero_var, True), pad(shift, 0.0)
+
+
+@functools.partial(jax.jit, static_argnames=("L",))
+def _undo_lane_scale(
+    coef_chunks: list[list[Array]], rmse: Array, f0: Array, scale: Array, L: int
+) -> tuple[list[Array], Array, Array]:
+    """Join the coefficient chunks and put the coefficients, rmse and f0 in the units of Y.
+
+    Dividing by a power of 2 is exact.
+
+    Args:
+        coef_chunks: Per order, the coefficient chunks, each
+            ``(cs, m_k, n_k)``.
+        rmse: Per-lane RMSE in the scaled units, shape ``(L_pad,)``.
+        f0: Per-lane constant term in the scaled units, shape ``(L_pad,)``.
+        scale: The power of 2 per lane, shape ``(L_pad,)``.
+        L: Number of real lanes.
+
+    Returns:
+        ``(C, rmse, f0)`` for the ``L`` real lanes.
+    """
+    unscale = scale[:L]
+    C = [jnp.concatenate(chunks)[:L] / unscale[:, None, None] for chunks in coef_chunks]
+    return C, rmse[:L] / unscale, f0[:L] / unscale
 
 
 # ---------------------------------------------------------------------------
@@ -1731,6 +1813,7 @@ def _fit_hdmr(
     m3: int,
     batch_size: int | None,
     slice_chunk_size: int | None,
+    zero_var: Array | None = None,
 ) -> _FitHDMR:
     """Fit RS-HDMR over row batches and output-slice chunks.
 
@@ -1740,8 +1823,8 @@ def _fit_hdmr(
     not repeated per chunk:
 
     1. Accumulate the first-order cross-Gram ``G1``, the basis column sums,
-       the per-lane moments ``B1^T Y`` and the Y statistics (mean, shifted
-       variance), then solve the backfit in Gram space -> ``C1``.
+       the per-lane moments ``B1^T Y`` and the mean of Y, then solve the
+       backfit in Gram space -> ``C1``.
     2. (order >= 2) Recompute the exact first-order residual per batch
        from ``C1`` and accumulate the per-term ``B2^T B2`` / ``B2^T Y_res``
        -> ``C2``; likewise a third pass for ``C3`` at order 3.
@@ -1773,6 +1856,10 @@ def _fit_hdmr(
             active memory budget.
         slice_chunk_size: Output slices per vmap, or ``None`` to derive one
             from the active memory budget.
+        zero_var: The zero-variance mask of the ``L`` slices, if the caller
+            has it (the test of
+            :func:`jaxgsa._core.validation._centred_zero_variance_stats_of`
+            on ``Y_nl``). ``None`` computes it here.
 
     Returns:
         A :class:`_FitHDMR` with lane-leading shapes: (L, n) indices and
@@ -1808,26 +1895,42 @@ def _fit_hdmr(
     rows = [(i * b, i * b + b) for i in range(n_row_batches)]
     lanes = [(j * cs, j * cs + cs) for j in range(n_chunks)]
 
+    # The slices whose indices are NaN: the test the zero-variance warning
+    # makes, on the caller's values (max == min, jnp.var == 0, or a two-pass
+    # variance of 0, which a variance below the smallest normal float gives
+    # on a CPU). A padded lane is constant.
+    #
+    # Every lane is fitted at a spread (max - min) in [0.5, 1), by an exact
+    # power of 2. The fit is linear in Y, and every stopping test it makes is
+    # relative (the backfit energy test, the pair CG residual, both per
+    # lane), so the scaled fit gives the same digits, scaled. Without it a
+    # tiny or huge output lost digits to float underflow or overflow: in
+    # float32, order-2 indices of 1e-16 * f moved by 2e-4, and 2**60 * f gave
+    # S = 0. Each jitted step multiplies its block of Y by the scale as it
+    # reads it, so no scaled copy of Y is made. The scale is undone on the
+    # coefficients, f0 and rmse at the end.
+    lane_scale, V_Y, zero_var, shift = _lane_setup(Y_nl, zero_var, dtype, n_chunks * cs - L)
+    scale_chunks = [lane_scale[s:e] for s, e in lanes]
+
     # ---- Pass 1: first-order Gram + moments and Y statistics -------------
     # This pass only needs the first-order basis. Higher-order tensor products
     # are expensive and would otherwise be built and discarded here.
     build_bases1 = _get_build_bases(n_intervals, False, False)
-    shift = Y_p[0]  # (L_pad,)
     G1 = jnp.zeros((n1, m1, n1, m1), dtype=dtype)
     colsum1 = jnp.zeros((m1, n1), dtype=dtype)
     zeros_l = jnp.zeros((cs,), dtype=dtype)
-    carry1 = [(jnp.zeros((cs, n1, m1), dtype=dtype), zeros_l, zeros_l) for _ in lanes]
+    carry1 = [(jnp.zeros((cs, n1, m1), dtype=dtype), zeros_l) for _ in lanes]
     for lo, hi in rows:
         B1_b = build_bases1(X_p[lo:hi], w_full[lo:hi], c2_idx, c3_idx, beta2, beta3)[0]
         G1, colsum1 = _acc_cross_gram1(B1_b, G1, colsum1)
         for j, (s, e) in enumerate(lanes):
-            carry1[j] = _acc_moments1(B1_b, Y_p[lo:hi, s:e], w_full[lo:hi], shift[s:e], carry1[j])
+            carry1[j] = _acc_moments1(
+                B1_b, Y_p[lo:hi, s:e], w_full[lo:hi], scale_chunks[j], shift[s:e], carry1[j]
+            )
 
     sum_z = jnp.concatenate([c[1] for c in carry1])
-    sum_z2 = jnp.concatenate([c[2] for c in carry1])
     mean_z = sum_z / N  # (L_pad,) mean of the shifted response
     f0 = shift + mean_z  # (L_pad,)
-    V_Y = jnp.maximum(sum_z2 / N - jnp.square(mean_z), 0.0)  # (L_pad,)
 
     # b1res_j = B1_j^T (Y - f0) = B1_j^T z - mean(z) * colsum(B1_j), with
     # z = Y - Y[0]. Doing it on z keeps a large output offset out of the
@@ -1884,6 +1987,7 @@ def _fit_hdmr(
                                     C1_chunks[j],
                                     Y_p[lo:hi, s:e],
                                     w_full[lo:hi],
+                                    scale_chunks[j],
                                     shift[s:e],
                                     mean_z[s:e],
                                 )
@@ -1898,6 +2002,7 @@ def _fit_hdmr(
                     B_all[: term_order - 1],
                     [c[j] for c in coef_chunks],
                     Y_p[lo:hi, s:e],
+                    scale_chunks[j],
                     shift[s:e],
                     mean_z[s:e],
                     BtY[j],
@@ -2045,6 +2150,7 @@ def _fit_hdmr(
                 [c[j] for c in stat_chunks],
                 Y_p[lo:hi, s:e],
                 w_full[lo:hi],
+                scale_chunks[j],
                 shift[s:e],
                 mean_z[s:e],
                 mean_f[j],
@@ -2054,21 +2160,23 @@ def _fit_hdmr(
 
     acc = tuple(jnp.concatenate([a[k] for a in accs]) for k in range(7))
     Sa, Sb, S, select, rmse, explained = _get_finalize(n, n1, n2, m1, m2, m3, N)(
-        V_Y, Y_p, w_full, acc, f_crits
+        V_Y, zero_var, acc, f_crits
     )
 
-    C = [jnp.concatenate(chunks)[:L] for chunks in coef_chunks]
+    # Undo the lane scale on everything in the units of Y; the indices,
+    # select and explained_variance carry no unit.
+    C, rmse, f0 = _undo_lane_scale(coef_chunks, rmse, f0, lane_scale, L)
     return _FitHDMR(
         Sa=Sa[:L],
         Sb=Sb[:L],
         S=S[:L],
         select=select[:L],
-        rmse=rmse[:L],
+        rmse=rmse,
         explained_variance=explained[:L],
         C1=C[0],
         C2=C[1] if order2 else None,
         C3=C[2] if order3 else None,
-        f0=f0[:L],
+        f0=f0,
         streamed=b < N,
         pair_rel=pair_rel,
     )

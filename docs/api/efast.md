@@ -129,9 +129,13 @@ so there is no honest way to analyze the survivors. The non-finite report
 still names the curve to investigate.
 
 `analyze` also runs a per-curve zero-variance check, on top of the global one.
-A parameter with no effect at all gives `V = 0` on its own curve while the
-other curves vary, which the global check cannot see and which would otherwise
-produce a silent NaN.
+A search curve has zero variance only when the output is flat along the whole
+curve. The global check cannot see such a curve in a slice that varies, and
+its indices would otherwise be NaN without a warning. The count leaves out
+slices that the global warning already names. Under `on_invalid="skip"`
+neither check runs, and the indices of such a curve are still NaN. A parameter
+with no effect does not give a constant curve: every parameter moves along
+every search curve, so that parameter gets `S1 = 0`.
 
 ## EFASTResult
 
