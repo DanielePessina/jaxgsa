@@ -467,3 +467,22 @@ def test_indices_of_a_huge_output_match_the_unscaled_ones():
     huge = jaxgsa.sobol.analyze(design, y * factor, verbose=False)
     np.testing.assert_allclose(np.asarray(huge.S1), np.asarray(expected.S1), atol=1e-5)
     np.testing.assert_allclose(np.asarray(huge.ST), np.asarray(expected.ST), atol=1e-5)
+
+
+@pytest.mark.parametrize("estimator", ESTIMATORS)
+def test_a_constant_output_does_not_spoil_the_gradient(estimator):
+    """The loss reads the varying output only, and its model feeds both."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(problem, base_n=16, seed=0, verbose=False)
+    X = jnp.asarray(design.samples)
+    Y = jnp.stack([X[:, 0] + X[:, 1] ** 2, jnp.full(X.shape[0], 0.3)], axis=1)
+
+    def loss(outputs):
+        S1, ST, S2 = jaxgsa.sobol.indices(design, outputs, estimator=estimator)
+        assert S2 is not None
+        return jnp.sum(S1[0]) + jnp.sum(ST[0]) + S2[0, 0, 1]
+
+    assert np.all(np.isnan(np.asarray(jaxgsa.sobol.indices(design, Y, estimator=estimator).S1[1])))
+    gradient = np.asarray(jax.grad(loss)(Y))
+    assert np.all(np.isfinite(gradient))
+    assert np.any(gradient[:, 0] != 0)
