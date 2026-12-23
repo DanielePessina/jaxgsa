@@ -409,3 +409,29 @@ def test_f64_default_ridge_does_not_warn_on_an_accurate_high_order_fit():
             warnings.simplefilter("always")
             jaxgsa.pce.analyze(problem, jnp.asarray(X), jnp.asarray(Y), order=20, verbose=False)
     assert not any("depend on the ridge" in str(w.message) for w in caught)
+
+
+@pytest.mark.parametrize("ridge", [None, 5.0])
+def test_float32_bootstrap_draws_of_an_offset_output(ridge):
+    """A mean of 1e4 times the spread does not reach the float32 draws."""
+    with jax.enable_x64():
+        X = np.random.default_rng(1).random((400, 4)).astype(np.float32)
+        X[:, 0] *= 0.5
+        Y = (1e4 + np.sin(3 * X[:, 0]) + X[:, 1] * X[:, 2]).astype(np.float32)
+        draws = []
+        for dtype, value in ((jnp.float32, ridge), (jnp.float64, ridge or 1e-8)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", JaxgsaWarning)
+                r = jaxgsa.pce.analyze(
+                    UNIT,
+                    jnp.asarray(X, dtype),
+                    jnp.asarray(Y, dtype),
+                    order=3,
+                    ridge=value,
+                    n_bootstrap=20,
+                    key=0,
+                    keep_replicates=True,
+                    verbose=False,
+                )
+            draws.append(np.asarray(r.ci.replicates["ST"], np.float64))
+    np.testing.assert_allclose(draws[0], draws[1], atol=1e-3)

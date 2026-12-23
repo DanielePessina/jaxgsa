@@ -656,6 +656,23 @@ def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     return pick(X_unit), pick(Y_cols)
 
 
+_TIE_EPS = 2.0**14
+"""Tie tolerance of the permutation test, in units of ``eps / N``.
+
+A permutation counts when its HSIC is at least the unpermuted one minus
+``_TIE_EPS * eps / N * sqrt(HSIC(x, x) * HSIC(y, y))``. Inputs and outputs with
+repeated values (0/1 flags, categories, counts) give many permutations that tie
+with the unpermuted HSIC in exact arithmetic. Without the tolerance, rounding
+decided each tie, and the p-value came out too small.
+
+The rounding spread of exact ties on 0/1 data, checked against integer counts
+for N = 20 to 3000, was at most ``8800 * eps / N`` of that square root for
+N < 64, and below ``100 * eps / N`` from N = 200. For independent data the HSIC
+of a permutation varies by about ``1 / N`` of the square root. So the tolerance
+is a fixed small share of that at every N: 0.2 % in float32, 4e-12 in float64.
+"""
+
+
 @partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk"))
 def _first_order_pass(
     X_unit: Array,
@@ -700,7 +717,8 @@ def _first_order_pass(
         ``(hsic_yy, hsic_xx, hsic_xy, counts)``: the output self-HSIC
         ``(total,)``, the input self-HSIC ``(D,)``, ``HSIC(x_d, y_t)`` of
         shape ``(total, D)``, and the number of permutations whose HSIC
-        reached the unpermuted one, ``(total, D)``.
+        reached the unpermuted one, ``(total, D)``. A permutation that ties
+        with it in exact arithmetic counts, see ``_TIE_EPS``.
     """
     n, d = X_unit.shape
     total = Y_cols.shape[1]
@@ -728,10 +746,14 @@ def _first_order_pass(
 
         hxx = jax.lax.map(lambda K: _hsic_centered(K, K), Kc)
 
+        # Two roots, because the product of two small values can underflow.
+        tie_x = _TIE_EPS * jnp.finfo(Kc.dtype).eps / n * jnp.sqrt(hxx)
+
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
             Lc = _out_kernel(Y_cols, y_med, t, bandwidth)
             raw = score(Lc)
+            reached = jax.lax.stop_gradient(raw - tie_x * jnp.sqrt(hsic_yy[t]))
 
             def body(counts: Array, pkey: Array) -> tuple[Array, None]:
                 """Add one permutation draw's exceedance counts to the running total."""
@@ -740,7 +762,7 @@ def _first_order_pass(
                 # into the reduction in score(), which measured 4x faster
                 # than writing the permuted kernel out and reading it back.
                 Lp = jnp.take(jnp.take(Lc, perm, axis=0), perm, axis=1)
-                return counts + (score(Lp) >= raw).astype(counts.dtype), None
+                return counts + (score(Lp) >= reached).astype(counts.dtype), None
 
             counts, _ = jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), pkeys)
             return raw, counts
