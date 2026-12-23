@@ -32,6 +32,7 @@ export interface Progress {
 export interface Engine {
   /** The methods this engine can compute. */
   readonly methods: readonly MethodKey[];
+  /** Rejects when it fails or is cancelled. */
   generate: (recipe: DesignRecipe) => Promise<GeneratedDesign>;
   /** Resolves to false when the job was cancelled. Rejects when a method fails. */
   run: (
@@ -39,6 +40,6 @@ export interface Engine {
     onProgress: (p: Progress) => void,
     onResult: (r: AnalysisResult) => void,
   ) => Promise<boolean>;
-  /** Stop the current work at once. */
+  /** Stop the current work at once. Does nothing when idle. New work also stops the old. */
   cancel: () => void;
 }
