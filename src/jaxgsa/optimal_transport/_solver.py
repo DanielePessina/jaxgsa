@@ -87,7 +87,14 @@ def _log_source(C: Array) -> Array:
 def _loop_potential(
     log_K: Array, log_b: Array, log_a: Array, max_iter: Array, tol: Array
 ) -> tuple[Array, Array]:
-    """Run the log-domain Sinkhorn loop to its stopping rule.
+    """Run the Sinkhorn loop to its stopping rule.
+
+    The potentials are held in the log domain. Between two convergence
+    checks, the updates run as matrix-vector products with the plan of the
+    last check, as factors ``u`` and ``v`` on its rows and columns. In exact
+    arithmetic these are the log-domain updates, without an ``exp`` of the
+    ``(N, P)`` kernel in each of them. If a factor leaves the range the
+    dtype handles well, those steps run again in the log domain.
 
     Args:
         log_K: Log-kernel, shape ``(N, P)``.
@@ -102,43 +109,67 @@ def _loop_potential(
     """
     dtype = log_K.dtype
     N = log_K.shape[0]
-    b = jnp.exp(log_b)
+    a, b = jnp.exp(log_a), jnp.exp(log_b)
     valid = jnp.isfinite(log_b)
+    # Largest |log factor| of a block of matrix-vector steps. Plan entries
+    # below the smallest normal float count as 0; a factor below its fourth
+    # root in size keeps what they would have added below rounding.
+    limit = -0.25 * jnp.log(jnp.finfo(dtype).tiny)
 
-    def _err(log_f: Array, log_g: Array) -> Array:
-        """L1 violation of the target marginal of the implied plan."""
-        log_plan = log_f[:, None] + log_K + log_g[None, :]
-        return jnp.abs(jnp.exp(logsumexp(log_plan, axis=0)) - b).sum()
-
-    def _body(state: tuple[Array, Array, Array, Array]):
-        log_f, log_g, it, err = state
+    def _log_step(log_f: Array) -> tuple[Array, Array]:
+        """One iteration in the log domain: the target update, then the source update."""
         # Alternate scaling: after the f-update the source marginal is
         # exact, so convergence is measured on the target side.
         log_g = log_b - logsumexp(log_K + log_f[:, None], axis=0)
-        log_f = log_a - logsumexp(log_K + log_g[None, :], axis=1)
-        it = it + 1
-        # Measuring the residual costs a third full (N, P) reduction per
-        # iteration, so amortize it: refresh every _CHECK_EVERY iterations
-        # and on the final one; the carried value persists in between (it
-        # is > tol by construction, or the loop would have exited).
-        err = jax.lax.cond(
-            (it % _CHECK_EVERY == 0) | (it >= max_iter),
-            lambda: _err(log_f, log_g),
-            lambda: err,
+        return log_a - logsumexp(log_K + log_g[None, :], axis=1), log_g
+
+    def _plan(log_f: Array, log_g: Array) -> tuple[Array, Array]:
+        """The implied plan and the L1 violation of its target marginal."""
+        plan = jnp.exp(log_f[:, None] + log_K + log_g[None, :])
+        return plan, jnp.abs(plan.sum(axis=0) - b).sum()
+
+    def _body(state: tuple[Array, Array, Array, Array, Array]):
+        log_f, log_g, plan, it, _ = state
+        # Measuring the residual costs a full (N, P) exponential, so it is
+        # done every _CHECK_EVERY iterations and on the final one.
+        stop = jnp.minimum((it // _CHECK_EVERY + 1) * _CHECK_EVERY, max_iter)
+
+        def _step(_: Array, uv: tuple[Array, Array]) -> tuple[Array, Array]:
+            v = jnp.where(valid, b / (uv[0] @ plan), 1.0)
+            return a / (plan @ v), v
+
+        ones = (jnp.ones(N, dtype=dtype), jnp.ones(log_b.shape, dtype=dtype))
+        u, v = jax.lax.fori_loop(it, stop, _step, ones)
+        # Read on the plan the steps used. A new plan is rounded again, and in
+        # float32 that alone can keep the residual above tol.
+        err_uv = jnp.abs(jnp.where(valid, v * (u @ plan), 0.0) - b).sum()
+        log_u, log_v = jnp.log(u), jnp.log(v)
+        # False for a NaN too.
+        ok = (jnp.abs(log_u).max() < limit) & (jnp.abs(log_v).max() < limit)
+        # A while loop and not a cond: under vmap a cond runs both branches.
+        log_f, log_g, _ = jax.lax.while_loop(
+            lambda s: s[2] < stop,
+            lambda s: (*_log_step(s[0]), s[2] + 1),
+            (
+                jnp.where(ok, log_f + log_u, log_f),
+                jnp.where(ok, log_g + log_v, log_g),
+                jnp.where(ok, stop, it),
+            ),
         )
-        return (log_f, log_g, it, err)
+        plan, err = _plan(log_f, log_g)
+        return log_f, log_g, plan, stop, jnp.where(ok, err_uv, err)
 
-    def _cond(state: tuple[Array, Array, Array, Array]) -> Array:
-        _, _, it, err = state
-        return (err > tol) & (it < max_iter)
+    def _cond(state: tuple[Array, Array, Array, Array, Array]) -> Array:
+        return (state[4] > tol) & (state[3] < max_iter)
 
-    init = (
-        jnp.zeros(N, dtype=dtype),
-        jnp.zeros(log_b.shape, dtype=dtype),
-        jnp.asarray(0, dtype=jnp.int32),
-        jnp.asarray(jnp.inf, dtype=dtype),
-    )
-    _, log_g, _, err = jax.lax.while_loop(_cond, _body, _body(init))
+    # The first iteration starts from the raw kernel, which can underflow in
+    # a whole column, so it runs in the log domain. Its residual counts only
+    # if it is also the last.
+    log_f, log_g = _log_step(jnp.zeros(N, dtype=dtype))
+    plan, err = _plan(log_f, log_g)
+    one = jnp.asarray(1, dtype=jnp.int32)
+    err = jnp.where(one >= max_iter, err, jnp.inf)
+    _, log_g, _, _, err = jax.lax.while_loop(_cond, _body, (log_f, log_g, plan, one, err))
     return jnp.where(valid, log_g, 0.0), err
 
 
@@ -303,13 +334,18 @@ def _sinkhorn_w2(
     g_safe, err = jax.lax.custom_root(
         _residual, jnp.zeros(log_b.shape, dtype=dtype), _solve, _tangent_solve, has_aux=True
     )
-    log_f = _f_from_g(g_safe)
     log_g = jnp.where(valid, g_safe, neg_inf)
 
-    log_plan = log_f[:, None] + log_K + log_g[None, :]
+    # The source half-update makes each row of the plan its source weight
+    # times a softmax. The softmax sums to 1 after rounding too. Written as
+    # exp(log_f + log_K + log_g), the three terms cancel. With |log_K| near
+    # 1e5 (an outlier, a small epsilon) that moved float32 indices by up to
+    # 5e-3.
+    rows = jax.nn.softmax(log_K + log_g[None, :], axis=1)
     # <P, C> on the scaled cost, mapped back to the original scale. Since
     # log_K = -(C / scale) / epsilon, C / scale = -epsilon * log_K, so the
-    # cost reads off log_K and C need not stay live. exp of -inf (padded
-    # columns) is exactly 0, and log_K is finite there, so pads add nothing.
-    cost = -(jnp.exp(log_plan) * log_K).sum() * (scale * epsilon)
+    # cost reads off log_K and C need not stay live. The softmax of -inf
+    # (padded columns) is exactly 0, and log_K is finite there, so pads add
+    # nothing.
+    cost = -(jnp.exp(log_a) * (rows * log_K).sum(axis=1)).sum() * (scale * epsilon)
     return cost, err

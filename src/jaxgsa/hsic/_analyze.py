@@ -1237,6 +1237,33 @@ def _nonzero_pair_sq_dists(col: np.ndarray) -> np.ndarray:
     return buf[buf > 0]
 
 
+def _may_collapse(col: np.ndarray, var: float) -> bool:
+    """Rule out a near-collapse of the median by counting the close pairs.
+
+    The median of the non-zero squared distances is below the limit only if
+    at least half of the non-zero pairs are. Sorting the column gives an
+    upper bound of that count in ``O(n log n)``, where the median itself
+    needs all ``n (n - 1) / 2`` distances.
+
+    Args:
+        col: Finite samples, shape ``(n,)``.
+        var: Variance of ``col``.
+
+    Returns:
+        False if the median cannot be below ``_NEAR_COLLAPSE_RATIO * var``.
+        True means that :func:`_collapsed_median_labels` must compute it.
+    """
+    n = col.size
+    y = np.sort(col)
+    # The margin covers the rounding of a computed distance.
+    reach = np.sqrt(_NEAR_COLLAPSE_RATIO * var) * (1.0 + 1e-9)
+    end_close = np.searchsorted(y, y + reach, side="right")
+    end_tied = np.searchsorted(y, y, side="right")
+    n_tied = int((end_tied - np.arange(1, n + 1)).sum())
+    n_close = int((end_close - end_tied).sum())
+    return 2 * n_close >= n * (n - 1) // 2 - n_tied
+
+
 def _collapsed_median_labels(values: np.ndarray) -> list[int]:
     """Return the columns whose median heuristic nearly collapses.
 
@@ -1268,7 +1295,7 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
             # the squares of a very large column overflow.
             col = np.ldexp(col, -int(np.frexp(np.abs(col).max())[1]))
         var = float(np.var(col)) if col.size else 0.0
-        if var == 0.0:
+        if var == 0.0 or not _may_collapse(col, var):
             continue
         nonzero = _nonzero_pair_sq_dists(col)
         if nonzero.size and float(np.median(nonzero)) < _NEAR_COLLAPSE_RATIO * var:

@@ -1043,8 +1043,8 @@ def _run_joint(
     )
 
 
-# Live (N, P) blocks in one Sinkhorn solve: the log-kernel, the logsumexp
-# temporaries and the plan. Measured at 3.9 blocks by compile-only analysis of
+# Live (N, P) blocks in one Sinkhorn solve: the cost, the log-kernel, the plan
+# and the new plan. Measured at 4.07 blocks by compile-only analysis of
 # _joint_kernel; priced at 4.
 _JOINT_BLOCKS = 4
 
