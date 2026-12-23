@@ -386,8 +386,12 @@ def _correlation(u: Array, v: Array) -> Array:
         covariance = _column_cross_moment(u_c, v_c)
     else:
         covariance = jnp.mean(u_c * v_c, axis=0)
-    spread = jnp.sqrt(jnp.mean(u_c**2, axis=0) * jnp.mean(v_c**2, axis=0))
-    return _positive_ratio(covariance, spread, _is_constant(u) | _is_constant(v))
+    product = jnp.mean(u_c**2, axis=0) * jnp.mean(v_c**2, axis=0)
+    # The slope of a square root at 0 is infinite, and a reverse-mode gradient
+    # multiplies it by 0. One such column would make the whole gradient NaN.
+    zero = _is_constant(u) | _is_constant(v) | ~(product > 0)
+    spread = jnp.sqrt(jnp.where(zero, 1.0, product))
+    return _positive_ratio(covariance, spread, zero)
 
 
 # ---------------------------------------------------------------------------

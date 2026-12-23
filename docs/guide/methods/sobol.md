@@ -159,11 +159,12 @@ give a Jansen `ST` draw of `3.1e11`. That is also the exact value for the
 resample, so `analyze` keeps it. In float32 such a small denominator can round
 to 0, and the draw is then NaN.
 
-`analyze` warns when an index is above 10 in absolute value and the variance it
-divides by is below `1e-5` times the output variance. A Sobol index lies in
-`[0, 1]`, so a value above 10 is wrong by its size alone. There is one warning
-for the point estimates and one for the bootstrap draws, each with the count.
-No value changes.
+`analyze` warns when a point estimate is above 10 in absolute value. A true
+Sobol index lies in `[0, 1]`, so such an estimate is not usable. The warning
+gives the count and names the inputs and outputs. The usual cause is too few
+base points for an output that is almost constant. `analyze` also warns about
+bootstrap draws above 10 whose variance is below `1e-5` times the output
+variance, with their count. One warning covers both. No value changes.
 
 - One huge draw can make a `"gaussian"` interval very wide. With `1e-12 * x3`
   and 1000 resamples, `ST` of `x1` gets `±1.8e15`.
@@ -178,7 +179,7 @@ No value changes.
   depends on the estimator and the design. For `1 / x1`, `"jansen"` gave no
   warning in the tests, and `"saltelli-jansen"` gave one in 1 of 24 runs, with
   draws up to `50.8`.
-- The warning does not find every draw above 10. Such a draw can also come from
+- The warning does not count every draw above 10. Such a draw can also come from
   a denominator that is small but above the limit.
 
 Under `on_invalid="skip"`, and in `jaxgsa.sobol.indices`, the check does not run.
