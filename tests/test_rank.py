@@ -466,3 +466,20 @@ def test_interval_covers_a_deterministic_relation():
     lo, hi = np.asarray(res.S1_conf)[:, 0]
     assert float(res.S1[0]) < 1.0 - 3.0 / 1000
     assert lo <= 1.0 <= hi
+
+
+def test_subsample_order_matches_a_stable_argsort():
+    """The integer sort keeps subsample order in ties, with NaN and -0 included."""
+    from jaxgsa._core.partition import _dense_ranks
+    from jaxgsa.rank._analyze import _subsample_order
+
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 4))
+    X[:, 1] = np.round(X[:, 1], 1)
+    X[:, 2] = 0.5
+    X[::3, 3], X[1::3, 3], X[5, 3] = -0.0, 0.0, np.nan
+    X = jnp.asarray(X)
+    rows = jnp.asarray(rng.permutation(200)[:160])
+    np.testing.assert_array_equal(
+        _subsample_order(_dense_ranks(X), rows), jnp.argsort(X[rows], axis=0, stable=True)
+    )
