@@ -30,6 +30,9 @@ export const DEFAULT_DESIGN_FORM: DesignForm = {
   seed: "0",
 };
 
+/** Runs times inputs of one design. It protects the browser's memory. */
+export const MAX_DESIGN_CELLS = 5_000_000;
+
 /** eFAST interference factor used by the browser design. */
 const EFAST_M = 4;
 
@@ -113,6 +116,13 @@ export function designFormErrors(
     }
   }
 
+  const key = SIZE_KEY[method];
+  const size = Number(form[key] || efastDefaultPoints(D));
+
+  if (errors[key] === undefined && runsOf(method, size, D) * D > MAX_DESIGN_CELLS) {
+    errors[key] = `This makes a table of more than ${MAX_DESIGN_CELLS.toLocaleString("en")} cells. Use a smaller number.`;
+  }
+
   return errors;
 }
 
@@ -135,16 +145,27 @@ export function designConfig(method: DesignMethod, form: DesignForm, D: number):
   return { nPerCurve: Number(form.nPerCurve || efastDefaultPoints(D)), M: EFAST_M, seed };
 }
 
+/** Upper bound on model runs for valid settings. */
+export function runsOf(method: DesignMethod, size: number, D: number): number {
+  if (method === "sobol") return size * saltelliStep(D, false);
+
+  if (method === "morris") return size * (D + 1);
+
+  // Kucherenko reads the size as a minimum run budget and rounds base N up to a power of 2.
+  return method === "kucherenko" ? kucherenkoRuns(size, D) : size * D;
+}
+
+/** The setting that decides how many runs a method makes. */
+export const SIZE_KEY = {
+  sobol: "baseN",
+  morris: "nTrajectories",
+  kucherenko: "nSamples",
+  efast: "nPerCurve",
+} as const satisfies Record<DesignMethod, keyof DesignForm>;
+
 /** Upper bound on model runs for the form, or null when the form is not valid. */
 export function plannedRuns(method: DesignMethod, form: DesignForm, D: number): number | null {
   if (Object.keys(designFormErrors(method, form, D)).length > 0) return null;
 
-  if (method === "sobol") return Number(form.baseN) * saltelliStep(D, false);
-
-  if (method === "morris") return Number(form.nTrajectories) * (D + 1);
-
-  // Kucherenko reads the field as a minimum run budget and rounds base N up to a power of 2.
-  if (method === "kucherenko") return kucherenkoRuns(Number(form.nSamples), D);
-
-  return Number(form.nPerCurve || efastDefaultPoints(D)) * D;
+  return runsOf(method, Number(form[SIZE_KEY[method]] || efastDefaultPoints(D)), D);
 }

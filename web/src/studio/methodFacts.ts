@@ -29,7 +29,7 @@ export const METHOD_FACTS = {
     main: "ST",
     measures: "Share of output variation from each input, alone (S1) and with interactions (ST).",
     needs: "Runs from a Sobol run table (Saltelli column-swap scheme).",
-    reading: `${SHARES} With few runs, S1 can land slightly above ST or below 0.`,
+    reading: `${SHARES} With few runs, S1 can land above ST or below 0. More runs make both steadier.`,
     docs: `${DOCS}sobol`,
   },
   morris: {

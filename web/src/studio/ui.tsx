@@ -23,9 +23,9 @@ export const ROLE_EDGE = {
 
 const TONES = {
   plain: "border-border bg-card",
-  stop: "border-destructive/50 bg-destructive/5",
-  care: "border-output/50 bg-output/10",
-  ask: "border-primary/60 bg-primary/5",
+  stop: "border-destructive/50 bg-[color-mix(in_oklab,var(--card),var(--destructive)_6%)]",
+  care: "border-output/60 bg-[color-mix(in_oklab,var(--card),var(--output)_10%)]",
+  ask: "border-primary/60 bg-[color-mix(in_oklab,var(--card),var(--primary)_6%)]",
 };
 
 export function Box({ tone = "plain", role, children }: { tone?: keyof typeof TONES; role?: "alert"; children: ReactNode }) {

@@ -18,7 +18,7 @@ import {
   type StoredForm,
 } from "@/site/designForm";
 import { downloadBlob, downloadText } from "@/site/download";
-import type { AnalysisResult, DesignMethod, GeneratedDesign } from "@/site/model";
+import { yColumnLabel, type AnalysisResult, type DesignMethod, type GeneratedDesign } from "@/site/model";
 import { blankRow, isProblemRows, rowsFromProblem, rowToSpec, type ProblemRow } from "@/site/problemRows";
 import { usePersistentState } from "@/site/session";
 import type { RawTable } from "@/tables/cells";
@@ -32,6 +32,7 @@ import {
   toCsv,
   toWorkbook,
   type DesignRecipe,
+  type OutCell,
 } from "@/tables/exportTable";
 import {
   guessRoles,
@@ -42,7 +43,7 @@ import {
   type DecimalMark,
   type Role,
 } from "@/tables/interpret";
-import { openFile } from "@/tables/openFile";
+import { openFile, openText } from "@/tables/openFile";
 import { readText } from "@/tables/readText";
 import {
   countOutside,
@@ -398,14 +399,13 @@ export function useStudy(engine: Engine) {
     setKind(current ? "runs" : "data");
   };
 
-  const open = async (file: File | undefined) => {
-    if (!file) return;
+  const load = async (name: string, read: () => Promise<RawTable>) => {
     const mine = ++opens.current;
-    setOpening(file.name);
+    setOpening(name);
     setError(null);
 
     try {
-      const next = await openFile(file);
+      const next = await read();
 
       if (mine === opens.current) await adopt(next);
     } catch (err) {
@@ -415,13 +415,11 @@ export function useStudy(engine: Engine) {
     }
   };
 
-  const paste = (text: string) => {
-    try {
-      void adopt(readText(text, "Pasted table"));
-    } catch (err) {
-      setError(message(err instanceof Error ? err : String(err)));
-    }
+  const open = async (file: File | undefined) => {
+    if (file) await load(file.name, () => openFile(file));
   };
+
+  const paste = (text: string) => void load("Pasted table", () => openText(text, "Pasted table"));
 
   // ---------------------------------------------------------------- running
 
@@ -435,17 +433,25 @@ export function useStudy(engine: Engine) {
 
   const ready = design ? matchReady : data !== null && problem !== null;
 
+  /** The numbers that go into a run: outputs, and inputs row by row. */
+  const used = () => {
+    if (design && sheet && table && match) {
+      const D = design.nParams;
+      const x = new Float64Array(usableRuns.length * D);
+      usableRuns.forEach((r, i) => x.set(design.samples.subarray(r * D, (r + 1) * D), i * D));
+
+      return { columns: readRunOutputs(sheet, table, roles, match, usableRuns), x, rowCount: usableRuns.length, ids: usableRuns };
+    }
+
+    return { columns: data?.outputs ?? [], x: data?.x ?? new Float64Array(), rowCount: data?.rows.length ?? 0, ids: (data?.rows ?? []).map((r) => r + 1) };
+  };
+
   const run = async () => {
     if (!ready || !problem || methods.length === 0 || orderError) return;
     drop();
     setConfirmed(true);
     const mine = token.current;
-    const D = problem.names.length;
-
-    const columns = design && sheet && table && match ? readRunOutputs(sheet, table, roles, match, usableRuns) : (data?.outputs ?? []);
-    const x = new Float64Array(design ? usableRuns.length * D : 0);
-
-    if (design) usableRuns.forEach((r, i) => x.set(design.samples.subarray(r * D, (r + 1) * D), i * D));
+    const { columns, x, rowCount } = used();
 
     setProgress({ method: methods[0], step: 0, steps: methods.length, slice: 0, slices: columns.length });
 
@@ -454,8 +460,8 @@ export function useStudy(engine: Engine) {
         {
           problem,
           design: complete ? design : null,
-          x: design ? x : (data?.x ?? x),
-          y: { columns, rowCount: design ? usableRuns.length : (data?.rows.length ?? 0), label: raw?.source ?? "" },
+          x,
+          y: { columns, rowCount, label: raw?.source ?? "" },
           methods,
           order: parsedOrder.ok ? parsedOrder.value : 3,
         },
@@ -632,10 +638,17 @@ export function useStudy(engine: Engine) {
           return;
         }
 
-        const rowsUsed = design ? usableRuns.length : (data?.rows.length ?? 0);
+        const { columns, x, rowCount, ids } = used();
+        const D = problem.names.length;
+
+        const rows: OutCell[][] = [
+          [design ? RUN_ID : "Row in your table", ...problem.names, ...columns.map((c) => yColumnLabel(c.output, c.time))],
+          ...ids.map((id, i) => [id, ...x.subarray(i * D, (i + 1) * D), ...columns.map((c) => c.values[i])]),
+        ];
+
         downloadBlob(
           "results.xlsx",
-          await toWorkbook(resultsWorkbook(results, { source, problem, rowsUsed, leftOut, version: __JAXGSA_VERSION__ })),
+          await toWorkbook(resultsWorkbook(results, { source, problem, rowsUsed: rowCount, leftOut, version: __JAXGSA_VERSION__, data: rows })),
         );
       }),
   };

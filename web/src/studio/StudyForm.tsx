@@ -4,7 +4,7 @@ import { useId, type ClipboardEvent } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DesignForm } from "@/site/designForm";
-import { efastDefaultPoints } from "@/site/designForm";
+import { efastDefaultPoints, SIZE_KEY } from "@/site/designForm";
 import type { DesignMethod } from "@/site/model";
 import { blankRow } from "@/site/problemRows";
 import { EXAMPLES } from "./examples";
@@ -40,7 +40,7 @@ function Inputs({ study }: { study: Study }) {
 
           return (
             // The list only grows at the end, so the position is a stable key.
-            <li key={i} className="grid grid-cols-[minmax(8rem,1fr)_minmax(8rem,11rem)_minmax(9rem,12rem)_2rem] items-start gap-2 max-sm:grid-cols-[1fr_2rem] max-sm:[&>*:nth-child(2)]:col-start-1 max-sm:[&>*:nth-child(3)]:col-start-1">
+            <li key={i} className="grid grid-cols-[minmax(8rem,1fr)_6rem_minmax(9rem,12rem)_2rem] items-start gap-2 max-sm:grid-cols-[1fr_2rem] max-sm:[&>*:nth-child(2)]:col-start-1 max-sm:[&>*:nth-child(3)]:col-start-1">
               <input
                 aria-label={`Name of input ${i + 1}`}
                 placeholder="Temperature (°C)"
@@ -108,8 +108,6 @@ function Outputs({ study }: { study: Study }) {
   );
 }
 
-const SIZE_FIELD = { sobol: "baseN", morris: "nTrajectories", kucherenko: "nSamples", efast: "nPerCurve" } as const satisfies Record<DesignMethod, keyof DesignForm>;
-
 const SIZE_LABEL = {
   sobol: "Base samples (a power of 2)",
   morris: "Paths through the input space",
@@ -142,7 +140,7 @@ function Settings({ study, method }: { study: Study; method: DesignMethod }) {
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">More runs give steadier results.</p>
       <div className="flex flex-wrap items-start gap-4">
-        {field(SIZE_FIELD[method], SIZE_LABEL[method], method === "efast" ? String(efastDefaultPoints(study.inputs.length)) : undefined)}
+        {field(SIZE_KEY[method], SIZE_LABEL[method], method === "efast" ? String(efastDefaultPoints(study.inputs.length)) : undefined)}
         {method === "morris" && field("nLevels", "Levels per input")}
         {field("seed", "Random seed")}
       </div>

@@ -318,15 +318,56 @@ describe("the run table comes back", () => {
     expect(tamper({ config: { baseN: 2 ** 40, calcSecondOrder: false, seed: 0 } })).toBeNull();
     expect(tamper({ problem: { names: ["a"], marginals: [{ kind: "uniform", low: 2, high: 1 }] } })).toBeNull();
     expect(tamper({ outputs: undefined })).toBeNull();
+
+    // Every field is in range, but together they ask for 3 GB.
+    const names = Array.from({ length: 20 }, (_, i) => `x${i}`);
+    const wide = { names, marginals: names.map(() => ({ kind: "uniform" as const, low: 0, high: 1 })) };
+    expect(tamper({ method: "efast", problem: wide, config: { nPerCurve: 1_000_000, M: 4, seed: 1 } })).toBeNull();
+    expect(tamper({ method: "efast", problem: wide, config: { nPerCurve: 2_000, M: 4, seed: 1 } })).not.toBeNull();
+    expect(tamper({ outputs: Array.from({ length: 5_000 }, (_, i) => `y${i}`) })).toBeNull();
+    expect(tamper({ outputs: ["y", "y"] })).toBeNull();
   });
 
   it("exports results with the ranges and the rows left out", async () => {
     const x = design.samples;
     const y = { columns: [{ output: "y", time: 0, values: Float64Array.from({ length: design.nRuns }, (_, i) => model(i)) }], rowCount: design.nRuns, label: "" };
     const results = [analyzeCloud("pce", problem, x, y, 2), analyzeCloud("pawn", problem, x, y, 2)];
-    const sheets = resultsWorkbook(results, { source: "a.csv", problem, rowsUsed: design.nRuns, leftOut: ["B3 is blank."], version: "1.3.1" });
-    expect(sheets.map((s) => s.name)).toEqual(["pce", "pawn", "About"]);
+    const sheets = resultsWorkbook(results, { source: "a.csv", problem, rowsUsed: design.nRuns, leftOut: ["B3 is blank."], version: "1.3.1", data: [["Row", "x", "y"], [2, 1, 3]] });
+    expect(sheets.map((s) => s.name)).toEqual(["pce", "pawn", "About", "Data"]);
     expect(sheets[2].rows).toContainEqual([null, "B3 is blank."]);
     expect(resultsTable(results)).toHaveLength(1 + 2 * 2 + 2);
+  });
+});
+
+describe("hostile files", () => {
+  const LONG = 20_000;
+
+  it("refuses a workbook that points to a second list of entries", async () => {
+    const bytes = new Uint8Array(await (await toWorkbook([{ name: "a", rows: [["x"], [1]] }])).arrayBuffer());
+    const view = new DataView(bytes.buffer);
+    let end = bytes.length - 22;
+
+    while (view.getUint32(end, true) !== 0x06054b50) end--;
+
+    for (const [offset, write] of [
+      [10, () => view.setUint16(end + 10, 0xffff, true)],
+      [12, () => view.setUint32(end + 12, 0xffffffff, true)],
+      [16, () => view.setUint32(end + 16, 0xffffffff, true)],
+    ] as const) {
+      const before = bytes.slice();
+      write();
+      await expect(openTable(bytes.slice().buffer, "a.xlsx"), `at ${offset}`).rejects.toThrow(/Zip64/);
+      bytes.set(before);
+    }
+
+    await expect(openTable(bytes.slice().buffer, "a.xlsx")).resolves.toBeDefined();
+  });
+
+  it("stops at the first row that is too wide, also when the extra cells are blank", () => {
+    expect(() => readText(`a${",".repeat(LONG)}\n1\n`, "a.csv")).toThrow(/columns\. The limit is 5000/);
+  });
+
+  it("limits the number of rows", () => {
+    expect(() => readText("1\n".repeat(1_048_577), "a.csv")).toThrow(/more than 1,048,576 rows/);
   });
 });

@@ -254,14 +254,16 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
       notes.push(`Column ${columnLetter(c)} has no name in the header row.`);
     }
 
+    const kind = filled === 0 ? "empty" : numbers >= filled / 2 ? "number" : dates >= filled / 2 ? "date" : "text";
+
     columns.push({
       index: c,
       letter: columnLetter(c),
       name,
-      kind:
-        filled === 0 ? "empty" : numbers >= filled / 2 ? "number" : dates >= filled / 2 ? "date" : "text",
+      kind,
       numbers,
-      bad,
+      // Nearly every cell of a text column is "bad", so only a few are kept.
+      bad: kind === "number" ? bad : bad.slice(0, 100),
       min,
       max,
       constant: numbers > 0 && min === max,

@@ -33,6 +33,13 @@ function listEntries(bytes: Uint8Array): ZipEntry[] {
 
   const count = view.getUint16(end + 10, true);
   let at = view.getUint32(end + 16, true);
+
+  // These values send a reader to a second (Zip64) list, which could differ from
+  // the one checked here. A workbook under the size limit never needs it.
+  if (count === 0xffff || at === 0xffffffff || view.getUint32(end + 12, true) === 0xffffffff) {
+    throw new Error("the file uses the Zip64 format, which is not supported here. Open it in Excel and save it again");
+  }
+
   const entries: ZipEntry[] = [];
 
   for (let i = 0; i < count; i++) {
