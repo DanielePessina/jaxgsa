@@ -27,7 +27,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import draw_rows, draw_width, resample_keys
+from jaxgsa._core.bootstrap import draw_rows, draw_width, map_draws, resample_keys
 from jaxgsa._core.invalid import _row_finite
 from jaxgsa.dgsm._poincare import axis_constants
 from jaxgsa.problem import Problem
@@ -562,7 +562,7 @@ def draw_counts(key: Array, n_bootstrap: int, n_rows: int) -> Array:
         Integer array of shape ``(n_bootstrap, n_rows)``: how often each
         replicate drew each row.
     """
-    return _draw_counts(key, n_bootstrap, n_rows, draw_width(n_bootstrap, n_rows))
+    return _draw_counts(key, n_bootstrap, n_rows, draw_width(key, n_bootstrap, n_rows))
 
 
 @partial(jax.jit, static_argnames=("n_bootstrap", "n_rows", "width"))
@@ -575,7 +575,7 @@ def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array
     def one(k: Array) -> Array:
         return jnp.bincount(draw_rows(k, n_rows), length=n_rows).astype(jnp.int32)
 
-    return jax.lax.map(one, resample_keys(key, n_bootstrap), batch_size=width)
+    return map_draws(one, resample_keys(key, n_bootstrap), width)
 
 
 def _output_shift(Y_chunk: Array) -> Array:
