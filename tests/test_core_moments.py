@@ -128,3 +128,15 @@ def test_power_of_two_scale_brings_each_spread_into_half_to_one(x64):
     # A power of 2 has no mantissa bits set (checked on the float64 bits).
     assert np.all((scale.view(np.int64) & ((1 << 52) - 1)) == 0)
     np.testing.assert_allclose(scale[-2:], 1.0)
+
+
+@X64
+def test_power_of_two_scale_of_a_spread_that_overflows(x64):
+    """Finite values of both signs near the largest float are scaled too."""
+    with jax.enable_x64(x64):
+        dtype = jnp.float64 if x64 else jnp.float32
+        top = 0.9 * float(jnp.finfo(dtype).max)
+        x = jnp.asarray([-top, 0.1 * top, top], dtype)
+        scale = moments.power_of_two_scale(x)
+        assert 0.0 < float(scale) < 1.0
+        assert np.isfinite(float(jnp.var(x * scale)))
