@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 from jax.scipy.special import logsumexp
 
-from jaxgsa.optimal_transport._solver import _loop_potential, _newton_potential
+import jaxgsa
+from jaxgsa.optimal_transport._solver import _loop_potential
+from jaxgsa.optimal_transport._solver import _newton_potential as _newton_parts
 
 
 def _reference(log_K, log_b, log_a, max_iter, tol):
@@ -77,6 +79,12 @@ def _problem(dtype, *, n=300, p=12, epsilon=0.003, offset=0.0):
     return log_K, log_b, log_a, 1e-9 if dtype == "float64" else 1e-6
 
 
+def _newton_potential(*args):
+    """The potential as one array, and the residual."""
+    base, shift, err = _newton_parts(*args)
+    return base + shift, err
+
+
 def _centered(g):
     """The potential on the real columns, without its free constant."""
     return np.asarray(g[:-2]) - np.asarray(g[:-2]).mean()
@@ -131,3 +139,25 @@ def test_newton_under_vmap():
     assert np.all(np.asarray(err) <= tol)
     for k in range(2):
         np.testing.assert_allclose(_centered(got[k]), _centered(solve(batch[k])[0]), atol=1e-3)
+
+
+def test_float32_keeps_the_last_steps_next_to_an_outlier():
+    """The potential is near 1e4 there, so its float32 spacing would hide those steps."""
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 2))
+    Y = np.stack([np.sin(6 * X[:, 0]) + X[:, 1], X[:, 1] ** 2 + X[:, 0]], axis=1)
+    Y[0] *= 1000.0
+    problem = jaxgsa.Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0)})
+    values = []
+    with jax.enable_x64(True):
+        for dtype in (jnp.float32, jnp.float64):
+            result = jaxgsa.optimal_transport.analyze(
+                problem,
+                jnp.asarray(X, dtype),
+                jnp.asarray(Y, dtype),
+                mode="multivariate",
+                n_classes=10,
+                verbose=False,
+            )
+            values.append(np.asarray(result.ot, np.float64))
+    np.testing.assert_allclose(values[0], values[1], atol=1e-5)

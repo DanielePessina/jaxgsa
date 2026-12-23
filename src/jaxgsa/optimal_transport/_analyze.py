@@ -103,7 +103,7 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport._result import OTResult
-from jaxgsa.optimal_transport._solver import _sinkhorn_potential, _sinkhorn_w2
+from jaxgsa.optimal_transport._solver import _Potential, _sinkhorn_potential, _sinkhorn_w2
 from jaxgsa.problem import Problem, _categorical_dims
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -716,7 +716,7 @@ def _joint_kernel(
         # for the forward pass). Only the class index and the converged
         # potential are saved per class.
         @jax.checkpoint
-        def _class_cost(dm: Array, potential: tuple[Array, Array]):
+        def _class_cost(dm: Array, potential: _Potential):
             """Transport cost of the full cloud onto one class, from its solved potential."""
             C, log_b, safe_V, Z_c, mask_dm, count_dm, empty = _class_problem(dm)
             cost, err = _sinkhorn_w2(C, log_b, epsilon, max_iter, tol, safe_V, potential)
