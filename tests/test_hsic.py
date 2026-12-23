@@ -1223,3 +1223,35 @@ def test_tie_tolerance_follows_the_coarser_dtype():
     assert _tie_tolerance(60, f32, f64) == _tie_tolerance(60, f64, f32)
     assert _tie_tolerance(60, f64, f32) == _tie_tolerance(60, f32, f32)
     assert _tie_tolerance(60, f64, f64) < 1e-8 * _tie_tolerance(60, f32, f32)
+
+
+def test_a_lost_float32_kernel_is_nan_with_a_float64_partner():
+    """The loss test reads the dtype of each kernel, not the promoted one."""
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).random((128, 2))
+        y = np.sin(6 * X[:, 0]) + 2 * X[:, 1] ** 2
+        for x_dtype, y_dtype in ((np.float32, np.float64), (np.float64, np.float32)):
+            with pytest.warns(JaxgsaWarning, match="R2 and p_values are NaN"):
+                r = analyze(
+                    problem,
+                    jnp.asarray(X, x_dtype),
+                    jnp.asarray(y, y_dtype),
+                    n_perms=5,
+                    key=0,
+                    bandwidth=3000.0,
+                    verbose=False,
+                )
+            assert np.isnan(np.asarray(r.R2)).all()
+
+
+def test_a_huge_output_gives_no_overflow_warning():
+    """The host check of the median bandwidth squared unscaled outputs."""
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).random((64, 2))
+        y = 1e160 * (np.sin(6 * X[:, 0]) + 2 * X[:, 1] ** 2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = analyze(problem, jnp.asarray(X), jnp.asarray(y), n_perms=5, key=0, verbose=False)
+        assert np.isfinite(np.asarray(r.R2)).all()
