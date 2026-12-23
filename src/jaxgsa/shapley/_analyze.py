@@ -278,21 +278,26 @@ def _indices_3d(
         # partial variance; multi_index[1:] > 0 IS the membership matrix.
         membership = np.asarray(fit.multi_index[1:] > 0)
         return _pce_allocation(fit.coefficients, Y_3d, membership)
-    else:
-        from jaxgsa.hdmr._analyze import _hdmr_core
+    from jaxgsa.hdmr._analyze import _hdmr_core
 
-        core = _hdmr_core(problem, X, Y_3d, **backend_kwargs)
-        partial = core.Sa + core.Sb if include_correlative else core.Sa
-        subsets: list[tuple[int, ...]] = [(i,) for i in range(problem.n_params)]
-        subsets.extend(core.c2)
-        subsets.extend(core.c3)
-        membership = build_membership(subsets, problem.n_params)
-        # For HDMR the per-term sum doubles as the explained-variance
-        # diagnostic, so it is both the normalizer and the diagnostic.
-        total = partial.sum(axis=-1)
-        explained = total
+    core = _hdmr_core(problem, X, Y_3d, **backend_kwargs)
+    partial = core.Sa + core.Sb if include_correlative else core.Sa
+    return _hdmr_allocation(partial, problem.n_params, core.c2, core.c3)
 
-    return _allocate_variances(partial, explained, membership)
+
+def _hdmr_allocation(
+    partial: Array,
+    D: int,
+    c2: tuple[tuple[int, int], ...],
+    c3: tuple[tuple[int, int, int], ...],
+) -> tuple[Array, Array, Array]:
+    """Allocate the HDMR partial variances ``(T, K, n_terms)`` to ``(Sh, S1, ST)``."""
+    subsets: list[tuple[int, ...]] = [(i,) for i in range(D)]
+    subsets.extend(c2)
+    subsets.extend(c3)
+    # The per-term sum doubles as the explained-variance diagnostic, so it is
+    # both the normalizer and the diagnostic.
+    return _allocate_variances(partial, partial.sum(axis=-1), build_membership(subsets, D))
 
 
 def indices(
@@ -410,8 +415,9 @@ def _shapley_replicate(
 ) -> tuple[Array, Array, Array]:
     """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``.
 
-    ``factors`` is the design factorisation of
-    :func:`jaxgsa.pce._analyze._bootstrap_operands`, for the PCE backend.
+    ``factors`` holds what the backend computed once for all resamples: the
+    design factorisation of :func:`jaxgsa.pce._analyze._bootstrap_operands`,
+    or the bases of :func:`jaxgsa.hdmr._analyze._bootstrap_basis`.
     """
     if backend == "pce":
         from jaxgsa.pce._analyze import _auto_order, _resampled_fit
@@ -423,6 +429,17 @@ def _shapley_replicate(
         order = _auto_order(D, N, kwargs.get("order", 3), kwargs.get("fit_ratio", 0.5))
         membership = np.asarray(build_multi_index(D, order)[1:] > 0)
         return _pce_allocation(coefficients, Y_3d[rows], membership)
+    if factors:
+        from jaxgsa.hdmr._analyze import _get_hdmr_static_data, _hdmr_replicate
+
+        kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
+        kwargs |= {"slice_chunk_size": None, "batch_size": None}
+        kwargs |= dict(backend_kwargs)
+        fields = _hdmr_replicate(rows, X, Y_3d, *factors, problem=problem, **kwargs)
+        D = X.shape[1]
+        c2 = _get_hdmr_static_data(D, 2, kwargs["n_intervals"]).c2
+        partial = fields["S"] if include_correlative else fields["Sa"]
+        return _hdmr_allocation(partial, D, c2, ())
     return _indices_3d(
         problem,
         X[rows],
@@ -482,7 +499,7 @@ def _bootstrap_indices(
         fit_kwargs = {k: v for k, v in backend_kwargs.items() if k != "ridge"}
         operands = _bootstrap_operands(problem, X, Y_3d, **fit_kwargs)
     else:
-        from jaxgsa.hdmr._analyze import _jit_replicates
+        from jaxgsa.hdmr._analyze import _bootstrap_basis, _jit_replicates
 
         N, D = X.shape
         L = math.prod(Y_3d.shape[1:])
@@ -498,7 +515,10 @@ def _bootstrap_indices(
             batch_size=backend_kwargs.get("batch_size"),
             slice_chunk_size=backend_kwargs.get("slice_chunk_size"),
         )
-        if not jit_ok:
+        keys = ("order", "n_intervals", "batch_size", "slice_chunk_size")
+        fit_kwargs = {k: v for k, v in backend_kwargs.items() if k in keys}
+        operands += _bootstrap_basis(problem, X, Y_3d, **fit_kwargs)
+        if len(operands) == 2 and not jit_ok:
             run = bootstrap_draws_host
     draws = run(
         key,
