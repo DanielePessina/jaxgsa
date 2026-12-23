@@ -102,16 +102,20 @@ def _compute_indices(
     highest, lowest = jnp.max(Y_curve), jnp.min(Y_curve)
     Y_scaled = Y_curve * _moments.power_of_two_scale(jnp.stack([highest, lowest]))
     f = jnp.fft.fft(Y_scaled - jnp.mean(Y_scaled))
+    # The squares below use the real and imaginary parts, not jnp.abs: abs has
+    # no finite gradient at 0, where a constant curve puts every bin.
+    f = f / N
+    power = f.real**2 + f.imag**2
     # One-sided power spectrum |F_k/N|^2, positive frequencies only. The DC
     # term at k=0 is skipped. Dividing by N before squaring keeps N**2 out of
     # the jitted kernel: as a Python int it would trace as int32, which
     # overflows for N >= 46341 (SALib divides the same way, for the same
     # reason). S1 and ST are both ratios of these values, so the normaliser
     # cancels either way.
-    Sp = (jnp.abs(f[1 : (N + 1) // 2]) / N) ** 2
+    Sp = power[1 : (N + 1) // 2]
     V = 2.0 * jnp.sum(Sp)
     if N % 2 == 0:
-        V = V + (jnp.abs(f[N // 2]) / N) ** 2
+        V = V + power[N // 2]
 
     # First-order partial variance: sum the power at the harmonics p*omega_0
     # for p = 1..M. Those frequencies carry variance attributable to the focal
@@ -136,8 +140,11 @@ def _compute_indices(
     # per-curve warning, so the warning names the entries this flag sets to
     # NaN.
     no_variance = (highest == lowest) | (V == 0)
-    S1 = jnp.where(no_variance, jnp.nan, D1 / V)
-    ST = jnp.where(no_variance, jnp.nan, 1.0 - Dt / V)
+    # Double where: divide by a safe 1 on such a curve, so that its zero
+    # cotangent does not become NaN in reverse mode.
+    safe_V = jnp.where(no_variance, 1.0, V)
+    S1 = jnp.where(no_variance, jnp.nan, D1 / safe_V)
+    ST = jnp.where(no_variance, jnp.nan, 1.0 - Dt / safe_V)
     return S1, ST, no_variance
 
 

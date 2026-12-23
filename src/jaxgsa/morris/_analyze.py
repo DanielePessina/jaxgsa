@@ -103,7 +103,11 @@ def _stats_from_ee(ee: Array) -> tuple[Array, Array, Array]:
     """
     mu = jnp.mean(ee, axis=0)
     mu_star = jnp.mean(jnp.abs(ee), axis=0)
-    sigma = jnp.std(ee, axis=0, ddof=1)
+    # Double where: sqrt'(0) is infinite, so the zero cotangent of a constant
+    # output would become NaN in reverse mode.
+    var = jnp.var(ee, axis=0, ddof=1)
+    zero = var == 0
+    sigma = jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, var)))
     # Move the parameter axis last, (D, T, K) -> (T, K, D), to match the
     # package's index-array convention.
     return (

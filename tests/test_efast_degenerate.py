@@ -27,7 +27,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from jaxgsa import JaxgsaWarning, efast
+from jaxgsa import JaxgsaWarning, efast, morris
+from jaxgsa.benchmarks import ishigami
 from jaxgsa.efast import EFASTResult
 from jaxgsa.efast._sampling import _frequency_plan
 from jaxgsa.problem import Problem
@@ -239,3 +240,28 @@ def test_ordinary_data_matches_the_written_out_estimator(x64, n_per_curve):
         np.testing.assert_allclose(np.asarray(result.ST)[k], ST, rtol=rtol, atol=atol)
     np.testing.assert_allclose(np.asarray(ix.S1), np.asarray(result.S1), rtol=rtol, atol=atol)
     np.testing.assert_allclose(np.asarray(ix.ST), np.asarray(result.ST), rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("method", ["efast", "morris"])
+@pytest.mark.parametrize("value", [0.0, 0.1])
+def test_constant_output_keeps_the_gradients_finite(method, value):
+    """A loss that leaves a constant output out has a finite gradient on it."""
+    if method == "efast":
+        curves = efast.sample(ishigami.PROBLEM, 193, seed=0, verbose=False)
+        X = curves.samples
+    else:
+        paths = morris.sample(ishigami.PROBLEM, 16, seed=0, verbose=False)
+        X = paths.samples
+
+    def point(Y):
+        if method == "efast":
+            return efast.indices(curves, Y).ST
+        return morris.indices(paths, Y).sigma
+
+    y = ishigami.evaluate(jnp.asarray(X))
+    Y = jnp.stack([y, jnp.full_like(y, value)], axis=1)
+    grad = np.asarray(jax.grad(lambda Y: point(Y)[0].sum())(Y))
+    assert np.isfinite(grad).all()
+    np.testing.assert_allclose(grad[:, 1], 0.0, atol=1e-12)
+    alone = np.asarray(jax.grad(lambda y: point(y).sum())(y))
+    np.testing.assert_allclose(grad[:, 0], alone, rtol=1e-4, atol=1e-6)

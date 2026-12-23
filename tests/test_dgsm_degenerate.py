@@ -25,6 +25,7 @@ import pytest
 
 from jaxgsa import dgsm
 from jaxgsa.benchmarks import ishigami
+from jaxgsa.dgsm._core import draw_counts
 from jaxgsa.problem import Problem
 from jaxgsa.sampling import monte_carlo
 
@@ -194,3 +195,45 @@ def test_ordinary_data_matches_the_plain_variance(x64, path):
     np.testing.assert_allclose(np.asarray(std.variance), 1.0, rtol=rtol)
     np.testing.assert_allclose(np.asarray(std.nu), nu / plain_var[:, None], rtol=rtol, atol=atol)
     np.testing.assert_allclose(np.asarray(std.upper_bound), upper, rtol=rtol, atol=atol)
+
+
+@X64
+@pytest.mark.parametrize(
+    ("values", "n"),
+    [((0.0, 1.0), 40), ((0.0, 1.0), 1000), ((0.1, 0.3), 100), ((20.0, 21.0), 100)],
+)
+@pytest.mark.parametrize("extra", [0.0, 1e4], ids=["two_values", "one_large"])
+def test_bootstrap_variance_of_rare_values(x64, values, n, extra):
+    """A resample of equal outputs is NaN, and one without the peak keeps its digits.
+
+    The shifted raw moments left round-off there, so bounds of 1e19 reached
+    the interval with no warning.
+    """
+    n_boot = 200
+    with jax.enable_x64(x64):
+        y = np.full(n, values[0], dtype=_dtype(x64))
+        y[[n // 2, n - 3]] = values[1]
+        y[n // 3] += extra
+        X = np.random.default_rng(3).random((n, D)).astype(y.dtype)
+        jac = np.ones((n, D), dtype=y.dtype)
+        res = _quiet(
+            lambda: dgsm.analyze(
+                UNIT,
+                jnp.asarray(X),
+                jnp.asarray(y),
+                dfdx=jnp.asarray(jac),
+                n_bootstrap=n_boot,
+                key=0,
+                keep_replicates=True,
+                verbose=False,
+            )
+        )
+        counts = np.asarray(draw_counts(jax.random.key(0), n_boot, n))
+        assert res.ci is not None and res.ci.replicates is not None
+        got = np.asarray(res.ci.replicates["upper_bound"])[:, 0]
+    want = np.empty(n_boot)
+    for b in range(n_boot):
+        drawn = np.repeat(y.astype(np.float64), counts[b])
+        want[b] = np.nan if np.ptp(drawn) == 0 else C_UNIT / np.var(drawn)
+    assert np.isnan(want).any()
+    np.testing.assert_allclose(got, want, rtol=1e-10 if x64 else 1e-4)
