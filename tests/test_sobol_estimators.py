@@ -437,3 +437,33 @@ def test_default_estimator_is_saltelli_jansen():
 def test_first_order_design_list_covers_every_non_ba_estimator():
     """The hand-written list above must not drift from ``ESTIMATORS``."""
     assert set(FIRST_ORDER_DESIGN_ESTIMATORS) == set(ESTIMATORS) - {"azzini-rosati"}
+
+
+def test_martinez_gradient_is_finite_next_to_a_constant_column():
+    """A constant AB column makes its own index NaN, not every gradient."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(
+        problem, base_n=16, calc_second_order=False, seed=0, verbose=False
+    )
+    rows = np.asarray(design.expanded_to_unique).reshape(16, -1)
+    y = np.asarray(design.samples).sum(axis=1)
+    y[np.setdiff1d(rows[:, 2], rows[:, [0, -1]])] = 0.25
+
+    def first_order(outputs):
+        return jaxgsa.sobol.indices(design, outputs, estimator="martinez")[0]
+
+    assert np.isnan(np.asarray(first_order(jnp.asarray(y)))).tolist() == [False, True, False]
+    assert np.all(np.isfinite(np.asarray(jax.jacrev(first_order)(jnp.asarray(y)))))
+
+
+def test_indices_of_a_huge_output_match_the_unscaled_ones():
+    """The variance of the scaled output overflows, but the indices do not."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    design = jaxgsa.sobol.sample(problem, base_n=64, seed=0, verbose=False)
+    X = jnp.asarray(design.samples)
+    y = X[:, 0] + 2.0 * X[:, 1] ** 2 + X[:, 0] * X[:, 2]
+    factor = float(jnp.finfo(y.dtype).max) / 100.0
+    expected = jaxgsa.sobol.analyze(design, y, verbose=False)
+    huge = jaxgsa.sobol.analyze(design, y * factor, verbose=False)
+    np.testing.assert_allclose(np.asarray(huge.S1), np.asarray(expected.S1), atol=1e-5)
+    np.testing.assert_allclose(np.asarray(huge.ST), np.asarray(expected.ST), atol=1e-5)
