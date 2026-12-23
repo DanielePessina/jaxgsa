@@ -63,6 +63,12 @@ import type { Progress, Engine } from "./engineApi";
 
 export type Kind = "data" | "runs";
 
+/** A study: what was asked for, and the runs made from it. */
+interface Made {
+  recipe: DesignRecipe;
+  design: GeneratedDesign;
+}
+
 /** The distribution fields of a row, without its name. */
 export type InputRange = Omit<ProblemRow, "name">;
 
@@ -150,8 +156,13 @@ export function useStudy(engine: Engine) {
   const [storedMethod, setMethod] = usePersistentState<DesignMethod | null>("study-method", null);
   const [storedForm, setStoredForm] = usePersistentState<StoredForm>("study-size", DEFAULT_DESIGN_FORM);
   const [storedRecipe, setStoredRecipe] = usePersistentState<DesignRecipe | null>("study-recipe", null);
-  const [recipe, setRecipe] = useState<DesignRecipe | null>(null);
-  const [design, setDesign] = useState<GeneratedDesign | null>(null);
+  const [made, setMade] = useState<Made | null>(null);
+  const design = made?.design ?? null;
+  const recipe = made?.recipe ?? null;
+  /** The same study, for code that waited and holds an older render. */
+  const latest = useRef<Made | null>(null);
+  /** The study being made, and whether a file asked for it. */
+  const pending = useRef<{ byFile: boolean; done: Promise<Made | null> } | null>(null);
   const [making, setMaking] = useState(false);
   const [filledByExample, setFilledByExample] = useState(false);
 
@@ -350,17 +361,28 @@ export function useStudy(engine: Engine) {
 
   // --------------------------------------------------------------- the design
 
-  const make = async (next: DesignRecipe): Promise<GeneratedDesign | null> => {
+  const setStudy = (next: Made | null) => {
+    latest.current = next;
+    setMade(next);
+  };
+
+  const make = (next: DesignRecipe, byFile = false): Promise<Made | null> => {
+    const done = generate(next);
+    pending.current = { byFile, done };
+
+    return done;
+  };
+
+  const generate = async (next: DesignRecipe): Promise<Made | null> => {
     clearTable();
     const mine = ++token.current;
     setMaking(true);
 
     try {
-      const made = await engine.generate(next);
+      const study = { recipe: next, design: await engine.generate(next) };
 
       if (mine !== token.current) return null;
-      setRecipe(next);
-      setDesign(made);
+      setStudy(study);
       setExtra([]);
       setStoredRecipe(next);
       // "Change the study" must show this study, also when it came from a file.
@@ -370,7 +392,7 @@ export function useStudy(engine: Engine) {
       setStoredForm(mergeStoredForm(Object.fromEntries(Object.entries(next.config).map(([k, v]) => [k, String(v)]))));
       setKind("runs");
 
-      return made;
+      return study;
     } catch (err) {
       if (mine === token.current) setError(message(err instanceof Error ? err : String(err)));
 
@@ -405,11 +427,11 @@ export function useStudy(engine: Engine) {
 
   const adopt = async (next: RawTable, byExample = false) => {
     const found = findRecipe(next);
-    let current = design;
+    let current = latest.current;
 
     // A workbook made here says which study it belongs to. That beats the one on screen.
-    if (found && JSON.stringify(found) !== JSON.stringify(recipe)) {
-      current = await make(found);
+    if (found && JSON.stringify(found) !== JSON.stringify(current?.recipe)) {
+      current = await make(found, true);
 
       if (!current) return;
     }
@@ -431,7 +453,7 @@ export function useStudy(engine: Engine) {
 
   const load = async (name: string, read: () => Promise<RawTable>) => {
     // A study still being made for an earlier file must not land on top of this one.
-    if (making) {
+    if (making && pending.current?.byFile) {
       token.current++;
       engine.cancel();
       setMaking(false);
@@ -443,6 +465,8 @@ export function useStudy(engine: Engine) {
 
     try {
       const next = await read();
+      // The user asked for a study and then dropped its table: the study comes first.
+      await pending.current?.done;
 
       if (mine === opens.current) await adopt(next);
     } catch (err) {
@@ -542,8 +566,7 @@ export function useStudy(engine: Engine) {
     goTo: setKind,
     reset: () => {
       clearTable();
-      setDesign(null);
-      setRecipe(null);
+      setStudy(null);
       setKind(null);
     },
     savedRecipe,
@@ -552,7 +575,7 @@ export function useStudy(engine: Engine) {
     },
     open, opening, paste,
     openExampleTable: () => {
-      setDesign(null);
+      setStudy(null);
       void adopt(readText(exampleTable(), "example-lab-export.csv"));
     },
     // table
@@ -622,7 +645,7 @@ export function useStudy(engine: Engine) {
     createDesign, making, recipe, design, match, usableRuns, complete,
     editStudy: () => {
       clearTable();
-      setDesign(null);
+      setStudy(null);
     },
     clearTable,
     loadExample: (id: string) => {

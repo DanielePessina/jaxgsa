@@ -31,5 +31,5 @@ export function rowsFromPaste(text: string): ProblemRow[] {
 
   const hasHeader = read.length > 1 && !read[0].numeric && read[1].numeric;
 
-  return read.slice(hasHeader ? 1 : 0).map(({ numeric: _, ...row }) => row);
+  return read.slice(hasHeader ? 1 : 0).map(({ name, low, high }) => ({ ...blankRow(), name, low, high }));
 }

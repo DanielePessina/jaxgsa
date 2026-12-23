@@ -67,6 +67,7 @@ test("worker: a table opened while a run table is being made wins", async ({ stu
 
   // Hold the worker, so the run table is still being made when the next file arrives.
   let release = () => {};
+
   const held = new Promise<void>((r) => (release = r));
   await page.route(WORKER, async (r) => {
     await held;
@@ -81,4 +82,22 @@ test("worker: a table opened while a run table is being made wins", async ({ stu
   await expect(studio.summary("Outputs")).toHaveText("Yield (%)");
   await page.waitForTimeout(1500);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("lab.csv");
+});
+
+test("worker: a table dropped while its study is being made waits for the study", async ({ studio, page }) => {
+  await studio.button("Describe my inputs").click();
+  await page.getByLabel("Start from an example").selectOption("ishigami");
+  await page.getByRole("radio", { name: /^Morris/ }).check();
+  await studio.button("Make the run table").click();
+  const { bytes } = await studio.download("CSV");
+  await page.reload();
+
+  await page.route(WORKER, async (r) => {
+    await new Promise((done) => setTimeout(done, 800));
+    await r.continue();
+  });
+  await studio.button("Continue the Morris study (3 inputs)").click();
+  await studio.drop(file("back.csv", bytes));
+  await expect(page.getByText(/Morris study: 3 inputs/)).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("back.csv");
 });

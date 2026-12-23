@@ -90,6 +90,7 @@ test("run table: a plain CSV returns to the study this browser remembers", async
   const filled = fill(await makeRunTable(studio, "Morris"));
   await page.reload();
   await studio.button("Continue the Morris study (3 inputs)").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Morris run table");
   await studio.drop(file("back.csv", toText(filled)));
   await studio.run();
   expect(values(await studio.results(), "morris", "mu*")).toHaveLength(3);
