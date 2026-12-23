@@ -393,9 +393,10 @@ class TestPAWNInvalidInput:
             result = analyze(problem, X, Y, on_invalid="propagate")
         assert result.invalid.unit_indices == (5,)
 
+    @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
     @pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
-    def test_a_propagated_nan_output_gives_nan_for_that_output_only(self, ci_method):
-        """T4: a NaN in one output makes its indices, interval and draws NaN.
+    def test_a_propagated_non_finite_output_gives_nan_there_only(self, ci_method, value):
+        """T4: a NaN or infinity in one output makes its indices and draws NaN.
 
         The kernel sorts the NaN rows last in an order that depends on the row
         order, so before this rule two orders of the same rows gave two
@@ -403,7 +404,7 @@ class TestPAWNInvalidInput:
         """
         problem, X, Y = invalid_sample()
         clean = jnp.stack([Y, Y * Y], axis=1)
-        bad = clean.at[:40, 0].set(jnp.nan)
+        bad = clean.at[:40, 0].set(value)
         kwargs: dict[str, Any] = dict(
             n_bootstrap=20,
             key=jax.random.key(0),
