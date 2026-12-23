@@ -5,7 +5,7 @@ so a NaN draw is left out and the interval rests on the other draws. Sobol and
 VKOGA warned about this. Every other method that can give NaN draws in some
 resamples did not: on a rare 0/1 flag at N = 32 (base_n = 16 for kucherenko),
 hdmr left out 21 of 150 ``S`` draws, pce 30 of 300 ``ST`` draws, shapley 21 of
-150 ``Sh`` draws, dgsm 36 of 600 ``upper_bound`` draws and kucherenko 246 of
+150 ``Sh`` draws, dgsm 63 of 600 ``upper_bound`` draws and kucherenko 246 of
 600 ``ST`` draws, with no warning. rank (a constant subsample) and morris (a
 non-finite output under ``on_invalid="propagate"``) did the same.
 

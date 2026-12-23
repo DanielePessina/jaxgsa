@@ -49,9 +49,11 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.dgsm._core import (
+    _CANCELLED_FRACTION,
     _jac_bytes_per_row,
     bounds_from_moments,
     draw_counts,
+    exact_variances,
     jac_batches,
     jacobian_mode,
     jacobian_sums,
@@ -903,8 +905,8 @@ def analyze(
     # constant slice that mean is off by about the spread, which inflates the
     # variance and pushes the upper bound below ST (float32,
     # Y = 1 + 1e-6 * x1, N = 256: 0.62 against 1.20 on the exact variance).
-    # The bootstrap below uses shifted raw moments, which do not have this
-    # problem. See jaxgsa._core.moments.
+    # The bootstrap below uses shifted raw moments, and computes the variance
+    # again from the rows where they cancel. See jaxgsa._core.moments.
     variance = _moments.variance(Y_3d, axis=0)  # (T, K)
     # One mask feeds both the warning and the bounds, so the slices the
     # warning names are exactly the slices reported as NaN. Y_3d flattens
@@ -971,8 +973,8 @@ def analyze(
         draws = _bootstrap_draws(
             problem,
             sums=sums,
-            n_rows=n_rows,
-            slice_shape=(int(Y_3d.shape[1]), int(Y_3d.shape[2])),
+            Y_3d=Y_3d,
+            draw_counts_fn=lambda: draw_counts(key, n_bootstrap, n_rows),
             n_params=D,
             n_bootstrap=n_bootstrap,
             standardize_outputs=standardize_outputs,
@@ -1111,8 +1113,8 @@ def _bootstrap_draws(
     problem: Problem,
     *,
     sums: tuple[Array, Array, Array, Array],
-    n_rows: int,
-    slice_shape: tuple[int, int],
+    Y_3d: Array,
+    draw_counts_fn: Callable[[], Array],
     n_params: int,
     n_bootstrap: int,
     standardize_outputs: bool,
@@ -1130,8 +1132,11 @@ def _bootstrap_draws(
         problem: Problem definition, for the bound constants.
         sums: The four resampled sums of :func:`resample_moment_sums`, over
             the surviving rows only.
-        n_rows: Number of surviving rows, which is also the resample size.
-        slice_shape: ``(T, K)``, the canonical output slice axes.
+        Y_3d: The outputs of those rows, shape ``(N, T, K)``. ``N`` is also
+            the resample size.
+        draw_counts_fn: Returns the ``(n_bootstrap, N)`` draw counts behind
+            ``sums``. It is called only when a replicate variance has to be
+            computed again from the rows.
         n_params: ``D``.
         n_bootstrap: Number of replicates.
         standardize_outputs: As in :func:`analyze`.
@@ -1145,7 +1150,7 @@ def _bootstrap_draws(
     """
     sum_jac, sum_jac2, sum_y, sum_y2 = sums
 
-    T, K = slice_shape
+    n_rows, T, K = Y_3d.shape
     mu = sum_jac.reshape(n_bootstrap, T, K, n_params) / n_rows
     nu = sum_jac2.reshape(n_bootstrap, T, K, n_params) / n_rows
     mean_y = sum_y.reshape(n_bootstrap, T, K) / n_rows
@@ -1156,7 +1161,24 @@ def _bootstrap_draws(
     # is the shifted mean and is used only here. Clipped at zero: the
     # raw-moment form can go a rounding step negative on a near-constant
     # slice, and a negative variance would turn into a NaN standard deviation.
-    variance = jnp.maximum(sum_y2.reshape(n_bootstrap, T, K) / n_rows - mean_y**2, 0.0)
+    mean_square = sum_y2.reshape(n_bootstrap, T, K) / n_rows
+    variance = jnp.maximum(mean_square - mean_y**2, 0.0)
+    # The shift is one constant for all replicates. A replicate whose rows all
+    # have the same output, or that misses one very large output, lies far from
+    # it for its spread. The subtraction then leaves round-off, for example
+    # 1e-18 and not 0, and the bounds divide by it. Those variances are
+    # computed again from the rows.
+    cancelled = variance < _CANCELLED_FRACTION * mean_square
+    if zero_variance is not None:
+        cancelled = cancelled & ~zero_variance
+    if bool(cancelled.any()):
+        mask = np.asarray(cancelled).reshape(n_bootstrap, T * K)
+        exact = np.array(variance).reshape(n_bootstrap, T * K)
+        counts = np.asarray(draw_counts_fn())
+        columns = np.asarray(Y_3d).reshape(n_rows, T * K)
+        for j in np.flatnonzero(mask.any(axis=0)):
+            exact[mask[:, j], j] = exact_variances(counts[mask[:, j]], columns[:, j])
+        variance = jnp.asarray(exact.reshape(n_bootstrap, T, K))
 
     # Every step below broadcasts over the leading replicate axis, so a
     # replicate runs through exactly the arithmetic the point estimate did.
