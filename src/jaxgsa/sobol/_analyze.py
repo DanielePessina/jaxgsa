@@ -40,7 +40,7 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import (
-    _bootstrap_ci_endpoints,
+    ci_array,
     dropped_draws,
     interval,
     resample_keys,
@@ -403,6 +403,7 @@ class _SeparatedSlices:
         )
 
 
+@jax.jit
 def _symmetrize_s2(S2: Array) -> Array:
     """Average the upper and lower triangles of a raw S2 matrix.
 
@@ -436,6 +437,7 @@ def _symmetrize_s2(S2: Array) -> Array:
     return 0.5 * (S2 + jnp.swapaxes(S2, -1, -2))
 
 
+@jax.jit
 def _mask_s2_diagonal(S2: Array) -> Array:
     """Set the diagonal of an already-symmetric S2 matrix to NaN.
 
@@ -1084,20 +1086,20 @@ def _analyze_bootstrap(
             st_draw_parts.append(st_draws)
 
         if not keep_replicates:
-            s1_lo, s1_hi = _bootstrap_ci_endpoints(
+            s1_ci = ci_array(
                 s1_pt,
                 s1_draws,
                 conf_level=conf_level,
                 ci_method=ci_method,
             )
-            st_lo, st_hi = _bootstrap_ci_endpoints(
+            st_ci = ci_array(
                 st_pt,
                 st_draws,
                 conf_level=conf_level,
                 ci_method=ci_method,
             )
-            s1_conf_parts.append(jnp.stack([s1_lo, s1_hi]))
-            st_conf_parts.append(jnp.stack([st_lo, st_hi]))
+            s1_conf_parts.append(s1_ci)
+            st_conf_parts.append(st_ci)
 
         if calc_second_order:
             assert s2_chunk is not None and s2_pt is not None
@@ -1110,13 +1112,13 @@ def _analyze_bootstrap(
             if keep_replicates:
                 s2_draw_parts.append(s2_draws)
             if not keep_replicates:
-                s2_lo, s2_hi = _bootstrap_ci_endpoints(
+                s2_ci = ci_array(
                     s2_pt,
                     s2_draws,
                     conf_level=conf_level,
                     ci_method=ci_method,
                 )
-                s2_conf_parts.append(jnp.stack([s2_lo, s2_hi]))
+                s2_conf_parts.append(s2_ci)
 
     warn_dropped_draws(
         "jaxgsa.sobol.analyze",

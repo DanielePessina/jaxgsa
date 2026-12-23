@@ -38,7 +38,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
-from jaxgsa._core.fit_quality import check_degenerate_inputs, warn_variance_fit
+from jaxgsa._core.fit_quality import all_finite, check_degenerate_inputs, warn_variance_fit
 from jaxgsa._core.invalid import InvalidReport, OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -655,7 +655,7 @@ def analyze(
     # proportion with no error. Skipped when non-finite rows were let through
     # (`on_invalid="propagate"`): the check reads the inputs and needs them
     # finite.
-    if bool(jnp.all(jnp.isfinite(X))):
+    if bool(all_finite(X)):
         check_degenerate_inputs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, problem.names)
     if X.shape[0] < _RELIABLE_ROWS:
         warnings.warn(

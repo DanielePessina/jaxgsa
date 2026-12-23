@@ -28,6 +28,7 @@ from jaxgsa._core.entry import (
 )
 from jaxgsa._core.fit_quality import (
     PACKAGE_DIR,
+    all_finite,
     check_degenerate_inputs,
     check_fit_finite,
     check_gram_rank,
@@ -1728,7 +1729,7 @@ def analyze(
     # Skipped when non-finite rows were let through (`on_invalid="propagate"`):
     # NaN coefficients are then the documented outcome, already warned about,
     # and not a sign of a singular design.
-    finite_data = bool(jnp.all(jnp.isfinite(X)) & jnp.all(jnp.isfinite(ctx.Y3)))
+    finite_data = bool(all_finite(X, ctx.Y3))
     if finite_data:
         # The rank checks come first. A singular design leaves every number
         # finite and wrong, so they read the inputs and the QR factor.

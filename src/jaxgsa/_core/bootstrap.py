@@ -40,6 +40,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.fit_quality import PACKAGE_DIR
@@ -380,24 +381,68 @@ def _bootstrap_ci_endpoints(
     Returns:
         A tuple ``(lower, upper)``, each shaped like ``estimate``.
     """
-    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
-    alpha = (1.0 - conf_level) / 2.0
+    ends = ci_array(estimate, draws, conf_level=conf_level, ci_method=ci_method)
+    return ends[0], ends[1]
 
+
+@partial(jax.jit, static_argnames=("ci_method",))
+def _ci_kernel(
+    estimate: Array,
+    draws: Array,
+    level: Array,
+    *,
+    ci_method: Literal["quantile", "gaussian"],
+) -> Array:
+    """Return the ``[lower, upper]`` array of one field, in one compiled program.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        level: The two percentiles for ``"quantile"``, the z-score for
+            ``"gaussian"``. It is not static, so a new confidence level
+            compiles nothing.
+        ci_method: Endpoint rule (static).
+
+    Returns:
+        Shape ``(2, *estimate.shape)``.
+    """
     if ci_method == "quantile":
         # Non-parametric: read endpoints directly from the empirical bootstrap
         # distribution.  No normality assumption, but needs enough resamples.
-        percentiles = jnp.array([alpha * 100, (1.0 - alpha) * 100])
-        endpoints = jnp.nanpercentile(draws, percentiles, axis=0)
-        return endpoints[0], endpoints[1]
-
+        return jnp.nanpercentile(draws, level, axis=0)
     # Parametric (Gaussian) CI: assumes the bootstrap distribution is normal.
-    # ndtri is the inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
     # CI = estimate +/- z * sigma_boot.  nanstd tolerates degenerate bootstrap
     # resamples that collapse to a single unique value and produce NaN.
-    z_score = jax.scipy.special.ndtri(1.0 - alpha)
-    bootstrap_sd = jnp.nanstd(draws, axis=0, ddof=1)
-    half_width = z_score * bootstrap_sd
-    return estimate - half_width, estimate + half_width
+    half_width = level * jnp.nanstd(draws, axis=0, ddof=1)
+    return jnp.stack([estimate - half_width, estimate + half_width])
+
+
+def ci_array(
+    estimate: Array,
+    draws: Array,
+    *,
+    conf_level: float,
+    ci_method: Literal["quantile", "gaussian"],
+) -> Array:
+    """Return the interval of :func:`_bootstrap_ci_endpoints` as one array.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        conf_level: Two-sided confidence level.
+        ci_method: Endpoint rule.
+
+    Returns:
+        ``[lower, upper]``, shape ``(2, *estimate.shape)``.
+    """
+    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
+    alpha = (1.0 - conf_level) / 2.0
+    if ci_method == "quantile":
+        level = jnp.asarray([alpha * 100, (1.0 - alpha) * 100])
+    else:
+        # The inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
+        level = jnp.asarray(ndtri(1.0 - alpha), dtype=draws.dtype)
+    return _ci_kernel(estimate, draws, level, ci_method=ci_method)
 
 
 def interval(
@@ -458,9 +503,7 @@ def interval(
         :class:`~jaxgsa._core.result.CIInfo` to store on the result.
     """
     conf = {
-        name: jnp.stack(
-            _bootstrap_ci_endpoints(points[name], draws[name], conf_level=level, ci_method=method)
-        )
+        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method)
         for name in points
     }
     ci = CIInfo(
