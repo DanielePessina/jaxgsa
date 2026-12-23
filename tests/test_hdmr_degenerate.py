@@ -295,3 +295,17 @@ def test_denominator_is_the_variance_of_the_output(x64):
     used = rmse**2 / (1.0 - ev)
     expected = np.var(Y.astype(np.float64), axis=0)
     np.testing.assert_allclose(used, expected, rtol=1e-6 if x64 else 1e-4)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_a_non_finite_input_gives_nan_indices(bad):
+    """The value reaches the indices, as the ``propagate`` warning says."""
+    X = np.random.default_rng(0).random((200, 2))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1]
+    X[7, 1] = bad
+    problem = Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0)})
+    with pytest.warns(JaxgsaWarning, match="non-finite"):
+        result = hdmr.analyze(
+            problem, jnp.asarray(X), jnp.asarray(Y), on_invalid="propagate", verbose=False
+        )
+    assert np.all(np.isnan(np.asarray(result.ST)))

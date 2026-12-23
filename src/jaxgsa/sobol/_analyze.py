@@ -67,7 +67,9 @@ from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     YLayout,
+    _join_capped,
     _layout_of,
+    _slice_labels,
     _standardize_outputs,
     as_key,
 )
@@ -85,7 +87,6 @@ from jaxgsa.sobol._estimators import (
     NEAR_CONSTANT_RATIO,
     Estimator,
     check_exact_count,
-    count_near_constant,
     first_total_kernel,
     moment_width,
     requires_second_order_design,
@@ -904,76 +905,71 @@ _DROPPED_DRAW_CAUSE = (
 )
 
 
-def _warn_near_constant(what: str, effect: str) -> None:
-    """Warn that some indices or draws are large because of a tiny denominator.
-
-    Args:
-        what: The count and the name of the affected values.
-        effect: What this means for the result.
-
-    Warns:
-        JaxgsaWarning: Always.
-    """
-    ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
-    warnings.warn(
-        f"jaxgsa.sobol.analyze: {what} above {LARGE_INDEX:g} in absolute value, because "
-        f"the variance they divide by is below {ratio} times the output variance. {effect}",
-        skip_file_prefixes=(PACKAGE_DIR,),
-        category=JaxgsaWarning,
-    )
-
-
 @jax.jit
-def _any_large(*fields: Array | None) -> Array:
-    """Whether any index is above ``LARGE_INDEX`` in absolute value. NaN is not."""
-    large = [jnp.any(jnp.abs(x) > LARGE_INDEX) for x in fields if x is not None]
-    return jnp.any(jnp.stack(large))
+def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array, Array]:
+    """Find the point estimates above ``LARGE_INDEX`` in absolute value.
 
-
-def _check_near_constant_point(result: SobolResult, Y: Array, D: int) -> None:
-    """Warn if point estimates are large because of a tiny denominator.
-
-    The outputs are read only if some index is above
-    :data:`~jaxgsa.sobol._estimators.LARGE_INDEX`, so an ordinary analysis
-    pays for one reduction over the indices.
+    NaN is not large and an infinity is. A pair of ``S2`` counts once.
 
     Args:
-        result: The analysis, with ``variance`` set.
-        Y: Outputs in the expanded layout, at the caller's rank.
-        D: Number of input parameters.
+        S1: First-order indices, shape ``(..., D)``.
+        ST: Total-order indices, shape ``(..., D)``.
+        S2: Second-order indices, shape ``(..., D, D)``, or ``None``.
+
+    Returns:
+        ``(count, inputs, outputs)``: the number of large estimates, a mask of
+        the inputs they belong to, shape ``(D,)``, and a mask of the output
+        slices, shape ``(n_slices,)``.
+    """
+    D = S1.shape[-1]
+    first = (jnp.abs(S1) > LARGE_INDEX).reshape(-1, D)
+    total = (jnp.abs(ST) > LARGE_INDEX).reshape(-1, D)
+    count = jnp.sum(first) + jnp.sum(total)
+    hit = first | total
+    if S2 is not None:
+        pairs = jnp.triu((jnp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
+        count = count + jnp.sum(pairs)
+        hit = hit | jnp.any(pairs, axis=-1) | jnp.any(pairs, axis=-2)
+    return count, jnp.any(hit, axis=0), jnp.any(hit, axis=1)
+
+
+def _warn_large(result: SobolResult, large_draws: str | None) -> None:
+    """Warn once about point estimates and bootstrap draws far outside [0, 1].
+
+    Args:
+        result: The analysis.
+        large_draws: The sentence about large bootstrap draws from
+            :func:`_analyze_bootstrap`, or ``None`` if there are none.
 
     Warns:
-        JaxgsaWarning: If any point estimate counts, see
-            :func:`~jaxgsa.sobol._estimators.count_near_constant`.
+        JaxgsaWarning: If any point estimate is above
+            :data:`~jaxgsa.sobol._estimators.LARGE_INDEX` in absolute value,
+            or if ``large_draws`` is given.
     """
-    S1, ST, S2 = result.S1, result.ST, result.S2
-    if not _any_large(S1, ST, S2):
-        return
-    assert result.variance is not None
-    groups = Y.reshape(-1, _saltelli_step(D, S2 is not None), *Y.shape[1:])
-    A, AB, BA, B = groups[:, :1], groups[:, 1 : D + 1], groups[:, D + 1 : -1], groups[:, -1:]
-
-    def pooled_var(u: Array, v: Array) -> Array:
-        mean = (jnp.mean(u, axis=0) + jnp.mean(v, axis=0)) / 2.0
-        return jnp.mean(((u - mean) ** 2 + (v - mean) ** 2) / 2.0, axis=0)
-
-    pooled = pooled_var(A, B)
-    if result.estimator == "azzini-rosati":
-        first = total = jnp.mean((A - B) ** 2 + (BA - AB) ** 2, axis=0) / 4.0
-    elif result.estimator == "janon-monod":
-        first, total = pooled_var(B, AB), pooled_var(A, AB)
-    elif result.estimator == "martinez":
-        std_AB = jnp.std(AB, axis=0)
-        first, total = jnp.std(B, axis=0) * std_AB, jnp.std(A, axis=0) * std_AB
-    else:
-        first = total = pooled
-    shares = (jnp.moveaxis(x / result.variance, 0, -1) for x in (first, total))
-    count = count_near_constant(S1, ST, S2, pooled[0] / result.variance, *shares)
-    count = int(jnp.sum(count))
+    count, inputs, outputs = jax.device_get(_large_points(result.S1, result.ST, result.S2))
+    parts = []
     if count:
-        _warn_near_constant(
-            f"{count} point estimates are",
-            "A Sobol index lies in [0, 1], so do not use these values.",
+        problem = result.problem
+        names = [problem.names[i] for i in np.flatnonzero(inputs)]
+        where = f"inputs: {_join_capped(names)}"
+        if result.S1.ndim > 1:
+            labels = _slice_labels(
+                np.flatnonzero(outputs).tolist(), result.S1.shape[:-1], problem.output_names
+            )
+            where += f"; outputs: {_join_capped(labels)}"
+        parts.append(
+            f"{count} point estimates are above {LARGE_INDEX:g} in absolute value ({where}). "
+            "A true Sobol index lies between 0 and 1, so do not use these estimates. The usual "
+            "cause is too few base points for an output that is almost constant. Try a larger "
+            "base_n."
+        )
+    if large_draws is not None:
+        parts.append(large_draws)
+    if parts:
+        warnings.warn(
+            f"jaxgsa.sobol.analyze: {' Also, '.join(parts)}",
+            skip_file_prefixes=(PACKAGE_DIR,),
+            category=JaxgsaWarning,
         )
 
 
@@ -990,7 +986,7 @@ def _analyze_bootstrap(
     invalid: InvalidReport,
     keep_replicates: bool,
     check_near_constant: bool,
-) -> SobolResult:
+) -> tuple[SobolResult, str | None]:
     """Compute Sobol indices with bootstrap confidence intervals.
 
     The point estimates come from :func:`_point_kernel_chunk`, run on the
@@ -1007,8 +1003,9 @@ def _analyze_bootstrap(
     endpoints before the next chunk is processed. Keeping replicates opts in
     to assembling the full public draw arrays.
 
-    With ``check_near_constant``, one warning reports the draws that are large
-    because their denominator is nearly 0. No draw changes either way.
+    With ``check_near_constant``, the second return value is a sentence about
+    the draws that are large because their denominator is nearly 0, or
+    ``None`` if there are none. No draw changes either way.
     """
     layout = _layout_of(Y)
     D = samples.n_params
@@ -1140,13 +1137,16 @@ def _analyze_bootstrap(
         n_bootstrap,
         cause=_DROPPED_DRAW_CAUSE,
     )
+    large_draws = None
     if near_parts:
         near = np.sum(jax.device_get(near_parts), axis=0)
         if near.any():
-            _warn_near_constant(
+            ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
+            large_draws = (
                 f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
-                f"{n_bootstrap} resamples, are",
-                f"They are kept, and they can widen the {ci_method!r} intervals.",
+                f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
+                f"the variance they divide by is below {ratio} times the output variance. "
+                f"They are kept, and they can widen the {ci_method!r} intervals."
             )
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
@@ -1221,7 +1221,7 @@ def _analyze_bootstrap(
             squeezed["S2"] = layout.squeeze(ci.replicates["S2"], n_trailing=2)
         ci = dataclasses.replace(ci, replicates=squeezed)
 
-    return SobolResult(
+    result = SobolResult(
         S1=S1_out,
         ST=ST_out,
         S2=S2_out,
@@ -1233,6 +1233,7 @@ def _analyze_bootstrap(
         S2_conf=S2_conf,
         ci=ci,
     )
+    return result, large_draws
 
 
 def _expansion_is_identity(samples: SobolSamples, Y: npt.ArrayLike) -> bool:
@@ -1415,9 +1416,11 @@ def analyze(
         JaxgsaWarning: If an output slice has zero variance, which makes its
             indices NaN. If some bootstrap draws of an index are NaN and
             the interval leaves them out, with the number of such draws. If
-            some point estimates, or some bootstrap draws, are above 10 in
-            absolute value because they divide by a variance below 1e-5 times
-            the output variance, with their number; the values are kept.
+            some point estimates are above 10 in absolute value, with their
+            number, inputs and outputs. If some bootstrap draws are above 10
+            because they divide by a variance below 1e-5 times the output
+            variance, with their number. One warning covers both, and the
+            values are kept.
             Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
@@ -1513,9 +1516,10 @@ def analyze(
     # The outputs are standardized inside _separate_output_values, which both
     # paths below reach, so there is nothing to do to Y here.
     t0 = _verbose.tic()
+    large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=
-        result = _analyze_bootstrap(
+        result, large_draws = _analyze_bootstrap(
             samples,
             Y,
             estimator=estimator,
@@ -1540,7 +1544,7 @@ def analyze(
 
     result = dataclasses.replace(result, variance=_output_variance(Y, expand_map))
     if check_near_constant:
-        _check_near_constant_point(result, Y, D)
+        _warn_large(result, large_draws)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)

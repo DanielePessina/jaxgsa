@@ -1161,3 +1161,33 @@ def test_collapsed_median_labels_matches_reference():
     assert 1 in got
     assert 0 not in got
     assert 3 not in got
+
+
+@pytest.mark.parametrize("n, ones", [(60, 24), (60, 3), (200, 80)])
+def test_p_values_count_exact_ties(n, ones):
+    """On 0/1 data the p-value matches a count made with integers.
+
+    HSIC of two 0/1 columns increases with ``|n * n11 - nx * ny|``, which is
+    an integer, so ties are known exactly.
+    """
+    n_perms = 200
+    rng = np.random.default_rng(n + ones)
+    X = np.stack([rng.permutation(n) < k for k in (ones, ones + 1, n // 2)], axis=1).astype(int)
+    y = (rng.permutation(n) < ones + 2).astype(int)
+    problem = Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+    key = jax.random.key(0)
+    result = analyze(
+        problem,
+        jnp.asarray(X, float),
+        jnp.asarray(y, float),
+        n_perms=n_perms,
+        key=key,
+        verbose=False,
+    )
+
+    draws = jax.random.split(jax.random.fold_in(key, 0), n_perms)
+    perms = np.asarray(jax.vmap(lambda k: jax.random.permutation(k, n))(draws))
+    observed = np.abs(n * (y @ X) - X.sum(axis=0) * y.sum())
+    permuted = np.abs(n * (y[perms] @ X) - X.sum(axis=0) * y.sum())
+    count = (permuted >= observed).sum(axis=0)
+    np.testing.assert_allclose(np.asarray(result.p_values), (1 + count) / (1 + n_perms), rtol=1e-5)
