@@ -50,6 +50,7 @@ import {
   countOutside,
   findColumnProblems,
   findLinkedInputs,
+  findMissingColumns,
   findRowProblems,
   matchRuns,
   readData,
@@ -217,6 +218,19 @@ export function useStudy(engine: Engine) {
   const match = useMemo(
     () => (sheet && table && design ? matchRuns(sheet, table, roles, design) : null),
     [sheet, table, roles, design],
+  );
+
+  /** Guesses that need a look. A role the user set is no longer a guess. */
+  const doubts = useMemo(
+    () => [
+      ...(table?.columns ?? []).flatMap((c) => {
+        const doubt = guesses?.get(c.index)?.doubt;
+
+        return doubt !== undefined && !chosen.has(c.index) ? [doubt] : [];
+      }),
+      ...(table && design && match ? findMissingColumns(table, design.problem.names, recipe?.outputs ?? [], match.how) : []),
+    ],
+    [table, guesses, chosen, design, match, recipe],
   );
 
   const data = useMemo((): TableData | null => {
@@ -533,7 +547,7 @@ export function useStudy(engine: Engine) {
       void adopt(readText(exampleTable(), "example-lab-export.csv"));
     },
     // table
-    raw, sheet, sheetIndex, table, guesses, roles, columnProblems, unfilled, rowProblems, data, linked, outside, inputRanges, source,
+    raw, sheet, sheetIndex, table, guesses, roles, columnProblems, unfilled, rowProblems, doubts, data, linked, outside, inputRanges, source,
     setSheet: (i: number) => {
       const keep = raw;
       clearTable();

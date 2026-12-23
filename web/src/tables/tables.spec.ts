@@ -9,7 +9,7 @@ import { csvCell, findRecipe, resultsTable, resultsWorkbook, runTable, runWorkbo
 import { guessRoles, interpretSheet, matchName, readNumber, roundOutward, type Role } from "./interpret";
 import { openTable, refuseFile } from "./openTable";
 import { detectDelimiter, readText } from "./readText";
-import { countOutside, findColumnProblems, findLinkedInputs, findRowProblems, matchRuns, readData, readRunOutputs } from "./study";
+import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs } from "./study";
 import { checkZip } from "./zipGuard";
 
 
@@ -369,5 +369,57 @@ describe("hostile files", () => {
 
   it("limits the number of rows", () => {
     expect(() => readText("1\n".repeat(1_048_577), "a.csv")).toThrow(/more than 1,048,576 rows/);
+  });
+});
+
+describe("tables that are easy to misread", () => {
+  const read = (text: string, known?: { inputs: string[]; outputs: string[] }) => {
+    const sheet = readText(text, "a.csv").sheets[0];
+    const table = interpretSheet(sheet);
+    const guesses = guessRoles(sheet, table, known);
+    const roles = new Map([...guesses].map(([i, g]) => [i, g.role]));
+    const named = (role: string) => table.columns.filter((c) => roles.get(c.index) === role).map((c) => c.name);
+
+    return { sheet, table, roles, inputs: named("input"), outputs: named("output"), doubts: [...guesses.values()].flatMap((g) => g.doubt ?? []) };
+  };
+
+  it("asks about summary rows below the data, but not about a level called max", () => {
+    const stats = read("s,a,y\nS1,6,4\nS2,7,5\nS3,8,6\nAverage,7,5\nMax,8,6\n");
+    expect(findRowProblems(stats.sheet, stats.table, stats.roles).map((p) => p.row)).toEqual([4, 5]);
+    const levels = read("level,a,y\nmin,6,4\nmax,7,5\nmin,8,6\nmax,7,7\n");
+    expect(findRowProblems(levels.sheet, levels.table, levels.roles)).toEqual([]);
+  });
+
+  it("finds result words inside snake_case and camelCase names", () => {
+    expect(read("temp,cat,product_yield,purityPct\n6,1,41,92\n7,3,52,94\n8,2,61,95\n").outputs).toEqual(["product_yield", "purityPct"]);
+  });
+
+  it("says when a role follows only from the position", () => {
+    expect(read("t,yield,pressure\n6,41,2\n7,52,5\n8,61,3\n").doubts[0]).toContain('"pressure" is used as an output only because');
+    expect(read("t,IC50,EC50\n6,41,2\n7,52,5\n8,61,3\n").doubts[0]).toContain("No column name sounds like a result");
+    expect(read("t,p,yield\n6,41,2\n7,52,5\n8,61,3\n").doubts).toEqual([]);
+  });
+
+  it("ignores sample and replicate numbers, but keeps an input that goes 0, 1, 2", () => {
+    const t = read("Sample,Replicate,Time (h),Yield\n101,1,0,41\n103,2,1,52\n108,1,2,61\n");
+    expect(t.inputs).toEqual(["Time (h)"]);
+    expect(t.doubts[0]).toContain("goes up by 1");
+  });
+
+  it("says that thousands commas keep a column out, and that a header is missing", () => {
+    expect(read('cost,t,yield\n"1,234",6,4\n"2,500",7,5\n"3,750",9,6\n').doubts[0]).toContain('"1,234" can mean two different numbers');
+    expect(read("s,0,5,10\nA,1,2,3\nB,2,4,3\nC,4,4,5\n").table.notes[0]).toContain("No row with column names");
+  });
+
+  it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
+    const known = { inputs: ["Temperature (°C)", "Catalyst (g/L)"], outputs: ["Yield (%)", "Purity"] };
+    const t = read("run_id,Temperature...C.,Catalyst..g.L.,Yield....,elapsed\n0,60,1,4,9\n1,70,2,5,7\n2,80,3,7,8\n", known);
+    expect(t.inputs).toEqual(["Temperature...C.", "Catalyst..g.L."]);
+    expect(t.outputs).toEqual(["Yield...."]);
+    expect(t.doubts[0]).toContain('"elapsed" is not part of your study');
+    expect(findMissingColumns(t.table, [...known.inputs, "pH"], known.outputs, "run_id")).toEqual([
+      expect.stringContaining('does not hold "pH"'),
+      expect.stringContaining('the result "Purity"'),
+    ]);
   });
 });

@@ -27,22 +27,20 @@ npx playwright install --with-deps chromium
 E2E_CHANNEL=chromium npm run test:e2e
 ```
 
-Run one file: `npm run test:e2e -- design-loop`. Debug: add `--headed` or `--debug`.
+Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--debug`.
 
 ## Files
 
 | File | Covers |
 | --- | --- |
-| `design-loop.spec.ts` | Sobol, Morris, Kucherenko, eFAST: generate, download, upload shuffled Y, run, export |
-| `given-data.spec.ts` | Own X and Y: PCE, Shapley, Borgonovo, PAWN; PCE order 0 |
-| `demo.spec.ts` | Hero demo, PCE accuracy, zero console errors |
-| `regressions.spec.ts` | Revisiting steps, output names, autosave, Reset session |
-| `uploads.spec.ts` | Malformed and accepted Y files |
-| `layout.spec.ts` | 390px layout, keyboard-only use |
-| `helpers.ts` | `Studio` page object, Ishigami, CSV helpers |
+| `own-data.spec.ts` | "I already have data": messy files, problems, ranges, roles, and the same numbers as Python |
+| `run-table.spec.ts` | "I have a model to run elsewhere": all four designs, returned tables, changed and missing runs |
+| `page.spec.ts` | Examples, saved settings, keyboard, accessibility checks in both themes, narrow windows |
+| `helpers.ts` | `Studio` page object, tables, Ishigami |
+| `fixtures/campaign.xlsx` | A workbook written by openpyxl, not by the studio |
 
 ## Rules
 
-- Prefer role and text locators over CSS. The analysis panels change often.
+- Prefer role and text locators over CSS. The panels change often.
 - Do not weaken an assertion to make a test pass. A failing test is a bug report.
-- Generate files in memory (`setInputFiles` with a buffer). Do not write fixtures to disk.
+- Generate files in memory (`setInputFiles` with a buffer). The one fixture is a workbook that other software made.

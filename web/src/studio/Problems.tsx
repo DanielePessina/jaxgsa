@@ -96,16 +96,17 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
 /** Facts that change how the numbers read. They do not stop anything. */
 export function Cautions({ study }: { study: Study }) {
   const uses = (list: string[]) => study.methods.some((m) => list.includes(m));
-  const { outside, linked } = study;
+  const { outside, linked, doubts } = study;
 
   const lines = [
+    ...doubts.slice(0, 6),
     ...outside.slice(0, 5).map((o) => `${plural(o.rows, "row")} ${o.rows === 1 ? "has" : "have"} a value of ${o.name} outside the range you gave.`),
     ...(uses(["pce", "shapley"])
       ? linked.slice(0, 3).map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley here assume independent inputs.`)
       : []),
   ];
 
-  const more = Math.max(0, outside.length - 5) + (uses(["pce", "shapley"]) ? Math.max(0, linked.length - 3) : 0);
+  const more = Math.max(0, doubts.length - 6) + Math.max(0, outside.length - 5) + (uses(["pce", "shapley"]) ? Math.max(0, linked.length - 3) : 0);
 
   return lines.length === 0 ? null : (
     <Box tone="care">
