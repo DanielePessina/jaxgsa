@@ -284,3 +284,48 @@ def test_hsic_gradient_memory_does_not_grow_with_chunking() -> None:
     finally:
         _set_budget(old_budget)
     assert max(temps) <= 4 * d
+
+
+_FACTOR_OUTPUTS = {
+    "smooth": lambda z: z,
+    "lognormal": lambda z: np.exp(z),
+    "heavy tail": lambda z: np.exp(4 * z),
+    "0/1 flag": lambda z: (z > 1.0) * 1.0,
+    "one outlier": lambda z: np.r_[z[1:], 1e4],
+}
+
+
+@pytest.mark.parametrize("bandwidth", [1.0, 0.05, 1000.0])
+def test_factor_counts_match_the_full_matrix_counts(bandwidth: float) -> None:
+    """The permutation counts from thin factors equal those from (N, N) kernels.
+
+    At the median bandwidth every output must go through the factors. A very
+    narrow kernel has too high a rank, and a very wide one is nearly constant:
+    both must be left to the exact pass.
+    """
+    rng = np.random.default_rng(0)
+    n = 300
+    x = np.stack([rng.random(n), rng.random(n), np.round(3 * rng.random(n)) / 3], axis=1)
+    z = x[:, 0] + 0.3 * x[:, 2] + rng.normal(size=n)
+    X = jnp.asarray(x)
+    Y, _ = hsic_impl._scaled_outputs(
+        jnp.asarray(np.stack([f(z) for f in _FACTOR_OUTPUTS.values()], axis=1))
+    )
+    x_med, y_med = hsic_impl._medians(X, Y)
+    keys = jax.random.split(jax.random.key(1), Y.shape[1])
+    args = (X, Y, x_med, y_med, keys)
+    counts, ok = (
+        np.asarray(a)
+        for a in hsic_impl._count_with_factors(*args, n_perms=50, bandwidth=bandwidth, chunk=2)
+    )
+    exact = np.asarray(
+        hsic_impl._first_order_pass(*args, n_perms=50, bandwidth=bandwidth, chunk=2)[3]
+    )
+    assert ok.all() if bandwidth == 1.0 else not ok[:, :2].any()
+    # One permutation may sit within rounding of the unpermuted value.
+    assert np.all(np.abs(counts - exact)[ok] <= 1)
+
+    joined = hsic_impl._first_order_pass(
+        *args, (jnp.asarray(counts), jnp.asarray(ok)), n_perms=50, bandwidth=bandwidth, chunk=2
+    )[3]
+    assert np.all(np.abs(np.asarray(joined) - exact) <= 1)
