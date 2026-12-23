@@ -40,6 +40,14 @@ The input matrix `X` is deliberately not a candidate for that warning. jaxgsa's
 own samplers build every design on the host in `float64`, so warning on `X`
 would fire on every analysis made entirely out of jaxgsa parts.
 
+### The one fit that runs in float64
+
+There is one exception to the rule that jaxgsa computes in the precision of your
+data. On the CPU, an `order=2` fit of `hdmr` runs in `float64` when the data are
+`float32`. This includes `shapley` with `backend="hdmr"`. The results are
+`float32`, and your `jax_enable_x64` setting does not change. See
+[`jaxgsa.hdmr`](/api/hdmr#precision).
+
 ### When single precision is not enough
 
 Variance-based estimators subtract large, nearly equal quantities, a

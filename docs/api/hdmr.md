@@ -102,7 +102,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `0.01` | Tikhonov regularization strength. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. In float32 the pair indices can come out a few hundredths below float64 (Ishigami, `N = 2000`: `ST` up to 0.018 lower), because float32 uses a larger ridge floor. Use float64 as the reference when interaction indices matter. |
+| `ridge` | `0.01` | Tikhonov regularization strength. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. On a GPU or TPU, float32 pair indices can come out a few hundredths below float64 (Ishigami, `N = 2000`: `ST` up to 0.018 lower), because a float32 fit uses a larger ridge floor. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -114,12 +114,24 @@ silent run.
 The two size arguments compose: there is one fit path and it honours both. Both
 default to the whole axis when the memory budget allows it.
 
+## Precision
+
+On the CPU, an `order=2` fit of float32 data runs in float64 inside the call.
+The results come back in float32. Your `jax_enable_x64` setting does not
+change. The same rule applies to `jaxgsa.shapley` with `backend="hdmr"`.
+
+The fit solves one system for all pairs of inputs. Float32 does not have the
+digits for a direct solve of that system. In float64, the indices of float32
+data differ from a full float64 run by less than 1e-6 in our tests. The fit
+uses about twice the memory of a float32 fit.
+
+On other backends, and at `order=1`, the fit runs in the precision of the data.
+
 ## The two fit paths
 
 Row batching is exact. The fit accumulates the same Gram matrices and moments,
 solves the same regressions, runs the same F-test and reports the same indices
-either way. The paths differ only in the order of the float32 sums and in peak
-memory.
+either way. The paths differ only in the order of the sums and in peak memory.
 
 Streaming engages when `batch_size` is an integer below `N`, or when a single
 batch would exceed the memory budget (`jaxgsa.config.set_memory_budget`).

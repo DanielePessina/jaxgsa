@@ -47,6 +47,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.precision import in_float64, runs_on_cpu
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import cdf_to_unit_interval
@@ -298,6 +299,34 @@ def _get_hdmr_static_data(D: int, order: int, n_intervals: int) -> _HDMRStaticDa
         beta2=beta2,
         beta3=beta3,
     )
+
+
+def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
+    """Return the dtype a fit of this data runs in.
+
+    An order-2 fit of float32 data runs in float64 on the CPU. The pair system
+    is too ill-conditioned for a direct float32 solve, so a float32 fit uses
+    conjugate gradients and a larger ridge floor. Measured on the CPU at
+    D = 8, N = 2048 and 8192, with 1 to 100 outputs: the largest error in
+    ``S`` falls from between 4e-4 and 0.03 to below 1e-7. A bootstrap of 40
+    resamples is 4 to 20 times faster, because it can refit from Gram matrices
+    (:mod:`jaxgsa.hdmr._resample`). Without a bootstrap, one output takes 1.5
+    times as long and ten outputs take less time than in float32. Other
+    backends keep float32: nobody has measured them, and many GPUs are slow in
+    float64.
+
+    Args:
+        X: Input samples, shape ``(N, D)``.
+        Y: Model outputs.
+        order: Requested expansion order. It is clamped to ``D`` here.
+
+    Returns:
+        ``float64`` for the case above, else the promoted dtype of the data.
+    """
+    dtype = np.dtype(jnp.result_type(X, Y))
+    if dtype == np.float32 and min(order, X.shape[1]) >= 2 and runs_on_cpu(X, Y):
+        return np.dtype(np.float64)
+    return dtype
 
 
 def _resolved_widths(
@@ -672,7 +701,7 @@ def analyze(
         static = _get_hdmr_static_data(problem.n_params, 2, n_intervals)
         _warn_large_order2(
             X.shape[0],
-            jnp.dtype(jnp.result_type(X.dtype, Y.dtype)).itemsize,
+            _fit_dtype(X, Y, order).itemsize,
             n1=static.n1,
             n2=static.n2,
             m1=static.m1,
@@ -725,7 +754,7 @@ def analyze(
             problem,
             int(X.shape[0]),
             T * K,
-            jnp.result_type(X.dtype, Y.dtype),
+            _fit_dtype(X, Y, order),
             order=order,
             n_intervals=n_intervals,
             batch_size=batch_size,
@@ -873,6 +902,19 @@ def _hdmr_core(
     # are parameters. `analyze` warns about it; this is the traceable half,
     # and the clamped value comes back on `_HDMRCore.order`.
     order = min(order, D)
+    if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
+        fit_f64 = partial(
+            _hdmr_core,
+            problem,
+            order=order,
+            max_iter=max_iter,
+            n_intervals=n_intervals,
+            ridge=ridge,
+            slice_chunk_size=slice_chunk_size,
+            batch_size=batch_size,
+            zero_var=zero_var,
+        )
+        return in_float64(fit_f64, X, Y)
     check_scalars(
         (
             positive_int("slice_chunk_size", slice_chunk_size),
@@ -1254,6 +1296,20 @@ def _bootstrap_indices(
         length ``n_bootstrap`` followed by the canonical ``(T, K, ...)``
         shape.
     """
+    if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
+        draws_f64 = partial(
+            _bootstrap_indices,
+            problem,
+            key=key,
+            n_bootstrap=n_bootstrap,
+            order=order,
+            max_iter=max_iter,
+            n_intervals=n_intervals,
+            ridge=ridge,
+            slice_chunk_size=slice_chunk_size,
+            batch_size=batch_size,
+        )
+        return in_float64(draws_f64, X, Y)
     N, D = X.shape
     L = math.prod(Y.shape[1:])
     itemsize = jnp.dtype(jnp.result_type(X.dtype, Y.dtype, float)).itemsize
