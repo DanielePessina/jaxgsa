@@ -711,9 +711,9 @@ export function DataPanel({
                         </span>
                         <span className="mt-2 block text-xs leading-relaxed text-muted-foreground">
                           {method === "sobol"
-                            ? "Quantify first-order and total variance. Best general default."
+                            ? "First-order and total shares of output variance."
                             : method === "morris"
-                              ? "Screen many inputs with fewer model evaluations."
+                              ? "Average size and spread of the effect of each input."
                               : method === "kucherenko"
                                 ? "Variance decomposition on a conditional-copula design (independent inputs only)."
                                 : "Deterministic Fourier-spectrum S1/ST from sinusoidal search curves."}
@@ -722,12 +722,12 @@ export function DataPanel({
                           {generated
                             ? "design ready"
                             : method === "sobol"
-                              ? "new experiment"
+                              ? "Saltelli design"
                               : method === "morris"
-                                ? "lower budget"
+                                ? "trajectory design"
                                 : method === "kucherenko"
-                                  ? "cross-check"
-                                  : "deterministic"}
+                                  ? "conditional design"
+                                  : "Fourier design"}
                         </span>
                       </button>
                     );
