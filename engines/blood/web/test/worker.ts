@@ -119,15 +119,28 @@ ishigami.marginals = ishigami.marginals.map(() => ({ kind: "uniform", low: -Math
 
 async function main() {
   throws("a call before initBlood throws", () => blood.analyzeSobol(new Float64Array(8), 2), "initBlood");
+  const names = Object.getOwnPropertyNames(globalThis).length;
+  await blood.initBlood("missing.wasm").then(() => check("a missing file is an error", false), () => check("a missing file is an error", true));
   const start = performance.now();
   await blood.initBlood(wasm);
   times.push({ case: "load Blood", "Blood ms": +(performance.now() - start).toFixed(1) });
+  check("Blood adds nothing global", Object.getOwnPropertyNames(globalThis).length === names);
   const again = performance.now();
   await init("wasm");
   defaultDevice("wasm");
   times.push({ case: "start the studio's engine", "studio ms": +(performance.now() - again).toFixed(1) });
 
   const pinned = 1e-8;
+  {
+    // The page has a switch between the engines, so they take turns in one worker.
+    const y = Float64Array.from(sobolGolden.y);
+
+    for (const turn of [1, 2, 3]) {
+      agree(`turn ${turn}: the studio's engine`, { ...studioSobol.analyzeSobol(y, 3) }, sobolGolden.expected, pinned);
+      await blood.initBlood(wasm);
+      agree(`turn ${turn}: Blood`, blood.analyzeSobol(y, 3), sobolGolden.expected, pinned);
+    }
+  }
   {
     const { x, y } = golden(borgonovoGolden);
     agree("borgonovo: pinned Python", blood.analyzeBorgonovo(ishigami, x, y), borgonovoGolden.expected, pinned);
