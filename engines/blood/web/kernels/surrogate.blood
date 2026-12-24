@@ -316,6 +316,9 @@ fn margins(l: [f64], phi: [f64], p: u64, k: u64, mut turned: [f64], mut left: [f
     for t in 0..p { for s in 0..k { left[s] -= turned[t * k + s] * turned[t * k + s] } }
 }
 
+/// Above this pivot share the Gram matrix of a resample gives about 8 digits.
+const ENOUGH: f64 = 1e-7
+
 /// Refits every output on resamples of the rows, with the arguments of [[surrogate]]. `rows`, `(r, n)`,
 /// holds the rows that each resample drew. The default ridge follows each resample.
 ///
@@ -324,7 +327,7 @@ fn margins(l: [f64], phi: [f64], p: u64, k: u64, mut turned: [f64], mut left: [f
 /// NaN for an output that is constant on the rows drawn, and for a fit that fails. Returns 0, or 1 when a
 /// size does not match.
 ///
-/// A resample that is not clear gets a fit of its own. The others share the polynomials of each block of
+/// A resample with a pivot share of `ENOUGH` or less gets a fit of its own. The others share the polynomials of each block of
 /// rows. The memory is `r terms^2` numbers, so the caller passes few resamples at a time.
 @export("gsa_surrogate_draws")
 pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, rows: [i32], mut out: [f64]) -> i32 {
@@ -390,14 +393,16 @@ pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree:
         let own = Sample { p, l1: same.view_of(), k: same.view_of(), inner, square: square.view_of(), b: b.view_of()[i * m * p..(i + 1) * m * p], mean: mean.view_of() }
         let (used, share, plain) = choose_ridge(own, ridge)
         let to = i * m * width
-        if !(share > CLEAR) {
+        if !(share > ENOUGH) {
             refit(x, y, g, ridge, rows[i * n..(i + 1) * n], mut out[to..to + m * width])
             continue
         }
-        let twice = if ridge.is_nan() { Solved { ok: false, l: [], z: [] } } else { solve(own, 2.0 * used) }
+        let clear = share > CLEAR && ridge.is_nan()
+        let fit = if clear || !ridge.is_nan() { plain } else { solve(own, used) }
+        let twice = if clear { Solved { ok: false, l: [], z: [] } } else { solve(own, 2.0 * used) }
         for q in 0..m {
             let constant = is_constant_on(y[q * n..(q + 1) * n], counts.view_of()[i * n..(i + 1) * n])
-            let moved = indices(g, own, plain, twice, q, constant, mut out[to + q * width..to + q * width + 3 * d])
+            let moved = indices(g, own, fit, twice, q, constant, mut out[to + q * width..to + q * width + 3 * d])
             out[to + q * width + 3 * d] = if moved > 1e-3 { 1.0 } else { 0.0 }
         }
     }
