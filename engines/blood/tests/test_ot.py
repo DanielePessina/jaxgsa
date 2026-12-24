@@ -199,3 +199,15 @@ def test_a_late_new_start_does_not_lose_the_better_plan(max_iter):
     near = before[2] < 1e-5
     assert near.any()
     np.testing.assert_allclose(cost[near], best[near], rtol=1e-5)
+
+
+@pytest.mark.parametrize("max_iter", [100, 1000])
+def test_a_cloud_of_three_points_does_not_alternate_between_two_bad_plans(max_iter):
+    """Newton steps that lower the error but also the dual once repeated here for ever."""
+    points = np.array([[-0.23, -0.39], [-0.23, 2.57], [4.36, 2.57]])
+    Z = np.repeat(points, [141, 12, 7], axis=0)
+    members, counts = pad([np.array([0, 1, 141, 142, 143, 144, 145])])
+    cost, _, error, *_ = solve(Z, members, counts, max_iter=max_iter)
+    exact, _, _ = reference(Z, members[0, 0, 0], 0.03, 20000, 1e-12)
+    assert error[0, 0, 0] <= 1e-9
+    np.testing.assert_allclose(cost[0, 0, 0], exact, rtol=1e-6)

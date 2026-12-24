@@ -13,7 +13,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from jaxgsa._core.engines import host_outputs, load_engine
+from jaxgsa._core.engines import load_engine, scaled_outputs
+from jaxgsa._core.validation import _zero_variance_mask
 
 _METHOD = "jaxgsa.borgonovo.analyze"
 
@@ -34,12 +35,16 @@ def run_delta_kernel(
     """
     del slice_chunk_size  # analyze() rejects it
     out = load_engine("blood", _METHOD).borgonovo(
-        host_outputs(Y_cols, _METHOD),
+        scaled_outputs(Y_cols, _METHOD),
         np.asarray(all_idx),
         [(np.asarray(cls_idx), np.asarray(counts)) for cls_idx, counts in groups],
         **settings,
     )
     d, s1, degen, floored = (jnp.asarray(x) for x in out)
+    # The columns that the zero-variance warning names get 0, as in the JAX kernel.
+    named = _zero_variance_mask(Y_cols)[:, None]
+    dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
+    d, s1 = (jnp.where(named, 0.0, x).astype(dtype) for x in (d, s1))
     if col_order is not None:
         d, s1 = d[..., col_order], s1[..., col_order]
     return d, s1, degen, floored

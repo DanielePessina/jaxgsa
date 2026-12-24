@@ -11,8 +11,13 @@ described under Development.
 result = jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood")
 ```
 
-The ready-built wheels need no compiler. The default stays `engine="jax"`. Checks, warnings and result fields are the
-same with both engines. This engine has no gradients and does not use a GPU.
+The ready-built wheels need no compiler. The default stays `engine="jax"`. The result has the
+same fields with both engines. Some options exist only with `engine="jax"` and raise an error here;
+the docstring of each `analyze` lists them. This engine has no gradients and does not use a GPU.
+
+The warnings are the same, with one kind of exception: a warning about lost digits appears only for
+the engine that loses them. For example, on float32 outputs near 1e20 `engine="jax"` can give NaN
+where this engine gives values.
 
 ## Platforms
 

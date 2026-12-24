@@ -185,7 +185,7 @@ fn mean_of(acc: [f64], g: Design, s: u64) -> f64 {
 
 /// Turns the accumulators into S1 `(d, st)`, ST `(d, st)` and, for a second-order design, the
 /// symmetric S2 `(d, d, st)` with a NaN diagonal. A slice whose A and B outputs are constant,
-/// or that holds a non-finite output, is NaN.
+/// that holds a non-finite output, or whose variance is below the normal numbers, is NaN.
 fn finish(y: [f64], g: Design, acc: [f64], mut out: [f64]) {
     let d = g.d
     let st = g.st
@@ -199,7 +199,7 @@ fn finish(y: [f64], g: Design, acc: [f64], mut out: [f64]) {
         // A constant slice leaves only rounding here, so the exact scan runs for tiny values only.
         let tiny = v <= TINY_POINT * y[s] * y[s]
         // The mean covers every row, so one NaN or infinite output anywhere makes the slice NaN.
-        let inv = if m.is_finite() && v > 0.0 && !(tiny && is_constant(y, g, s)) { 1.0 / v } else { std.f64.NAN }
+        let inv = if m.is_finite() && v >= std.f64.MIN_POSITIVE && !(tiny && is_constant(y, g, s)) { 1.0 / v } else { std.f64.NAN }
         for j in 0..d {
             out[j * st + s] = (acc[(4 + d + j) * st + s] - m * acc[(4 + j) * st + s]) / n * inv
             out[(d + j) * st + s] = 0.5 * acc[(4 + 2 * d + j) * st + s] / n * inv

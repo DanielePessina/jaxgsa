@@ -37,6 +37,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.dependence import Draws, draws_for
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
@@ -289,8 +290,10 @@ def analyze(
         engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
             kernels. ``"blood"`` runs the cross-validation, the fit and the
             surrogate evaluations in compiled CPU kernels from the separate
-            ``jaxgsa-blood`` package. It works in float64 for float32 data too,
-            and ``greedy_update`` and ``batch_size`` do not change it. The two
+            ``jaxgsa-blood`` package. It works in float64 for float32 data too.
+            ``result.predict`` works in the dtype of the data, and ``rmse``
+            measures what it returns. It does not take
+            ``batch_size`` or ``greedy_update="incremental"``. The two
             engines agree to within rounding while the kernel matrix is well
             conditioned. For a small ``gamma``, rounding decides the last
             centres in both engines, and the indices then differ far less than
@@ -362,6 +365,10 @@ def analyze(
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
             ),
             require(
+                engine == "jax" or (greedy_update == "exact" and batch_size is None),
+                "engine='blood' does not support batch_size or greedy_update='incremental'",
+            ),
+            require(
                 n_folds >= 2,
                 f"n_folds must be >= 2 for cross-validation, got {n_folds}",
             ),
@@ -389,6 +396,8 @@ def analyze(
         ),
         min_kept=n_folds,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.vkoga.analyze")  # before any work, in case it is missing
     # The index estimate needs a key even with no bootstrap. This check runs
     # after the preamble, so with n_bootstrap=0 a problem this method refuses
     # outright (categorical parameters) still reports that, not a missing key.
@@ -426,8 +435,7 @@ def analyze(
     # The RBF kernel is isotropic, so every column must share a scale; the
     # marginal CDF map is the same transform HDMR uses for its basis.
     U = cdf_to_unit_interval(X, problem).astype(fit_dtype)
-    if engine == "jax":
-        _warn_single_precision(fit_dtype)
+    _warn_single_precision(fit_dtype)
     # The input draws are built once and shared by the point estimate and every
     # bootstrap replicate. The dependence comes from the problem alone, so the
     # result's ``dependence`` always equals ``problem.dependence``.
@@ -519,6 +527,12 @@ def analyze(
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
+    if engine == "blood" and fit_dtype != jnp.float64:
+        # The kernel fits in float64. ``result.predict`` runs in float32, where a small gamma
+        # costs digits, so ``rmse`` is measured on what it returns.
+        fitted = _make_unit_predictor(state, y_mean[fit_cols], batch_size)(np.asarray(U))
+        error = fitted - np.asarray(Y_flat[:, fit_cols])
+        state = state._replace(rmse=jnp.asarray(np.sqrt(np.mean(error**2, axis=0)), fit_dtype))
     if cv_rmse is not None:
         cv_rmse = _expand(cv_rmse, -1)
     if not fit_slices.all():

@@ -19,7 +19,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.bootstrap import CIInfo, warn_dropped_draws
-from jaxgsa._core.engines import host_outputs, load_engine
+from jaxgsa._core.engines import load_engine, scaled_outputs
 from jaxgsa._core.invalid import InvalidReport
 from jaxgsa.sobol import _analyze as host
 from jaxgsa.sobol._estimators import check_exact_count
@@ -77,7 +77,7 @@ def analyze_no_bootstrap(
     del slice_chunk_size  # rejected by unsupported_reason
     if expand_map is not None:
         Y = Y[expand_map]
-    values = host_outputs(Y, _METHOD)
+    values = scaled_outputs(Y, _METHOD, only_down=True)
     fields = _point_fields(
         load_engine("blood", _METHOD), values, samples.n_params, samples.calc_second_order
     )
@@ -107,8 +107,8 @@ def analyze_bootstrap(
     del slice_chunk_size, keep_replicates  # rejected by unsupported_reason
     blood = load_engine("blood", _METHOD)
     D, second = samples.n_params, samples.calc_second_order
-    check_exact_count(Y.shape[0] // host._saltelli_step(D, second), Y.dtype)
-    values = host_outputs(Y, _METHOD)
+    values = scaled_outputs(Y, _METHOD, only_down=True)
+    check_exact_count(Y.shape[0] // host._saltelli_step(D, second), values.dtype)
     fields = _point_fields(blood, values, D, second)
     ends, (dropped, hit, near) = blood.bootstrap(
         values,

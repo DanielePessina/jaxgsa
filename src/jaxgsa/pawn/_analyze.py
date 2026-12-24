@@ -74,6 +74,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
@@ -1194,6 +1195,8 @@ def analyze(
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.pawn.analyze")  # before any work, in case it is missing
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid

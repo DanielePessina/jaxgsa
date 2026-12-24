@@ -67,6 +67,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
@@ -1260,6 +1261,8 @@ def analyze(
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.borgonovo.analyze")  # before any work, in case it is missing
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     # Check the continuous-output contract before any expensive work.

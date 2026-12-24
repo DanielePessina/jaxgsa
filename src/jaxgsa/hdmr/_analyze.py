@@ -26,6 +26,7 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     ScalarCheck,
@@ -688,6 +689,8 @@ def analyze(
         # hdmr warns below, with the variance its fit divides by.
         warn_zero_variance=False,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.hdmr.analyze")  # before any work, in case it is missing
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (a variance below the
@@ -711,6 +714,24 @@ def analyze(
         )
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    if engine == "blood":
+        # The bootstrap kernel reads one dtype. The JAX fit promotes to the same one.
+        X, Y = (a.astype(jnp.result_type(X, Y, float)) for a in (X, Y))
+        N, D = X.shape
+        if not can_resample(
+            N,
+            D,
+            math.prod(Y.shape[1:]),
+            order=min(order, D),
+            n_intervals=n_intervals,
+            dtype=_fit_dtype(X, Y, order),
+        ):
+            raise ValueError(
+                "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. It needs a fit in "
+                "float64, two or more inputs, at least as many rows as pair coefficients "
+                "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
+                "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
+            )
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
@@ -1332,16 +1353,13 @@ def _bootstrap_indices(
         ridge: Tikhonov regularization strength.
         slice_chunk_size: Output slices per vmap batch, or ``None``.
         batch_size: Rows per fit batch, or ``None``.
-        engine: As in :func:`analyze`.
+        engine: As in :func:`analyze`, which refuses a fit that
+            :mod:`jaxgsa.hdmr._resample` does not serve.
 
     Returns:
         One stacked draw array per index field, each with a leading axis of
         length ``n_bootstrap`` followed by the canonical ``(T, K, ...)``
         shape.
-
-    Raises:
-        ValueError: If ``engine="blood"`` and the fit is not one that
-            :mod:`jaxgsa.hdmr._resample` serves.
     """
     if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
         draws_f64 = partial(
@@ -1392,13 +1410,6 @@ def _bootstrap_indices(
     if engine == "jax":
         return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
             key, n_bootstrap, _hdmr_replicate, (X, Y, *basis), static=tuple(static.items())
-        )
-    if not basis:
-        raise ValueError(
-            "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. It needs a fit in "
-            "float64, two or more inputs, at least as many rows as pair coefficients "
-            "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
-            "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
         )
     from jaxgsa.hdmr import _blood
 

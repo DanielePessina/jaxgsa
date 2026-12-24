@@ -19,7 +19,8 @@ on:
   workflow_dispatch:
   schedule:
     # Mondays, 04:17 UTC. The ordinary CI skips the engine tests, so this finds
-    # a change elsewhere in jaxgsa that breaks the engine.
+    # a change elsewhere in jaxgsa that breaks the engine. A scheduled run starts
+    # on master, so the jobs check out dev, where changes arrive first.
     - cron: "17 4 * * 1"
 
 permissions:
@@ -44,6 +45,9 @@ jobs:
       BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty is the default: the commit that started the run.
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -75,6 +79,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty is the default: the commit that started the run.
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"

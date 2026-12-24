@@ -118,6 +118,23 @@ def test_same_handling_of_invalid_outputs(policy):
 
 
 @needs_blood
+@pytest.mark.parametrize(("x", "y"), [("float32", "float64"), ("float64", "float32")])
+def test_mixed_dtypes_agree(x, y):
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        _compare(X.astype(x), Y.astype(y), tol=1e-4)
+
+
+@needs_blood
+def test_an_infinite_input_gives_nan_in_the_same_draws():
+    """The input counts as bad in every resample, also in one without the infinite row."""
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        got, _ = _compare(X.at[5, 1].set(jnp.inf), Y, on_invalid="propagate")
+        assert np.isnan(got.S).all()
+
+
+@needs_blood
 @pytest.mark.parametrize("x64", [False, True])
 def test_float32_data_is_fitted_in_float64(x64, monkeypatch):
     """The Blood kernel must run, and its draws must be those of the float64 fit."""

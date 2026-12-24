@@ -4,7 +4,8 @@
 /// are kept as factors on its rows and columns until one of them grows too large. After [[WARM]]
 /// iterations, Newton steps on the class side take over: they need about ten where the plain iteration
 /// needs hundreds. If they stall, the problem is solved for a large `epsilon` first and then for smaller
-/// ones, each from the solution before.
+/// ones, each from the solution before. Where Newton steps make no progress, the plain iteration, which
+/// always converges, goes on alone.
 namespace gsablood
 
 /// Iterations between two tests of the stopping rule: jaxgsa's `_CHECK_EVERY`.
@@ -20,6 +21,8 @@ const EASY: f64 = 50.0
 const SHRINK: f64 = 4.0
 /// Error at which a problem before the last one is solved well enough.
 const ROUGH: f64 = 1e-3
+/// Newton steps in a row that may fail to halve the best error before the plain iteration takes over.
+const STALLED: u64 = 30
 /// Largest class that gets Newton steps, whose cost grows with the square of its size.
 const NEWTON: u64 = 1024
 /// Longest Newton step in `ln v`. Two of them stay inside [[FACTOR]].
@@ -156,8 +159,9 @@ fn newton(t: Transport, plan: [f64], error: f64, mut damping: f64, mut u: [f64],
             onto_cloud(t, plan, v1, mut u1.view_of_mut())
             for i in 0..n { u1[i] = a / u1[i] }
             onto_class(t, plan, u1, mut y1.view_of_mut())
-            // Close to the solution the rise drowns in rounding, and the error decides.
-            if tame(u1) && tame(v1) && (dual(a, u1, b, v1) > from + 1e-3 * size * rise || error_of(v1, y1) < 0.5 * error) {
+            // Close to the solution the rise drowns in rounding, and the error decides. Farther away a
+            // smaller error with a lower dual can lead back to where the steps came from, without end.
+            if tame(u1) && tame(v1) && (dual(a, u1, b, v1) > from + 1e-3 * size * rise || (error < ROUGH && error_of(v1, y1) < 0.5 * error)) {
                 copy_scaled(u1, 1.0, mut u)
                 copy_scaled(v1, 1.0, mut v)
                 copy_scaled(y1, 1.0, mut y)
@@ -178,11 +182,17 @@ fn iterate(t: Transport, mut w: State, first: u64, warm: u64, last: u64, tol: f6
     let done = first
     let error = std.f64.INFINITY
     let damping: f64 = 0.0
+    let (best, stalled): (f64, u64) = (std.f64.INFINITY, 0)
     let new = true
     while error > tol && done < last {
-        if done >= warm && q <= NEWTON && newton(t, w.plan, error_of(w.v, w.y), mut damping, mut w.u.view_of_mut(), mut w.v.view_of_mut(), mut w.y.view_of_mut()) {
+        if done >= warm && stalled < STALLED && q <= NEWTON && newton(t, w.plan, error_of(w.v, w.y), mut damping, mut w.u.view_of_mut(), mut w.v.view_of_mut(), mut w.y.view_of_mut()) {
             done += 1
             error = error_of(w.v, w.y)
+            stalled += 1
+            if error < 0.5 * best {
+                best = error
+                stalled = 0
+            }
             let most: f64 = 0.0
             for x in w.v { most = std.f64.max(most, x.ln().abs()) }
             new = error > tol && most > LONGEST

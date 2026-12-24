@@ -50,9 +50,13 @@ def bootstrap_indices(
         ``(Sa, S)`` draws, each of shape ``(n_bootstrap, T, K, n_terms)``.
     """
     N, T, K = Y_3d.shape
-    rows = replicate_row_matrix(key, n_bootstrap, N)
+    rows, basis = replicate_row_matrix(key, n_bootstrap, N), np.asarray(B)
+    if not (finite := np.isfinite(basis)).all():
+        # In the JAX kernel a non-finite input takes part in every resample, also in one that
+        # does not draw its row, because it multiplies each row by its count.
+        basis = np.where(finite.all(axis=0), basis, np.nan)
     Sa, S, ok = load_engine("blood", _METHOD).hdmr(
-        np.asarray(B),
+        basis,
         host_outputs(Y_3d, _METHOD).reshape(N, T * K),
         np.asarray(rows),
         inputs=D,

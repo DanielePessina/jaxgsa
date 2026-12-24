@@ -46,6 +46,7 @@ from jaxgsa._core.bootstrap import (
     resample_keys,
     warn_dropped_draws,
 )
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -1390,7 +1391,7 @@ def analyze(
         engine: Beta; the name and the place of this keyword can still change.
             ``"jax"`` (default) runs the kernels described here. ``"blood"``
             runs compiled CPU kernels from the separate ``jaxgsa-blood``
-            package. Every check, warning and result field is the same. The
+            package. The checks, warnings and result fields are the same. The
             point estimates agree to rounding. The bootstrap uses another
             random generator, so the same ``key`` gives different draws, and
             the intervals agree statistically, not digit by digit. It supports
@@ -1513,6 +1514,8 @@ def analyze(
         # into the scalar front half (see _get_fused_scalar_indices). Every
         # other policy expands here, inside prepare.
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.sobol.analyze")  # before any work, in case it is missing
     # The estimator reads the expanded layout, and its scalar fast path
     # branches on Y's own rank, so this is ctx.Y and not ctx.Y3.
     Y = ctx.Y

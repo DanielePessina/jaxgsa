@@ -65,6 +65,14 @@ def test_same_result(shape):
 
 
 @needs_blood
+def test_mixed_dtypes_give_the_wider_one():
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        got, _ = _compare(X, Y.astype("float32"), tol=1e-6)
+        assert got.R2.dtype == jnp.float64
+
+
+@needs_blood
 @pytest.mark.parametrize("bandwidth", [0.05, 3.0])
 def test_same_result_at_other_bandwidths(bandwidth):
     with jax.enable_x64(True):

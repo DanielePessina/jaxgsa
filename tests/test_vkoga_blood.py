@@ -26,7 +26,13 @@ except (ImportError, OSError):
 needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
 
 _INDICES = ("S_TC", "S_TU", "S_U", "S_C", "S_IU")
-_SMALL = {"max_centers": 60, "n_folds": 4, "n_outer": 64, "n_inner": 32, "n_variance": 1024}
+_SMALL: dict[str, Any] = {
+    "max_centers": 60,
+    "n_folds": 4,
+    "n_outer": 64,
+    "n_inner": 32,
+    "n_variance": 1024,
+}
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +116,10 @@ def test_float32_data_is_fitted_in_float64():
     X, Y = _data()
     exact, _ = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
     got, messages = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
-    assert not messages
+    # The fit keeps its digits, but ``predict`` works in float32 and can lose some.
+    assert (
+        messages == _run(X.astype("float32"), Y.astype("float32"), "jax", gamma=1.0, ridge=1e-5)[1]
+    )
     for name in _INDICES:
         assert getattr(got, name).dtype == jnp.float32
         np.testing.assert_allclose(getattr(got, name), getattr(exact, name), atol=1e-4)
@@ -142,6 +151,22 @@ def test_small_memory_budget():
     finally:
         jaxgsa.config.set_memory_budget(before, unit="b")
     np.testing.assert_allclose(got.S_TC, ref.S_TC, atol=1e-10)
+
+
+@needs_blood
+def test_rmse_is_that_of_predict_in_single_precision():
+    """A small gamma loses digits in a float32 ``predict``, and ``rmse`` must show it."""
+    X, Y = (a.astype("float32") for a in _data((2,)))
+    got, _ = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
+    error = np.asarray(got.predict(X)) - np.asarray(Y)
+    np.testing.assert_allclose(got.rmse, np.sqrt(np.mean(error**2, axis=0)), rtol=0.02)
+
+
+@pytest.mark.parametrize("option", [{"batch_size": 50}, {"greedy_update": "incremental"}])
+def test_an_option_the_kernel_does_not_have_is_refused(option):
+    X, Y = _data()
+    with pytest.raises(ValueError, match="engine='blood'"):
+        _run(X, Y, "blood", **option)
 
 
 def test_unknown_engine():

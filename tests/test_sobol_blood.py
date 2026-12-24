@@ -58,7 +58,7 @@ def _compare(design, Y, conf_tol: float | None = 0.15, **kwargs: Any) -> list[st
     """Assert equal fields and equal warnings, and return the warnings."""
     ref, ref_warnings = _run(design, Y, "jax", **kwargs)
     got, got_warnings = _run(design, Y, "blood", **kwargs)
-    tol = 1e-4 if Y.dtype == jnp.float32 else 1e-9
+    tol = 1e-9 if Y.dtype == jnp.float64 else 1e-4
     for name in FIELDS:
         a, b = getattr(ref, name), getattr(got, name)
         assert (a is None) == (b is None), name
@@ -121,6 +121,26 @@ def test_same_warnings_for_constant_and_nearly_constant_outputs(second):
         # A resample that misses the flag has a zero or a tiny variance.
         for Y in (flag, flag + 1e-4 * X[:, 2]):
             assert _compare(design, Y, conf_tol=None, n_bootstrap=2000, key=0)
+
+
+@needs_blood
+@pytest.mark.parametrize(
+    ("dtype", "scale"),
+    [("float32", 1e19), ("float32", 1e21), ("float64", 1e155), ("float64", 1e-170)],
+)
+def test_same_result_for_very_large_and_small_outputs(dtype, scale):
+    """The variance of the last case underflows, so both engines give NaN there."""
+    with jax.enable_x64(dtype == "float64"):
+        design = _design()
+        _compare(design, _outputs(design, (2,), dtype) * scale, n_bootstrap=2000, key=0)
+
+
+@needs_blood
+def test_integer_outputs_agree():
+    with jax.enable_x64(True):
+        design = _design()
+        Y = jnp.round(10 * _outputs(design, (2,), "float64")).astype("int32")
+        _compare(design, Y, n_bootstrap=2000, key=0)
 
 
 @needs_blood

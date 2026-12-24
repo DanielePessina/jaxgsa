@@ -103,7 +103,8 @@ fn is_constant_draw(y: [f64], g: Design, s: u64, count: [f64]) -> bool {
     true
 }
 
-/// `1 / variance` of slice `lo + s` for each resample in `m`, NaN where the variance is zero.
+/// `1 / variance` of slice `lo + s` for each resample in `m`, NaN where the variance is zero or
+/// below the normal numbers.
 fn inverse_variance(y: [f64], g: Design, slice: u64, s: u64, w: u64, m: [f64], counts: [f64], mut out: [f64]) {
     let width = g.features() * w
     let n = g.n.to_f64()
@@ -112,7 +113,7 @@ fn inverse_variance(y: [f64], g: Design, slice: u64, s: u64, w: u64, m: [f64], c
         let e2 = m[i * width + w + s] / (2.0 * n)
         let v = e2 - pm * pm
         let tiny = v <= TINY_DRAW * e2
-        out[i] = if v > 0.0 && !(tiny && is_constant_draw(y, g, slice, counts[i * g.n..(i + 1) * g.n])) { 1.0 / v } else { std.f64.NAN }
+        out[i] = if v >= std.f64.MIN_POSITIVE && !(tiny && is_constant_draw(y, g, slice, counts[i * g.n..(i + 1) * g.n])) { 1.0 / v } else { std.f64.NAN }
     }
 }
 

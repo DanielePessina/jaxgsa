@@ -24,7 +24,7 @@ def point_estimates(X: Array, Y_3d: Array) -> Array:
     rank = load_engine("blood", _METHOD).rank
     values = host_outputs(Y_3d, _METHOD).reshape(n, T * K)
     S1 = rank(np.asarray(X), values, np.arange(n)[None])
-    return jnp.asarray(S1.reshape(T, K, -1), Y_3d.dtype)
+    return jnp.asarray(S1.reshape(T, K, -1), jnp.result_type(Y_3d.dtype, jnp.float32))
 
 
 def subsample_estimates(
@@ -35,4 +35,4 @@ def subsample_estimates(
     rank = load_engine("blood", _METHOD).rank
     inputs, values = np.asarray(X), host_outputs(Y_3d, _METHOD).reshape(n, T * K)
     S1 = over_row_draws(draw, keys, n, lambda rows: rank(inputs, values, rows))
-    return jnp.asarray(S1.reshape(-1, T, K, X.shape[1]), Y_3d.dtype)
+    return jnp.asarray(S1.reshape(-1, T, K, X.shape[1]), jnp.result_type(Y_3d.dtype, jnp.float32))

@@ -63,6 +63,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
@@ -1557,11 +1558,11 @@ def analyze(
             every transport problem.
         engine: Point-cloud modes only. Beta; this keyword can still change.
             ``"jax"`` runs the JAX solver. ``"blood"`` runs a compiled CPU
-            solver from the separate ``jaxgsa-blood`` package. It takes the
-            same first 20 iterations and then Newton steps, each of which
-            counts as one iteration, so it can converge where the JAX solver
-            stops at ``max_iter``. Converged indices agree to about ``tol``. It
-            works in float64 for float32 data too.
+            solver from the separate ``jaxgsa-blood`` package. It also takes
+            scaling updates and then Newton steps, but not the same ones, so
+            the two solvers need different numbers of iterations. Converged
+            indices agree to about ``tol``. It works in float64 for float32
+            data too.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1655,6 +1656,10 @@ def analyze(
         warn_zero_variance=mode not in _POINT_CLOUD_MODES,
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(
+            engine, "jaxgsa.optimal_transport.analyze"
+        )  # before any work, in case it is missing
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":

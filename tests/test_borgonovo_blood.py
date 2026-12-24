@@ -59,7 +59,7 @@ def _compare(problem, X, Y, **kwargs: Any) -> list[str]:
         assert got.ci is not None and got.ci.replicates is not None
         assert ref.ci.replicates is not None
         pairs |= {f"{f} draws": (a, got.ci.replicates[f]) for f, a in ref.ci.replicates.items()}
-    tol = 1e-4 if Y.dtype == jnp.float32 else 1e-10
+    tol = 1e-10 if Y.dtype == jnp.float64 else 1e-4
     for name, (a, b) in pairs.items():
         assert (a is None) == (b is None), name
         if a is not None:
@@ -133,6 +133,27 @@ def test_same_handling_of_invalid_outputs(policy, bad, n_bootstrap):
     with jax.enable_x64(True):
         X, Y = _data((3,))
         _compare(PROBLEM, X, Y.at[5, 1].set(bad), n_bootstrap=n_bootstrap, on_invalid=policy)
+
+
+@needs_blood
+@pytest.mark.parametrize(
+    ("dtype", "scale"),
+    [("float32", 2.0**-60), ("float32", 1e19), ("float32", 1e21), ("float64", 1e155)],
+)
+def test_very_large_and_small_outputs_keep_their_indices(dtype, scale):
+    with jax.enable_x64(dtype == "float64"):
+        X, Y = _data((2,), dtype)
+        assert not _compare(PROBLEM, X, Y * scale, n_bootstrap=10)
+        plain, _ = _run(PROBLEM, X, Y, "blood")
+        large, _ = _run(PROBLEM, X, Y * scale, "blood")
+        np.testing.assert_allclose(large.delta, plain.delta, atol=1e-4)
+
+
+@needs_blood
+def test_integer_outputs_agree():
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        _compare(PROBLEM, X, jnp.round(10 * Y).astype("int32"), n_bootstrap=10)
 
 
 def test_the_engine_argument_is_checked(monkeypatch):

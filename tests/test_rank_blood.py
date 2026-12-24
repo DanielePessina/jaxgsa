@@ -72,6 +72,12 @@ def test_the_engines_agree(shape, kwargs):
 
 
 @needs_blood
+def test_integer_outputs_agree():
+    X, Y = _data((2,))
+    _agree(X, jnp.round(10 * Y).astype("int32"), atol=1e-6, **_BOOT)
+
+
+@needs_blood
 def test_tied_inputs_agree():
     X, Y = _data((2,))
     X = X.at[:, 0].set(jnp.round(X[:, 0], 1)).at[:, 1].set(jnp.round(X[:, 1]))

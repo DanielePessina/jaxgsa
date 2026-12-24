@@ -1,6 +1,6 @@
 """Python interface to the Blood kernels.
 
-A wheel brings its library. In the source folder, build it first with ``./build.sh``.
+A wheel brings its library. In the source folder, build it first with ``build.py``.
 Outputs in float32 run in float32, and everything else runs in float64.
 """
 

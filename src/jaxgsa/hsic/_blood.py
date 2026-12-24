@@ -72,6 +72,7 @@ def hsic_values(
         kernel(X, Y[:, i : i + step], _draw(keys[i : i + step], n, n_perms), bandwidth=bandwidth)
         for i in range(0, total, step)
     ]
+    dtype = jnp.result_type(X_unit.dtype, Y.dtype)
     # Every part returns the same self-HSIC of the inputs.
     values = [parts[0][1] if i == 1 else np.concatenate([p[i] for p in parts]) for i in range(6)]
-    return tuple(jnp.asarray(v, None if i == 3 else Y.dtype) for i, v in enumerate(values))
+    return tuple(jnp.asarray(v, None if i == 3 else dtype) for i, v in enumerate(values))

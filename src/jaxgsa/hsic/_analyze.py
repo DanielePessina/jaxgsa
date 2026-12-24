@@ -61,6 +61,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import _user_stacklevel, at_least, one_of, prepare, require
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
@@ -1898,6 +1899,8 @@ def analyze(
         ),
         min_kept=_MIN_SAMPLES,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.hsic.analyze")  # before any work, in case it is missing
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
     # A sample count, not a scalar argument: it is checked once the shape

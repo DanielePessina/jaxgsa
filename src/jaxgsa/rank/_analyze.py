@@ -58,6 +58,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import draw_width, interval, report_dropped_draws
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
@@ -685,6 +686,8 @@ def analyze(
         # rank warns below, with the variance its kernel divides by.
         warn_zero_variance=False,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.rank.analyze")  # before any work, in case it is missing
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (float32, a standard

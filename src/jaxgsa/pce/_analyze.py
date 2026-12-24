@@ -16,6 +16,7 @@ from jax.scipy.linalg import solve_triangular
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
 from jaxgsa._core.bootstrap import bootstrap_draws, interval, report_dropped_draws
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
@@ -1145,6 +1146,15 @@ def _design_factors(problem: Problem, X: Array, *, order: int) -> tuple[Array, A
     return Q, R
 
 
+def _keeps_design_factors(
+    N: int, D: int, M: int, itemsize: int, *, order: int, fit_ratio: float, batch_size: int | None
+) -> bool:
+    """Say whether the bootstrap refits of this fit read the factors of the full design."""
+    n_terms = build_multi_index(D, _auto_order(D, N, order, fit_ratio)).shape[0]
+    streamed, _ = _resolve_fit_width(N, D, n_terms, M, itemsize, batch_size, False)
+    return not streamed and n_terms <= N
+
+
 def _bootstrap_operands(
     problem: Problem,
     X: Array,
@@ -1168,12 +1178,11 @@ def _bootstrap_operands(
     X, Y_3d = X.astype(work), Y_3d.astype(work)
     N, D = X.shape
     M = Y_3d.shape[1] * Y_3d.shape[2]
-    effective = _auto_order(D, N, order, fit_ratio)
-    n_terms = build_multi_index(D, effective).shape[0]
-    streamed, _ = _resolve_fit_width(N, D, n_terms, M, work.itemsize, batch_size, False)
-    if streamed or n_terms > N:
+    if not _keeps_design_factors(
+        N, D, M, work.itemsize, order=order, fit_ratio=fit_ratio, batch_size=batch_size
+    ):
         return X, Y_3d
-    return X, Y_3d, *_design_factors(problem, X, order=effective)
+    return X, Y_3d, *_design_factors(problem, X, order=_auto_order(D, N, order, fit_ratio))
 
 
 def _resampled_fit(
@@ -1368,12 +1377,6 @@ def _bootstrap_indices(
     )
     if engine == "jax":
         return bootstrap_draws(key, n_bootstrap, _pce_replicate, operands, static=static)
-    if len(operands) == 2:
-        raise ValueError(
-            "jaxgsa.pce.analyze: engine='blood' does not support a fit in row batches, and "
-            "this fit does not fit the memory budget in one pass. Raise the budget with "
-            "jaxgsa.config.set_memory_budget, or use engine='jax'."
-        )
     from jaxgsa.pce import _blood
 
     N, D = X.shape
@@ -1697,6 +1700,8 @@ def analyze(
         ),
         min_kept=_MIN_ROWS,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.pce.analyze")  # before any work, in case it is missing
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
 
@@ -1712,6 +1717,15 @@ def analyze(
             f"fit_ratio={fit_ratio} and N={_N} rows (after invalid-row handling) "
             f"cannot fit even the order-1 expansion ({_min_terms} terms for "
             f"D={_D} parameters); raise fit_ratio or provide more rows"
+        )
+    _itemsize = jnp.result_type(X, Y, float).itemsize
+    if engine == "blood" and not _keeps_design_factors(
+        _N, _D, ctx.Y3[0].size, _itemsize, order=order, fit_ratio=fit_ratio, batch_size=None
+    ):
+        raise ValueError(
+            "jaxgsa.pce.analyze: engine='blood' does not support a fit in row batches, and "
+            "this fit does not fit the memory budget in one pass. Raise the budget with "
+            "jaxgsa.config.set_memory_budget, or use engine='jax'."
         )
 
     t0 = _verbose.tic()

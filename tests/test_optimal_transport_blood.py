@@ -149,6 +149,20 @@ def test_single_precision_keeps_its_dtype():
 
 
 @needs_blood
+def test_rare_events_agree():
+    """Outputs that are nearly always 0: a class then has only a few distinct points."""
+    rng = np.random.default_rng(0)
+    points = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    X = jnp.asarray(rng.random((160, 3)))
+    Y = jnp.asarray(points[np.digitize(X[:, 0] + X[:, 1], [1.5, 1.7])])
+    kwargs: dict[str, Any] = {"max_iter": 2000, "tol": 1e-9, "n_bootstrap": 6, "key": 1}
+    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b, atol=1e-6)
+    np.testing.assert_allclose(a.ot_conf, b.ot_conf, atol=1e-6)
+    assert wa == wb
+
+
+@needs_blood
 def test_the_memory_budget_does_not_change_the_result():
     X, Y = _data()
     whole, _ = _run(X, Y, "blood")
