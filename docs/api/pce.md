@@ -14,6 +14,7 @@ jaxgsa.pce.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> PCEResult | IrregularResult
 ```
 
@@ -103,6 +104,7 @@ silent run.
 | `key` | `None` | A `jax.random` key for the resampling. Required when `n_bootstrap > 0`. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. One row is one unit, so `"drop"` removes the `(X, Y)` pair. This check matters more here than for a reduction-only method: one NaN reaches the QR factorisation and poisons every coefficient, every leave-one-out RMSE and every index. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Retains the per-replicate index arrays on `result.ci`. |
 
 `conf_level` and `ci_method` behave as on every other method.

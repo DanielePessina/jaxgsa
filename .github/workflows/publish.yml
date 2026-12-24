@@ -1,5 +1,13 @@
 # Publishes jaxgsa to PyPI when a GitHub Release is published.
 #
+# A manual run is a dry run: it tests, builds and checks everything and uploads nothing.
+#   gh workflow run publish.yml --ref dev
+# It uploads only with an existing tag and publish=true.
+#
+# If an upload stops halfway, choose "Re-run failed jobs" for that run. It uploads the rest of the
+# same files, which GitHub keeps for 90 days. PyPI takes new files for a release for 14 days.
+# Do not choose "Re-run all jobs" then. It builds new files, and the release would mix two builds.
+#
 # Setup required once on PyPI (no API tokens needed):
 #   PyPI project -> Settings -> Publishing -> add a "trusted publisher" for
 #   owner=DanielePessina, repo=jaxgsa, workflow=publish.yml, environment=pypi.
@@ -12,24 +20,32 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag to validate and publish (e.g. v1.0.0)
-        required: true
+        description: Existing release tag (e.g. v1.0.0). Empty means the chosen branch
         type: string
+      publish:
+        description: Upload to PyPI. Needs a release tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   resolve:
-    # Engines have their own tags, such as blood-v0.1.0, and their own workflow.
+    # Only a tag such as v1.4.0 is a release of jaxgsa.
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.release.outputs.sha }}
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
+      - name: Refuse an upload without a tag
+        if: inputs.publish
+        run: test -n "$RELEASE_TAG"
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ github.event.release.tag_name || inputs.release_tag }}
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.sha }}
       - name: Pin the release commit for validation and building
         id: release
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -56,7 +72,7 @@ jobs:
       - name: Verify release tag matches package version
         run: |
           package_version="$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          test "$RELEASE_TAG" = "v$package_version"
+          test -z "$RELEASE_TAG" || test "$RELEASE_TAG" = "v$package_version"
       - name: Install project and dev dependencies
         run: uv sync --locked --extra dev
       - name: Check formatting, lint, and types
@@ -67,49 +83,16 @@ jobs:
       - name: Run every test, including slow tests
         run: uv run pytest -m "" -q -n auto
 
+  # Builds the five files and tests each wheel on its own platform. Any failure stops the upload.
   build:
-    needs: [resolve, validate]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.12"
-
-      - name: Verify release tag matches package version
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          package_version="$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
-          test "$RELEASE_TAG" = "v$package_version" || {
-            echo "Release tag $RELEASE_TAG does not match package version $package_version"
-            exit 1
-          }
-
-      - name: Build sdist and wheel
-        run: uv build
-
-      - name: Verify a fresh installation of the built wheel
-        run: |
-          smoke_dir="$(mktemp -d)"
-          uv init --bare --python 3.12 "$smoke_dir"
-          uv add --directory "$smoke_dir" "$GITHUB_WORKSPACE"/dist/*.whl
-          cp scripts/release_smoke.py "$smoke_dir/release_smoke.py"
-          cd "$smoke_dir"
-          JAX_ENABLE_X64=0 uv run --locked release_smoke.py
-          JAX_ENABLE_X64=1 uv run --locked release_smoke.py
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist
-          path: dist/
+    needs: resolve
+    uses: ./.github/workflows/blood-engine.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
 
   publish:
-    needs: build
+    needs: [validate, build]
+    if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -122,5 +105,11 @@ jobs:
           name: dist
           path: dist/
 
+      - name: List the files, which must be five
+        run: ls -l dist && test "$(ls dist | wc -l)" -eq 5
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Only a re-run may find files that the first attempt uploaded.
+          skip-existing: ${{ github.run_attempt > 1 }}

@@ -1,0 +1,133 @@
+import { describe, expect, it, beforeAll } from "vitest";
+import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { analyzeCloud, generateDesign, initEngine } from "@/site/engine";
+import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
+import { computeJob } from "./compute";
+import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, type PlanInput, type Sample } from "./plan";
+
+const problem: ProblemSpec = {
+  names: ["a", "b", "c"],
+  marginals: Array.from({ length: 3 }, () => ({ kind: "uniform" as const, low: 0, high: 1 })),
+};
+
+let seed = 11;
+
+const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+
+function sampleOf(rows: number, effect: (row: Float64Array) => number = (r) => r[0] + r[1] * r[2]): Sample {
+  const x = Float64Array.from({ length: rows * 3 }, random);
+  const values = Float64Array.from({ length: rows }, (_, i) => effect(x.subarray(i * 3, i * 3 + 3)));
+
+  return { x, columns: [{ output: "y", time: 0, values }], ids: Array.from({ length: rows }, (_, i) => i) };
+}
+
+const input = (patch: Partial<PlanInput> = {}): PlanInput => ({ problem, sample: sampleOf(400), design: null, complete: false, linked: [], ...patch });
+
+const CONFIGS: Record<DesignMethod, DesignConfig> = {
+  sobol: { baseN: 128, calcSecondOrder: false, seed: 1 },
+  kucherenko: { nSamples: 900, seed: 1 },
+  morris: { nTrajectories: 20, nLevels: 4, seed: 1 },
+  efast: { nPerCurve: 257, M: 4, seed: 1 },
+};
+
+const design = (method: DesignMethod) => generateDesign(method, problem, CONFIGS[method]);
+
+beforeAll(() => initEngine());
+
+describe("which rows of a design are independent", () => {
+  it.each([["sobol", 256], ["kucherenko", 256]] as const)("finds %s runs that share no input value", (method, most) => {
+    const d = design(method);
+    const runs = independentRuns(d);
+    expect(runs.length).toBeGreaterThan(100);
+    expect(runs.length).toBeLessThanOrEqual(most);
+
+    // A mixed row repeats the values of its base rows. Independent rows do not.
+    for (let j = 0; j < 3; j++) {
+      const column = runs.map((r) => d.samples[r * 3 + j]);
+      expect(new Set(column).size).toBeGreaterThan(0.98 * runs.length);
+    }
+
+    expect(runs.length).toBeLessThan(d.nRuns / 2);
+  });
+
+  it.each(["morris", "efast"] as const)("uses no %s run for other methods, and says why", (method) => {
+    const d = design(method);
+    expect(independentRuns(d)).toEqual([]);
+
+    for (const m of ["pce", "shapley", "borgonovo", "pawn"] as const) {
+      expect(whyNot(m, input({ design: d, complete: true }))).toContain("follow paths");
+    }
+
+    expect(whyNot(method, input({ design: d, complete: true }))).toBeNull();
+    expect(whyNot(method, input({ design: d }))).toContain("every run");
+  });
+});
+
+describe("which methods fit a table", () => {
+  it("takes every method for any table when the rows are enough and independent", () => {
+    for (const m of ["pce", "shapley", "borgonovo", "pawn"] as const) expect(whyNot(m, input())).toBeNull();
+    expect(whyNot("sobol", input())).toContain("run table");
+  });
+
+  it("leaves PCE and Shapley out for linked inputs, few rows and a cut-off normal distribution", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+
+    for (const m of ["pce", "shapley"] as const) {
+      expect(whyNot(m, input({ linked }))).toContain("a and b move together (correlation -0.60)");
+      expect(whyNot(m, input({ sample: sampleOf(7) }))).toContain("at least 8 rows");
+      expect(whyNot(m, input({ sample: sampleOf(8) }))).toBeNull();
+      const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
+      expect(whyNot(m, input({ problem: { ...problem, marginals } }))).toContain("limits");
+    }
+
+    expect(whyNot("borgonovo", input({ linked }))).toBeNull();
+  });
+
+  it("does not take a chance link in a small table for a real one", () => {
+    const link = { a: "a", b: "b", correlation: 0.4 };
+    expect(strongLinks([link], 20)).toEqual([]);
+    expect(strongLinks([link], 200)).toEqual([link]);
+  });
+
+  it("leaves the distribution methods out for few rows, and PAWN for a range that is mostly empty", () => {
+    expect(whyNot("pawn", input({ sample: sampleOf(99) }))).toContain("at least 100 rows. There are 99");
+    expect(whyNot("borgonovo", input({ sample: sampleOf(99) }))).toContain("at least 100");
+    const marginals: ProblemSpec["marginals"] = [{ kind: "uniform", low: 0, high: 3 }, ...problem.marginals.slice(1)];
+    expect(whyNot("pawn", input({ problem: { ...problem, marginals } }))).toContain("a fill less than half");
+  });
+
+  it("finds an output with few different values by the rule of the Python package", () => {
+    expect(isDiscrete(Float64Array.from({ length: 100 }, (_, i) => i % 20))).toBe(true);
+    expect(isDiscrete(Float64Array.from({ length: 99 }, (_, i) => i % 20))).toBe(false);
+    expect(isDiscrete(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(false);
+  });
+
+  it("knows what PAWN gives an input without effect", () => {
+    for (const rows of [200, 1000]) {
+      const got = Array.from({ length: 20 }, () => {
+        const s = sampleOf(rows, random);
+
+        return Array.from(analyzeCloud("pawn", problem, s.x, { columns: s.columns, rowCount: rows, label: "" }, 1).slices[0].columns[0].values);
+      }).flat();
+
+      const mean = got.reduce((a, b) => a + b, 0) / got.length;
+      expect(Math.abs(mean / pawnFloor(rows) - 1)).toBeLessThan(0.12);
+    }
+  });
+});
+
+it("one fit gives PCE and Shapley the same numbers as two fits", async () => {
+  const sample = sampleOf(300);
+  const y = { columns: sample.columns, rowCount: 300, label: "" };
+  const together: AnalysisResult[] = [];
+  await computeJob("jax", { problem, design: null, x: sample.x, y, methods: ["pce", "shapley"], order: 3 }, () => {}, (r) => together.push(r));
+  expect(together.map((r) => r.method)).toEqual(["pce", "shapley"]);
+
+  for (const result of together) {
+    // SAFETY: the line above checked the two names.
+    const alone = analyzeCloud(result.method as "pce" | "shapley", problem, sample.x, y, 3);
+    expect(result.settings).toEqual(alone.settings);
+    expect(result.slices[0].columns.map((c) => c.key)).toEqual(alone.slices[0].columns.map((c) => c.key));
+    alone.slices[0].columns.forEach((c, k) => c.values.forEach((v, i) => expect(result.slices[0].columns[k].values[i]).toBeCloseTo(v, 10)));
+  }
+});

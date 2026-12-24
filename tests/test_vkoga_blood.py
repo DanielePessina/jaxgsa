@@ -1,8 +1,7 @@
 """The ``engine="blood"`` of ``vkoga.analyze`` against JAX.
 
 Both engines get the same folds and input draws. The comparison tests need the
-``jaxgsa-blood`` package, which is not a dependency. Without it they are
-skipped.
+compiled engine and are skipped without it.
 """
 
 import importlib
@@ -20,10 +19,10 @@ from jaxgsa import vkoga
 from jaxgsa._core.batching import get_memory_budget
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "vkoga_cv")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "vkoga_cv")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 _INDICES = ("S_TC", "S_TU", "S_U", "S_C", "S_IU")
 _SMALL: dict[str, Any] = {
@@ -184,7 +183,7 @@ def test_unknown_engine():
 
 
 def test_missing_module(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
     X, Y = _data()
-    with pytest.raises(ImportError, match="jaxgsa-blood"):
+    with pytest.raises(ImportError, match="no compiled engine"):
         _run(X, Y, "blood")

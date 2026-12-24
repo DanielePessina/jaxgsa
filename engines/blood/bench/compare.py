@@ -1,6 +1,6 @@
 """Run nine methods with both engines, print the times and the largest difference.
 
-    uv run --no-sync python engines/blood/bench/compare.py [repeats]
+    uv run python engines/blood/bench/compare.py [repeats]
 
 Whole ``analyze`` calls in float64, median time after one warm-up call. Close other programs first.
 The Sobol intervals differ by design, because the two engines draw other resamples.

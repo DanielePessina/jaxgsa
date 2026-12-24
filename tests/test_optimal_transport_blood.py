@@ -1,7 +1,6 @@
 """The ``engine="blood"`` of ``optimal_transport.analyze`` against JAX.
 
-The comparison tests need the ``jaxgsa-blood`` package, which is not a
-dependency. Without it they are skipped.
+The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -20,10 +19,10 @@ from jaxgsa._core.batching import get_memory_budget
 from jaxgsa.problem import CategoricalSpec
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "ot")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "ot")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 _INDICES = ("ot", "advective", "diffusive", "S1")
 
@@ -183,7 +182,7 @@ def test_a_wrong_engine_is_refused(kwargs):
 
 
 def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
     X, Y = _data()
-    with pytest.raises(ImportError, match="jaxgsa-blood"):
+    with pytest.raises(ImportError, match="no compiled engine"):
         _run(X, Y, "blood")

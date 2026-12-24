@@ -132,6 +132,7 @@ export default defineConfig({
               link: '/guide/differentiable-sobol',
             },
             { text: 'Run on GPU', link: '/guide/gpu' },
+            { text: 'Compiled engine (experimental)', link: '/guide/engines' },
           ],
         },
         {
