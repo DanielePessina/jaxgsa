@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 
 import jax
@@ -91,3 +93,55 @@ def test_an_error_in_a_block_reaches_the_caller():
 
     with pytest.raises(ValueError, match="bad block"):
         threads.map_blocks(fn, (), _rows(50), bytes_per_task=1)
+
+
+@pytest.mark.parametrize("accepted", [0, 1, 5])
+def test_the_caller_finishes_when_the_pool_takes_no_more(accepted, monkeypatch):
+    """Python refuses new tasks after the end of the main script."""
+
+    class Closing(threads.ThreadPoolExecutor):
+        left = accepted
+
+        def submit(self, *args, **kwargs):
+            if self.left == 0:
+                raise RuntimeError("cannot schedule new futures after interpreter shutdown")
+            self.left -= 1
+            return super().submit(*args, **kwargs)
+
+    monkeypatch.setattr(threads, "ThreadPoolExecutor", Closing)
+    assert threads.run_tasks(lambda i: i * 10, list(range(12)), 2) == [i * 10 for i in range(12)]
+
+
+def test_an_error_of_a_task_is_not_caught():
+    ran = []
+
+    def fail(i):
+        ran.append(i)
+        raise RuntimeError(f"task {i}")
+
+    with pytest.raises(RuntimeError, match="task 0"):
+        threads.run_tasks(fail, list(range(4)), 2)
+    assert ran.count(0) == 1
+
+
+def test_an_analysis_can_outlive_the_main_script():
+    """T4: a bootstrap in a user's thread, started before the main script ends."""
+    script = """
+import threading, time
+import jax, numpy as np
+from jaxgsa import Problem, rank
+from jaxgsa._core import threads
+threads.usable_cpus = lambda: 4
+main = threading.main_thread()
+def work():
+    main.join()
+    time.sleep(0.2)
+    X = np.random.default_rng(0).random((128, 2))
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    key = jax.random.key(0)
+    result = rank.analyze(problem, X, X[:, 0], n_bootstrap=50, key=key, verbose=False)
+    print("finished", np.isfinite(np.asarray(result.S1)).all())
+threading.Thread(target=work).start()
+"""
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert "finished True" in run.stdout, run.stderr[-2000:]
