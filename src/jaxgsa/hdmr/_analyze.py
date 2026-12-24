@@ -898,10 +898,9 @@ def _hdmr_core(
     # basis operates on a uniform domain regardless of the original distribution.
     X_n = cdf_to_unit_interval(X, problem)
 
-    # F critical values at alpha=0.95, precomputed outside JIT to avoid
-    # re-running the bisection solver on every vmap lane. The cache returns a
-    # plain tuple (see _compute_f_crits), so the array conversion happens
-    # here, once per call, instead of inside the cached function.
+    # F critical values at alpha=0.95, computed on the host with SciPy. The
+    # cache returns a plain tuple (see _compute_f_crits), so the array
+    # conversion happens here, not inside the cached function.
     f_crits = jnp.asarray(_compute_f_crits(0.95, m1, m2, m3, N))
 
     # Promote Y to canonical (N, T, K) layout; track which dims were singleton
