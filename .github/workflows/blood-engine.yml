@@ -1,7 +1,8 @@
-# Builds and tests jaxgsa-blood, the package in engines/blood. It publishes nothing.
+# Builds and tests the files of a jaxgsa release: the sdist, the pure Python wheel, and three
+# wheels with the compiled engine of engines/blood. It publishes nothing. publish.yml calls it.
 #
-# It runs on a push that changes jaxgsa or the engine, on a pull request that
-# changes the engine or its interface to jaxgsa, and weekly.
+# By itself it runs on a push that changes jaxgsa or the engine, on a pull request that
+# changes the engine, its interface to jaxgsa or the packaging, and weekly.
 name: Blood engine
 
 on:
@@ -11,6 +12,8 @@ on:
     paths:
       - ".github/workflows/blood-engine.yml"
       - "engines/blood/**"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
       - "src/jaxgsa/**"
       - "tests/test_engines.py"
       - "tests/test_*_blood.py"
@@ -18,12 +21,22 @@ on:
     paths:
       - ".github/workflows/blood-engine.yml"
       - "engines/blood/**"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
+      - "pyproject.toml"
+      - "src/jaxgsa/_engines/**"
       - "src/jaxgsa/_core/engines.py"
       - "src/jaxgsa/_core/bootstrap.py"
       - "src/jaxgsa/*/_blood.py"
       - "tests/test_engines.py"
       - "tests/test_*_blood.py"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        required: true
+        type: string
   schedule:
     # Mondays, 04:17 UTC. The ordinary CI skips the engine tests, so this finds
     # a change elsewhere in jaxgsa that breaks the engine. A scheduled run starts
@@ -34,11 +47,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: blood-engine-${{ github.ref }}
+  # A build that publish.yml calls has a group of its own, so no other run can cancel it.
+  group: blood-engine-${{ inputs.ref && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # One Mac builds every wheel, as a developer's Mac does. The Linux wheels
+  # One Mac builds every wheel with an engine, as a developer's Mac does. The Linux wheels
   # link against the glibc 2.27 stubs that Zig brings.
   build:
     runs-on: macos-15
@@ -54,7 +68,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # Empty is the default: the commit that started the run.
-          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -71,50 +85,110 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.platform }}
-          path: engines/blood/dist/*.whl
+          path: dist/*.whl
+
+  # The sdist, the pure wheel that uv builds from it without Blood, and a check of all five files.
+  # The artifact `dist` holds exactly what a release uploads.
+  dist:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/
+      - name: Check the five files
+        run: |
+          uv run --no-project python scripts/check_dist.py dist
+          uvx twine check --strict dist/*.whl dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
 
   test:
-    needs: build
+    needs: dist
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64, runner: macos-15 } # the oldest macOS that GitHub offers
-          - { platform: linux-x86_64, runner: ubuntu-latest }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { wheel: engine, runner: macos-15 } # the oldest macOS that GitHub offers
+          - { wheel: engine, runner: ubuntu-latest }
+          - { wheel: engine, runner: ubuntu-24.04-arm }
+          - { wheel: pure, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
-          # Empty is the default: the commit that started the run.
-          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
       - uses: actions/download-artifact@v8
         with:
-          name: wheel-${{ matrix.platform }}
-          path: wheel/
-      - name: Install jaxgsa and the wheel, without Blood
+          name: dist
+          path: dist/
+      # uv chooses the wheel from the lock file, as for a user, but takes jaxgsa from dist only.
+      - name: Install jaxgsa in a fresh project and check the public workflows
         run: |
-          uv sync --locked --extra dev
-          uv pip install wheel/*.whl
-      # The tests skip without the engine, so check first that it loads.
+          mkdir smoke && cp scripts/release_smoke.py smoke && cd smoke
+          cat > pyproject.toml <<'END'
+          [project]
+          name = "smoke"
+          version = "0"
+          requires-python = ">=3.12"
+          dependencies = ["jaxgsa"]
+          [tool.uv.sources]
+          jaxgsa = { index = "dist" }
+          [[tool.uv.index]]
+          name = "dist"
+          url = "../dist"
+          format = "flat"
+          explicit = true
+          END
+          uv lock
+          test "$(grep -c 'jaxgsa-.*\.whl"' uv.lock)" -eq 4
+          JAX_ENABLE_X64=0 uv run --locked release_smoke.py ${{ matrix.wheel }}
+          JAX_ENABLE_X64=1 uv run --locked release_smoke.py ${{ matrix.wheel }}
+      - name: Install the same wheel beside the test tools
+        run: |
+          uv sync --locked --extra dev --no-install-project
+          uv pip install --no-index --no-deps --find-links dist jaxgsa
+      - name: Test how jaxgsa finds the engine
+        run: uv run --no-sync pytest -q tests/test_engines.py
+      # The engine tests skip without the engine, so check first that it loads.
       - name: Load the engine
+        if: matrix.wheel == 'engine'
         run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('blood', 'ci'))"
       - name: Test the kernels
+        if: matrix.wheel == 'engine'
         run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
       - name: Test the engine keyword of jaxgsa
-        run: uv run --no-sync pytest -q -n auto tests/test_engines.py tests/test_*_blood.py
+        if: matrix.wheel == 'engine'
+        run: uv run --no-sync pytest -q -n auto tests/test_*_blood.py
       # For information: shared machines give rough times.
       - name: Compare the times and numbers of both engines
+        if: matrix.wheel == 'engine'
         run: uv run --no-sync python engines/blood/bench/compare.py 3
       # auditwheel checks the tag, glibc 2.27. The image has 2.28, the oldest that is maintained.
-      - name: Check the platform tag and load the wheel on an old Linux
+      - name: Check the platform tag and use the wheel on an old Linux
         if: runner.os == 'Linux'
         run: |
-          uvx auditwheel show wheel/*.whl
-          docker run --rm -v "$PWD/wheel:/wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c '
-            /opt/python/cp312-cp312/bin/pip install -q /wheel/*.whl &&
-            /opt/python/cp312-cp312/bin/python -c "import jaxgsa_blood"'
+          wheel="$(ls dist/*manylinux*_"$(uname -m)".whl)"
+          uvx auditwheel show "$wheel"
+          docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
+            /opt/python/cp312-cp312/bin/pip install -q /repo/$wheel &&
+            /opt/python/cp312-cp312/bin/python /repo/scripts/release_smoke.py engine"

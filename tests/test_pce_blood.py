@@ -1,8 +1,7 @@
 """The ``engine="blood"`` of ``pce.analyze`` against JAX.
 
 Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the ``jaxgsa-blood`` package, which is not a dependency.
-Without it they are skipped.
+comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -19,10 +18,10 @@ import jaxgsa
 from jaxgsa import pce
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "pce")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "pce")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 PROBLEM = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
 
@@ -146,6 +145,6 @@ def test_the_engine_argument_is_checked(monkeypatch):
         pce.analyze(PROBLEM, X, Y, engine="blood", batch_size=50, **boot)
     with pytest.raises(ValueError, match="n_bootstrap"):
         pce.analyze(PROBLEM, X, Y, engine="blood", verbose=False)
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.pce.*jaxgsa-blood"):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+    with pytest.raises(ImportError, match=r"jaxgsa\.pce.*no compiled engine"):
         pce.analyze(PROBLEM, X, Y, engine="blood", **boot)

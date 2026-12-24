@@ -1,4 +1,8 @@
-"""Check public workflows against an installed wheel, outside the checkout."""
+"""Check public workflows against an installed wheel, outside the checkout.
+
+With the argument ``engine``, the compiled engine must also work. With ``pure``, it must be absent
+and ``engine="blood"`` must give the clear error.
+"""
 
 import sys
 from pathlib import Path
@@ -9,6 +13,32 @@ import numpy as np
 import xarray as xr
 
 import jaxgsa
+
+
+def check_engine(expected: str) -> None:
+    """Run ``engine="blood"``, or check that this installation refuses it.
+
+    Args:
+        expected: ``"engine"`` or ``"pure"``.
+    """
+    problem = jaxgsa.Problem.from_dict({"x1": (-1.0, 1.0), "x2": (-1.0, 1.0)})
+    X = jnp.asarray(jaxgsa.sampling.monte_carlo(problem, 512, seed=3))
+    Y = X[:, 0] + 2 * X[:, 1]
+    assert not any(name.startswith("jaxgsa._engines") for name in sys.modules)
+    want = jaxgsa.borgonovo.analyze(problem, X, Y, engine="jax", verbose=False)
+    if expected == "pure":
+        try:
+            jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood", verbose=False)
+        except ImportError as err:
+            assert "no compiled engine 'blood'" in str(err) and "Linux with glibc" in str(err), err
+            print(f"The pure wheel refuses the engine: {err}")
+            return
+        raise AssertionError("the pure wheel has an engine")
+    got = jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood", verbose=False)
+    assert isinstance(got, jaxgsa.borgonovo.BorgonovoResult)
+    assert isinstance(want, jaxgsa.borgonovo.BorgonovoResult)
+    np.testing.assert_allclose(got.delta, want.delta, rtol=1e-3)
+    print("The compiled engine works")
 
 
 def main() -> None:
@@ -45,6 +75,8 @@ def main() -> None:
         surrogate.predict(held_out), held_out[:, 0] + 2 * held_out[:, 1], atol=1e-5, rtol=1e-5
     )
     np.testing.assert_allclose(surrogate.S1, expected, atol=1e-5, rtol=0)
+    if len(sys.argv) > 1:
+        check_engine(sys.argv[1])
     print(f"Installed-wheel workflows passed: {package_path}")
 
 

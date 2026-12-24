@@ -16,6 +16,7 @@ jaxgsa.hdmr.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> HDMRResult | IrregularResult
 ```
 
@@ -109,6 +110,7 @@ silent run.
 | `key` | `None` | A `jax.random` key for the resampling. Required when `n_bootstrap > 0`. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. One row is one unit, so `"drop"` removes the `(X, Y)` pair and fits on the rest. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Retains the per-replicate index arrays on `result.ci`. |
 
 The two size arguments compose: there is one fit path and it honours both. Both

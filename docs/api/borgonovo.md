@@ -17,6 +17,7 @@ jaxgsa.borgonovo.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> BorgonovoResult | IrregularResult
 ```
 
@@ -126,6 +127,7 @@ only the ranking.
 | `degenerate_bandwidth` | `"auto"` | Bandwidth floor for a degenerate class. `"auto"` uses `max(0.1 * h_full, grid_step)`, which never goes below what the output grid can integrate. A float is a fraction of `h_full` applied exactly, with no grid-step bound, and a value far below `grid_step / h_full` risks aliasing. Whether it aliases depends on where the narrow class falls relative to the grid, so `analyze` does not refuse the setting up front. It checks the returned delta instead, and the error message then names this argument and the value that would fix it. On data with no degenerate class this argument cannot change the result at any value. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. The check runs before the KDE, so a failed model run is named for what it is instead of turning up later as a bandwidth complaint. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps `n_bootstrap` copies of both index arrays on `result.ci.replicates`. The `delta` draws are the ones the interval was taken from, so they carry the bias correction when it was applied. |
 
 `conf_level` and `ci_method` behave as on every other method.

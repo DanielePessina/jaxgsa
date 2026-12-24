@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``sobol.analyze`` against the JAX kernels.
 
-The comparison tests need the ``jaxgsa-blood`` package, which is not a
-dependency. Without it they are skipped. The argument checks always run.
+The comparison tests need the compiled engine and are skipped without it. The
+argument checks always run.
 """
 
 import importlib
@@ -20,11 +20,11 @@ from jaxgsa.benchmarks import sobol_g
 from jaxgsa.sobol import SobolResult
 
 try:
-    importlib.import_module("jaxgsa_blood")
+    importlib.import_module("jaxgsa._engines.blood")
     _MISSING = False
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 FIELDS = ("S1", "ST", "S2", "variance", "S1_conf", "ST_conf", "S2_conf")
 
@@ -175,7 +175,7 @@ def test_an_unknown_engine_is_refused():
 
 
 def test_a_missing_module_is_named(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
     design = _design()
-    with pytest.raises(ImportError, match="jaxgsa-blood"):
+    with pytest.raises(ImportError, match="no compiled engine"):
         _run(design, _outputs(design, (), "float32"), "blood")

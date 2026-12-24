@@ -18,6 +18,7 @@ jaxgsa.optimal_transport.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> OTResult | IrregularResult
 ```
 
@@ -205,6 +206,7 @@ Borgonovo et al.
 | `slice_chunk_size` | `None` | `"univariate"` only. Flattened `T*K` output columns per kernel call. `None` picks a memory-aware default. The point-cloud modes accept it and ignore it, because one `(N, N/M)` cost block per solve already bounds their peak memory. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. The check reads the real `X` and `Y` you passed, not the synthetic dummy column, and reads them together, so a bad input takes its output with it. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps `n_bootstrap` copies of all three index arrays on `result.ci.replicates`. Worth more here than elsewhere: recomputing an interval at another level then costs nothing, instead of re-solving every transport problem. |
 
 `conf_level` and `ci_method` behave as on every other method.

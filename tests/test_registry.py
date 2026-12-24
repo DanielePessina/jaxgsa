@@ -33,7 +33,7 @@ import jaxgsa
 from jaxgsa._core.registry import MethodSpec, methods
 
 SRC_ROOT = pathlib.Path(jaxgsa.__file__).parent
-NOT_A_METHOD = {"_core", "benchmarks", "__pycache__"}
+NOT_A_METHOD = {"_core", "_engines", "benchmarks", "__pycache__"}
 
 D = 3
 PLAIN = jaxgsa.Problem(("a", "b", "c"), ((0.0, 1.0),) * D)
