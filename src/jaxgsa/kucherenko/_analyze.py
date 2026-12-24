@@ -56,6 +56,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws, resample_counts
@@ -881,6 +882,13 @@ def analyze(
     # promoted copy it holds (ctx.Y3, a full copy of Y for rank 1 or 2) does
     # not stay alive through the estimators.
     Y_blocks = np.asarray(ctx.Y).reshape(n_blocks, N, n_slices)
+    # The estimators square float64 values, so only huge float64 outputs need a
+    # scale. The indices do not depend on it. The variance is scaled back below.
+    y_scale = np.ones(n_slices)
+    if ctx.Y.dtype == jnp.float64:
+        y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
+        if (y_scale != 1).any():
+            Y_blocks = Y_blocks * y_scale
     del ctx
     n_kept = int(keep.sum())
 
@@ -958,6 +966,10 @@ def analyze(
     first_est, second_est, variance = (
         np.concatenate([part[i] for part in parts], axis=-1) for i in range(3)
     )
+    # Two steps: the square of the scale underflows. A variance that does not fit
+    # the dtype is infinite.
+    with np.errstate(over="ignore"):
+        variance = variance / y_scale / y_scale
     # (M, S) estimates: a flagged slice is NaN in every index, as warned.
     first_est = np.where(zero_slices, np.nan, first_est)
     second_est = np.where(zero_slices, np.nan, second_est)

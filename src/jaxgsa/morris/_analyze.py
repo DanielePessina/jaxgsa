@@ -24,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import (
@@ -101,6 +102,9 @@ def _stats_from_ee(ee: Array) -> tuple[Array, Array, Array]:
         the mean absolute value, and the sample standard deviation (ddof=1) of
         the r effects of each parameter.
     """
+    # Sums and squares of very large effects overflow where the measures do not.
+    scale = _moments.overflow_scale(ee)
+    ee = ee * scale
     mu = jnp.mean(ee, axis=0)
     mu_star = jnp.mean(jnp.abs(ee), axis=0)
     # Double where: sqrt'(0) is infinite, so the zero cotangent of a constant
@@ -110,11 +114,10 @@ def _stats_from_ee(ee: Array) -> tuple[Array, Array, Array]:
     sigma = jnp.where(zero, 0.0, jnp.sqrt(jnp.where(zero, 1.0, var)))
     # Move the parameter axis last, (D, T, K) -> (T, K, D), to match the
     # package's index-array convention.
-    return (
-        jnp.moveaxis(mu, 0, -1),
-        jnp.moveaxis(mu_star, 0, -1),
-        jnp.moveaxis(sigma, 0, -1),
+    mu, mu_star, sigma = (
+        jnp.moveaxis(_moments.undo_scale(value, scale), 0, -1) for value in (mu, mu_star, sigma)
     )
+    return mu, mu_star, sigma
 
 
 # @jax.jit is applied directly, not through lru_cache, because these functions
@@ -238,8 +241,8 @@ def _resample_stats(idx_chunk: Array, ee: Array) -> tuple[Array, Array, Array]:
     """
 
     # ee[idx] gathers r trajectories with replacement. lax.map runs the
-    # resamples one after another, so one gathered copy of ee (plus its |ee|
-    # or centred twin, which XLA reuses in place) is live at a time. A vmap
+    # resamples one after another, so one gathered copy of ee and one
+    # scaled copy (reused in place for |ee| and the centred values) are live at a time. A vmap
     # would hold C of them at once, measured at 2x the estimate below.
     def single(idx: Array) -> tuple[Array, Array, Array]:
         return _stats_from_ee(ee[idx])
@@ -256,19 +259,19 @@ def _resample_temp_bytes(ee_shape: tuple[int, ...], itemsize: int, chunk: int) -
         chunk: Resamples per call.
 
     Returns:
-        One gathered copy of ``ee`` (the resamples run sequentially) plus the
-        three ``(chunk, T, K, D)`` result arrays.
+        One gathered and one scaled copy of ``ee`` (the resamples run
+        sequentially) plus the three ``(chunk, T, K, D)`` result arrays.
     """
     n_ee = int(np.prod(ee_shape))
     n_out = int(np.prod(ee_shape[1:]))  # D * T * K, one resample's statistic
-    return (n_ee + 3 * chunk * n_out) * itemsize
+    return (2 * n_ee + 3 * chunk * n_out) * itemsize
 
 
 # Live (n_expanded,)-sized arrays per output slice while one slice chunk is
 # turned into screening measures: the standardized column, the two gathered
-# rows, the effects, and the |ee| or centred copy the reduction reads. The
-# bootstrap adds at most two copies of three features of the effects.
-_MORRIS_LIVE_ARRAYS = 5
+# rows, the effects, their scaled copy, and the |ee| or centred copy the
+# reduction reads. The bootstrap adds at most two copies of three features of the effects.
+_MORRIS_LIVE_ARRAYS = 6
 _MORRIS_BOOT_ARRAYS = 6
 
 

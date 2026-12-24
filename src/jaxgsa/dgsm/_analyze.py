@@ -532,7 +532,7 @@ def indices(
     if use_autodiff:
         assert fn is not None  # guaranteed by _resolve_call_style
         n_outputs = _check_point_callable(fn, X)
-        sum_jac, sum_jac2, Y_raw = moment_sums(fn, X, batch_size, n_outputs=n_outputs)
+        sum_jac, sum_jac2, Y_raw, jac_scale = moment_sums(fn, X, batch_size, n_outputs=n_outputs)
         n_rows = X.shape[0]
         mu = promote_moments(sum_jac / n_rows)
         nu = promote_moments(sum_jac2 / n_rows)
@@ -541,6 +541,8 @@ def indices(
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         Y_arr = jnp.asarray(Y)
         dfdx_arr = _check_dfdx(jnp.asarray(dfdx), Y_arr, D)
+        jac_scale = _moments.overflow_scale(dfdx_arr)
+        dfdx_arr = dfdx_arr * jac_scale
         mu = jnp.mean(dfdx_arr, axis=0)
         nu = jnp.mean(dfdx_arr**2, axis=0)
         Y_3d, layout = _prepare_Y(Y_arr)
@@ -548,13 +550,16 @@ def indices(
     _check_moment_layout(mu, Y_3d)
     # The warning's own constant-slice test, so analyze and indices agree.
     zero_mask, _ = _zero_variance_stats_of(Y_3d)
+    y_scale = _moments.overflow_scale(Y_3d)
     nu, mu, upper, lower, variance = bounds_from_moments(
         problem,
         nu=nu,
         mu=mu,
         # Two-pass centring, as in analyze, so the two agree.
-        variance=_moments.variance(Y_3d, axis=0),
+        variance=_moments.variance(Y_3d * y_scale, axis=0),
         standardize_outputs=standardize_outputs,
+        jac_scale=promote_moments(jac_scale),
+        y_scale=y_scale,
         zero_variance=zero_mask.reshape(Y_3d.shape[1:]),
     )
     return DGSMIndices(
@@ -857,6 +862,8 @@ def analyze(
             nu = moments.sum_jac2_kept / n_kept
         mu = promote_moments(mu)
         nu = promote_moments(nu)
+        jac_scale = promote_moments(moments.jac_scale)  # (T, K, D)
+        y_scale = moments.y_scale.reshape(ctx.Y3.shape[1:])  # (T, K)
     else:
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
@@ -891,12 +898,17 @@ def analyze(
         # come after the data half. Row counts are settled before this point:
         # prepare() was told to expect one Y row per Jacobian row.
         dfdx_arr = _check_dfdx(ctx.extra["derivative"], Y_valid, D)
+        # The squares of very large values overflow. For ordinary values both
+        # scales are 1. bounds_from_moments scales the results back.
+        jac_scale = _moments.overflow_scale(dfdx_arr)  # (T, K, D)
+        y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
+        dfdx_arr = dfdx_arr * jac_scale
         # One vectorized reduction over N covers every (t, k) slice at once.
         mu = jnp.mean(dfdx_arr, axis=0)  # E[df/dx_i], (T, K, D)
         nu = jnp.mean(dfdx_arr**2, axis=0)  # E[(df/dx_i)^2]
 
     # Canonicalize Y to (N, T, K), then check the moments line up with it.
-    Y_3d = ctx.Y3
+    Y_3d = ctx.Y3 * y_scale
     _check_moment_layout(mu, Y_3d)
 
     # Var(Y) per (t, k) output slice, denominator of both bounds. A constant
@@ -935,6 +947,8 @@ def analyze(
         mu=mu,
         variance=variance,
         standardize_outputs=standardize_outputs,
+        jac_scale=jac_scale,
+        y_scale=y_scale,
         zero_variance=zero_variance,
     )
 
@@ -966,7 +980,10 @@ def analyze(
                 # ctx.X is X with the dropped rows already removed, so the
                 # resample draws from the same rows the point estimate averaged.
                 assert ctx.X is not None  # the autodiff path always passes X to prepare()
-                batches = ((jac, y) for jac, y, _ in jac_batches(fn, ctx.X, batch_size))
+                batches = (
+                    (jac * moments.jac_scale, y * moments.y_scale)
+                    for jac, y, _ in jac_batches(fn, ctx.X, batch_size)
+                )
             else:
                 batches = _array_batches(dfdx_arr, Y_3d, batch_size)
             sums = resample_moment_sums(batches, counts)
@@ -978,6 +995,8 @@ def analyze(
             n_params=D,
             n_bootstrap=n_bootstrap,
             standardize_outputs=standardize_outputs,
+            jac_scale=jac_scale,
+            y_scale=y_scale,
             zero_variance=zero_variance,
         )
         point = {"nu": nu, "mu": mu, "upper_bound": upper, "lower_bound": lower}
@@ -1118,6 +1137,8 @@ def _bootstrap_draws(
     n_params: int,
     n_bootstrap: int,
     standardize_outputs: bool,
+    jac_scale: Array,
+    y_scale: Array,
     zero_variance: Array | None = None,
 ) -> dict[str, Array]:
     """Recompute the four reported fields on ``n_bootstrap`` row resamples.
@@ -1140,6 +1161,8 @@ def _bootstrap_draws(
         n_params: ``D``.
         n_bootstrap: Number of replicates.
         standardize_outputs: As in :func:`analyze`.
+        jac_scale: Scale of the derivatives in ``sums``, shape ``(T, K, D)``.
+        y_scale: Scale of the outputs in ``sums`` and ``Y_3d``, shape ``(T, K)``.
         zero_variance: ``(T, K)`` mask of the slices the point estimate
             found constant. A constant slice is constant in every resample,
             so its bounds are NaN in every replicate too.
@@ -1188,6 +1211,8 @@ def _bootstrap_draws(
         mu=mu,
         variance=variance,
         standardize_outputs=standardize_outputs,
+        jac_scale=jac_scale,
+        y_scale=y_scale,
         zero_variance=zero_variance,
     )
     return {"nu": nu, "mu": mu, "upper_bound": upper, "lower_bound": lower}

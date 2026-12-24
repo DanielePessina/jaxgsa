@@ -38,6 +38,7 @@ import numpy as np
 import numpy.typing as npt
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import (
     ci_array,
@@ -1579,7 +1580,12 @@ def analyze(
             expand_map=expand_map,
         )
 
-    result = dataclasses.replace(result, variance=_output_variance(Y, expand_map))
+    variance = _output_variance(Y, expand_map)
+    if bool(jnp.isinf(variance).any()):
+        # The squares overflowed. The variance itself can still fit the dtype.
+        scale = _moments.overflow_scale(Y)
+        variance = _moments.undo_scale(_output_variance(Y * scale, expand_map), scale, 2)
+    result = dataclasses.replace(result, variance=variance)
     if check_near_constant:
         _warn_large(result, large_draws)
 
