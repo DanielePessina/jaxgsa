@@ -34,7 +34,8 @@ export function startTour(onEnd: () => void): void {
 
   driver({
     steps,
-    animate: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+    // During its animation driver.js ignores the arrow keys, so a fast key press would be lost.
+    animate: false,
     showProgress: true,
     progressText: "{{current}} of {{total}}",
     disableActiveInteraction: true,
