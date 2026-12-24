@@ -1,5 +1,8 @@
 """The Sinkhorn loop against the log-domain iteration, and the Newton solve against the loop."""
 
+import itertools
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -215,3 +218,77 @@ def test_a_class_above_the_width_limit_converges_next_to_an_outlier():
     """
     with jax.enable_x64(True):
         assert float(solver._sinkhorn_potential(*_wide_problem(2300, 0.03)).err) <= 1e-9
+
+
+def _outlier_problem(n, p, seed, size, epsilon):
+    """A class of the first ``p`` samples of a normal output, with one far outlier."""
+    Z = np.random.default_rng(seed).standard_normal((n, 2))
+    Z[3] *= size
+    Z = (Z - Z.mean(axis=0)) / Z.std(axis=0)
+    tol = 1e-9 if jax.config.jax_enable_x64 else 1e-6
+    return (
+        jnp.asarray(((Z[:, None] - Z[None, :p]) ** 2).sum(-1)),
+        jnp.full(p, -jnp.log(p)),
+        jnp.asarray(epsilon),
+        jnp.asarray(2000),
+        jnp.asarray(tol),
+        jnp.asarray(2 * Z.var(axis=0, ddof=1).sum()),
+    )
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
+def test_a_step_that_lowers_the_dual_is_refused_next_to_an_outlier(x64):
+    """T4: such a step can halve the residual, and the solve never came back from it."""
+    with jax.enable_x64(x64):
+        solve = jax.jit(solver._sinkhorn_potential)
+        failed = [
+            case
+            for case in itertools.product(range(6), (30, 100, 1000), (0.003, 0.03, 0.1))
+            if not float(solve(*(args := _outlier_problem(300, 220, *case))).err) <= args[4]
+        ]
+    assert failed == []
+
+
+def test_analyze_with_one_outlier_and_a_large_level():
+    """T4: the index of a level with 1100 of 1500 samples, at the default settings."""
+    rng = np.random.default_rng(2)
+    Y = rng.standard_normal((1500, 2))
+    Y[3] *= 100
+    X = np.stack([rng.random(1500), np.arange(1500) < 1100], axis=1)
+    level = jaxgsa.CategoricalInputSpec(dist="categorical", probs=(0.27, 0.73))
+    problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "c": level})
+    with jax.enable_x64(True), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = jaxgsa.optimal_transport.analyze(
+            problem,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            mode="multivariate",
+            verbose=False,
+        )
+    assert not [w for w in caught if "did not reach" in str(w.message)]
+    # From plain Sinkhorn updates, which converge here.
+    np.testing.assert_allclose(result.ot, [0.58497, 0.17740], atol=2e-5)
+
+
+@pytest.mark.parametrize("epsilon", [0.03, 0.001, 1e-4])
+def test_a_scale_near_the_smallest_float_gives_no_nan(epsilon):
+    """The product of the floored scale and epsilon must not round to 0."""
+    with jax.enable_x64(False):
+        cost = jnp.asarray([[0.0, 1e-35], [1e-35, 0.0]], jnp.float32)
+        scale, log_K = solver._log_kernel(
+            cost, jnp.float32(epsilon), jnp.asarray(5e-38, jnp.float32)
+        )
+        assert float(scale * jnp.float32(epsilon)) > 0.0
+        assert jnp.isfinite(log_K).all()
+
+
+def test_few_iterations_are_not_spent_on_a_restart():
+    """T4: with 40 iterations the direct attempt converges, and a restart does not."""
+    Z = np.exp(np.random.default_rng(20).standard_normal((400, 2)))
+    Z = (Z - Z.mean(axis=0)) / Z.std(axis=0)
+    with jax.enable_x64(True):
+        cost = jnp.asarray(((Z[:, None] - Z[None, :60]) ** 2).sum(-1))
+        scale = jnp.asarray(2 * Z.var(axis=0, ddof=1).sum())
+        args = (cost, jnp.full(60, -np.log(60)), jnp.asarray(0.01), jnp.asarray(40))
+        assert float(solver._sinkhorn_potential(*args, jnp.asarray(1e-9), scale).err) <= 1e-9

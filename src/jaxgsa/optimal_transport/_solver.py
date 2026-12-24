@@ -72,6 +72,10 @@ _DAMPING_MIN = 1e-3
 _DAMPING_STEP = 8.0
 _DAMPING_MAX = 1e8
 
+# A fall of the dual by less than this many units of machine epsilon, relative to
+# its size, counts as rounding.
+_DUAL_EPS = 1000
+
 # Newton steps at the target epsilon before the solve restarts from
 # 4**_LEVELS times that epsilon.
 _DIRECT_STEPS = 30
@@ -83,6 +87,10 @@ _LEVELS = 6
 _TRIAL_STEPS = 5
 _TRIAL_ERR = 0.3
 _TRIAL_FALL = 0.9
+
+# The direct attempt does not end early when fewer iterations than this are left,
+# because the restart would not reach the target epsilon.
+_RESTART_STEPS = 40
 
 # Steps and tolerance of the solves at a larger epsilon, and steps of the last
 # solve at the target epsilon. The tolerance is a fraction of the mass of one
@@ -121,8 +129,9 @@ def _log_kernel(C: Array, epsilon: Array, scale: Array) -> tuple[Array, Array]:
     dtype = C.dtype
     # Regularization relative to the index's own normalizer, not the cost
     # matrix's per-class maximum: see the docstring of _sinkhorn_w2.
-    # The floor keeps scale * epsilon above 0.
-    scale = jnp.maximum(scale, jnp.finfo(dtype).tiny / epsilon)
+    # The floor keeps scale * epsilon above 0. The factor 2 leaves room for the
+    # rounding of the division: a product below tiny counts as 0.
+    scale = jnp.maximum(scale, 2.0 * jnp.finfo(dtype).tiny / epsilon)
     # The kernel of the final cost must be rounded like the kernel of the solve,
     # or float32 indices are off by up to 3e-5 next to an outlier. XLA turns two
     # divisions into one in some places only, so this writes one. The barrier
@@ -278,7 +287,7 @@ def _newton_steps(
     max_iter: Array,
     tol: Array,
     *,
-    trial: bool = False,
+    trial: bool | Array = False,
 ) -> tuple[_Potential, Array]:
     """Raise the dual with damped Newton steps on the target potential.
 
@@ -352,9 +361,14 @@ def _newton_steps(
             far, lambda: _moved(base, shift + step), lambda: (base, *_held(base, shift + step))
         )
         # The dual cannot show the last steps, which change it by less than its
-        # rounding. The residual can. Both tests are False for a NaN, which a
-        # failed Cholesky factor gives.
-        good = (rise_new > rise + 1e-4 * (step @ slope)) | (err_new < 0.5 * err)
+        # rounding. The residual can, but a halved residual alone is not enough:
+        # next to an outlier a step can halve it while the potential jumps far
+        # away and the dual falls. Both tests are False for a NaN, which a failed
+        # Cholesky factor gives.
+        rounding = _DUAL_EPS * jnp.finfo(dtype).eps * (1.0 + jnp.abs(b @ (base[0] + shift)))
+        good = (rise_new > rise + 1e-4 * (step @ slope)) | (
+            (err_new < 0.5 * err) & (rise_new > rise - rounding)
+        )
         # On a new held plan the shift and the dual rise count from 0 again.
         zero = jnp.zeros((), dtype)
         new = (
@@ -460,8 +474,11 @@ def _newton_potential(
     # steps apart from its scaling updates.
     spent = jnp.zeros_like(updates) if wide else updates
     # The direct attempt, with no steps if the warm-up converged.
-    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, max_iter - spent))
-    new, used = _newton_steps(log_K, log_b, log_a, start.base, left, tol, trial=True)
+    left_all = max_iter - spent
+    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, left_all))
+    new, used = _newton_steps(
+        log_K, log_b, log_a, start.base, left, tol, trial=left_all >= _RESTART_STEPS
+    )
     best = _better(new, start)
     # The restart. The loop is not entered if the direct attempt converged.
     _, best, _, it = jax.lax.while_loop(
