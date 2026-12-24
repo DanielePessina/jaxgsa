@@ -42,8 +42,17 @@ function rangeText(study: Study, column: TableColumn): string {
   return column.kind === "empty" ? "Empty" : "Text";
 }
 
+/** The length of the longer line when a name is cut into two lines at its best space. */
+function twoLines(name: string): number {
+  const spaces = Array.from(name.matchAll(/ /g), (m) => m.index);
+
+  return Math.min(name.length, ...spaces.map((at) => Math.max(at, name.length - at - 1)));
+}
+
 /** Wide enough for the header, so the columns do not depend on the rows in view. */
-const columnWidth = (name: string, range = "") => Math.min(280, Math.max(92, 44 + 7 * name.length, 48 + 6 * range.length));
+const columnWidth = (name: string, range = "") => Math.min(280, Math.max(92, 46 + 7.5 * twoLines(name), 48 + 6 * range.length));
+
+const NAME = "line-clamp-2 font-medium leading-4.5 text-balance whitespace-normal";
 
 /** The last column takes the space that is left. */
 const widthOf = (width: number, last: boolean) => (last ? `minmax(${width}px, 1fr)` : width);
@@ -71,7 +80,7 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
 
   const label = (
     <span className="min-w-0 flex-1 leading-5">
-      <span className="block truncate font-medium" title={column.name}>{column.name}</span>
+      <span className={NAME} title={column.name}>{column.name}</span>
       <span className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
         <span aria-hidden className={`size-2 shrink-0 ${role === "input" ? "rounded-xs" : "rounded-full"} ${DOT[role]}`} style={colour} />
         <span className="truncate">{rangeText(study, column)}</span>
@@ -168,11 +177,13 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
       {marked && study.ready && <style>{`.studio-grid .c-${marked.index} { background: color-mix(in oklch, ${study.colourOf(marked.name)} 10%, transparent); }`}</style>}
       <DataGrid
         key={`${view.opened}-${view.sheet}`} ref={grid} aria-label="Your table" className="studio-grid" columns={columns} rows={rows}
-        rowHeight={32} headerRowHeight={48} rowClass={(row) => (out.has(row.at) ? "text-muted-foreground line-through" : undefined)}
+        rowHeight={32} headerRowHeight={56} rowClass={(row) => (out.has(row.at) ? "text-muted-foreground line-through" : undefined)}
       />
     </Shown>
   );
 }
+
+const NameOnly = ({ name }: { name: string }) => <span className="flex h-full items-center"><span className={NAME} title={name}>{name}</span></span>;
 
 /** The run table before it is filled in. */
 export function RunsGrid({ design, outputs }: { design: GeneratedDesign; outputs: string[] }) {
@@ -186,19 +197,19 @@ export function RunsGrid({ design, outputs }: { design: GeneratedDesign; outputs
       {
         name: "Inputs", headerCellClass: QUIET,
         children: design.problem.names.map((name, j) => ({
-          key: `input-${j}`, name, width: columnWidth(name), headerCellClass: "font-medium!", cellClass: number,
+          key: `input-${j}`, name, width: columnWidth(name), renderHeaderCell: () => <NameOnly name={name} />, cellClass: number,
           renderCell: ({ row }) => short(design.samples[row.at * design.nParams + j]),
         })),
       },
       {
         name: "Results of your model", headerCellClass: QUIET,
         children: outputs.map((name, j) => ({
-          key: `output-${j}`, name, width: widthOf(Math.max(160, columnWidth(name)), j === outputs.length - 1), headerCellClass: "font-medium!",
+          key: `output-${j}`, name, width: widthOf(Math.max(160, columnWidth(name)), j === outputs.length - 1), renderHeaderCell: () => <NameOnly name={name} />,
           cellClass: "bg-output/10! text-muted-foreground", renderCell: () => "you fill this in",
         })),
       },
     ];
   }, [design, outputs]);
 
-  return <DataGrid aria-label="Run table" className="studio-grid" columns={columns} rows={rows} rowHeight={32} headerRowHeight={40} />;
+  return <DataGrid aria-label="Run table" className="studio-grid" columns={columns} rows={rows} rowHeight={32} headerRowHeight={48} />;
 }

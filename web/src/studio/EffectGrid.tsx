@@ -135,7 +135,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
         {known && <span aria-hidden className="absolute -inset-y-0.5 border-x border-foreground bg-[linear-gradient(var(--foreground),var(--foreground))] bg-[length:100%_1px] bg-center bg-no-repeat" style={{ ...between(low, high), minWidth: 1 }} />}
       </Meter.Track>
       <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{place ?? "–"}</span>
-      {tall && <span className={`col-span-2 flex items-baseline gap-x-2 leading-5 whitespace-nowrap ${wrap}`}>{number}<span className="h-4 text-[0.6875rem] leading-4 text-muted-foreground tabular-nums">{range}</span></span>}
+      {tall && <span className={`col-span-2 flex items-baseline gap-x-2 leading-5 whitespace-nowrap ${wrap}`}>{number}<span className="h-4 text-[0.6875rem] leading-4 text-muted-foreground tabular-nums">{/* An empty box would sit lower and make the row higher. */}{range || "\u00A0"}</span></span>}
     </Meter.Root>
   );
 }
