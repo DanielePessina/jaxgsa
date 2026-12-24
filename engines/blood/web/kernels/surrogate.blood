@@ -1,13 +1,23 @@
-/// The polynomial chaos fit of the outputs of one design, and the Sobol indices, Shapley effects and fit quality it
-/// gives. The studio fits `(Phi' Phi + ridge I) c = Phi' y`, and so does this kernel.
+/// The polynomial chaos fit of the outputs of one design, and the Sobol indices, Shapley effects and fit
+/// quality it gives. The coefficients minimise `|Phi c - y|^2 + ridge |c|^2`, as in jaxgsa.
 ///
-/// `Phi` is not stored. Two passes build it in blocks of rows, one for the Gram matrix and one for the
-/// fitted values and the leverages `|L^-1 phi|^2`.
+/// The Gram matrix `Phi' Phi` alone loses the digits of a design with nearly dependent terms. So its
+/// Cholesky factor `L1` only changes the basis: the rows of `L1^-1 Phi'` are nearly orthonormal, and the
+/// fit uses their Gram matrix, `inner`. The ridge is then `ridge K`, with `K = L1^-1 L1^-T`.
+///
+/// `Phi` is not stored. Each pass builds it in blocks of rows.
 namespace gsawasm
 
 const ROWS: u64 = 128
 /// Keeps `1 - leverage` away from zero for a row that the fit meets exactly.
 const LEVERAGE_CLIP: f64 = 1e-10
+const EPS: f64 = 2.220446049250313e-16
+/// The default ridge at a pivot share of 1e-20. It falls to EPS at a share BAND times larger.
+const LOW_RIDGE: f64 = 3e-9
+const BAND: f64 = 1e4
+/// Above this pivot share the Gram matrix keeps enough digits, and the default ridge moves no index by
+/// more than about 1e-9.
+const CLEAR: f64 = 1e-4
 
 struct Basis { d: u64, degree: u64, terms: u64, hermite: [i32], index: [i32] }
 
@@ -74,93 +84,271 @@ fn shares(c: [f64], g: Basis, constant: bool, mut out: [f64]) {
     for v in mut out { v = if usable { v / total } else { std.f64.NAN } }
 }
 
-/// `y`, `(m, n)`, holds the outputs, which share one factorization. `x`, `(n, d)`, holds the inputs on the reference domain and `hermite` is 1 for a normal input, else 0
-/// for a uniform one. `index`, `(terms, d)`, holds the degree of each input in each term; term 0 is the
-/// constant. `out`, `(m, 3 d + 3)`, receives S1, ST and the Shapley effects, each of length `d`, then the explained
-/// variance, the leave-one-out error and the standard deviation of `y`. Returns 0, 1 when a size does
-/// not match, or 2 when the Gram matrix is singular.
+/// The ridge that jaxgsa takes by default, over the mean diagonal of the Gram matrix. `share` is the
+/// smallest part of a term that the terms before it leave unexplained.
+fn default_ridge(share: f64) -> f64 {
+    let t = std.f64.max(share, 1e-300)
+    if t <= 1e-20 { return std.f64.max(1e-12, 30.0 * t.sqrt()) }
+    let part = std.f64.min((t / 1e-20).ln() / BAND.ln(), 1.0)
+    let (low, high) = (LOW_RIDGE.ln(), EPS.ln())
+    (low + part * (high - low)).exp()
+}
+
+/// A solved fit. `z`, `(m, p)`, holds the coefficients in the basis of `L1`.
+struct Solved { ok: bool, l: Vec<f64>, z: Vec<f64> }
+
+/// Everything of a sample that its fit needs. `b`, `(m, p)`, is the right-hand side of the outputs after
+/// `mean` was taken off, and `square` the squared length of each term.
+struct Sample { p: u64, l1: [f64], k: [f64], inner: [f64], square: [f64], b: [f64], mean: [f64] }
+
+/// The factor and the coefficients with this ridge. The ridge also acts on the mean that was taken off.
+fn solve(g: Sample, ridge: f64) -> Solved {
+    let p = g.p
+    let l: Vec<f64> = Vec.filled(p * p, 0.0)
+    for i in 0..p { for j in 0..i + 1 { l[i * p + j] = g.inner[i * p + j] + ridge * g.k[i * p + j] } }
+    let z: Vec<f64> = Vec.filled(g.b.len(), 0.0)
+    let ok = cholesky(mut l.view_of_mut(), p)
+    if ok {
+        let first: Vec<f64> = Vec.filled(p, 0.0)
+        first[0] = 1.0
+        solve_lower(g.l1, p, mut first.view_of_mut(), 1)
+        for q in 0..g.mean.len() {
+            for t in 0..p { z[q * p + t] = g.b[q * p + t] - g.mean[q] * ridge * first[t] }
+            solve_lower(l, p, mut z[q * p..(q + 1) * p], 1)
+            solve_upper(l, mut z[q * p..(q + 1) * p])
+        }
+    }
+    Solved { ok, l, z }
+}
+
+/// The smallest part of a term that the terms before it leave unexplained, from the factor `L1 l`.
+fn pivot_share(g: Sample, l: [f64], ridge: f64) -> f64 {
+    let least = std.f64.INFINITY
+    for t in 0..g.p {
+        let pivot = g.l1[t * g.p + t] * l[t * g.p + t]
+        let length = g.square[t] + ridge
+        least = std.f64.min(least, if length > 0.0 { pivot * pivot / length } else { 0.0 })
+    }
+    least
+}
+
+/// The ridge of a fit, the share its rank check reads, and the fit without the default ridge. `ridge` is
+/// NaN for the default.
+fn choose_ridge(g: Sample, ridge: f64) -> (f64, f64, Solved) {
+    let plain = solve(g, if ridge.is_nan() { 0.0 } else { ridge })
+    // A factorization that fails has a term with nothing left.
+    let share = if plain.ok { pivot_share(g, plain.l, if ridge.is_nan() { 0.0 } else { ridge }) } else { 0.0 }
+    (if ridge.is_nan() { default_ridge(share) * sum_of(g.square) / g.p.to_f64() } else { ridge }, share, plain)
+}
+
+/// Writes the indices of output `q` to `out`, `(3 d)`, and returns how far ST moves from `fit` to `twice`,
+/// the fit with twice the ridge.
+fn indices(g: Basis, own: Sample, fit: Solved, twice: Solved, q: u64, constant: bool, mut out: [f64]) -> f64 {
+    let p = g.terms
+    let c: Vec<f64> = Vec.filled(p, 0.0)
+    for t in 0..p { c[t] = fit.z[q * p + t] }
+    solve_upper(own.l1, mut c.view_of_mut())
+    shares(c, g, constant, mut out)
+    let moved: f64 = 0.0
+    if twice.ok && !constant {
+        let other: Vec<f64> = Vec.filled(3 * g.d, 0.0)
+        for t in 0..p { c[t] = twice.z[q * p + t] }
+        solve_upper(own.l1, mut c.view_of_mut())
+        shares(c, g, false, mut other.view_of_mut())
+        for j in g.d..2 * g.d { moved = std.f64.max(moved, (other[j] - out[j]).abs()) }
+    }
+    moved
+}
+
+/// `y`, `(m, n)`, holds the outputs, which share one factorization. `x`, `(n, d)`, holds the inputs on the
+/// reference domain and `hermite` is 1 for a normal input, else 0 for a uniform one. `index`,
+/// `(terms, d)`, holds the degree of each input in each term; term 0 is the constant. `ridge` is NaN for
+/// the default of jaxgsa.
+///
+/// `out` receives per output S1, ST and the Shapley effects, each of length `d`, then the explained
+/// variance, the leave-one-out error, the standard deviation of `y`, the smallest pivot share and how far
+/// ST moves with twice the ridge. Returns 0, 1 when a size does not match, or 2 when the terms cannot be
+/// told apart.
 @export("gsa_surrogate")
 pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, mut out: [f64]) -> i32 {
+    fit_outputs(x, y, hermite, index, degree, ridge, true, mut out)
+}
+
+/// The work of [[surrogate]]. Without `errors` it leaves out the pass for the explained variance and the
+/// leave-one-out error.
+fn fit_outputs(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, errors: bool, mut out: [f64]) -> i32 {
     let d = hermite.len()
     if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
     let n = x.len() / d
-    let (m, width) = (y.len() / n, 3 * d + 3)
-    if m == 0 || y.len() != m * n || index.len() == 0 || index.len() % d != 0 || out.len() != m * width { return 1 }
+    let (m, width) = (y.len() / n, 3 * d + 5)
+    if m == 0 || y.len() != m * n || index.len() == 0 || index.len() % d != 0 { return 1 }
     for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
     let g = Basis { d, degree, terms: index.len() / d, hermite, index }
     let p = g.terms
-    let gram: Vec<f64> = Vec.filled(p * p, 0.0)
-    let c: Vec<f64> = Vec.filled(m * p, 0.0)
+    if out.len() != m * width { return 1 }
+    let count = n.to_f64()
+    let mean: Vec<f64> = Vec.filled(m, 0.0)
+    for q in 0..m { mean[q] = sum_of(y[q * n..(q + 1) * n]) / count }
+    let l1: Vec<f64> = Vec.filled(p * p, 0.0)
     let table: Vec<f64> = Vec.filled(d * (degree + 1) * ROWS, 0.0)
     let phi: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    let b: Vec<f64> = Vec.filled(m * p, 0.0)
+    let part: Vec<f64> = Vec.filled(ROWS, 0.0)
 
     let from: u64 = 0
     while from < n {
         let k = std.num.min(ROWS, n - from)
         design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
-        add_gram(phi.view_of()[0..p * k], p, k, 1.0, mut gram.view_of_mut(), 0, p)
-        for q in 0..m { for t in 0..p { c[q * p + t] += dot(phi.view_of()[t * k..(t + 1) * k], y[q * n + from..q * n + from + k]) } }
+        add_gram(phi.view_of()[0..p * k], p, k, 1.0, mut l1.view_of_mut(), 0, p)
+        add_right(phi, y, mean, from, k, mut part.view_of_mut(), mut b.view_of_mut())
         from += k
     }
-    for t in 0..p { gram[t * p + t] += ridge }
-    if !cholesky(mut gram.view_of_mut(), p) { return 2 }
-    for q in 0..m {
-        solve_lower(gram, p, mut c[q * p..(q + 1) * p], 1)
-        solve_upper(gram, mut c[q * p..(q + 1) * p])
-    }
+    let square: Vec<f64> = Vec.filled(p, 0.0)
+    for t in 0..p { square[t] = l1[t * p + t] }
+    let level = sum_of(square) / p.to_f64()
+    // The shift keeps rounding from making a pivot negative. It only changes the basis, not the fit.
+    let shift = level * (1e-12 + 1e-15 * p.to_f64())
+    for t in 0..p { l1[t * p + t] += shift }
+    if !cholesky(mut l1.view_of_mut(), p) { return 2 }
+    let across: Vec<f64> = Vec.filled(p * p, 0.0)
+    for t in 0..p { across[t * p + t] = 1.0 }
+    solve_lower(l1, p, mut across.view_of_mut(), p)
+    let k1: Vec<f64> = Vec.filled(p * p, 0.0)
+    add_gram(across, p, p, 1.0, mut k1.view_of_mut(), 0, p)
 
-    let fitted: Vec<f64> = Vec.filled(m * n, 0.0)
-    let error: Vec<f64> = Vec.filled(m, 0.0)
+    let least = std.f64.INFINITY
+    for t in 0..p { least = std.f64.min(least, l1[t * p + t] * l1[t * p + t] / square[t]) }
+    let clear = least > CLEAR
+    let inner: Vec<f64> = Vec.filled(p * p, 0.0)
+    if clear {
+        // The factor holds for the Gram matrix with the shift, so the shift comes off again.
+        for t in 0..p {
+            for j in 0..t + 1 { inner[t * p + j] = -shift * k1[t * p + j] }
+            inner[t * p + t] += 1.0
+        }
+        for q in 0..m { solve_lower(l1, p, mut b[q * p..(q + 1) * p], 1) }
+    } else {
+        for v in mut b { v = 0.0 }
+        from = 0
+        while from < n {
+            let k = std.num.min(ROWS, n - from)
+            design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
+            solve_lower(l1, p, mut phi[0..p * k], k)
+            add_gram(phi.view_of()[0..p * k], p, k, 1.0, mut inner.view_of_mut(), 0, p)
+            add_right(phi, y, mean, from, k, mut part.view_of_mut(), mut b.view_of_mut())
+            from += k
+        }
+    }
+    let own = Sample { p, l1: l1.view_of(), k: k1.view_of(), inner: inner.view_of(), square: square.view_of(), b: b.view_of(), mean: mean.view_of() }
+    let (used, share, plain) = choose_ridge(own, ridge)
+    let fit = if clear { plain } else { solve(own, used) }
+    if !fit.ok { return 2 }
+    let twice = solve(own, 2.0 * used)
+    // The default ridge is too small for a row that the fit meets exactly: the residual and `1 - leverage`
+    // are both rounding. Such a row, which twice the ridge gives away, takes its error from this fit.
+    let safe = Solved { ok: false, l: [], z: [] }
+
+    let error: Vec<f64> = Vec.filled(2 * m, 0.0)
+    let turned: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    let left: Vec<f64> = Vec.filled(3 * ROWS, 0.0)
     from = 0
-    while from < n {
+    while errors && from < n {
         let k = std.num.min(ROWS, n - from)
         design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
-        for q in 0..m { for t in 0..p { add_scaled(c[q * p + t], phi.view_of()[t * k..(t + 1) * k], mut fitted[q * n + from..q * n + from + k]) } }
-        solve_lower(gram, p, mut phi[0..p * k], k)
-        let leverage: Vec<f64> = Vec.filled(k, 0.0)
-        for t in 0..p { for s in 0..k { leverage[s] += phi[t * k + s] * phi[t * k + s] } }
+        solve_lower(l1, p, mut phi[0..p * k], k)
+        margins(fit.l, phi, p, k, mut turned.view_of_mut(), mut left[0..k])
+        let close = false
+        for s in 0..k { if left[s] < 1e-6 { close = true } }
+        if close && ridge.is_nan() {
+            if !safe.ok { safe = solve(own, std.f64.max(used, 1e-10 * level)) }
+            if !safe.ok { return 2 }
+            margins(twice.l, phi, p, k, mut turned.view_of_mut(), mut left[k..2 * k])
+            margins(safe.l, phi, p, k, mut turned.view_of_mut(), mut left[2 * k..3 * k])
+        }
         for q in 0..m {
+            for s in 0..k { part[s] = y[q * n + from + s] - mean[q] }
+            for t in 0..p { add_scaled(-fit.z[q * p + t], phi.view_of()[t * k..(t + 1) * k], mut part[0..k]) }
             for s in 0..k {
-                let at = q * n + from + s
-                let left = (y[at] - fitted[at]) / (1.0 - std.f64.min(leverage[s], 1.0 - LEVERAGE_CLIP))
-                error[q] += left * left
+                let made = close && ridge.is_nan() && (left[s] < 1e3 * EPS || left[s] < left[k + s] / 1.5)
+                let (own, margin) = (part[s], left[s])
+                error[m + q] += own * own
+                if made {
+                    own = y[q * n + from + s] - mean[q]
+                    for t in 0..p { own -= safe.z[q * p + t] * phi[t * k + s] }
+                    margin = left[2 * k + s]
+                }
+                let alone = own / std.f64.max(margin, LEVERAGE_CLIP)
+                error[q] += alone * alone
             }
         }
         from += k
     }
-    let count = n.to_f64()
     for q in 0..m {
-        let (own, fit) = (y[q * n..(q + 1) * n], fitted.view_of()[q * n..(q + 1) * n])
-        let constant = all_equal(own)
-        let var = sum_squares(own, sum_of(own) / count) / count
+        let values = y[q * n..(q + 1) * n]
+        let constant = all_equal(values)
+        let var = sum_squares(values, mean[q]) / count
         let at = q * width
-        shares(c.view_of()[q * p..(q + 1) * p], g, constant, mut out[at..at + 3 * d])
-        out[at + 3 * d] = if constant { std.f64.NAN } else { sum_squares(fit, sum_of(fit) / count) / count / var }
+        let moved = indices(g, own, fit, twice, q, constant, mut out[at..at + 3 * d])
+        out[at + 3 * d] = if constant { std.f64.NAN } else { 1.0 - error[m + q] / count / var }
         out[at + 3 * d + 1] = (error[q] / count).sqrt()
-        out[at + 3 * d + 2] = var.sqrt()
+        out[at + 3 * d + 2] = if constant { std.f64.NAN } else { var.sqrt() }
+        out[at + 3 * d + 3] = share
+        out[at + 3 * d + 4] = moved
     }
     0
 }
 
-/// Refits every output on resamples of the rows, with the arguments of [[surrogate]]. `counts`, `(r, n)`,
-/// holds how often each resample drew each row. `out`, `(r, m, 3 d)`, receives S1, ST and the Shapley
-/// effects. They are NaN for an output that is constant on the rows drawn, and for a resample whose Gram
-/// matrix is singular. Returns 0, or 1 when a size does not match.
+/// Adds `phi (y - mean)` for the `k` rows from `from` on to `b`, `(m, p)`.
+fn add_right(phi: [f64], y: [f64], mean: [f64], from: u64, k: u64, mut part: [f64], mut b: [f64]) {
+    let (m, p) = (mean.len(), b.len() / mean.len())
+    let n = y.len() / m
+    for q in 0..m {
+        for s in 0..k { part[s] = y[q * n + from + s] - mean[q] }
+        for t in 0..p { b[q * p + t] += dot(phi[t * k..(t + 1) * k], part[0..k]) }
+    }
+}
+
+/// `1 - leverage` of the `k` rows in `phi`, `(p, k)`, for the fit with factor `l`.
+fn margins(l: [f64], phi: [f64], p: u64, k: u64, mut turned: [f64], mut left: [f64]) {
+    for i in 0..p * k { turned[i] = phi[i] }
+    solve_lower(l, p, mut turned[0..p * k], k)
+    for v in mut left { v = 1.0 }
+    for t in 0..p { for s in 0..k { left[s] -= turned[t * k + s] * turned[t * k + s] } }
+}
+
+/// Refits every output on resamples of the rows, with the arguments of [[surrogate]]. `rows`, `(r, n)`,
+/// holds the rows that each resample drew. The default ridge follows each resample.
 ///
-/// Each block of rows builds its polynomials once for all resamples. The memory is `r terms^2` numbers,
-/// so the caller passes few resamples at a time.
+/// `out`, `(r, m, 3 d + 1)`, receives S1, ST and the Shapley effects, and then 1 for an unreliable fit:
+/// a pivot share below 1e-9, or an ST that moves by more than 1e-3 with twice the ridge. The indices are
+/// NaN for an output that is constant on the rows drawn, and for a fit that fails. Returns 0, or 1 when a
+/// size does not match.
+///
+/// A resample that is not clear gets a fit of its own. The others share the polynomials of each block of
+/// rows. The memory is `r terms^2` numbers, so the caller passes few resamples at a time.
 @export("gsa_surrogate_draws")
-pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, counts: [f64], mut out: [f64]) -> i32 {
+pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, rows: [i32], mut out: [f64]) -> i32 {
     let d = hermite.len()
     if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
     let n = x.len() / d
-    let (m, r) = (y.len() / n, counts.len() / n)
-    if m == 0 || r == 0 || y.len() != m * n || counts.len() != r * n || index.len() == 0 || index.len() % d != 0 || out.len() != r * m * 3 * d { return 1 }
+    let (m, r, width) = (y.len() / n, rows.len() / n, 3 * d + 1)
+    if m == 0 || r == 0 || y.len() != m * n || rows.len() != r * n || index.len() == 0 || index.len() % d != 0 || out.len() != r * m * width { return 1 }
     for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
     let g = Basis { d, degree, terms: index.len() / d, hermite, index }
     let p = g.terms
+    let counts: Vec<f64> = Vec.filled(r * n, 0.0)
+    for i in 0..r {
+        for j in 0..n {
+            let row = rows[i * n + j]
+            if row < 0 || row.to_u64() >= n { return 1 }
+            counts[i * n + row.to_u64()] += 1.0
+        }
+    }
+    // Any offset will do. A value that is not finite only matters to a resample that drew it.
+    let mean: Vec<f64> = Vec.filled(m, 0.0)
+    for q in 0..m { for v in y[q * n..(q + 1) * n] { if v.is_finite() { mean[q] += v / n.to_f64() } } }
     let gram: Vec<f64> = Vec.filled(r * p * p, 0.0)
-    let c: Vec<f64> = Vec.filled(r * m * p, 0.0)
+    let b: Vec<f64> = Vec.filled(r * m * p, 0.0)
     let table: Vec<f64> = Vec.filled(d * (degree + 1) * ROWS, 0.0)
     let phi: Vec<f64> = Vec.filled(p * ROWS, 0.0)
     // The rows that a resample drew, each times the square root of its count.
@@ -186,27 +374,54 @@ pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree:
             for t in 0..p { for s in 0..held { drawn[t * held + s] = root[s] * phi[t * k + at[s]] } }
             add_gram(drawn.view_of()[0..p * held], p, held, 1.0, mut gram[i * p * p..(i + 1) * p * p], 0, p)
             for q in 0..m {
-                for s in 0..held { part[s] = root[s] * y[q * n + from + at[s]] }
-                for t in 0..p { c[(i * m + q) * p + t] += dot(drawn.view_of()[t * held..(t + 1) * held], part.view_of()[0..held]) }
+                for s in 0..held { part[s] = root[s] * (y[q * n + from + at[s]] - mean[q]) }
+                for t in 0..p { b[(i * m + q) * p + t] += dot(drawn.view_of()[t * held..(t + 1) * held], part.view_of()[0..held]) }
             }
         }
         from += k
     }
+    // The fits stay in the basis of `Phi`.
+    let same: Vec<f64> = Vec.filled(p * p, 0.0)
+    for t in 0..p { same[t * p + t] = 1.0 }
+    let square: Vec<f64> = Vec.filled(p, 0.0)
     for i in 0..r {
-        for t in 0..p { gram[(i * p + t) * p + t] += ridge }
-        let regular = cholesky(mut gram[i * p * p..(i + 1) * p * p], p)
-        let l = gram.view_of()[i * p * p..(i + 1) * p * p]
+        let inner = gram.view_of()[i * p * p..(i + 1) * p * p]
+        for t in 0..p { square[t] = inner[t * p + t] }
+        let own = Sample { p, l1: same.view_of(), k: same.view_of(), inner, square: square.view_of(), b: b.view_of()[i * m * p..(i + 1) * m * p], mean: mean.view_of() }
+        let (used, share, plain) = choose_ridge(own, ridge)
+        let to = i * m * width
+        if !(share > CLEAR) {
+            refit(x, y, g, ridge, rows[i * n..(i + 1) * n], mut out[to..to + m * width])
+            continue
+        }
+        let twice = if ridge.is_nan() { Solved { ok: false, l: [], z: [] } } else { solve(own, 2.0 * used) }
         for q in 0..m {
-            let own = (i * m + q) * p
-            if regular {
-                solve_lower(l, p, mut c[own..own + p], 1)
-                solve_upper(l, mut c[own..own + p])
-            }
-            let constant = !regular || is_constant_on(y[q * n..(q + 1) * n], counts[i * n..(i + 1) * n])
-            shares(c.view_of()[own..own + p], g, constant, mut out[(i * m + q) * 3 * d..(i * m + q + 1) * 3 * d])
+            let constant = is_constant_on(y[q * n..(q + 1) * n], counts.view_of()[i * n..(i + 1) * n])
+            let moved = indices(g, own, plain, twice, q, constant, mut out[to + q * width..to + q * width + 3 * d])
+            out[to + q * width + 3 * d] = if moved > 1e-3 { 1.0 } else { 0.0 }
         }
     }
     0
+}
+
+/// The part of `out` in [[surrogate_draws]] for one resample, from a fit on its rows.
+fn refit(x: [f64], y: [f64], g: Basis, ridge: f64, rows: [i32], mut out: [f64]) {
+    let (d, n) = (g.d, rows.len())
+    let m = y.len() / n
+    let own_x: Vec<f64> = Vec.filled(n * d, 0.0)
+    let own_y: Vec<f64> = Vec.filled(m * n, 0.0)
+    for i in 0..n {
+        let row = rows[i].to_u64()
+        for j in 0..d { own_x[i * d + j] = x[row * d + j] }
+        for q in 0..m { own_y[q * n + i] = y[q * n + row] }
+    }
+    let found: Vec<f64> = Vec.filled(m * (3 * d + 5), std.f64.NAN)
+    let code = fit_outputs(own_x, own_y, g.hermite, g.index, g.degree, ridge, false, mut found.view_of_mut())
+    for q in 0..m {
+        let (at, to) = (q * (3 * d + 5), q * (3 * d + 1))
+        for j in 0..3 * d { out[to + j] = found[at + j] }
+        out[to + 3 * d] = if code != 0 || found[at + 3 * d + 3] < 1e-9 || found[at + 3 * d + 4] > 1e-3 { 1.0 } else { 0.0 }
+    }
 }
 
 /// Whether `y` has one value on the rows with a count.

@@ -17,6 +17,7 @@ import * as studioPawn from "@/jaxgsa/pawn/analyze";
 import * as studioPce from "@/jaxgsa/pce/analyze";
 import * as studioShapley from "@/jaxgsa/shapley/analyze";
 import * as studioSobol from "@/jaxgsa/sobol/analyze";
+import python from "./expected.json";
 import wasm from "../wasm/jaxgsa_blood.wasm?url";
 import * as blood from "../src/index";
 
@@ -193,6 +194,50 @@ function bootstrap() {
   };
   agree("borgonovo intervals: as by hand", { all: ends(densities) }, byHand(1500, again, 6), 2e-3);
 
+  // Tied inputs keep the order in which the resample drew them, as in Python.
+  const steps = cloud(300, 2);
+  const coarse = steps.x.map((v) => Math.floor(4 * v) / 3);
+  const tied = blood.analyzeBorgonovo(uniform(2), coarse, steps.y, { bootstrap: options });
+  const drawn = (units: number[]) => {
+    const u = Float64Array.from(units.flatMap((i) => [coarse[2 * i], coarse[2 * i + 1]]));
+    const own = blood.analyzeBorgonovo(uniform(2), u, Float64Array.from(units, (i) => steps.y[i]));
+
+    return [...own.delta, ...own.S1];
+  };
+  agree("borgonovo intervals, tied inputs: as by hand", { all: ends(tied) }, byHand(300, drawn, 4), 2e-3);
+
+  // Inputs on a third of their range: each resample needs a ridge of its own.
+  const part = cloud(300, 3);
+  const third = part.x.map((v) => 0.3 * v);
+  const hard = blood.analyzePce(uniform(3), third, part.y, { order: 5, bootstrap: options });
+  const own = (units: number[]) => {
+    const u = Float64Array.from(units.flatMap((i) => Array.from(third.subarray(3 * i, 3 * i + 3))));
+    const { S1, ST } = blood.analyzePce(uniform(3), u, Float64Array.from(units, (i) => part.y[i]), { order: 5 });
+
+    return [...S1, ...ST];
+  };
+  agree("pce intervals, inputs on a third of their range: as by hand", { all: ends(hard) }, byHand(300, own, 6), 1e-5);
+  check("a sound pce bootstrap has no weak draws", pce.weakDraws === 0 && hard.weakDraws === 0, `${pce.weakDraws}, ${hard.weakDraws}`);
+  const flatter = blood.analyzePce(uniform(3), part.x.map((v) => 0.02 * v), part.y, { order: 4, bootstrap: options });
+  check("a nearly singular pce bootstrap has weak draws", flatter.weakDraws === options.resamples, String(flatter.weakDraws));
+
+  const spoiled = blood.analyzePce(uniform(3), part.x, part.y.map((v, i) => (i === 9 ? NaN : v)), { bootstrap: options });
+  check("pce: a draw without the run that failed counts", spoiled.S1.every(Number.isNaN) && ends(spoiled).every(Number.isFinite) && spoiled.droppedDraws! > 6 * 75 && spoiled.droppedDraws! < 6 * 115, String(spoiled.droppedDraws));
+  // 20 terms on 24 rows: many resamples have fewer rows than terms.
+  const scarce = blood.analyzePce(uniform(3), part.x.slice(0, 72), part.y.slice(0, 24), { fitRatio: 1, bootstrap: options });
+  const scarcely = (units: number[]) => {
+    const u = Float64Array.from(units.flatMap((i) => Array.from(part.x.subarray(3 * i, 3 * i + 3))));
+    const { S1, ST } = blood.analyzePce(uniform(3), u, Float64Array.from(units, (i) => part.y[i]), { fitRatio: 1 });
+
+    return [...S1, ...ST];
+  };
+  agree("pce intervals, fewer rows than terms: as by hand", { all: ends(scarce) }, byHand(24, scarcely, 6), 1e-3);
+
+  const many: number[] = [];
+  const columns = Array.from({ length: 200 }, (_, q) => part.y.map((v) => v + q * v * v));
+  blood.analyzePceOutputs(uniform(3), part.x, columns, { bootstrap: { resamples: 1500, seed: 1, onDraws: (count) => many.push(count) } });
+  check("many outputs make the batches smaller", many[0] * 200 * 20 <= 2 ** 21 && many.at(-1) === 1500, many.join(" "));
+
   // The bootstrap centres on the whole design, and an analysis of its own on the resample.
   const base = 512;
   const design = Float64Array.from({ length: base * 5 }, stream(4));
@@ -247,9 +292,69 @@ function bootstrap() {
   // Of 3 rows with outputs 0, 0, 1, a resample is constant with a chance of 1 in 3.
   const rare = blood.analyzeKucherenko([0, 0, 1, 0, 1, 1, 1, 0, 1], 1, { bootstrap: options });
   check("draws that are NaN are counted and left out", rare.droppedDraws! > 60 && rare.droppedDraws! < 140 && ends(rare).every(Number.isFinite), String(rare.droppedDraws));
+  const failed = outputs.map((v, i) => (i === 9 ? NaN : v));
+  const lost = blood.analyzeKucherenko(blocks.map((v, i) => (i === 9 ? NaN : v)), 3, { bootstrap: options });
+  const absent = blood.analyzePawn(p, x, y.map((v, i) => (i === 9 ? NaN : v)), { bootstrap: options });
+  const gone = blood.analyzeBorgonovo(small, few.x, few.y.map((v, i) => (i === 9 ? NaN : v)), { bootstrap: options });
+  for (const [name, own] of Object.entries({ kucherenko: lost, pawn: absent, borgonovo: gone, sobol: blood.analyzeSobol(failed, 3, { bootstrap: options }) })) {
+    check(`${name}: an estimate of NaN has no interval`, ends(own).every(Number.isNaN) && own.droppedDraws === 0);
+  }
   throws("half a resample", () => blood.analyzePawn(p, x, y, { bootstrap: { resamples: 0.5, seed: 1 } }), "resamples");
   throws("a negative seed", () => blood.analyzePawn(p, x, y, { bootstrap: { resamples: 5, seed: -1 } }), "seed");
   throws("a level in percent", () => blood.analyzePawn(p, x, y, { bootstrap: { resamples: 5, seed: 1, level: 95 } }), "level");
+}
+
+/** Inputs that once gave wrong numbers without an error. The studio shares some of these faults, so the numbers are Python's. */
+function onceWrong() {
+  const { x, y } = cloud(400, 3);
+  const p = uniform(3);
+  const fit = (name: string, x: Float64Array, y: Float64Array, order: number, want: Result & { cvRmse: number }, limit: number) => {
+    const { diagnostics, ...found } = blood.analyzePce(p, x, y, { order, diagnostics: true });
+    agree(`${name}: pinned Python`, { ...found, cv: [diagnostics!.cvRmse / want.cvRmse] }, { ...want, cv: [1] }, limit);
+
+    return diagnostics!;
+  };
+  fit("pce, inputs on a third of their range", x.map((v) => 0.3 * v), y, 6, python.narrow, 1e-7);
+  const narrow = fit("pce, inputs on a twentieth of their range", x.map((v) => 0.05 * v), y, 4, python.narrower, 1e-5);
+  check("a nearly singular fit says so", narrow.pivotShare < 1e-9 && narrow.ridgeSensitivity > 1e-3, JSON.stringify(narrow));
+  const levels = fit("pce, inputs with four levels", x.map((v) => Math.round(3 * v) / 3), y, 6, python.levels, 1e-4);
+  check("a singular fit says so", levels.pivotShare < 1e-20, JSON.stringify(levels));
+  fit("pce, an output with a large mean", x, y.map((v) => v + 1e6), 3, python.offset, 1e-6);
+  const half = { fitRatio: 1, diagnostics: true };
+  const full = blood.analyzePce(p, x.slice(0, 60), y.slice(0, 20), half);
+  check("a fit through every point has a leave-one-out error", Math.abs(full.diagnostics!.cvRmse / python.interpolated.cvRmse - 1) < 1e-5, String(full.diagnostics!.cvRmse));
+  const wide = cloud(1782, 2);
+  agree("borgonovo, class edges at 1,782 rows: pinned Python", blood.analyzeBorgonovo(uniform(2), wide.x, wide.y), python.edges, 1e-10);
+
+  const huge = y.map((v) => v * 1e200);
+  agree("borgonovo, outputs near 1e200", blood.analyzeBorgonovo(p, x, huge), blood.analyzeBorgonovo(p, x, y), 1e-10);
+  agree("sobol, outputs near 1e200", blood.analyzeSobol(huge, 3), blood.analyzeSobol(y, 3), 1e-10);
+  const design = { nParams: 1, nPerCurve: 400, M: 4 };
+  agree("efast, outputs near 1e200", blood.analyzeEfast(design, huge), blood.analyzeEfast(design, y), 1e-10);
+
+  const faint = y.map((v) => v * 1e-160);
+  check("a variance that vanishes is 0, as in Python", blood.analyzeBorgonovo(p, x, faint).delta.every((v) => v === 0) && blood.analyzeEfast(design, faint).S1.every(Number.isNaN));
+
+  for (const bad of [NaN, Infinity]) {
+    const failed = y.map((v, i) => (i === 5 ? bad : v));
+    check(`pawn, an output of ${bad}`, blood.analyzePawn(p, x, failed).pawn.every(Number.isNaN));
+  }
+
+  const column = (k: number, value: (i: number) => number) => x.map((v, i) => (i % 3 === k ? value(i) : v));
+  throws("pce, a constant input", () => blood.analyzePce(p, column(1, () => 0.5), y), "same value");
+  throws("pce, two equal inputs", () => blood.analyzePce(p, column(2, (i) => x[i - 2]), y), "linear combination");
+  throws("pce, a sum of inputs", () => blood.analyzePce(p, column(2, (i) => 0.3 * x[i - 2] + 0.7 * x[i - 1]), y), "linear combination");
+  throws("pce, too few rows", () => blood.analyzePce(p, x.slice(0, 21), y.slice(0, 7)), "cannot fit");
+  throws("pce, a negative ridge", () => blood.analyzePce(p, x, y, { ridge: -1 }), "ridge");
+  throws("pce, no fitRatio", () => blood.analyzePce(p, x, y, { fitRatio: NaN }), "fitRatio");
+  throws("borgonovo, a categorical input", () => blood.analyzeBorgonovo({ names: ["a"], marginals: [{ kind: "categorical", probs: [1] }] }, y, y), "categorical inputs are not supported");
+  throws("borgonovo, three output values", () => blood.analyzeBorgonovo(p, x, y.map((_, i) => i % 3)), "only 3 distinct values");
+  throws("borgonovo, a grid below 2", () => blood.analyzeBorgonovo(p, x, y, { gridSize: -1 }), "gridSize");
+  throws("borgonovo, no bandwidth", () => blood.analyzeBorgonovo(p, x, y, { bandwidth: 0 }), "bandwidth");
+  throws("borgonovo, one class", () => blood.analyzeBorgonovo(p, x, y, { nClasses: 1 }), "nClasses");
+  throws("borgonovo, more classes than rows", () => blood.analyzeBorgonovo(p, x, y, { nClasses: 401 }), "nClasses");
+  throws("pawn, an unknown statistic", () => blood.analyzePawn(p, x, y, { statistic: "sum" as "max" }), "statistic");
+  throws("sobol, a map outside y", () => blood.analyzeSobol(y, 3, { expandedToUnique: Int32Array.of(0, 1, 2, 3, 400) }), "outside 0 to 399");
 }
 
 async function main() {
@@ -310,7 +415,7 @@ async function main() {
       eeDelta: Float64Array.from(g.ee_delta.flat()),
     };
     agree("morris: pinned Python", blood.analyzeMorris(design, morrisGolden.y), morrisGolden.expected, pinned);
-    throws("morris with too few outputs", () => blood.analyzeMorris(design, morrisGolden.y.slice(1)), "more runs");
+    throws("morris with too few outputs", () => blood.analyzeMorris(design, morrisGolden.y.slice(1)), "outside 0 to");
   }
 
   for (const r of [16, 1024]) {
@@ -361,7 +466,7 @@ async function main() {
     const { x, y } = cloud(n, d);
     const p = uniform(d);
     const options = { order, diagnostics: true };
-    const terms = (r: { diagnostics?: blood.PceDiagnostics }): Result => ({ ...r, fit: Object.values(r.diagnostics ?? {}) });
+    const terms = (r: { diagnostics?: blood.PceDiagnostics }): Result => ({ ...r, fit: [r.diagnostics?.explainedVariance, r.diagnostics?.cvRmse, r.diagnostics?.stdY] });
     const name = `pce N=${n} D=${d} order=${order}`;
     compare(name, () => terms(blood.analyzePce(p, x, y, options)), () => terms(studioPce.analyzePce(p, x, y, options)), 1e-7);
     const [a, b] = [blood.analyzeShapleyPce(p, x, y, options), studioShapley.analyzeShapleyPce(p, x, y, options)];
@@ -417,6 +522,7 @@ async function main() {
     throws("a categorical input", () => blood.analyzePce({ names: ["a"], marginals: [{ kind: "categorical", probs: [1] }] }, [0], [0]), "categorical");
   }
   bootstrap();
+  onceWrong();
   check("the normal distribution", Math.abs(blood.normalCdf(1.959963984540054) - 0.975) < 1e-14 && Math.abs(blood.normalCdf(-6) / 9.865876450376981e-10 - 1) < 1e-12 && Math.abs(blood.normalCdf(-2.9999) / blood.normalCdf(-3.0000001) - 1) < 4e-4);
 }
 

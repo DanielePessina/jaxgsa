@@ -88,6 +88,10 @@ functions in `web/src/index.ts` have the names, arguments and results of the stu
 Only `analyzeKucherenko(y, nParams)` differs: it takes plain arrays. `analyzePceOutputs` fits many
 outputs of one design together, which costs little more than one output.
 
+The functions give the numbers of the Python package. They refuse categorical inputs, and the PCE fit
+refuses inputs that depend on each other. They give no warnings: for PCE, `diagnostics` has the two
+numbers that Python's warnings use, `pivotShare` and `ridgeSensitivity`.
+
 ```ts
 await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
 const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
@@ -95,9 +99,10 @@ const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
 
 With the option `bootstrap: { resamples, seed, level }`, every function but `analyzeEfast` also returns
 `conf`, a low and a high value per input for each index, and `droppedDraws`, the number of NaN draws
-left out. The estimates stay the same. The rules are those of jaxgsa's percentile intervals: it draws
-rows, base points (Sobol, Kucherenko) or trajectories (Morris), and PAWN's draws move to the estimate.
-The random numbers are not those of jaxgsa, so the intervals agree statistically.
+left out. PCE adds `weakDraws`, the number of draws whose fit was nearly singular. The estimates stay
+the same. The rules are those of jaxgsa's percentile intervals: it draws rows, base points (Sobol,
+Kucherenko) or trajectories (Morris), and PAWN's draws move to the estimate. The random numbers are not
+those of jaxgsa, so the intervals agree statistically.
 
 A call blocks its worker until it ends. The option `onDraws` is called after each batch with the number
 of resamples finished so far, which the worker can post to the page. To stop a run, end the worker.
