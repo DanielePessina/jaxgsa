@@ -158,6 +158,8 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 
 /** Why a method is left out for one output, or null. */
 export function whyNotOutput(method: MethodKey, { values }: YColumn): string | null {
+  if ((method === "pce" || method === "shapley") && values.every((v) => v === values[0])) return "this output has the same value in every row, so it has no variance to share out";
+
   return method === "borgonovo" && isDiscrete(values) ? "this output has only a few different values, and delta needs a continuous output" : null;
 }
 

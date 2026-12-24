@@ -53,7 +53,7 @@ Time from opening a file to all automatic results, measured on an Apple M1 Pro t
 
 The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. `range.golden.json` pins that case. `scripts/pce_range_golden.py` makes it.
 
-PCE and Shapley are left out when an input is a linear combination of others. The page warns when the design is near singular, and when the indices depend on the ridge.
+PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
 
 ## Engines
 

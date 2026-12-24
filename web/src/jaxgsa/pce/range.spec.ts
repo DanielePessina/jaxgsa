@@ -28,6 +28,27 @@ describe("PCE against the Python package", () => {
     expect(got.diagnostics?.ridgeSensitivity).toBeGreaterThan(1e-3);
   });
 
+  it("reports the explained variance of a fit with a ridge given by hand", () => {
+    const got = analyzePce(box(0, 1), Float64Array.from(raw.x.flat()), Float64Array.from(raw.y), { order: 5, ridge: 1, diagnostics: true });
+    // `jaxgsa.pce.analyze(order=5, ridge=1.0).explained_variance`
+    expect(got.diagnostics?.explainedVariance).toBeCloseTo(0.9941443302453575, 10);
+  });
+
+  it("gives NaN for an output with one value", () => {
+    const got = analyzeShapleyPce(box(0, 1), Float64Array.from(raw.x.flat()), raw.y.map(() => 0.3), { order: 3, diagnostics: true });
+
+    for (const key of ["S1", "ST", "Sh"] as const) expect([...got[key]]).toEqual([NaN, NaN, NaN]);
+    expect([...analyzePce(box(0, 1), Float64Array.from(raw.x.flat()), raw.y.map(() => 0.3)).ST]).toEqual([NaN, NaN, NaN]);
+    expect(got.diagnostics?.explainedVariance).toBeNaN();
+    expect(got.diagnostics?.stdY).toBeNaN();
+  });
+
+  it("refuses rows that are too few for order 1, and accepts one more", () => {
+    const fit = (n: number) => analyzePce(box(0, 1), raw.x.slice(0, n).flat(), raw.y.slice(0, n), { order: 3 });
+    expect(() => fit(7)).toThrow("7 rows cannot fit even the order-1 expansion");
+    expect(fit(8).order).toBe(1);
+  });
+
   it("gives the leave-one-out error of rows that the fit interpolates", () => {
     // 10 rows and 10 terms. `jaxgsa.pce.analyze(order=2, fit_ratio=1.0)` gives these numbers.
     const x = [

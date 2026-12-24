@@ -34,10 +34,10 @@ export interface PceFitOptions {
 
 /**
  * Fit-quality numbers for one output slice, as `analyze` reports them.
- * `explainedVariance` is NaN for a constant output (no variance to explain).
+ * `explainedVariance` and `stdY` are NaN for a constant output (no variance to explain).
  */
 export interface PceDiagnostics {
-  /** Sample variance of the fitted values over the sample variance of Y. */
+  /** 1 - the mean squared residual over the sample variance of Y, on the fitted rows. */
   explainedVariance: number;
   /** Exact leave-one-out RMSE from the hat-matrix diagonal, in the units of Y. */
   cvRmse: number;
@@ -65,6 +65,8 @@ export interface PceFit {
   mi: MultiIndex;
   /** Effective polynomial degree after _auto_order. */
   order: number;
+  /** Every value of the output is the same, so the coefficients are rounding error and the indices are undefined. */
+  constant: boolean;
   /** Present when `options.diagnostics` is true. */
   diagnostics?: PceDiagnostics;
 }
@@ -73,8 +75,8 @@ export interface PceFit {
  * Port of the `explained_variance` and `cv_rmse` definitions in
  * `pce/_analyze.py`, on host arrays.
  *
- * - explained_variance = var(Phi c) / var(Y), both sample (ddof 0) variances
- *   over the fitted rows; NaN when Y is constant (`_is_constant_slice`).
+ * - explained_variance = 1 - rmse^2 / var(Y), with the in-sample residuals and
+ *   the sample (ddof 0) variance over the fitted rows; NaN when Y is constant.
  * - cv_rmse = the root mean square of the leave-one-out residuals.
  */
 export function fitDiagnostics(
@@ -83,40 +85,18 @@ export function fitDiagnostics(
   loo: Float64Array,
 ): Pick<PceDiagnostics, "explainedVariance" | "cvRmse" | "stdY"> {
   const n = y.length;
-  let mean = 0;
-  let meanHat = 0;
-  let yMin = Infinity;
-  let yMax = -Infinity;
-
-  for (let i = 0; i < n; i++) {
-    mean += y[i];
-    meanHat += yhat[i];
-    yMin = Math.min(yMin, y[i]);
-    yMax = Math.max(yMax, y[i]);
-  }
-
-  mean /= n;
-  meanHat /= n;
-
-  let varY = 0;
-  let varHat = 0;
-  let sse = 0;
-
-  for (let i = 0; i < n; i++) {
-    varY += (y[i] - mean) ** 2;
-    varHat += (yhat[i] - meanHat) ** 2;
-    sse += loo[i] ** 2;
-  }
-
-  varY /= n;
-  varHat /= n;
+  const mean = y.reduce((sum, v) => sum + v, 0) / n;
+  const varY = isConstant(y) ? NaN : y.reduce((sum, v) => sum + (v - mean) ** 2, 0) / n;
+  const squares = y.reduce((sum, v, i) => sum + (v - yhat[i]) ** 2, 0) / n;
 
   return {
-    explainedVariance: yMax === yMin ? NaN : varHat / varY,
-    cvRmse: Math.sqrt(sse / n),
+    explainedVariance: 1 - squares / varY,
+    cvRmse: Math.sqrt(loo.reduce((sum, v) => sum + v ** 2, 0) / n),
     stdY: Math.sqrt(varY),
   };
 }
+
+const isConstant = (y: Float64Array) => y.every((v) => v === y[0]);
 
 /**
  * The shared PCE fit, mirroring `_fit_pce_core` for a scalar output: the
@@ -157,6 +137,12 @@ export function fitPce(
   const effOrder = autoOrder(D, N, order, fitRatio);
   const mi = buildMultiIndex(D, effOrder);
 
+  if (mi.nTerms > fitRatio * N) {
+    throw new Error(`pce: ${N} rows cannot fit even the order-1 expansion (${mi.nTerms} terms for ${D} inputs, at fitRatio ${fitRatio})`);
+  }
+
+  const constant = isConstant(yf);
+
   const { xRef, inputTypes } = mapToReference(xf, problem);
   // SAFETY: the design matrix is float64, (N, n_terms) row by row.
   const phi = buildDesignMatrix(xRef, mi, inputTypes, effOrder).dataSync() as Float64Array;
@@ -166,7 +152,7 @@ export function fitPce(
   // SAFETY: the coefficients are a host Float64Array, never shared memory.
   const coeffs = np.array(c as Float64Array<ArrayBuffer>, { dtype: np.float64 });
 
-  if (!options.diagnostics) return { coeffs, mi, order: effOrder };
+  if (!options.diagnostics) return { coeffs, mi, order: effOrder, constant };
   const yhat = predict(phi, c);
   const quality = fitDiagnostics(yf, yhat, looResiduals(phi, yf, yhat, fit, 0, options.ridge === undefined));
 
@@ -174,11 +160,12 @@ export function fitPce(
     coeffs,
     mi,
     order: effOrder,
+    constant,
     diagnostics: {
       ...quality,
       pivotShare: fit.pivotShare,
       // The fit of a constant output is rounding error, which any ridge moves.
-      ridgeSensitivity: Number.isNaN(quality.explainedVariance) ? 0 : ridgeSensitivity(fit, 0, (v) => totalIndex(v, mi)),
+      ridgeSensitivity: constant ? 0 : ridgeSensitivity(fit, 0, (v) => totalIndex(v, mi)),
     },
   };
 }
@@ -197,6 +184,9 @@ function totalIndex(c: Float64Array, { flat, D }: MultiIndex): Float64Array {
   return ST.map((v) => v / all);
 }
 
+/** The indices of a constant output are NaN, as in Python. */
+export const orUndefined = ({ constant }: PceFit, values: Float64Array): Float64Array => (constant ? values.map(() => NaN) : values);
+
 /**
  * `analyzePce`: fit the expansion on the given cloud and return first/total
  * Sobol indices, mirroring `jaxgsa.pce.analyze` for scalar output (no
@@ -212,5 +202,5 @@ export function analyzePce(
 
   const { S1, ST } = sobolFromCoefficients(fit.coeffs, fit.mi); // coeffs consumed
 
-  return { S1, ST, order: fit.order, diagnostics: fit.diagnostics };
+  return { S1: orUndefined(fit, S1), ST: orUndefined(fit, ST), order: fit.order, diagnostics: fit.diagnostics };
 }

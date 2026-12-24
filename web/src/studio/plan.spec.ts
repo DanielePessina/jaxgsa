@@ -3,7 +3,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { analyzeCloud, generateDesign, initEngine } from "@/site/engine";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
-import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, type PlanInput, type Sample } from "./plan";
+import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 const problem: ProblemSpec = {
   names: ["a", "b", "c"],
@@ -104,6 +104,15 @@ describe("which methods fit a table", () => {
     expect(isDiscrete(Float64Array.from({ length: 100 }, (_, i) => i % 20))).toBe(true);
     expect(isDiscrete(Float64Array.from({ length: 99 }, (_, i) => i % 20))).toBe(false);
     expect(isDiscrete(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(false);
+  });
+
+  it("leaves an output with one value out of PCE and Shapley", () => {
+    const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
+
+    for (const method of ["pce", "shapley"] as const) {
+      expect(whyNotOutput(method, same)).toContain("the same value in every row");
+      expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
+    }
   });
 
   it("knows what PAWN gives an input without effect", () => {
