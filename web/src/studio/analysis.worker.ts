@@ -1,15 +1,16 @@
 /** Computes off the main thread, so the page stays usable and work can be stopped. */
 
-import type { AnalysisResult, GeneratedDesign } from "@/site/model";
+import type { GeneratedDesign, TimedResult } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import { computeDesign, computeJob } from "./compute";
 import type { AnalysisJob, Progress } from "./engineApi";
+import type { EngineKey } from "./engines";
 
-export type AnalysisRequest = { kind: "generate"; recipe: DesignRecipe } | { kind: "run"; job: AnalysisJob };
+export type AnalysisRequest = { kind: "generate"; recipe: DesignRecipe } | { kind: "run"; engine: EngineKey; job: AnalysisJob };
 
 export type AnalysisReply =
   | { kind: "progress"; progress: Progress }
-  | { kind: "result"; result: AnalysisResult }
+  | { kind: "result"; result: TimedResult }
   | { kind: "design"; design: GeneratedDesign }
   | { kind: "done" }
   | { kind: "failed"; message: string };
@@ -24,6 +25,7 @@ self.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       send({ kind: "design", design: await computeDesign(request.recipe) });
     } else {
       await computeJob(
+        request.engine,
         request.job,
         (progress) => send({ kind: "progress", progress }),
         (result) => send({ kind: "result", result }),

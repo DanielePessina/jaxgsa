@@ -49,6 +49,10 @@ Time from opening a file to all automatic results, measured on an Apple M1 Pro t
 
 \* PCE and Shapley wait for a click. With 2,000 rows they took about 13 s. With 10,000 rows the estimate is 55 s per output.
 
+## Engines
+
+`engines.ts` lists the engines and the methods each one has. The page passes one engine key to `useStudy`. The key goes with every calculation, and it is part of the query key, so a change of engine computes again. A method that the engine does not have is left out with a reason. It never moves to another engine. The page and the exports name the engine and the calculation time. That time leaves out the start of the worker.
+
 ## Names in a table
 
 - `run_id` matches the rows of a returned run table. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.

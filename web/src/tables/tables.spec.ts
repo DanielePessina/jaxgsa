@@ -332,10 +332,11 @@ describe("the run table comes back", () => {
   it("exports results with the ranges and the rows left out", async () => {
     const x = design.samples;
     const y = { columns: [{ output: "y", time: 0, values: Float64Array.from({ length: design.nRuns }, (_, i) => model(i)) }], rowCount: design.nRuns, label: "" };
-    const results = [analyzeCloud("pce", problem, x, y, 2), analyzeCloud("pawn", problem, x, y, 2)];
+    const results = [analyzeCloud("pce", problem, x, y, 2), analyzeCloud("pawn", problem, x, y, 2)].map((r) => ({ ...r, engine: "jax", milliseconds: 20 }));
     const sheets = resultsWorkbook(results, { source: "a.csv", problem, rowsUsed: design.nRuns, leftOut: ["B3 is blank."], version: "1.3.1", data: [["Row", "x", "y"], [2, 1, 3]] });
     expect(sheets.map((s) => s.name)).toEqual(["pce", "pawn", "About", "Data"]);
     expect(sheets[2].rows).toContainEqual([null, "B3 is blank."]);
+    expect(sheets[2].rows).toContainEqual(["engine", "jax"]);
     expect(resultsTable(results)).toHaveLength(1 + 2 * 2 + 2);
   });
 });

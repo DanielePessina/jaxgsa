@@ -7,11 +7,11 @@
 import type { GeneratedDesign } from "@/site/model";
 import type { AnalysisReply, AnalysisRequest } from "./analysis.worker";
 import type { Engine } from "./engineApi";
-import { DESIGN_METHODS, GIVEN_METHODS } from "./methodFacts";
+import { ENGINES, type EngineKey } from "./engines";
 
 const CRASHED = "The calculation stopped. The table may be too large for this browser.";
 
-export function createWorkerEngine(): Engine {
+export function createWorkerEngine(engine: EngineKey): Engine {
   /** Ends the open request, or null when nothing is running. */
   let stop: (() => void) | null = null;
 
@@ -58,7 +58,7 @@ export function createWorkerEngine(): Engine {
   };
 
   return {
-    methods: [...DESIGN_METHODS, ...GIVEN_METHODS],
+    methods: ENGINES[engine].methods,
     cancel,
     generate: async (recipe) => {
       const made: GeneratedDesign[] = [];
@@ -74,7 +74,7 @@ export function createWorkerEngine(): Engine {
       return made[0];
     },
     run: (job, onProgress, onResult) =>
-      ask({ kind: "run", job }, (reply) => {
+      ask({ kind: "run", engine, job }, (reply) => {
         if (reply.kind === "progress") onProgress(reply.progress);
         else if (reply.kind === "result") onResult(reply.result);
 

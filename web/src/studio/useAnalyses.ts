@@ -8,9 +8,10 @@ import { useEffect, useMemo, useState } from "react";
 import { hashKey, useQueries } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type AnalysisResult, type GeneratedDesign } from "@/site/model";
-import type { Engine } from "./engineApi";
+import { yColumnLabel, type TimedResult, type GeneratedDesign } from "@/site/model";
+import { ENGINES, type EngineKey } from "./engines";
 import { METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { createWorkerEngine } from "./workerEngine";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 export interface Job extends PlanInput {
@@ -33,7 +34,7 @@ export interface MethodState {
   /** Outputs with a result, and outputs in total. */
   done: number;
   total: number;
-  result: AnalysisResult | null;
+  result: TimedResult | null;
   error: string | null;
   /** Outputs this method cannot take, with the reason. */
   skipped: ReadonlyMap<string, string>;
@@ -102,7 +103,7 @@ const chunks = <T,>(list: T[]): T[][] => {
 const unique = (list: string[]) => [...new Set(list)];
 
 /** One result from the parts that are ready, in the order of the outputs. */
-function merge(parts: AnalysisResult[], rows: number, given: boolean): AnalysisResult | null {
+function merge(parts: TimedResult[], rows: number, given: boolean): TimedResult | null {
   const [first] = parts;
 
   if (!first) return null;
@@ -110,6 +111,7 @@ function merge(parts: AnalysisResult[], rows: number, given: boolean): AnalysisR
   return {
     ...first,
     slices: parts.flatMap((p) => p.slices),
+    milliseconds: parts.reduce((sum, p) => sum + p.milliseconds, 0),
     notes: unique(parts.flatMap((p) => p.notes)),
     warnings: unique(parts.flatMap((p) => p.warnings ?? [])),
     settings: given ? { ...first.settings, rows } : first.settings,
@@ -117,18 +119,18 @@ function merge(parts: AnalysisResult[], rows: number, given: boolean): AnalysisR
 }
 
 /** `shown` is the label of the output on screen. Its results come first. */
-export function useAnalyses(createEngine: () => Engine, available: readonly MethodKey[], job: Job | null, shown: string | null) {
+export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
   /** Slow methods the user started, for the current key only. */
   const [started, setStarted] = useState<{ key: string; methods: MethodKey[] }>({ key: "", methods: [] });
 
   const plan = useMemo(() => {
     if (!job) return { tasks: [], left: [] };
     const left: { method: MethodKey; reason: string }[] = [];
+    const available: readonly MethodKey[] = ENGINES[engine].methods;
 
     const tasks = TASKS.flatMap((group) => {
       const methods = group.filter((m) => {
-        if (!available.includes(m)) return false;
-        const reason = whyNot(m, job);
+        const reason = whyNot(m, job) ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`);
 
         // Methods that need another run table are no surprise. They are not listed one by one.
         if (reason && (!METHOD_FACTS[m].ownRuns || job.design?.method === m)) left.push({ method: m, reason });
@@ -155,7 +157,7 @@ export function useAnalyses(createEngine: () => Engine, available: readonly Meth
     });
 
     return { tasks, left };
-  }, [job, available]);
+  }, [job, engine]);
 
   const parts = plan.tasks.flatMap((task, t) => {
     const asked = started.key === job?.key && started.methods.includes(task.methods[0]);
@@ -178,11 +180,11 @@ export function useAnalyses(createEngine: () => Engine, available: readonly Meth
 
         return queue.add(
           async () => {
-            const engine = createEngine();
-            const results: AnalysisResult[] = [];
-            signal.addEventListener("abort", engine.cancel);
+            const worker = createWorkerEngine(engine);
+            const results: TimedResult[] = [];
+            signal.addEventListener("abort", worker.cancel);
 
-            const finished = await engine.run(
+            const finished = await worker.run(
               {
                 problem: work.problem,
                 design: task.own ? work.design : null,

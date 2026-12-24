@@ -11,7 +11,7 @@ import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { parseOrder } from "@/site/analysisGuards";
 import { downloadBlob, downloadText } from "@/site/download";
-import { yColumnLabel, type AnalysisResult, type GeneratedDesign } from "@/site/model";
+import { yColumnLabel, type GeneratedDesign, type TimedResult } from "@/site/model";
 import { blankRow, rowToSpec, type ProblemRow } from "@/site/problemRows";
 import { load, save } from "@/site/session";
 import type { RawSheet, RawTable } from "@/tables/cells";
@@ -25,10 +25,11 @@ import { readText } from "@/tables/readText";
 import {
   countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
-import type { Engine } from "./engineApi";
+import { ENGINES, type EngineKey } from "./engines";
 import { exampleTable, filledRunTable, findExample } from "./examples";
 import { independentRuns, type Sample } from "./plan";
 import { useAnalyses, type Job } from "./useAnalyses";
+import { createWorkerEngine } from "./workerEngine";
 
 /** The distribution fields of a row, without its name. */
 export type InputRange = Omit<ProblemRow, "name">;
@@ -82,8 +83,7 @@ function pick(x: Float64Array, D: number, ids: number[]): Float64Array {
   return out;
 }
 
-export function useStudy(createEngine: () => Engine) {
-  const available = useMemo(() => createEngine().methods, [createEngine]);
+export function useStudy(engine: EngineKey) {
   const [view, setView] = useState<View>(() => open(readText(exampleTable(), "Reactor runs"), null, true));
 
   const [order, setOrder] = useState(() => {
@@ -130,10 +130,10 @@ export function useStudy(createEngine: () => Engine) {
     enabled: recipe !== null,
     queryFn: async ({ signal }) => {
       if (!recipe) throw new Error("There is no study to make.");
-      const engine = createEngine();
-      signal.addEventListener("abort", engine.cancel);
+      const worker = createWorkerEngine(engine);
+      signal.addEventListener("abort", worker.cancel);
 
-      return engine.generate(recipe);
+      return worker.generate(recipe);
     },
   });
 
@@ -221,7 +221,7 @@ export function useStudy(createEngine: () => Engine) {
 
   const parsedOrder = parseOrder(order);
   const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
-  const changes = [view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
+  const changes = [engine, view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
   const jobKey = hashKey(changes);
 
   const job = useMemo((): Job | null => {
@@ -232,7 +232,7 @@ export function useStudy(createEngine: () => Engine) {
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
-  const { methods, left } = useAnalyses(createEngine, available, job, output?.label ?? null);
+  const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
 
   // ------------------------------------------------------------------ opening
 
@@ -286,7 +286,7 @@ export function useStudy(createEngine: () => Engine) {
   // -------------------------------------------------------------- downloads
 
   const example = useMemo(() => (recipe ? findExample(recipe) : null), [recipe]);
-  const results: AnalysisResult[] = methods.flatMap((m) => m.result ?? []);
+  const results: TimedResult[] = methods.flatMap((m) => m.result ?? []);
 
   const download = async (work: () => Promise<void> | void) => {
     setSaveError(null);
@@ -302,6 +302,7 @@ export function useStudy(createEngine: () => Engine) {
   const missing = match?.missing ?? [];
 
   return {
+    engine: ENGINES[engine].title,
     view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
     making: recipe !== null && making.isPending,
     error: saveError ?? opening.error?.message ?? making.error?.message ?? null,

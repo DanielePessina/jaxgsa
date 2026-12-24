@@ -9,20 +9,20 @@ import type { ResultSlice } from "@/site/model";
 import { yColumnLabel } from "@/site/model";
 import { METHOD_FACTS } from "./methodFacts";
 import { rankOrder, ranks } from "./ranking";
-import { indexText } from "./text";
+import { durationText, indexText } from "./text";
 import type { MethodState } from "./useAnalyses";
 
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
   m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
-export function Compare({ methods, output, inputs }: { methods: MethodState[]; output: string; inputs: string[] }) {
+export function Compare({ engine, methods, output, inputs }: { engine: string; methods: MethodState[]; output: string; inputs: string[] }) {
   const [by, setBy] = useState<string | null>(null);
 
   const columns = methods.flatMap((m) => {
     const facts = METHOD_FACTS[m.method];
     const main = sliceOf(m, output)?.columns.find((c) => c.key === facts.main);
 
-    return main ? [{ key: m.method, title: facts.title, index: main.label, values: main.values, places: ranks(main.values), top: Math.max(...Array.from(main.values).filter(Number.isFinite), 0) }] : [];
+    return main ? [{ key: m.method, title: facts.title, index: main.label, values: main.values, places: ranks(main.values), time: durationText(m.result?.milliseconds ?? 0), top: Math.max(...Array.from(main.values).filter(Number.isFinite), 0) }] : [];
   });
 
   const sorted = columns.find((c) => c.key === by) ?? columns[0];
@@ -72,6 +72,10 @@ export function Compare({ methods, output, inputs }: { methods: MethodState[]; o
               ))}
             </TableRow>
           ))}
+          <TableRow className="text-muted-foreground">
+            <TableCell>Time, {engine}</TableCell>
+            {columns.map((c) => <TableCell key={c.key} className="tabular-nums">{c.time}</TableCell>)}
+          </TableRow>
         </TableBody>
       </Table>
     </div>

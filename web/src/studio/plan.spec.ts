@@ -120,7 +120,7 @@ it("one fit gives PCE and Shapley the same numbers as two fits", async () => {
   const sample = sampleOf(300);
   const y = { columns: sample.columns, rowCount: 300, label: "" };
   const together: AnalysisResult[] = [];
-  await computeJob({ problem, design: null, x: sample.x, y, methods: ["pce", "shapley"], order: 3 }, () => {}, (r) => together.push(r));
+  await computeJob("jax", { problem, design: null, x: sample.x, y, methods: ["pce", "shapley"], order: 3 }, () => {}, (r) => together.push(r));
   expect(together.map((r) => r.method)).toEqual(["pce", "shapley"]);
 
   for (const result of together) {

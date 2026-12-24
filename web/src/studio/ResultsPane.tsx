@@ -18,7 +18,7 @@ import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
-import { indexText, listText, plural, short } from "./text";
+import { durationText, indexText, listText, plural, short } from "./text";
 import type { MethodState } from "./useAnalyses";
 import type { Study } from "./useStudy";
 
@@ -140,6 +140,8 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
   return <Waiting>Computing {state.title}</Waiting>;
 }
 
+const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
+
 function MethodResult({ study, state, output }: { study: Study; state: MethodState; output: string }) {
   const slice = sliceOf(state, output);
   const { result } = state;
@@ -182,6 +184,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           </p>
         )}
         {result.notes.map((n) => <p key={n}>{n}</p>)}
+        <p>{study.engine} computed this in {durationText(result.milliseconds)}.{(state.method === "pce" || state.method === "shapley") && sharedFit(study) && " PCE and Shapley share one fit, so they show the same time."}</p>
         <p>
           Settings: {settingsText(result)}.{" "}
           <a href={facts.docs} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">How {facts.title} works</a>
@@ -313,7 +316,7 @@ function Results({ study }: { study: Study }) {
               <OutputPick study={study} />
               {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
               <TabsContent value="compare">
-                {compared.length > 0 ? <Compare methods={compared} output={output.label} inputs={problem.names} /> : <Waiting>Computing</Waiting>}
+                {compared.length > 0 ? <Compare engine={study.engine} methods={compared} output={output.label} inputs={problem.names} /> : <Waiting>Computing</Waiting>}
               </TabsContent>
             </div>
           </Tabs>

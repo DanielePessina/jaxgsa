@@ -7,7 +7,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign } from "@/site/model";
+import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign, type TimedResult } from "@/site/model";
 import { isText } from "./cells";
 import { RUN_ID } from "./interpret";
 
@@ -167,9 +167,9 @@ function resultRows(result: AnalysisResult): OutCell[][] {
 }
 
 /** One tidy table: one row per method, output, input and index. */
-export function resultsTable(results: AnalysisResult[]): OutCell[][] {
+export function resultsTable(results: TimedResult[]): OutCell[][] {
   return [
-    [...RESULTS_HEADER, "index", "value"],
+    [...RESULTS_HEADER, "index", "value", "engine"],
     ...results.flatMap((r) =>
       r.slices.flatMap((s) =>
         r.parameters.flatMap((p, i) =>
@@ -180,6 +180,7 @@ export function resultsTable(results: AnalysisResult[]): OutCell[][] {
             p,
             c.label,
             Number.isFinite(c.values[i]) ? c.values[i] : "not available",
+            r.engine,
           ]),
         ),
       ),
@@ -188,7 +189,7 @@ export function resultsTable(results: AnalysisResult[]): OutCell[][] {
 }
 
 /** One sheet per method, an "About" sheet with the settings, and the rows that were used. */
-export function resultsWorkbook(results: AnalysisResult[], context: ResultsContext): OutSheet[] {
+export function resultsWorkbook(results: TimedResult[], context: ResultsContext): OutSheet[] {
   const settings = (r: AnalysisResult) =>
     Object.entries(r.settings)
       .map(([k, v]) => `${k}: ${String(v)}`)
@@ -216,6 +217,8 @@ export function resultsWorkbook(results: AnalysisResult[], context: ResultsConte
         [],
         ...results.flatMap((r): OutCell[][] => [
           [r.method, settings(r) || "default settings"],
+          ["engine", r.engine],
+          ["calculation time in seconds", r.milliseconds / 1000],
           ...(r.warnings ?? []).map((w): OutCell[] => ["warning", w]),
           ...r.slices.flatMap((s): OutCell[][] =>
             s.fit

@@ -10,15 +10,13 @@ import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/site/ThemeToggle";
+import { ENGINES } from "@/studio/engines";
 import { METHOD_FACTS } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
 import { TablePane } from "@/studio/TablePane";
 import { useStudy } from "@/studio/useStudy";
-import { createWorkerEngine } from "@/studio/workerEngine";
 
 const RunTableDialog = lazy(() => import("@/studio/RunTableDialog"));
-
-const AVAILABLE = createWorkerEngine().methods;
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -51,7 +49,7 @@ function usePastedTable(onTable: (text: string) => void) {
 }
 
 function Page() {
-  const study = useStudy(createWorkerEngine);
+  const study = useStudy("jax");
   const [asking, setAsking] = useState(false);
 
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
@@ -101,7 +99,7 @@ function Page() {
         <Suspense>
           {asking && (
             <RunTableDialog
-              available={AVAILABLE}
+              available={ENGINES.jax.methods}
               onMake={(recipe) => {
                 study.startStudy(recipe);
                 setAsking(false);

@@ -251,7 +251,7 @@ test("own data: the compare tab ranks every input in every method, and sorts by 
   await studio.tab("Compare");
   const table = page.getByRole("tabpanel").getByRole("table");
   const first = table.getByRole("row").nth(1);
-  await expect(table.getByRole("row")).toHaveCount(5);
+  await expect(table.getByRole("row")).toHaveCount(6);
   await expect(first).toContainText("Temperature");
   await expect(first.getByRole("meter", { name: "Temperature (°C), PCE" })).toHaveAttribute("aria-valuetext", /^0\.5413, rank 1$/);
   await studio.button(/^Sort by PAWN/).click();

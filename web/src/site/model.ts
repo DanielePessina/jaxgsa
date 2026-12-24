@@ -133,4 +133,10 @@ export interface AnalysisResult {
   warnings?: string[];
 }
 
+/** A result with the engine that made it and the time it took, without the start of the worker. */
+export interface TimedResult extends AnalysisResult {
+  engine: string;
+  milliseconds: number;
+}
+
 export type AnalysisSettings = Record<string, string | number | boolean | null>;

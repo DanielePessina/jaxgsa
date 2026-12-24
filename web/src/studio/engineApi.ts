@@ -4,7 +4,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import type { AnalysisResult, GeneratedDesign, YData } from "@/site/model";
+import type { GeneratedDesign, TimedResult, YData } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import type { MethodKey } from "./methodFacts";
 
@@ -38,7 +38,7 @@ export interface Engine {
   run: (
     job: AnalysisJob,
     onProgress: (p: Progress) => void,
-    onResult: (r: AnalysisResult) => void,
+    onResult: (r: TimedResult) => void,
   ) => Promise<boolean>;
   /** Stop the current work at once. Does nothing when idle. New work also stops the old. */
   cancel: () => void;
