@@ -522,7 +522,7 @@ const Step = ({ n, title, children }: { n: number; title: string; children: Reac
 /** A study without results: take the table away, and bring it back. */
 function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
   return (
-    <ol className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
+    <ol data-tour="next" className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
       <Step n={1} title="Download the sampling design">
         <p className="text-muted-foreground">The Excel file remembers the study, so you can bring it back in any browser.</p>
         <span className="flex gap-2">
@@ -555,7 +555,7 @@ export function ResultsPane({ study, visit, onOpen, onEdit }: { study: Study; vi
           {study.recipe && !study.raw ? (
             study.making ? <div className="px-4"><Waiting>Generating the sampling design</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
           ) : (
-            <Empty>
+            <Empty data-tour="waiting">
               <EmptyHeader>
                 <EmptyTitle>{study.making ? "Generating the sampling design again" : "No results yet"}</EmptyTitle>
                 <EmptyDescription>{study.making ? "It takes a moment." : "The line above the table says what is needed first."}</EmptyDescription>

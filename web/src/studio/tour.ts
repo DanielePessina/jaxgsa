@@ -18,11 +18,13 @@ const selector = (part: string) => `[data-tour="${part}"]`;
 const STOPS: Stop[] = [
   step("table", "Your table", "One row per run. The columns are grouped into inputs, outputs and ignored ones. A click on the name of a group folds it.", "right"),
   step("column", "Settings of a column", "The arrow opens the settings: input, output or ignored, and the range of an input.", "bottom"),
+  step("next", "What comes next", "Download the design, run your model once per row, and bring the table back. The results then appear here.", "left"),
+  step("waiting", "The results appear here", "The line above the table says what is needed first.", "left"),
   step("output", "One output at a time", "All numbers on this side belong to this output. A click on an output in the table changes it too.", "bottom"),
   step("grid", "Every input in every method", "Each column has its own scale, so compare bars within a column. ± is the 95% interval, and the small number at the right is the rank. The arrow beside a method sorts by it.", "left"),
   step("method", "One method in detail", "The name opens all its numbers and how well it worked. The question mark explains the method.", "bottom"),
   step("plot", "The rows behind the numbers", "Your rows for one input and the output. A click on another input changes it.", "top"),
-  step("export", "Take the results with you", "Excel, CSV or an image. The help in the header has more, and starts this tour again.", "bottom"),
+  step("export", "Take the results with you", "Excel, CSV or an image. Help and this tour stay in the header.", "bottom"),
 ];
 
 /** The parts that are not on screen are left out. A table without results has no grid, for example. */

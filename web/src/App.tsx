@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { CircleHelp, FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, Route, TableProperties, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -66,7 +66,7 @@ function useTour(study: Study) {
     // The columns of the table get their place one frame after the table.
     const timer = setTimeout(() => {
       setAsked(false);
-      void import("@/studio/tour").then(({ startTour }) => startTour(() => document.getElementById("help")?.focus()));
+      void import("@/studio/tour").then(({ startTour }) => startTour(() => document.getElementById("tour")?.focus()));
     }, 150);
 
     return () => clearTimeout(timer);
@@ -82,10 +82,16 @@ function useTour(study: Study) {
   return { visit, start };
 }
 
-function HelpButton() {
+/** The help and the walkthrough stand at the same place, with or without a table. */
+function HelpButtons({ onTour }: { onTour: () => void }) {
   const show = useHelp();
 
-  return <Button id="help" variant="ghost" onClick={() => show("start")}><CircleHelp aria-hidden /> Help</Button>;
+  return (
+    <span className="flex items-center">
+      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[80rem]:sr-only">Help</span></Button>
+      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[80rem]:sr-only">Show me around</span></Button>
+    </span>
+  );
 }
 
 function Page() {
@@ -126,14 +132,14 @@ function Page() {
               <Button variant={CALM ? "outline" : "default"} onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
             </>
           )}
-          <HelpButton />
+          <HelpButtons onTour={startTour} />
           <EngineSwitch engine={engine} onChange={setEngine} />
           <ThemeToggle />
         </span>
         <input {...getInputProps({ "aria-label": "Table file" })} />
       </header>
       <main className="min-h-0 flex-1">
-        {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} onTour={startTour} /> : <ResizablePanelGroup orientation="horizontal">
+        {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} /> : <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel defaultSize="46%" minSize="25%"><TablePane study={study} /></ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
           <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>

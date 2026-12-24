@@ -27,7 +27,6 @@ test("help: the header opens it, and a question mark opens the method", async ({
 });
 
 test("tour: it walks over the page with the keyboard, and Esc ends it", async ({ studio, page }) => {
-  await studio.button("Help").click();
   await studio.button("Show me around").click();
   const stop = page.locator(".studio-tour");
   await expect(stop).toContainText("1 of 7");
@@ -42,7 +41,7 @@ test("tour: it walks over the page with the keyboard, and Esc ends it", async ({
 
   await page.keyboard.press("Escape");
   await expect(stop).toHaveCount(0);
-  await expect(studio.button("Help")).toBeFocused();
+  await expect(studio.button("Show me around")).toBeFocused();
   studio.expectClean();
 });
 
@@ -50,9 +49,16 @@ test("tour: it loads an example only when there is no table", async ({ studio, p
   await studio.open(file("mine.csv", toText(labTable())));
   await studio.button("Help").click();
   await studio.button("Show me around").click();
-  await expect(page.locator(".studio-tour")).toBeVisible();
+  await expect(page.locator(".studio-tour")).toContainText("1 of 7");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("mine.csv");
+
+  // A table without results has fewer stops.
+  await studio.open(file("no-numbers.csv", "a,b\nx,y\nz,w\n"));
+  await studio.button("Show me around").click();
+  await expect(page.locator(".studio-tour")).toContainText("Your table");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".studio-tour")).toHaveCount(0);
 
   await page.reload();
   const blank = new Studio(page);

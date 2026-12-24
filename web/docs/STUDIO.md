@@ -75,7 +75,7 @@ PCE and Shapley are left out when an input is a linear combination of others. Th
 
 ## Help and walkthrough
 
-`HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic.
+`HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic. "Help" and "Show me around" stand in the header, with and without a table.
 
 `tour.ts` holds the walkthrough. It uses driver.js (MIT), which loads only when the walkthrough starts. Each stop points at an element with a `data-tour` attribute. A stop without its element is left out. Without a table, the walkthrough loads the first example. It never replaces a table.
 
