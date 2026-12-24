@@ -905,16 +905,21 @@ def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
         assert np.isfinite(np.asarray(values)[:, 0, 0, 1]).all()
 
 
-def test_effects_whose_squares_overflow_do_not_give_a_zero_sigma():
-    """Float32 effects near 1e20: sigma is not representable, and must not read as 0."""
+def test_bootstrap_of_effects_whose_squares_overflow():
+    """Float32 effects near 1e20: their squares do not fit, but sigma does."""
     from jaxgsa._core.bootstrap import draw_row_matrix
     from jaxgsa.morris._analyze import _bootstrap_draws
 
     effects = np.random.default_rng(0).normal(size=(64, 3, 1, 1)) * 1e20
     rows = draw_row_matrix(jax.random.key(0), 20, 64)
     mu, mu_star, sigma = _bootstrap_draws(jnp.asarray(effects, jnp.float32), rows, None)
-    assert np.isfinite(mu).all() and np.isfinite(mu_star).all()
-    assert not np.isfinite(sigma).any()
+    drawn = effects[np.asarray(rows)][..., 0, 0]  # (resamples, trajectories, parameters)
+    for got, want in (
+        (mu, drawn.mean(axis=1)),
+        (mu_star, np.abs(drawn).mean(axis=1)),
+        (sigma, drawn.std(axis=1, ddof=1)),
+    ):
+        np.testing.assert_allclose(np.asarray(got)[:, 0, 0] / 1e20, want / 1e20, atol=1e-5)
 
 
 def test_float32_outputs_stay_float32_under_x64():

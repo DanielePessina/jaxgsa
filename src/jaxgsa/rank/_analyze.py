@@ -288,7 +288,9 @@ def _rank_columns(
         # the lag product and the variance gain its square, so their ratio
         # goes to 1 (float32, Y = 1 + 1e-6 * x1, N = 256: an inert input
         # scored 0.45, exact -0.07). See jaxgsa._core.moments.
-        centred = _moments.centre(cols, axis=0)
+        # The index does not depend on the scale. Without the shrink, the squares
+        # of outputs above about 1e19 (float32) or 1e154 (float64) overflow.
+        centred = _moments.centre(_moments.shrink_large(cols), axis=0)
         variance = jnp.mean(centred**2, axis=0)  # (width,)
         # The zero-variance warning's own test. On a constant column the
         # ratio below is 0 / 0, or 1.0 if the centring leaves one repeated

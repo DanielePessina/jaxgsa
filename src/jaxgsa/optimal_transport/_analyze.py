@@ -59,6 +59,7 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
@@ -412,7 +413,9 @@ def _ot_1d_kernel(
         indices.
     """
     dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
-    Y_cols = Y_cols.astype(dtype)
+    # The indices do not depend on the scale, and the squares of large outputs
+    # must not overflow.
+    Y_cols = _moments.shrink_large(Y_cols.astype(dtype))
     # Every quantity below is a difference of Y values (the W2^2 gap, the
     # advective mean shift), so a column-wide shift cancels exactly in
     # exact arithmetic. Centering first keeps that cancellation accurate in
@@ -1544,11 +1547,14 @@ def analyze(
             marginal violation. ``None`` selects ``1e-9`` in float64 and
             ``1e-6`` in float32, where a tighter value is unresolvable.
             One warning is emitted if any solve fails to converge. In
-            float32 the residual can stop falling a little above ``1e-6``
-            for a large cloud, because the residual is a sum over ``N``
-            rounded terms. The cost itself is converged there, so raising
-            ``max_iter`` does not clear the warning. Raise ``tol`` or
-            enable float64 if you need it silent.
+            float32 the residual can stop falling a little above ``1e-6``,
+            because it is a sum over ``N`` rounded terms. A Sinkhorn loop
+            that finds no progress over about 200 updates there stops
+            before ``max_iter``, so raising ``max_iter`` does not always
+            clear the warning. The indices are then less exact: with
+            heavy-tailed outputs, a solve was up to 3e-4 (relative) from its
+            float64 value in the tested cases. Float64 data, or a larger
+            ``tol``, clears it.
 
             Cost: the time is spent in the solves. A Sinkhorn update
             costs about 1 to 3 ns times ``N * P``, where
@@ -1954,10 +1960,10 @@ def analyze(
         if n_bad:
             warnings.warn(
                 f"jaxgsa.optimal_transport: {n_bad} of {n_solves} Sinkhorn solves did not reach "
-                f"tol={tol:g} within max_iter={max_iter}; results use the last "
-                "iterate (consider raising max_iter or epsilon, loosening tol, or "
-                "enabling jax x64: in float32 the residual cannot fall below "
-                "its rounding floor, so more iterations do not help there)",
+                f"tol={tol:g} (max_iter={max_iter}); results use the last iterate. "
+                "Consider raising max_iter or epsilon, loosening tol, or enabling jax "
+                "x64. In float32 a solve can also stop before max_iter, when its "
+                "residual makes no more progress near the rounding limit",
                 stacklevel=2,
                 category=JaxgsaWarning,
             )
