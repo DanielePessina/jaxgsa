@@ -351,3 +351,33 @@ def test_integer_outputs_give_the_indices_of_the_same_floats(dtype, order, x64):
     ]:
         assert a.dtype == b.dtype
         np.testing.assert_allclose(a, b, rtol=0, atol=1e-10 if x64 else 1e-4)
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("x64", [False, True])
+def test_unsigned_outputs_in_chunks_and_inside_jit(dtype, order, x64):
+    """The row batches, the output chunks and a traced ``indices`` take the same conversion."""
+    X = np.random.default_rng(0).random((400, 3))
+    y = np.round(20 * X[:, 0] + 10 * X[:, 1] * X[:, 2])
+    Y = np.stack([y, y.max() - y, np.round(y / 2)], axis=1)
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    chunks: dict[str, Any] = {"batch_size": 150, "slice_chunk_size": 2}
+    boot: dict[str, Any] = {"n_bootstrap": 3, "key": jax.random.key(0), "verbose": False}
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_j = jnp.asarray(X, _dtype(x64))
+
+        def run(Y_j):
+            fit = hdmr.analyze(problem, X_j, Y_j, order=order, **chunks, **boot)
+            sh = shapley.analyze(problem, X_j, Y_j, backend="hdmr", order=order, **chunks, **boot)
+            hdmr_jit = jax.jit(lambda a: hdmr.indices(problem, X_j, a, order=order))(Y_j)
+            sh_jit = jax.jit(
+                lambda a: shapley.indices(problem, X_j, a, backend="hdmr", order=order)
+            )(Y_j)
+            return (fit.S, fit.S_conf, sh.Sh, sh.Sh_conf, hdmr_jit, sh_jit)
+
+        got, ref = run(jnp.asarray(Y.astype(dtype))), run(jnp.asarray(Y, _dtype(x64)))
+    atol = 1e-10 if x64 else 1e-4
+    for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(ref), strict=True):
+        np.testing.assert_allclose(a, b, rtol=0, atol=atol)
