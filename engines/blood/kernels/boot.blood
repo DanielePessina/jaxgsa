@@ -1,0 +1,333 @@
+/// Percentile bootstrap intervals. A resample is a row of counts, how often each design group was
+/// drawn, and every index is a function of count-weighted means. So one matrix product, counts
+/// times per-group features, gives all resamples.
+namespace gsablood
+
+/// Most `f64` values in one count or feature matrix (64 MB).
+const MATRIX: u64 = 8388608
+
+/// Below this share of the mean square, a resample variance may be rounding alone.
+const TINY_DRAW: f64 = 1e-9
+
+/// jaxgsa's rule for its warning: a draw above `LARGE_INDEX` that divides by less than
+/// `NEAR_CONSTANT` of the output variance.
+const LARGE_INDEX: f64 = 10.0
+const NEAR_CONSTANT: f64 = 1e-5
+
+/// Features per slice: A + B, A^2 + B^2, then per input `B (AB_j - A)` and `(AB_j - A)^2`, then
+/// `A B` and the symmetric pair products.
+fn Design.features(g: Design) -> u64 { 2 + 2 * g.d + if g.second { 1 + g.pairs() } else { 0 } }
+/// Reported indices per slice: S1, ST and the pairs `j < k` of S2.
+fn Design.indices(g: Design) -> u64 { 2 * g.d + g.pairs() }
+
+/// `n` draws with replacement, two from each splitmix64 word, counted into `row`.
+@overflow(wrap)
+fn count_row(seed: u64, n: u64, mut row: [f64]) {
+    for i in 0..n { row[i] = 0.0 }
+    let x = seed
+    for i in 0..(n + 1) / 2 {
+        x += 0x9E3779B97F4A7C15
+        let z = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+        z = z ^ (z >> 31)
+        row[((z >> 32) * n) >> 32] += 1.0
+        if 2 * i + 1 < n { row[((z & 0xFFFFFFFF) * n) >> 32] += 1.0 }
+    }
+}
+
+/// The stream of resample `r`. It depends on `r` alone, not on the block sizes or threads.
+@overflow(wrap)
+fn row_seed(seed: u64, r: u64) -> u64 {
+    let z = (seed + 1) * 0xD6E8FEB86659FD93 + r * 0xA0761D6478BD642F
+    z = (z ^ (z >> 32)) * 0xE7037ED1A0B428DB
+    z ^ (z >> 29)
+}
+
+/// Fills the feature rows of the groups from `g0`, for the slices `lo..hi`. Feature `f` of slice
+/// `s` is at column `f * (hi - lo) + s - lo`.
+fn features(y: [f64], g: Design, g0: u64, lo: u64, hi: u64, mean: [f64], mut out: [f64]) {
+    let w = hi - lo
+    let d = g.d
+    let st = g.st
+    let width = g.features() * w
+    let c = mean[lo..hi]
+    for i in 0..out.len() / width {
+        let o = i * width
+        let r = (g0 + i) * g.step() * st
+        let a = y[r + lo..r + hi]
+        let rb = r + (g.step() - 1) * st
+        let b = y[rb + lo..rb + hi]
+        for s in 0..w {
+            let ac = a[s] - c[s]
+            let bc = b[s] - c[s]
+            out[o + s] = ac + bc
+            out[o + w + s] = ac * ac + bc * bc
+            if g.second { out[o + (2 + 2 * d) * w + s] = ac * bc }
+        }
+        for j in 0..d {
+            let ab = y[r + (j + 1) * st + lo..r + (j + 1) * st + hi]
+            let f = o + (2 + j) * w
+            set_cross(mut out[f..f + w], a, b, ab, c)
+            set_square(mut out[f + d * w..f + d * w + w], a, ab)
+        }
+        if g.second {
+            let f = o + (3 + 2 * d) * w
+            for j in 0..d {
+                let abj = r + (j + 1) * st + lo
+                let k = j + 1
+                while k < d {
+                    let abk = r + (k + 1) * st + lo
+                    for s in 0..w {
+                        let p = (y[abj + d * st + s] - c[s]) * (y[abk + s] - c[s])
+                        out[f + s] = 0.5 * (p + (y[abk + d * st + s] - c[s]) * (y[abj + s] - c[s]))
+                    }
+                    f += w
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+/// [[is_constant]] over the groups a resample drew.
+fn is_constant_draw(y: [f64], g: Design, s: u64, count: [f64]) -> bool {
+    let first: Option<f64> = .None
+    for i in 0..g.n {
+        if count[i] > 0.0 {
+            let r = i * g.step() * g.st + s
+            let v = first ?? y[r]
+            first = .Some(v)
+            if y[r] != v || y[r + (g.step() - 1) * g.st] != v { return false }
+        }
+    }
+    true
+}
+
+/// `1 / variance` of slice `lo + s` for each resample in `m`, NaN where the variance is zero.
+fn inverse_variance(y: [f64], g: Design, slice: u64, s: u64, w: u64, m: [f64], counts: [f64], mut out: [f64]) {
+    let width = g.features() * w
+    let n = g.n.to_f64()
+    for i in 0..out.len() {
+        let pm = m[i * width + s] / (2.0 * n)
+        let e2 = m[i * width + w + s] / (2.0 * n)
+        let v = e2 - pm * pm
+        let tiny = v <= TINY_DRAW * e2
+        out[i] = if v > 0.0 && !(tiny && is_constant_draw(y, g, slice, counts[i * g.n..(i + 1) * g.n])) { 1.0 / v } else { std.f64.NAN }
+    }
+}
+
+/// One index of one slice, for each resample in `m`.
+fn index_draws(g: Design, q: u64, s: u64, w: u64, m: [f64], inv: [f64], mut out: [f64]) {
+    let d = g.d
+    let width = g.features() * w
+    let n = g.n.to_f64()
+    if q < 2 * d {
+        let scale = if q < d { 1.0 / n } else { 0.5 / n }
+        for i in 0..out.len() { out[i] = m[i * width + (2 + q) * w + s] * scale * inv[i] }
+        return
+    }
+    let j: u64 = 0
+    let p = q - 2 * d
+    while p >= d - 1 - j {
+        p -= d - 1 - j
+        j += 1
+    }
+    let k = j + 1 + p
+    for i in 0..out.len() {
+        let r = i * width + s
+        let t = m[r + (3 + q) * w] - m[r + (2 + 2 * d) * w] - m[r + (2 + j) * w] - m[r + (2 + k) * w]
+        out[i] = t / n * inv[i]
+    }
+}
+
+/// Moves the `k`-th smallest value to `xs[k]`, with no larger value before it.
+fn select(mut xs: [f64], k: u64) {
+    let lo: u64 = 0
+    let hi = xs.len() - 1
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < xs[lo] { swap(mut xs, mid, lo) }
+        if xs[hi] < xs[lo] { swap(mut xs, hi, lo) }
+        if xs[hi] < xs[mid] { swap(mut xs, hi, mid) }
+        let pivot = xs[mid]
+        let i = lo
+        let j = hi
+        while i <= j {
+            while xs[i] < pivot { i += 1 }
+            while xs[j] > pivot { j -= 1 }
+            if i <= j {
+                swap(mut xs, i, j)
+                i += 1
+                if j == 0 { break }
+                j -= 1
+            }
+        }
+        if k <= j { hi = j } else if k >= i { lo = i } else { return }
+    }
+}
+
+@inline
+fn swap(mut xs: [f64], i: u64, j: u64) {
+    let t = xs[i]
+    xs[i] = xs[j]
+    xs[j] = t
+}
+
+/// The linear-interpolation quantile, NumPy's default. Reorders `xs`.
+fn quantile(mut xs: [f64], p: f64) -> f64 {
+    if xs.len() == 0 { return std.f64.NAN }
+    let at = p * (xs.len() - 1).to_f64()
+    let k = std.num.min(at.floor().to_u64(), xs.len() - 1)
+    select(mut xs, k)
+    let low = xs[k]
+    if k + 1 == xs.len() { return low }
+    let next = xs[k + 1]
+    for i in k + 2..xs.len() { if xs[i] < next { next = xs[i] } }
+    low + (at - k.to_f64()) * (next - low)
+}
+
+/// Writes the lower and upper endpoint of `draws` without its NaNs, then how many NaNs an index
+/// with some usable draws has, and how many draws are above [[LARGE_INDEX]].
+fn interval(mut draws: [f64], level: f64, mut out: [f64]) {
+    let kept: u64 = 0
+    let large: u64 = 0
+    for i in 0..draws.len() {
+        let x = draws[i]
+        if !x.is_nan() {
+            draws[kept] = x
+            kept += 1
+            if x.abs() > LARGE_INDEX { large += 1 }
+        }
+    }
+    out[2] = if kept > 0 { (draws.len() - kept).to_f64() } else { 0.0 }
+    out[3] = large.to_f64()
+    let tail = (1.0 - level) / 2.0
+    out[0] = quantile(mut draws[0..kept], tail)
+    out[1] = quantile(mut draws[0..kept], 1.0 - tail)
+}
+
+/// Where the counts of the resamples come from.
+@derive(Copy)
+enum Source { Seed(u64), Given }
+
+/// Computes the draws of the slices `lo..hi` into `draws`, `(indices, hi - lo, r)`. `rb` resamples
+/// go through the matrix product together. `counts` holds one block, or all of them when given.
+fn draw_slices(y: [f64], g: Design, lo: u64, hi: u64, mean: [f64], r: u64, rb: u64, source: Source, mut counts: [f64], mut inv: [f64], mut draws: [f64]) needs { std.tasks.Tasks, Cblas } {
+    let w = hi - lo
+    let n = g.n
+    let width = g.features() * w
+    let feats: Vec<f64> = Vec.filled(n * width, 0.0)
+    let rows = std.num.max(1, 32768 / width)
+    std.tasks.par_for_chunks_mut(mut feats.view_of_mut(), rows * width, |t: u64, mut part: [f64]| -> () {
+        features(y, g, t * rows, lo, hi, mean, mut part)
+    })
+    let m: Vec<f64> = Vec.filled(rb * width, 0.0)
+    let r0: u64 = 0
+    while r0 < r {
+        let len = std.num.min(rb, r - r0)
+        if source is .Seed(seed) {
+            let per = std.num.max(1, 32768 / n)
+            // One block that holds every resample is drawn once and reused by the later slices.
+            if rb < r || lo == 0 {
+                std.tasks.par_for_chunks_mut(mut counts[0..len * n], per * n, |t: u64, mut part: [f64]| -> () {
+                    for i in 0..part.len() / n { count_row(row_seed(seed, r0 + t * per + i), n, mut part[i * n..(i + 1) * n]) }
+                })
+            }
+        }
+        let c = counts[0..len * n]
+        Cblas.dgemm(101, 111, 111, len.to_i32(), width.to_i32(), n.to_i32(), 1.0, c, n.to_i32(), feats, width.to_i32(), 0.0, mut m.view_of_mut(), width.to_i32())
+        std.tasks.par_for_chunks_mut(mut inv, r, |s: u64, mut part: [f64]| -> () {
+            inverse_variance(y, g, lo + s, s, w, m, c, mut part[r0..r0 + len])
+        })
+        std.tasks.par_for_chunks_mut(mut draws, r, |t: u64, mut part: [f64]| -> () {
+            let s = t % w
+            index_draws(g, t / w, s, w, m, inv[s * r + r0..s * r + r0 + len], mut part[r0..r0 + len])
+        })
+        r0 += len
+    }
+}
+
+/// The mean of each slice over every design row, as the point estimate uses it.
+fn means(y: [f64], g: Design) -> Vec<f64> needs { std.tasks.Tasks } {
+    let c = centres(y, g)
+    let acc = sums(y, g, c)
+    let m: Vec<f64> = Vec.filled(g.st, 0.0)
+    for s in 0..g.st { m[s] = c[s] + mean_of(acc, g, s) }
+    m
+}
+
+/// The variance of slice `s` over every design row.
+fn slice_variance(y: [f64], g: Design, s: u64, mean: f64) -> f64 {
+    let rows = g.n * g.step()
+    let t: f64 = 0.0
+    for i in 0..rows {
+        let e = y[i * g.st + s] - mean
+        t += e * e
+    }
+    t / rows.to_f64()
+}
+
+/// Percentile intervals at `level` from `r` seeded resamples. `out` is `(indices, st, 2)`, with
+/// S1, ST and then the pairs `j < k` of S2.
+/// `stats` is `3 + 2 r` long: the NaN draws left out of S1, ST and S2, then per resample whether
+/// it gave one, then per resample its large draws from a nearly constant output. Returns 0, or 1 when a size does not match.
+@export("gsa_bootstrap")
+pub fn bootstrap(y: [f64], n: u64, d: u64, st: u64, second: u32, r: u64, seed: u64, level: f64, mut out: [f64], mut stats: [f64]) -> i32 {
+    let g = Design { n, d, st, second: second == 1 }
+    if !g.valid(y.len()) || r == 0 || out.len() != g.indices() * st * 2 || stats.len() != 3 + 2 * r { return 1 }
+    let q = g.indices()
+    let rb = std.num.clamp(MATRIX / n, 1, r)
+    let sb = std.num.clamp(MATRIX / (std.num.max(n, r) * g.features()), 1, st)
+    for x in mut stats { x = 0.0 }
+    let counts: Vec<f64> = Vec.filled(rb * n, 0.0)
+    let lo: u64 = 0
+    provide { std.tasks.PoolTasks, Cblas } {
+        let mean = means(y, g)
+        while lo < st {
+            let w = std.num.min(sb, st - lo)
+            let draws: Vec<f64> = Vec.filled(q * w * r, 0.0)
+            let inv: Vec<f64> = Vec.filled(w * r, 0.0)
+            draw_slices(y, g, lo, lo + w, mean, r, rb, .Seed(seed), mut counts.view_of_mut(), mut inv.view_of_mut(), mut draws.view_of_mut())
+            // Each task keeps its draws and its results side by side.
+            let ends: Vec<f64> = Vec.filled(q * w * 4, 0.0)
+            std.tasks.par_for_chunks_mut(mut ends.view_of_mut(), 4, |t: u64, mut part: [f64]| -> () {
+                let mine = draws.view_of()[t * r..(t + 1) * r].to_vec()
+                interval(mut mine.view_of_mut(), level, mut part)
+            })
+            for t in 0..q * w {
+                let at = (t / w * st + lo + t % w) * 2
+                out[at] = ends[4 * t]
+                out[at + 1] = ends[4 * t + 1]
+                let mine = draws.view_of()[t * r..(t + 1) * r]
+                if ends[4 * t + 2] > 0.0 {
+                    stats[std.num.min(t / w / d, 2)] += ends[4 * t + 2]
+                    for i in 0..r { if mine[i].is_nan() { stats[3 + i] = 1.0 } }
+                }
+                if ends[4 * t + 3] > 0.0 {
+                    let s = t % w
+                    let limit = NEAR_CONSTANT * slice_variance(y, g, lo + s, mean[lo + s])
+                    for i in 0..r {
+                        if mine[i].abs() > LARGE_INDEX && 1.0 / inv[s * r + i] < limit { stats[3 + r + i] += 1.0 }
+                    }
+                }
+            }
+            lo += w
+        }
+    }
+    0
+}
+
+/// The draws themselves, `(indices, st, r)`, for counts given as `(r, n)`. For tests.
+@export("gsa_draws")
+pub fn draws_of(y: [f64], n: u64, d: u64, st: u64, second: u32, counts: [f64], mut out: [f64]) -> i32 {
+    let g = Design { n, d, st, second: second == 1 }
+    let r = counts.len() / std.num.max(n, 1)
+    if !g.valid(y.len()) || r == 0 || out.len() != g.indices() * st * r { return 1 }
+    let own = counts.to_vec()
+    let inv: Vec<f64> = Vec.filled(st * r, 0.0)
+    provide { std.tasks.PoolTasks, Cblas } {
+        let mean = means(y, g)
+        draw_slices(y, g, 0, st, mean, r, r, .Given, mut own.view_of_mut(), mut inv.view_of_mut(), mut out)
+    }
+    0
+}
