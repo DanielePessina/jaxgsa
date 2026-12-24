@@ -1,0 +1,183 @@
+/// Borgonovo's delta and the given-data first-order index, by jaxgsa's class-density estimator.
+namespace gsablood
+
+/// Sizes and settings. `factor` and `floor` are NaN for the Silverman rule and the automatic floor.
+@derive(Copy)
+struct Delta { n: u64, cols: u64, reps: u64, d: u64, points: u64, factor: f64, tol: f64, floor: f64 }
+
+/// Numbers per layout entry: inputs, count rows (1 or inputs), classes and class width.
+const LAYOUT: u64 = 4
+/// Numbers per column: 0 usable, 1 constant or 2 non-finite, then the lowest value and the range.
+const COLUMN: u64 = 3
+/// Kernel evaluations per task, about a millisecond. The split does not depend on threads.
+const WORK: u64 = 8388608
+
+fn Delta.bandwidth(g: Delta, count: u64, std: f64) -> f64 {
+    let factor = if g.factor.is_nan() { (0.75 * count.to_f64()).pow(-0.2) } else { g.factor }
+    factor * std
+}
+
+/// Describes column `c` of `y` in `out`, followed by its values moved to a mean of zero.
+fn load_column(y: [f64], g: Delta, c: u64, mut out: [f64]) {
+    let low = y[c]
+    let high = y[c]
+    let finite = true
+    for i in 0..g.n {
+        let v = y[i * g.cols + c]
+        out[COLUMN + i] = v
+        if !v.is_finite() { finite = false }
+        if v < low { low = v }
+        if v > high { high = v }
+    }
+    let x = out[COLUMN..COLUMN + g.n]
+    let mean = sum_of(x) / g.n.to_f64()
+    let constant = low == high || sum_squares(x, mean) / g.n.to_f64() == 0.0
+    out[0] = if !finite { 2.0 } else if constant { 1.0 } else { 0.0 }
+    out[1] = low - mean
+    out[2] = high - low
+    for i in 0..g.n { out[COLUMN + i] -= mean }
+}
+
+@inline
+fn gather(x: [f64], at: [i32], mut out: [f64]) {
+    for i in 0..at.len() { out[i] = x[at[i].to_u64()] }
+}
+
+/// The area between two curves, by the trapezoid rule.
+fn area_between(a: [f64], b: [f64], step: f64) -> f64 {
+    let last = a.len() - 1
+    let t: f64 = -0.5 * ((a[0] - b[0]).abs() + (a[last] - b[last]).abs())
+    let v = a.len() / 4 * 4
+    let total = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        total = total + std.simd.f64x4.abs(std.simd.f64x4.load_slice(a, s) - std.simd.f64x4.load_slice(b, s))
+        s += 4
+    }
+    while s < a.len() {
+        t += (a[s] - b[s]).abs()
+        s += 1
+    }
+    (t + std.simd.f64x4.reduce_add(total)) * step
+}
+
+/// Buffers of one task: gathered samples, both densities and the work space.
+struct Room { x: Vec<f64>, all: Vec<f64>, class: Vec<f64>, w: Scratch }
+
+/// The indices of one column and replicate: `out` gets delta, S1, whether the resample is constant
+/// and whether a class needed the bandwidth floor.
+fn one_delta(x: [f64], info: [f64], g: Delta, rep: u64, rows: [i32], layout: [u64], classes: [i32], counts: [i64], mut room: Room, mut out: [f64]) {
+    let n = g.n.to_f64()
+    if info[0] == 2.0 {
+        for i in 0..2 * g.d { out[i] = std.f64.NAN }
+        return
+    }
+    gather(x, rows[rep * g.n..(rep + 1) * g.n], mut room.x.view_of_mut())
+    let first = room.x[0]
+    let same = true
+    for i in 0..g.n { if room.x[i] != first { same = false } }
+    if same { out[2 * g.d] = 1.0 }
+    if same || info[0] == 1.0 { return }
+
+    let mean = sum_of(room.x.view_of()[0..g.n]) / n
+    let square = sum_squares(room.x.view_of()[0..g.n], mean)
+    let var = square / n
+    let h_all = g.bandwidth(g.n, (square / std.num.max(g.n - 1, 1).to_f64()).sqrt())
+    let step = info[2] / (g.points - 1).to_f64()
+    let floor = if g.floor.is_nan() { let tenth = 0.1 * h_all; if tenth > step { tenth } else { step } } else { g.floor * h_all }
+    let grid = Grid { low: info[1], step, points: g.points }
+    density(room.x.view_of()[0..g.n], h_all, grid, mut room.w, mut room.all.view_of_mut())
+
+    let class_base: u64 = 0
+    let count_base: u64 = 0
+    let input: u64 = 0
+    for l in 0..layout.len() / LAYOUT {
+        let inputs = layout[LAYOUT * l]
+        let count_rows = layout[LAYOUT * l + 1]
+        let m = layout[LAYOUT * l + 2]
+        let width = layout[LAYOUT * l + 3]
+        for j in 0..inputs {
+            let delta: f64 = 0.0
+            let between: f64 = 0.0
+            for k in 0..m {
+                let count = counts[count_base + (rep * count_rows + if count_rows == 1 { 0 } else { j }) * m + k].to_u64()
+                if count == 0 { continue }
+                let at = class_base + ((rep * inputs + j) * m + k) * width
+                gather(x, classes[at..at + count], mut room.x[0..count])
+                let size = count.to_f64()
+                let own = sum_of(room.x.view_of()[0..count]) / size
+                let std = (sum_squares(room.x.view_of()[0..count], own) / std.num.max(count - 1, 1).to_f64()).sqrt()
+                let h = g.bandwidth(count, std)
+                if h < g.tol * h_all {
+                    h = floor
+                    out[2 * g.d + 1] = 1.0
+                }
+                density(room.x.view_of()[0..count], h, grid, mut room.w, mut room.class.view_of_mut())
+                delta += size / (2.0 * n) * area_between(room.all.view_of(), room.class.view_of(), step)
+                between += size / n * (own - mean) * (own - mean)
+            }
+            out[input] = delta
+            out[g.d + input] = if var > 0.0 { between / var } else { 0.0 }
+            input += 1
+        }
+        class_base += g.reps * inputs * m * width
+        count_base += g.reps * count_rows * m
+    }
+}
+
+/// Whether the slices have the lengths that the sizes and the layout promise, and every count fits.
+fn Delta.valid(g: Delta, y: u64, rows: u64, layout: [u64], classes: u64, counts: [i64]) -> bool {
+    if g.n == 0 || g.cols == 0 || g.reps == 0 || g.points < 2 || y != g.n * g.cols || rows != g.reps * g.n || layout.len() % LAYOUT != 0 { return false }
+    let class_len: u64 = 0
+    let count_len: u64 = 0
+    let inputs: u64 = 0
+    for l in 0..layout.len() / LAYOUT {
+        let in_group = layout[LAYOUT * l]
+        let count_rows = layout[LAYOUT * l + 1]
+        let m = layout[LAYOUT * l + 2]
+        let width = layout[LAYOUT * l + 3]
+        if (count_rows != 1 && count_rows != in_group) || width > g.n { return false }
+        let len = g.reps * count_rows * m
+        if count_len + len > counts.len() { return false }
+        for v in counts[count_len..count_len + len] { if v < 0 || v.to_u64() > width { return false } }
+        count_len += len
+        class_len += g.reps * in_group * m * width
+        inputs += in_group
+    }
+    inputs == g.d && g.d > 0 && class_len == classes && count_len == counts.len()
+}
+
+/// Delta and S1 of every replicate and column. `y` is `(n, cols)` and `rows` `(reps, n)`. The
+/// groups follow each other in `classes`, `(reps, inputs, classes, width)` each, and in `counts`,
+/// `(reps, count rows, classes)` each, with four numbers per group in `layout`. `out` is
+/// `(reps, cols, 2 d + 2)`: delta, S1, whether the resample is constant and whether a class needed
+/// the bandwidth floor. A column with a non-finite value is NaN. Returns 0, or 1 when a size does
+/// not match.
+@export("gsa_borgonovo")
+pub fn borgonovo(y: [f64], n: u64, cols: u64, reps: u64, d: u64, rows: [i32], layout: [u64], classes: [i32], counts: [i64], points: u64, factor: f64, tol: f64, floor: f64, mut out: [f64]) -> i32 {
+    let g = Delta { n, cols, reps, d, points, factor, tol, floor }
+    let len = 2 * d + 2
+    if !g.valid(y.len(), rows.len(), layout, classes.len(), counts) || out.len() != reps * cols * len { return 1 }
+    for v in mut out { v = 0.0 }
+    // Each column is stored as its description, then its values.
+    let span = COLUMN + n
+    let columns: Vec<f64> = Vec.filled(cols * span, 0.0)
+    let per = std.num.clamp(WORK / (n * (d + 1) * points), 1, 1024)
+    provide { std.tasks.PoolTasks } {
+        let few = std.num.max(1, 32768 / n)
+        std.tasks.par_for_chunks_mut(mut columns.view_of_mut(), few * span, |t: u64, mut part: [f64]| -> () {
+            for i in 0..part.len() / span {
+                load_column(y, g, t * few + i, mut part[i * span..(i + 1) * span])
+            }
+        })
+        std.tasks.par_for_chunks_mut(mut out, per * len, |t: u64, mut part: [f64]| -> () {
+            let room = Room { x: Vec.filled(n, 0.0), all: Vec.filled(points, 0.0), class: Vec.filled(points, 0.0), w: scratch(n, points) }
+            for i in 0..part.len() / len {
+                let at = t * per + i
+                let column = columns.view_of()[at % cols * span..(at % cols + 1) * span]
+                one_delta(column[COLUMN..span], column[0..COLUMN], g, at / cols, rows, layout, classes, counts, mut room, mut part[i * len..(i + 1) * len])
+            }
+        })
+    }
+    0
+}

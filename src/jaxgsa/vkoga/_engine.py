@@ -1002,6 +1002,25 @@ def _cv_scores(
     return _cv_reduce(sse_slice, sse_total, n=n)
 
 
+def _fold_of(n: int, n_folds: int, seed: int | None) -> np.ndarray:
+    """Return the fold index of each of ``n`` rows, shape ``(n,)``.
+
+    Interleaved assignment (row ``i`` to fold ``i % n_folds``) after an
+    optional permutation. Contiguous blocks would correlate with sample order
+    for a sequential design; interleaving spreads each fold evenly.
+
+    Args:
+        n: Number of rows.
+        n_folds: Number of folds.
+        seed: Seed of the permutation, or ``None`` for the sample order.
+
+    Returns:
+        Integers in ``[0, n_folds)``.
+    """
+    order = np.arange(n) if seed is None else np.random.default_rng(seed).permutation(n)
+    return np.argsort(order) % n_folds
+
+
 def _cross_validate(
     X: Array,
     Y: Array,
@@ -1067,11 +1086,7 @@ def _cross_validate(
     n = X.shape[0]
     n_folds = min(n_folds, n)
 
-    # Interleaved fold assignment (row i -> fold i % k) after an optional
-    # permutation: contiguous blocks would correlate with sample order for a
-    # sequential design, whereas interleaving spreads each fold evenly.
-    order = np.arange(n) if seed is None else np.random.default_rng(seed).permutation(n)
-    fold_of = jnp.asarray(np.argsort(order) % n_folds)
+    fold_of = jnp.asarray(_fold_of(n, n_folds, seed))
     ridge_vec = jnp.asarray(ridge_grid, dtype=X.dtype)
 
     return _cv_scores(
