@@ -106,10 +106,12 @@ print(np.asarray(r.delta).round(4))
 ```
 
 The correction is small here, about 0.004 on each parameter, and it moves in the
-direction you would expect. The plug-in delta is positively biased: a KDE
-separation is a distance, so sampling noise can only push it up. Use
-`bias_correct=True` with `n_bootstrap >= 100` when the value matters and not
-only the ranking.
+direction you would expect. Noise biases the plug-in delta upward: a KDE
+separation is a distance, so sampling noise can only push it up. The smoothing
+of the KDE works the other way for an input with a strong effect, and the
+correction does not remove that part. The
+[guide](/guide/methods/borgonovo#the-bias-correct-flag) gives a measured
+comparison. Pair `bias_correct=True` with `n_bootstrap >= 100`.
 
 `S1` is never bias-corrected, matching SALib.
 
