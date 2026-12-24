@@ -4,7 +4,9 @@ Both engines get the same folds and input draws. The comparison tests need the
 compiled engine and are skipped without it.
 """
 
+import copy
 import importlib
+import pickle
 import sys
 import warnings
 from typing import Any
@@ -115,7 +117,6 @@ def test_float32_data_is_fitted_in_float64():
     X, Y = _data()
     exact, _ = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
     got, messages = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
-    # The fit keeps its digits, but ``predict`` works in float32 and can lose some.
     assert (
         messages == _run(X.astype("float32"), Y.astype("float32"), "jax", gamma=1.0, ridge=1e-5)[1]
     )
@@ -153,20 +154,41 @@ def test_small_memory_budget():
 
 
 @needs_blood
-def test_rmse_shows_the_digits_that_a_single_precision_predict_loses():
-    """At a small gamma a float32 ``predict`` is mostly rounding error.
+@pytest.mark.parametrize("scale", [1.0, 2.0**80])
+@pytest.mark.parametrize("x64", [True, False])
+def test_predict_after_a_float32_fit_keeps_its_digits(x64, scale):
+    """At a small gamma a float32 sum with the large coefficients loses most digits."""
+    X, Y = (np.asarray(a) for a in _data((2,)))
+    new = np.random.default_rng(1).random((50, 3)).astype("float32")
+    exact, _ = _run(jnp.asarray(X), jnp.asarray(Y), "blood", gamma=0.05, ridge=1e-9)
+    want, rmse = np.asarray(exact.predict(new)), np.asarray(exact.rmse)
+    with jax.enable_x64(x64):
+        x, y = jnp.asarray(X, "float32"), jnp.asarray(Y, "float32") * jnp.float32(scale)
+        got, _ = _run(x, y, "blood", gamma=0.05, ridge=1e-9)
+        assert got.predict(new).dtype == jnp.float32
+        for result in (got, copy.deepcopy(got), pickle.loads(pickle.dumps(got))):
+            for batch_size in (None, 20):
+                found = np.asarray(result.predict(new, batch_size=batch_size)) / scale
+                np.testing.assert_allclose(found, want, atol=1e-2)
+        error = np.sqrt(np.mean((np.asarray(got.predict(x) - y) / scale) ** 2, axis=0))
+        np.testing.assert_allclose(np.asarray(got.rmse) / scale, error, atol=1e-4)
+        assert np.all(error < 3 * rmse + 1e-4)
 
-    That error changes with the computer and the batch width, so only its size is
-    compared. The float64 fit is far better, and ``rmse`` must not report that one.
-    """
-    X, Y = _data((2,))
-    exact, _ = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
-    X, Y = X.astype("float32"), Y.astype("float32")
-    got, messages = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
-    of_predict = np.sqrt(np.mean((np.asarray(got.predict(X)) - np.asarray(Y)) ** 2, axis=0))
-    assert any("single precision" in m for m in messages)
-    assert np.all(np.asarray(got.rmse) > 3 * np.asarray(exact.rmse))
-    np.testing.assert_allclose(got.rmse, of_predict, rtol=0.5)
+
+@needs_blood
+def test_predict_without_the_float64_coefficients(monkeypatch):
+    """Inside a transform, and without the engine, ``predict`` runs in float32."""
+    X, Y = _data((2,), "float32")
+    got, _ = _run(X, Y.at[3, 0].set(jnp.nan), "blood", gamma=5.0, on_invalid="propagate")
+    want = got.predict(X)
+    assert jnp.isnan(want[:, 0]).all() and jnp.isfinite(want[:, 1]).all()
+    np.testing.assert_allclose(jax.jit(got.predict)(X), want, atol=1e-3)
+    finite, _ = _run(X, Y, "blood", gamma=5.0)
+    slope = jax.grad(lambda x: finite.predict(x).sum())(X)
+    assert jnp.isfinite(slope).all() and jnp.abs(slope).max() > 1
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+    with pytest.warns(jaxgsa.JaxgsaWarning, match="single precision"):
+        np.testing.assert_allclose(got.predict(X), want, atol=1e-3)
 
 
 @pytest.mark.parametrize("option", [{"batch_size": 50}, {"greedy_update": "incremental"}])

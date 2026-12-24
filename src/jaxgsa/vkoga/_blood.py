@@ -9,6 +9,7 @@ and the warnings are the code both engines share.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 import jax.numpy as jnp
 import numpy as np
@@ -71,8 +72,8 @@ def fit(
 ]:
     """Fit the surrogate and return it with its two evaluators.
 
-    The evaluators hold the float64 coefficients. The state holds them in the
-    dtype of ``U``.
+    The state holds the coefficients as a float64 NumPy array. Its other
+    fields have the dtype of ``U``.
 
     Args:
         U: Training inputs, shape ``(n, D)``.
@@ -103,10 +104,43 @@ def fit(
     error = kernels.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
     state = _VKOGAState(
         centers=jnp.asarray(centers, U.dtype),
-        coefficients=jnp.asarray(coef, U.dtype),
+        coefficients=cast(Array, coef),  # analyze() converts it
         gamma=jnp.asarray(gamma, U.dtype),
         ridge=jnp.asarray(ridge, U.dtype),
         n_centers=jnp.asarray(len(picks), jnp.int32),
         rmse=jnp.asarray(np.sqrt(np.mean(error**2, axis=0)), U.dtype),
     )
     return state, lambda points: group_mean(points, 1), group_mean
+
+
+def exact_kernel(
+    state: _VKOGAState, coefficients: np.ndarray, y_mean: Array, gamma: float
+) -> Callable[[Array], Array]:
+    """Return an evaluator that works in float64 and returns the dtype of the state.
+
+    It is for ``result.predict`` after a float32 fit. The coefficients are large
+    at a small ``gamma``, and a sum with them in float32 loses most digits.
+
+    Args:
+        state: Fitted surrogate in float32. The centres are exact.
+        coefficients: The float64 coefficients, shape ``(m, S)``.
+        y_mean: Training mean to add back, shape ``(S,)``.
+        gamma: Kernel shape of the fit.
+
+    Returns:
+        A function that maps ``(rows, D)`` points to ``(rows, S)`` outputs. It
+        needs concrete arrays.
+
+    Raises:
+        ImportError: If this installation has no Blood engine.
+    """
+    kernels = load_engine("blood", "jaxgsa.vkoga.VKOGAResult.predict")
+    dtype = state.centers.dtype
+    centers = np.asarray(state.centers, dtype=np.float64)
+
+    def kernel(U: Array) -> Array:
+        with np.errstate(over="ignore"):  # a value that does not fit is infinite
+            values = kernels.vkoga_eval(np.asarray(U), centers, coefficients, y_mean, gamma)
+            return jnp.asarray(values.astype(dtype))
+
+    return kernel

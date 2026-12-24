@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
 from jax import Array
 
 from jaxgsa._core.invalid import InvalidReport
@@ -121,6 +122,8 @@ class VKOGAResult(SchemaResult, SurrogateResult):
     _fit: _VKOGAState | None = field(default=None, repr=False)
     _y_mean: Array | None = field(default=None, repr=False)
     _output_shape: tuple[int, ...] = field(default=(), repr=False)
+    # The coefficients in float64, ``(m, S)``, if ``engine="blood"`` fitted float32 data.
+    _exact_coefficients: np.ndarray | None = field(default=None, repr=False)
     S_TC_conf: Array | None = None
     S_TU_conf: Array | None = None
     S_U_conf: Array | None = None
@@ -177,6 +180,11 @@ class VKOGAResult(SchemaResult, SurrogateResult):
         Maps ``X`` through the same marginal-CDF transform used at fit time.
         The kernel is isotropic, so it only behaves if every column is on a
         common scale. See :meth:`predict` for the full contract.
+
+        A fit of float32 data with ``engine="blood"`` is evaluated in float64,
+        and the predictions are returned in float32. Inside ``jax.jit`` or
+        ``jax.grad`` the evaluation runs in float32 instead, which can lose
+        many digits at a small ``gamma``.
 
         Args:
             X: Points to predict at, shape ``(N, D)``.
