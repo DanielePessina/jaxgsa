@@ -129,6 +129,12 @@ export interface ResultSlice {
   fit?: FitQuality;
 }
 
+export interface FailedOutput {
+  /** The label of the output (`yColumnLabel`). */
+  output: string;
+  reason: string;
+}
+
 export interface AnalysisResult {
   method: string;
   parameters: string[];
@@ -136,6 +142,8 @@ export interface AnalysisResult {
   notes: string[];
   /** The settings the analysis ran with (seed, order, base_n, ...) for repro. */
   settings: AnalysisSettings;
+  /** Outputs whose calculation failed. They have no slice. */
+  failed?: FailedOutput[];
   /** Problems with the result the reader should see (poor fit, low N, ...). */
   warnings?: string[];
 }
@@ -160,6 +168,8 @@ export interface IntervalRun {
 /** The intervals of some outputs, by the key of the index. They come after the result itself. */
 export interface TimedIntervals extends IntervalRun {
   slices: { output: string; time: number; conf: Partial<Record<string, { low: Float64Array; high: Float64Array }>> }[];
+  /** Outputs whose intervals failed. */
+  failed: FailedOutput[];
 }
 
 export type AnalysisSettings = Record<string, string | number | boolean | null>;

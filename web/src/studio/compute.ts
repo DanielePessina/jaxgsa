@@ -1,8 +1,9 @@
 /** The computing side of the studio. It runs inside `analysis.worker.ts`. */
 
 import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
-import type { Kernels } from "@/site/kernels";
-import type { AnalysisResult, GeneratedDesign, TimedIntervals, TimedResult } from "@/site/model";
+import type { IntervalKernels, Kernels } from "@/site/kernels";
+import type { AnalysisResult, FailedOutput, GeneratedDesign, TimedIntervals, TimedResult, YColumn } from "@/site/model";
+import { throwIfAllFailed, together } from "@/site/perOutput";
 import type { Intervals } from "@/jaxgsa/bootstrap";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
@@ -64,63 +65,59 @@ const SEED = 0;
 
 /** The intervals of one method, for every output of the job. `onShare` gets the part that is done, 0 to 1. */
 export async function computeIntervals(engine: EngineKey, job: AnalysisJob, resamples: number, onShare: (share: number) => void): Promise<TimedIntervals> {
-  const { intervals: kernels } = await LOAD[engine]();
-  const { problem, x, y, order, design, methods: [method] } = job;
-  const ys = y.columns.map((c) => c.values);
-  const together = method === "pce" || method === "shapley";
+  const { intervals } = await LOAD[engine]();
+
+  try {
+    return drawIntervals(intervals, job, resamples, onShare);
+  } catch (err) {
+    throw new Error(`The intervals of ${METHOD_FACTS[job.methods[0]].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamples: number, onShare: (share: number) => void): TimedIntervals {
+  const { problem, x, y: { columns }, order, design, methods: [method] } = job;
+  const shared = method === "pce" || method === "shapley";
+  const failed: FailedOutput[] = [];
   const began = performance.now();
 
   const options = (output: number) => ({
     resamples, seed: SEED, level: LEVEL,
-    onDraws: (done: number) => onShare((output + done / resamples) / (together ? 1 : ys.length)),
+    onDraws: (done: number) => onShare((output + done / resamples) / (shared ? 1 : columns.length)),
   });
 
-  const each = (of: (values: Float64Array, output: number) => Intervals<string>) => ys.map(of);
+  const one = (values: Float64Array, k: number): Intervals<string> => {
+    if (method === "borgonovo") return kernels.borgonovo(problem, x, values, options(k));
 
-  const run = (): Intervals<string>[] => {
-    switch (method) {
-      case "pce":
-      case "shapley":
-        return kernels.surrogate(problem, x, ys, order, options(0));
-      case "borgonovo":
-        return each((v, k) => kernels.borgonovo(problem, x, v, options(k)));
-      case "pawn":
-        return each((v, k) => kernels.pawn(problem, x, v, options(k)));
-      case "efast":
-        throw new Error("there is nothing to resample");
-    }
+    if (method === "pawn") return kernels.pawn(problem, x, values, options(k));
 
     if (design?.method !== method) throw new Error("this method needs its own run table");
 
     if (method === "sobol") {
       // SAFETY: the method of the design names its port object.
-      const port = design.port as SobolDesign;
-
-      return each((v, k) => kernels.sobol(port, v, options(k)));
+      return kernels.sobol(design.port as SobolDesign, values, options(k));
     }
 
     if (method === "morris") {
       // SAFETY: the method of the design names its port object.
-      const port = design.port as MorrisDesign;
-
-      return each((v, k) => kernels.morris(port, v, options(k)));
+      return kernels.morris(design.port as MorrisDesign, values, options(k));
     }
 
-    return each((v, k) => kernels.kucherenko(v, design.nParams, options(k)));
+    if (method === "kucherenko") return kernels.kucherenko(values, design.nParams, options(k));
+    throw new Error("there is nothing to resample");
   };
 
-  try {
-    const found = run();
+  const found: [YColumn, Intervals<string>][] = shared
+    ? together(columns, failed, (ys) => kernels.surrogate(problem, x, ys, order, options(0)))
+    : columns.flatMap((c, k) => together([c], failed, ([values]) => [one(values, k)]));
 
-    return {
-      level: LEVEL, resamples, seed: SEED,
-      milliseconds: performance.now() - began,
-      droppedDraws: found.reduce((sum, f) => sum + f.droppedDraws, 0),
-      slices: found.map(({ conf }, k) => ({ output: y.columns[k].output, time: y.columns[k].time, conf })),
-    };
-  } catch (err) {
-    throw new Error(`The intervals of ${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  throwIfAllFailed(columns, failed);
+
+  return {
+    level: LEVEL, resamples, seed: SEED, failed,
+    milliseconds: performance.now() - began,
+    droppedDraws: found.reduce((sum, [, f]) => sum + f.droppedDraws, 0),
+    slices: found.map(([{ output, time }, { conf }]) => ({ output, time, conf })),
+  };
 }
 
 /** The PCE result inside a Shapley result: S1 and ST of the same fitted polynomial. */

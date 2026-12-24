@@ -236,6 +236,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
           ["engine", r.engine],
           ["calculation time in seconds", r.milliseconds / 1000],
           ...intervalRows(r),
+          ...(r.failed ?? []).map((f): OutCell[] => ["no result", `${f.output}: ${f.reason}`]),
           ...(r.warnings ?? []).map((w): OutCell[] => ["warning", w]),
           ...r.slices.flatMap((s): OutCell[][] =>
             s.fit

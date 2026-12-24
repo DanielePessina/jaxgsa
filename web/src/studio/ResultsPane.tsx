@@ -142,11 +142,13 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
 
   if (skipped) return <p className={`py-8 ${QUIET}`}>{state.title} is left out: {skipped}.</p>;
 
-  if (state.status === "failed") {
+  const failure = state.failures.get(output);
+
+  if (failure !== undefined && state.status !== "computing") {
     return (
       <Alert className="border-destructive/40 bg-destructive/10">
         <CircleAlert aria-hidden />
-        <AlertTitle>{state.error}</AlertTitle>
+        <AlertTitle>{state.status === "failed" ? failure : `${state.title} has no result for ${output}: ${failure}`}</AlertTitle>
         <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.start}>Try again</Button></AlertDescription>
       </Alert>
     );
@@ -164,7 +166,16 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
     );
   }
 
-  return <Waiting>Computing {state.title}</Waiting>;
+  if (state.status === "stopped") {
+    return (
+      <Empty>
+        <EmptyHeader><EmptyTitle>{state.title} is stopped</EmptyTitle></EmptyHeader>
+        <EmptyContent><Button onClick={state.start}>Compute {state.title}</Button></EmptyContent>
+      </Empty>
+    );
+  }
+
+  return <Waiting>Computing {state.title}{state.late && ". It takes longer than expected."}</Waiting>;
 }
 
 /** The line under the chart about the intervals. They come after the result. */
@@ -180,7 +191,15 @@ function IntervalLine({ study, state, result }: { study: Study; state: MethodSta
         <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
           <LoaderCircle aria-hidden className="size-4 animate-spin" />
           Computing the 95% intervals{intervals.share !== null && `, ${Math.floor(100 * intervals.share)}%`}
+          {intervals.late && ". It takes longer than expected."}
           {stopButton}
+        </p>
+      );
+    case "stopped":
+      return (
+        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+          The 95% intervals are stopped.
+          <Button variant="outline" size="sm" onClick={intervals.start}>Compute the intervals</Button>
         </p>
       );
     case "offered":
@@ -241,6 +260,18 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           <p>
             Exact values for {reference.label}: S1 {reference.reference.S1.map((v) => v.toFixed(3)).join(", ")}; ST{" "}
             {reference.reference.ST.map((v) => v.toFixed(3)).join(", ")}. They follow the order {listText(result.parameters)}.
+          </p>
+        )}
+        {state.failures.size > 0 && (
+          <p>
+            {plural(state.failures.size, "output")} {state.failures.size === 1 ? "has" : "have"} no result: {[...state.failures].slice(0, 3).map(([name, reason]) => `${name} (${reason})`).join("; ")}{state.failures.size > 3 && ` and ${state.failures.size - 3} more`}.{" "}
+            <Button variant="outline" size="sm" onClick={state.start}>Try again</Button>
+          </p>
+        )}
+        {state.status === "stopped" && (
+          <p>
+            Stopped. {state.done} of {state.total} outputs are computed.{" "}
+            <Button variant="outline" size="sm" onClick={state.start}>Compute all outputs</Button>
           </p>
         )}
         {state.status === "partly" && (
@@ -333,6 +364,7 @@ function Progress({ study }: { study: Study }) {
       <LoaderCircle aria-hidden className="size-4 animate-spin" />
       {listText(busy.map((m) => m.title))}
       {first.total > 1 && `, ${first.done} of ${first.total} outputs`}
+      {busy.some((m) => m.late) && ". It takes longer than expected."}
     </span>
   );
 }
@@ -346,7 +378,7 @@ function Results({ study }: { study: Study }) {
   if (!output || !problem) return null;
   const tab = chosen === "compare" || methods.some((m) => m.method === chosen) ? (chosen ?? "") : ((methods.find((m) => m.status !== "offered") ?? methods[0])?.method ?? "");
   const busy = methods.some((m) => m.status === "computing");
-  const results = methods.every((m) => m.status === "done") ? "All results" : "Computed results";
+  const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
   const compared = methods.filter((m) => sliceOf(m, output.label));
 
   const saveImage = async () => {

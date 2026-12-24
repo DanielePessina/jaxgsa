@@ -5,12 +5,13 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { hashKey, useQueries } from "@tanstack/react-query";
+import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { yColumnLabel, type GeneratedDesign, type TimedIntervals, type TimedResult } from "@/site/model";
 import { ENGINES, type EngineKey } from "./engines";
 import { METHOD_FACTS, type MethodKey } from "./methodFacts";
+import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
@@ -28,13 +29,15 @@ export interface Job extends PlanInput {
 
 /** The intervals of a method for the output on screen. They follow the result and never hold it up. */
 export interface IntervalState {
-  /** "none": the method has no interval. "offered": slow, so it waits for a click. */
-  status: "none" | "computing" | "done" | "failed" | "offered";
+  /** "none": the method has no interval. "offered": slow, so it waits for a click. "stopped": by the user. */
+  status: "none" | "computing" | "done" | "failed" | "offered" | "stopped";
   /** Expected time for one output, in seconds. */
   seconds: number;
   /** The part that is done, 0 to 1. Null when the engine has not said. */
   share: number | null;
   error: string | null;
+  /** It takes much longer than expected. */
+  late: boolean;
   start: () => void;
   canStop: boolean;
   stop: () => void;
@@ -43,8 +46,11 @@ export interface IntervalState {
 export interface MethodState {
   method: MethodKey;
   title: string;
-  /** "offered": slow, so it waits for a click. "partly": some outputs are ready, the rest wait. */
-  status: "computing" | "done" | "failed" | "offered" | "partly";
+  /**
+   * "offered": slow, so it waits for a click. "partly": some outputs are ready, the rest wait.
+   * "stopped": by the user. "done": every output has a result or a reason. "failed": none has a result.
+   */
+  status: "computing" | "done" | "failed" | "offered" | "partly" | "stopped";
   /** Expected time for one output, in seconds. */
   seconds: number;
   /** Outputs with a result, and outputs in total. */
@@ -52,11 +58,14 @@ export interface MethodState {
   total: number;
   result: TimedResult | null;
   intervals: IntervalState;
-  error: string | null;
+  /** Outputs whose calculation failed, with the reason. The other outputs keep their results. */
+  failures: ReadonlyMap<string, string>;
   /** Outputs this method cannot take, with the reason. */
   skipped: ReadonlyMap<string, string>;
+  /** It takes much longer than expected. */
+  late: boolean;
   start: () => void;
-  /** The user started this method, so the user can stop it. */
+  /** The user started it, or it runs for longer than a moment. */
   canStop: boolean;
   stop: () => void;
 }
@@ -72,6 +81,12 @@ const MAX_AUTO_SECONDS = 5;
 
 /** When all outputs together take longer, only the one on screen starts by itself. */
 const MAX_AUTO_TOTAL_SECONDS = 60;
+
+/** Work that starts by itself gets a Stop button when it takes longer. Quick work would only make the button flash. */
+const STOP_AFTER_MS = 2000;
+
+/** Work is late after five times its expected time, and never within 20 s. It goes on: the computer may be slow. */
+const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
 const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
@@ -155,6 +170,7 @@ function merge(parts: TimedResult[], drawn: TimedIntervals[], rows: number, give
       droppedDraws: drawn.reduce((sum, d) => sum + d.droppedDraws, 0),
       outputs: slices.filter((s) => found.has(yColumnLabel(s.output, s.time))).length,
     },
+    failed: parts.flatMap((p) => p.failed ?? []),
     milliseconds: parts.reduce((sum, p) => sum + p.milliseconds, 0),
     notes: unique(parts.flatMap((p) => p.notes)),
     warnings: unique(parts.flatMap((p) => p.warnings ?? [])),
@@ -164,13 +180,41 @@ function merge(parts: TimedResult[], drawn: TimedIntervals[], rows: number, give
 
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
-  /** Slow work the user started, for the current key only: a method, or the intervals of one. */
-  const [started, setStarted] = useState<{ key: string; work: string[] }>({ key: "", work: [] });
+  const client = useQueryClient();
+  /** What the user started or stopped, for the current key only: a method, or the intervals of one. */
+  const [choices, setChoices] = useState<{ key: string; work: ReadonlyMap<string, "started" | "stopped"> }>({ key: "", work: new Map() });
   /** How far the intervals are, by the key of their task. */
   const [shares, setShares] = useState<ReadonlyMap<string, number>>(new Map());
-  const isStarted = (work: string) => started.key === job?.key && started.work.includes(work);
-  const start = (work: string) => setStarted((s) => ({ key: job?.key ?? "", work: [...(s.key === job?.key ? s.work : []), work] }));
-  const stop = (work: string) => setStarted((s) => ({ ...s, work: s.work.filter((w) => w !== work) }));
+  /** Running work that takes a while, by the key of its task. */
+  const [marks, setMarks] = useState<ReadonlyMap<string, "long" | "late">>(new Map());
+  const choice = (work: string) => (choices.key === job?.key ? choices.work.get(work) : undefined);
+
+  const choose = (work: string, what: "started" | "stopped") =>
+    setChoices((c) => ({ key: job?.key ?? "", work: new Map(c.key === job?.key ? c.work : []).set(work, what) }));
+
+  /** Wait for a place, run one worker, and mark the work while it takes a while. */
+  const inWorker = async <T,>(queryKey: readonly unknown[], signal: AbortSignal, priority: number, seconds: number, run: (worker: Engine) => Promise<T>): Promise<T> => {
+    await pause(EDIT_DELAY_MS, signal);
+    const id = hashKey(queryKey);
+
+    return queue.add(
+      async () => {
+        const worker = createWorkerEngine(engine);
+        signal.addEventListener("abort", worker.cancel);
+        const mark = (as: "long" | "late") => setMarks((m) => new Map(m).set(id, as));
+        const timers = [setTimeout(mark, STOP_AFTER_MS, "long"), setTimeout(mark, lateAfter(seconds), "late")];
+
+        try {
+          return await run(worker);
+        } finally {
+          for (const t of timers) clearTimeout(t);
+
+          setMarks((m) => (m.has(id) ? new Map([...m].filter(([other]) => other !== id)) : m));
+        }
+      },
+      { signal, id, priority },
+    );
+  };
 
   const plan = useMemo(() => {
     if (!job) return { tasks: [], left: [] };
@@ -211,105 +255,69 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     return { tasks, left };
   }, [job, engine]);
 
-  const parts = plan.tasks.flatMap((task, t) => {
-    const asked = isStarted(task.methods[0]);
-
-    if (!job || (task.seconds > MAX_AUTO_SECONDS && !asked)) return [];
-    const auto = task.seconds * (task.together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
-
-    return (task.together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
-      const onScreen = columns.some((c) => yColumnLabel(c.output, c.time) === shown);
-
-      return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, asked, queryKey: ["analysis", job.key, task.methods, i] }] : [];
-    });
+  const jobOf = (work: Job, task: (typeof plan.tasks)[number], columns: Sample["columns"]): AnalysisJob => ({
+    problem: work.problem,
+    design: task.own ? work.design : null,
+    x: task.sample.x,
+    y: { columns, rowCount: task.sample.ids.length, label: "" },
+    methods: [...task.methods],
+    order: work.order,
   });
 
-  const queries = useQueries({
-    queries: parts.map(({ queryKey, columns, task, job: work, onScreen }) => ({
-      queryKey,
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        await pause(EDIT_DELAY_MS, signal);
+  /** The parts of a task that must run now. A stopped task keeps the parts that are ready. */
+  const cut = (task: (typeof plan.tasks)[number], t: number, work: string, seconds: number, together: boolean, key: readonly unknown[]) => {
+    const chosen = choice(work);
 
-        return queue.add(
-          async () => {
-            const worker = createWorkerEngine(engine);
-            const results: TimedResult[] = [];
-            signal.addEventListener("abort", worker.cancel);
-
-            const finished = await worker.run(
-              {
-                problem: work.problem,
-                design: task.own ? work.design : null,
-                x: task.sample.x,
-                y: { columns, rowCount: task.sample.ids.length, label: "" },
-                methods: [...task.methods],
-                order: work.order,
-              },
-              () => {},
-              (r) => results.push(r),
-            );
-
-            if (!finished) throw new Error("Stopped.");
-
-            return results;
-          },
-          { signal, id: hashKey(queryKey), priority: onScreen ? 3 : 2 },
-        );
-      },
-    })),
-  });
-
-  // The intervals start when the results that start by themselves are there.
-  const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending);
-
-  const drawParts = plan.tasks.flatMap((task, t) => {
-    const [method] = task.methods;
-    const asked = isStarted(`${method} intervals`);
-
-    if (!job || method === "efast" || (task.drawSeconds > MAX_AUTO_SECONDS && !asked)) return [];
-    const together = method === "pce" || method === "shapley";
-    const auto = task.drawSeconds * (together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
+    if (!job || (seconds > MAX_AUTO_SECONDS && chosen === undefined)) return [];
+    const auto = seconds * (together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
 
     return (together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
       const onScreen = columns.some((c) => yColumnLabel(c.output, c.time) === shown);
+      const queryKey = [...key, task.methods, i];
+      const wanted = chosen === "stopped" ? client.getQueryData(queryKey) !== undefined : onScreen || auto || chosen === "started";
 
-      return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, queryKey: ["intervals", job.key, job.resamples, task.methods, i] }] : [];
+      return wanted ? [{ t, columns, task, job, onScreen, asked: chosen === "started", queryKey, seconds: seconds * (together ? 1 : columns.length) }] : [];
     });
+  };
+
+  const parts = plan.tasks.flatMap((task, t) => cut(task, t, task.methods[0], task.seconds, task.together, ["analysis", job?.key]));
+
+  const queries = useQueries({
+    queries: parts.map(({ queryKey, columns, task, job: work, onScreen, seconds }) => ({
+      queryKey,
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        inWorker(queryKey, signal, onScreen ? 3 : 2, seconds, async (worker) => {
+          const results: TimedResult[] = [];
+
+          if (!(await worker.run(jobOf(work, task, columns), () => {}, (r) => results.push(r)))) throw new Error("Stopped.");
+
+          return results;
+        }),
+    })),
   });
 
+  // The intervals start when the results that start by themselves are there. A late one does not hold them up.
+  const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending && marks.get(hashKey(p.queryKey)) !== "late");
+
+  const drawParts = plan.tasks.flatMap((task, t) =>
+    task.methods[0] === "efast"
+      ? []
+      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, job?.resamples]),
+  );
+
   const draws = useQueries({
-    queries: drawParts.map(({ t, queryKey, columns, task, job: work, onScreen }) => ({
+    queries: drawParts.map(({ t, queryKey, columns, task, job: work, onScreen, seconds }) => ({
       queryKey,
       enabled: !resultsWait && queries.some((q, i) => parts[i].t === t && q.data !== undefined),
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        await pause(EDIT_DELAY_MS, signal);
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        inWorker(queryKey, signal, onScreen ? 1 : 0, seconds, async (worker) => {
+          const id = hashKey(queryKey);
+          const found = await worker.intervals(jobOf(work, task, columns), work.resamples, (share) => setShares((s) => new Map(s).set(id, share)));
 
-        return queue.add(
-          async () => {
-            const worker = createWorkerEngine(engine);
-            const id = hashKey(queryKey);
-            signal.addEventListener("abort", worker.cancel);
+          if (!found) throw new Error("Stopped.");
 
-            const found = await worker.intervals(
-              {
-                problem: work.problem,
-                design: task.own ? work.design : null,
-                x: task.sample.x,
-                y: { columns, rowCount: task.sample.ids.length, label: "" },
-                methods: [...task.methods],
-                order: work.order,
-              },
-              work.resamples,
-              (share) => setShares((s) => new Map(s).set(id, share)),
-            );
-
-            if (!found) throw new Error("Stopped.");
-
-            return found;
-          },
-          { signal, id: hashKey(queryKey), priority: onScreen ? 1 : 0 },
-        );
-      },
+          return found;
+        }),
     })),
   });
 
@@ -326,6 +334,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     }
   }, [front]);
 
+  /** The marks of the parts of a task that still run. */
+  const marksOf = (list: typeof parts, t: number) => list.flatMap((p) => (p.t === t ? (marks.get(hashKey(p.queryKey)) ?? []) : []));
+
   /** The intervals of a task for the output on screen. */
   const intervalState = (task: (typeof plan.tasks)[number], t: number): IntervalState => {
     const [method] = task.methods;
@@ -333,48 +344,61 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const mine = draws.filter((_, i) => drawParts[i].t === t);
     const at = drawParts.findIndex((p) => p.t === t && p.columns.some((c) => yColumnLabel(c.output, c.time) === shown));
     const query = at < 0 ? null : draws[at];
-    const failed = mine.filter((q) => q.isError);
+    const error = query?.error?.message ?? query?.data?.failed.find((f) => f.output === shown)?.reason ?? null;
+    const failed = mine.filter((q) => q.isError || (q.data?.failed.length ?? 0) > 0);
+    const running = marksOf(drawParts, t);
 
     return {
-      status: method === "efast" ? "none" : !query ? "offered" : query.data ? "done" : query.isError ? "failed" : "computing",
+      status: method === "efast" ? "none" : query?.isFetching ? "computing" : error !== null ? "failed" : query?.data ? "done" : query ? "computing" : choice(work) === "stopped" ? "stopped" : "offered",
       seconds: task.drawSeconds,
       share: at < 0 ? null : (shares.get(hashKey(drawParts[at].queryKey)) ?? null),
-      error: query?.error?.message ?? null,
+      error,
+      late: running.includes("late"),
       start: () => {
-        if (failed.length > 0) for (const q of failed) void q.refetch();
-        else start(work);
+        if (error !== null) for (const q of failed) void q.refetch();
+        else choose(work, "started");
       },
-      canStop: isStarted(work) && mine.some((q) => q.isPending),
-      stop: () => stop(work),
+      canStop: mine.some((q) => q.isPending || q.isFetching) && (choice(work) === "started" || running.length > 0),
+      stop: () => choose(work, "stopped"),
     };
   };
 
   const methods = plan.tasks.flatMap((task, t) => {
     const drawn = draws.flatMap((q, i) => (drawParts[i].t === t && q.data ? [q.data] : []));
     const intervals = intervalState(task, t);
-    const mine = queries.filter((_, i) => parts[i].t === t);
-    const failure = mine.find((q) => q.isError)?.error;
+    const own = parts.flatMap((p, i) => (p.t === t ? [{ ...p, query: queries[i] }] : []));
+    const pending = own.some((p) => p.query.isPending || p.query.isFetching);
+    const running = marksOf(parts, t);
 
     return task.methods.map((method): MethodState => {
-      const ready = mine.flatMap((q) => q.data?.find((r) => r.method === method) ?? []);
+      const ready = own.flatMap((p) => p.query.data?.find((r) => r.method === method) ?? []);
       const done = ready.reduce((n, r) => n + r.slices.length, 0);
-      const finished = done === task.columns.length;
+
+      // A part fails as a whole when its worker stops. Otherwise the engine names the outputs.
+      const failures = new Map([
+        ...own.flatMap((p) => (p.query.error ? p.columns.map((c): [string, string] => [yColumnLabel(c.output, c.time), p.query.error?.message ?? ""]) : [])),
+        ...ready.flatMap((r) => (r.failed ?? []).map((f): [string, string] => [f.output, f.reason])),
+      ]);
+
+      const settled = done + failures.size === task.columns.length;
 
       return {
         method, done, total: task.columns.length,
         title: METHOD_FACTS[method].title,
         seconds: task.seconds,
-        status: finished ? "done" : failure ? "failed" : mine.length === 0 ? "offered" : mine.some((q) => q.isPending) ? "computing" : "partly",
+        status: pending ? "computing" : settled ? (done > 0 || failures.size === 0 ? "done" : "failed") : choice(task.methods[0]) === "stopped" ? "stopped" : own.length === 0 ? "offered" : "partly",
         result: merge(ready, drawn, task.sample.ids.length, !task.own),
-        intervals,
-        error: finished ? null : (failure?.message ?? null),
+        intervals, failures,
         skipped: task.skipped,
+        late: running.includes("late"),
         start: () => {
-          if (failure) for (const q of mine) void q.refetch();
-          else start(task.methods[0]);
+          const again = own.filter((p) => p.query.isError || p.query.data?.some((r) => (r.failed ?? []).length > 0));
+
+          if (again.length > 0) for (const p of again) void p.query.refetch();
+          else choose(task.methods[0], "started");
         },
-        canStop: isStarted(task.methods[0]) && !finished && !failure,
-        stop: () => stop(task.methods[0]),
+        canStop: pending && (choice(task.methods[0]) === "started" || running.length > 0),
+        stop: () => choose(task.methods[0], "stopped"),
       };
     });
   });
