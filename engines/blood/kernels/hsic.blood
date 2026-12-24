@@ -76,7 +76,7 @@ fn centre_columns(mut u: [f64], r: u64) {
     let mean: Vec<f64> = Vec.filled(r, 0.0)
     // The second pass removes the rounding error of the first mean.
     for pass in 0..2 {
-        for v in mut mean { v = 0.0 }
+        mean.fill(0.0)
         for i in 0..n { for k in 0..r { mean[k] += u[i * r + k] } }
         for i in 0..n { for k in 0..r { u[i * r + k] -= mean[k] / n.to_f64() } }
     }
@@ -182,9 +182,9 @@ fn dense_scores(xs: [f64], kernels: [Kernel], which: [bool], y: [f64], means: [f
 fn own_score(x: [f64], k: Kernel) -> f64 needs { Cblas } {
     if !k.dense {
         if k.rank == 0 { return 0.0 }
-        let r = k.rank.to_i32()
-        let g: Vec<f64> = Vec.filled(k.rank * k.rank, 0.0)
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, r, r, x.len().to_i32(), 1.0, k.factor, r, k.factor, r, 0.0, mut g.view_of_mut(), r)
+        let r = k.rank
+        let g: Vec<f64> = Vec.filled(r * r, 0.0)
+        multiply(TRANS, NO_TRANS, r, r, x.len(), 1.0, k.factor, r, k.factor, r, 0.0, mut g.view_of_mut(), r)
         return sum_squares(g, 0.0)
     }
     let a: Vec<f64> = Vec.filled(x.len(), 0.0)
@@ -202,7 +202,7 @@ struct Hsic { n: u64, d: u64, m: u64, b: u64 }
 
 /// `n^2` times the HSIC of output `t` with every input, with the rows of the output in the order `row`.
 fn first_order(g: Hsic, x: [f64], y: [f64], kernels: [Kernel], all: [f64], rank: u64, t: u64, row: |u64| -> u64, mut out: [f64]) needs { Cblas } {
-    for v in mut out { v = 0.0 }
+    out.fill(0.0)
     let own = kernels[g.d + t]
     let r = own.rank
     let which: Vec<bool> = []
@@ -216,10 +216,10 @@ fn first_order(g: Hsic, x: [f64], y: [f64], kernels: [Kernel], all: [f64], rank:
         let v: Vec<f64> = Vec.filled(g.n * r, 0.0)
         for i in 0..g.n {
             let at = row(i)
-            copy_scaled(own.factor.view_of()[at * r..(at + 1) * r], 1.0, mut v[i * r..(i + 1) * r])
+            v[i * r..(i + 1) * r].copy_from(own.factor.view_of()[at * r..(at + 1) * r])
         }
         let c: Vec<f64> = Vec.filled(rank * r, 0.0)
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, rank.to_i32(), r.to_i32(), g.n.to_i32(), 1.0, all, rank.to_i32(), v, r.to_i32(), 0.0, mut c.view_of_mut(), r.to_i32())
+        multiply(TRANS, NO_TRANS, rank, r, g.n, 1.0, all, rank, v, r, 0.0, mut c.view_of_mut(), r)
         let at: u64 = 0
         for d in 0..g.d {
             let width = kernels[d].rank
@@ -271,8 +271,7 @@ fn total_tile(g: Hsic, x: [f64], y: [f64], kernels: [Kernel], top: u64, left: u6
             back[j] *= a[e * size + j]
         }
     }
-    let m = g.m.to_i32()
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, TRANS, (g.d + 1).to_i32(), m, size.to_i32(), 1.0, p, size.to_i32(), q, size.to_i32(), 1.0, mut out, m)
+    multiply(NO_TRANS, TRANS, g.d + 1, g.m, size, 1.0, p, size, q, size, 1.0, mut out, g.m)
 }
 
 @inline
@@ -333,7 +332,7 @@ pub fn hsic(y: [f64], x: [f64], perms: [i32], n: u64, d: u64, m: u64, b: u64, sc
             let at = i * rank
             for v in 0..d {
                 let r = kernels[v].rank
-                copy_scaled(kernels[v].factor.view_of()[i * r..(i + 1) * r], 1.0, mut all[at..at + r])
+                all[at..at + r].copy_from(kernels[v].factor.view_of()[i * r..(i + 1) * r])
                 at += r
             }
         }

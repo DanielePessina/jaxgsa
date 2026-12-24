@@ -45,13 +45,9 @@ fn exp_sum(from: [f64], by: [f64], shift: f64, mut to: [f64]) {
 
 /// Builds the plan from the potentials and sets the factors to 1.
 fn rebuild(t: Transport, mut w: State) needs { Cblas } {
-    let row: Vec<f64> = Vec.filled(t.n, 0.0)
-    for k in 0..t.q {
-        exp_sum(t.s.view_of()[k * t.n..(k + 1) * t.n], w.f, w.g[k], mut row.view_of_mut())
-        for i in 0..t.n { w.plan[k * t.n + i] = row[i] }
-    }
-    for x in mut w.u { x = 1.0 }
-    for x in mut w.v { x = 1.0 }
+    for k in 0..t.q { exp_sum(t.s.view_of()[k * t.n..(k + 1) * t.n], w.f, w.g[k], mut w.plan[k * t.n..(k + 1) * t.n]) }
+    w.u.fill(1.0)
+    w.v.fill(1.0)
     onto_class(t, w.plan, w.u, mut w.y.view_of_mut())
 }
 
@@ -67,12 +63,12 @@ fn log_step(t: Transport, mut p: State) {
     let part: Vec<f64> = Vec.filled(n, 0.0)
     for k in 0..q {
         let row = t.s.view_of()[k * n..(k + 1) * n]
-        let top = -std.f64.INFINITY
+        let top = std.f64.NEG_INFINITY
         for i in 0..n { top = std.f64.max(top, row[i] + p.f[i]) }
         exp_sum(row, p.f, -top, mut part.view_of_mut())
         p.g[k] = -q.to_f64().ln() - top - sum_of(part).ln()
     }
-    let most: Vec<f64> = Vec.filled(n, -std.f64.INFINITY)
+    let most: Vec<f64> = Vec.filled(n, std.f64.NEG_INFINITY)
     let sums: Vec<f64> = Vec.filled(n, 0.0)
     for k in 0..q {
         let row = t.s.view_of()[k * n..(k + 1) * n]
@@ -89,12 +85,12 @@ fn log_step(t: Transport, mut p: State) {
 
 /// `y = plan u`, one value per class member.
 fn onto_class(t: Transport, plan: [f64], u: [f64], mut y: [f64]) needs { Cblas } {
-    Cblas.dgemv(ROW_MAJOR, NO_TRANS, t.q.to_i32(), t.n.to_i32(), 1.0, plan, t.n.to_i32(), u, 1, 0.0, mut y, 1)
+    times_vector(NO_TRANS, t.q, t.n, plan, u, mut y)
 }
 
 /// `y = plan' v`, one value per point of the cloud.
 fn onto_cloud(t: Transport, plan: [f64], v: [f64], mut y: [f64]) needs { Cblas } {
-    Cblas.dgemv(ROW_MAJOR, TRANS, t.q.to_i32(), t.n.to_i32(), 1.0, plan, t.n.to_i32(), v, 1, 0.0, mut y, 1)
+    times_vector(TRANS, t.q, t.n, plan, v, mut y)
 }
 
 /// Whether every factor is in the range that keeps its products accurate. False for NaN.
@@ -139,7 +135,7 @@ fn newton(t: Transport, plan: [f64], error: f64, mut damping: f64, mut u: [f64],
         h[k * q + k] += v[k] * y[k]
         slope.push(b - v[k] * y[k])
     }
-    Cblas.dsyrk(ROW_MAJOR, LOWER, NO_TRANS, q.to_i32(), n.to_i32(), -1.0, part, n.to_i32(), 1.0, mut h.view_of_mut(), q.to_i32())
+    gram(NO_TRANS, q, n, -1.0, part, n, 1.0, mut h.view_of_mut(), q)
     let from = dual(a, u, b, v)
     let (u1, v1, y1): (Vec<f64>, Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(q, 0.0), Vec.filled(q, 0.0))
     for attempt in 0..16 {
@@ -162,9 +158,9 @@ fn newton(t: Transport, plan: [f64], error: f64, mut damping: f64, mut u: [f64],
             // Close to the solution the rise drowns in rounding, and the error decides. Farther away a
             // smaller error with a lower dual can lead back to where the steps came from, without end.
             if tame(u1) && tame(v1) && (dual(a, u1, b, v1) > from + 1e-3 * size * rise || (error < ROUGH && error_of(v1, y1) < 0.5 * error)) {
-                copy_scaled(u1, 1.0, mut u)
-                copy_scaled(v1, 1.0, mut v)
-                copy_scaled(y1, 1.0, mut y)
+                u.copy_from(u1)
+                v.copy_from(v1)
+                y.copy_from(y1)
                 damping = if damping < 1e-13 { 0.0 } else { 0.05 * damping }
                 return true
             }
@@ -174,8 +170,8 @@ fn newton(t: Transport, plan: [f64], error: f64, mut damping: f64, mut u: [f64],
     false
 }
 
-/// Iterates until the error is at most `tol` or `last` iterations are done, counted from `first`, from iteration `warm` on with
-/// Newton steps. Returns the number of iterations done and the error.
+/// Iterates until the error is at most `tol` or `last` iterations are done, counted from `first`, with
+/// Newton steps from iteration `warm` on. Returns the number of iterations done and the error.
 fn iterate(t: Transport, mut w: State, first: u64, warm: u64, last: u64, tol: f64) -> (u64, f64) needs { Cblas } {
     let (n, q) = (t.n, t.q)
     let (a, b) = (1.0 / n.to_f64(), 1.0 / q.to_f64())
@@ -238,7 +234,7 @@ fn shrink(t: Transport, mut w: State, first: u64, last: u64, tol: f64) -> f64 ne
     if !(most < std.f64.INFINITY) { return std.f64.INFINITY }
     let by = std.f64.max(most / EASY, 1.0)
     let done = first
-    for x in mut w.f { x = 0.0 }
+    w.f.fill(0.0)
     let easy = Transport { n: t.n, q: t.q, s: Vec.filled(t.s.len(), 0.0) }
     let left = -t.n.to_f64().ln()
     let right = -t.q.to_f64().ln()
@@ -303,14 +299,45 @@ fn unit_of(most: f64) -> (f64, f64) {
     (std.f64.from_bits(up << 52), std.f64.from_bits((2046 - up) << 52))
 }
 
-/// The cost of moving the cloud `z`, `(e, n)`, onto the points `members` of `unit sample`, `(e, n)`, the
-/// squared distance of the two means, and the last error. `norms` holds the squared lengths of `z`.
-fn class_cost(sample: [f64], unit: f64, z: [f64], norms: [f64], n: u64, members: [i32], scale: f64, epsilon: f64, max_iter: u64, tol: f64) -> (f64, f64, f64) needs { Cblas } {
-    let (e, q) = (z.len() / n, members.len())
+/// The points of one replicate times `unit`, one coordinate per row, and `back = 1 / unit`. `norms` holds
+/// their squared lengths and `scale` twice their total variance.
+struct Cloud { z: Vec<f64>, norms: Vec<f64>, scale: f64, unit: f64, back: f64 }
+
+/// The points `rows` of the centred `sample`, `(e, n)`.
+fn cloud_of(sample: [f64], rows: [i32]) -> Cloud {
+    let n = rows.len()
+    let e = sample.len() / n
+    let z: Vec<f64> = Vec.filled(e * n, 0.0)
+    let norms: Vec<f64> = Vec.filled(n, 0.0)
+    let (scale, most): (f64, f64) = (0.0, 0.0)
+    for c in 0..e {
+        for i in 0..n {
+            z[c * n + i] = sample[c * n + rows[i].to_u64()]
+            most = std.f64.max(most, z[c * n + i].abs())
+        }
+    }
+    // With values around 1, no square and no cost over epsilon leaves the range of the numbers.
+    let (unit, back) = unit_of(most)
+    for c in 0..e {
+        for i in 0..n { z[c * n + i] *= unit }
+        let row = z.view_of()[c * n..(c + 1) * n]
+        scale += 2.0 * sum_squares(row, sum_of(row) / n.to_f64()) / (n - 1).to_f64()
+        for i in 0..n { norms[i] += row[i] * row[i] }
+    }
+    Cloud { z, norms, scale, unit, back }
+}
+
+/// The cost of moving `cloud` onto the points `members` of `sample`, `(e, n)`, the squared distance of
+/// the two means, both in the units of the cloud, and the last error.
+fn class_cost(sample: [f64], cloud: Cloud, members: [i32], epsilon: f64, max_iter: u64, tol: f64) -> (f64, f64, f64) needs { Cblas } {
+    let (n, q) = (cloud.norms.len(), members.len())
+    let e = cloud.z.len() / n
+    let z = cloud.z.view_of()
+    let scale = cloud.scale
     let t = Transport { n, q, s: Vec.filled(n * q, 0.0) }
     let by = -1.0 / (scale * epsilon)
     let points: Vec<f64> = Vec.filled(e * q, 0.0)
-    for c in 0..e { for k in 0..q { points[c * q + k] = unit * sample[c * n + members[k].to_u64()] } }
+    for c in 0..e { for k in 0..q { points[c * q + k] = cloud.unit * sample[c * n + members[k].to_u64()] } }
     let apart: f64 = 0.0
     for c in 0..e {
         let mean = sum_of(points.view_of()[c * q..(c + 1) * q]) / q.to_f64()
@@ -318,14 +345,14 @@ fn class_cost(sample: [f64], unit: f64, z: [f64], norms: [f64], n: u64, members:
         apart += shift * shift
     }
     if e > DIRECT {
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, q.to_i32(), n.to_i32(), e.to_i32(), -2.0, points, q.to_i32(), z, n.to_i32(), 0.0, mut t.s.view_of_mut(), n.to_i32())
+        multiply(TRANS, NO_TRANS, q, n, e, -2.0, points, q, z, n, 0.0, mut t.s.view_of_mut(), n)
     }
     for k in 0..q {
         let row: Vec<f64> = Vec.filled(n, 0.0)
         if e > DIRECT {
             let own: f64 = 0.0
             for c in 0..e { own += points[c * q + k] * points[c * q + k] }
-            for i in 0..n { row[i] = std.f64.max(t.s[k * n + i] + own + norms[i], 0.0) }
+            for i in 0..n { row[i] = std.f64.max(t.s[k * n + i] + own + cloud.norms[i], 0.0) }
         } else {
             for c in 0..e {
                 let (column, x) = (z[c * n..(c + 1) * n], points[c * q + k])
@@ -359,23 +386,8 @@ pub fn ot(z: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, max_iter
     }
     provide { std.tasks.PoolTasks, Cblas } {
         for at in 0..r {
-            let cloud: Vec<f64> = Vec.filled(e * n, 0.0)
-            let norms: Vec<f64> = Vec.filled(n, 0.0)
-            let (scale, most): (f64, f64) = (0.0, 0.0)
-            for c in 0..e {
-                for i in 0..n {
-                    cloud[c * n + i] = sample[c * n + rows[at * n + i].to_u64()]
-                    most = std.f64.max(most, cloud[c * n + i].abs())
-                }
-            }
-            // With values around 1, no square and no cost over epsilon leaves the range of the numbers.
-            let (unit, back) = unit_of(most)
-            for c in 0..e {
-                for i in 0..n { cloud[c * n + i] *= unit }
-                let row = cloud.view_of()[c * n..(c + 1) * n]
-                scale += 2.0 * sum_squares(row, sum_of(row) / n.to_f64()) / (n - 1).to_f64()
-                for i in 0..n { norms[i] += row[i] * row[i] }
-            }
+            let cloud = cloud_of(sample, rows[at * n..(at + 1) * n])
+            let (scale, back) = (cloud.scale, cloud.back)
             scales[at] = scale * back * back
             let first: u64 = 0
             while first < classes {
@@ -388,7 +400,7 @@ pub fn ot(z: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, max_iter
                     } else if !(scale < std.f64.INFINITY) {
                         (std.f64.NAN, std.f64.NAN, std.f64.NAN)
                     } else {
-                        class_cost(sample, unit, cloud, norms, n, members[k * p..k * p + q], scale, epsilon, max_iter, tol)
+                        class_cost(sample, cloud, members[k * p..k * p + q], epsilon, max_iter, tol)
                     }
                 })
                 for j in 0..jobs.len() {

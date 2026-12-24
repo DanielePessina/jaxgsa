@@ -45,10 +45,10 @@ fn fitter(g: Hdmr) -> Fitter {
 /// an output without variance.
 fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
     let m = g.m
-    for v in mut w.count { v = 0.0 }
+    w.count.fill(0.0)
     for r in rows { w.count[r.to_u64()] += 1.0 }
-    for v in mut w.low { v = std.f64.INFINITY }
-    for v in mut w.high { v = -std.f64.INFINITY }
+    w.low.fill(std.f64.INFINITY)
+    w.high.fill(std.f64.NEG_INFINITY)
     for i in 0..g.n {
         if w.count[i] > 0.0 {
             for j in 0..m {
@@ -65,9 +65,9 @@ fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
     }
     // The corrected two-pass variance: the second pass also measures the rounding error of the mean.
     let total = g.n.to_f64()
-    for v in mut w.mean { v = 0.0 }
-    for v in mut w.shift { v = 0.0 }
-    for v in mut w.v { v = 0.0 }
+    w.mean.fill(0.0)
+    w.shift.fill(0.0)
+    w.v.fill(0.0)
     for i in 0..g.n {
         let c = w.count[i]
         if c > 0.0 { for j in 0..m { w.mean[j] += c * (y[i * m + j] * w.scale[j]) } }
@@ -97,11 +97,10 @@ fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
 /// Fills the lower triangle of `w.h` with `H`, `w.z` with `B' diag(count) (y - mean)` and `w.colsum` with
 /// the column sums of `diag(count) B`.
 fn weighted_gram(b: [f64], y: [f64], g: Hdmr, mut w: Fitter) needs { Cblas } {
-    for v in mut w.h { v = 0.0 }
-    for v in mut w.z { v = 0.0 }
-    for v in mut w.colsum { v = 0.0 }
-    let q = g.q.to_i32()
-    let m = g.m.to_i32()
+    w.h.fill(0.0)
+    w.z.fill(0.0)
+    w.colsum.fill(0.0)
+    let (q, m) = (g.q, g.m)
     let i: u64 = 0
     while i < g.n {
         let k: u64 = 0
@@ -121,8 +120,8 @@ fn weighted_gram(b: [f64], y: [f64], g: Hdmr, mut w: Fitter) needs { Cblas } {
             i += 1
         }
         if k == 0 { continue }
-        Cblas.dsyrk(ROW_MAJOR, LOWER, TRANS, q, k.to_i32(), 1.0, w.a, q, 1.0, mut w.h.view_of_mut(), q)
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, q, m, k.to_i32(), 1.0, w.a, q, w.b, m, 1.0, mut w.z.view_of_mut(), m)
+        gram(TRANS, q, k, 1.0, w.a, q, 1.0, mut w.h.view_of_mut(), q)
+        multiply(TRANS, NO_TRANS, q, m, k, 1.0, w.a, q, w.b, m, 1.0, mut w.z.view_of_mut(), m)
     }
 }
 
@@ -203,7 +202,7 @@ fn backfit(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
 /// the same constant, so `G1` has a null space.
 fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     let (p, k) = (g.p, g.k)
-    copy_scaled(w.g1, 1.0, mut w.vectors.view_of_mut())
+    w.vectors.copy_from(w.g1)
     if !eigen(mut w.vectors.view_of_mut(), p, mut w.values.view_of_mut(), mut w.work.view_of_mut()) { return false }
     let cut = ROOT_EPS * w.values[p - 1]
     for i in 0..p {
@@ -211,21 +210,19 @@ fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
         for j in 0..p { w.vectors[i * p + j] *= s }
     }
     // E = G21 V' with the scaled vectors, so that G21 G1^+ G12 = E E'.
-    let (pi, ki, qi) = (p.to_i32(), k.to_i32(), g.q.to_i32())
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, TRANS, ki, pi, pi, 1.0, w.h.view_of()[p * g.q..], qi, w.vectors, pi, 0.0, mut w.e.view_of_mut(), pi)
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ki, pi, pi, 1.0, w.e, pi, w.vectors, pi, 0.0, mut w.at.view_of_mut(), pi)
+    multiply(NO_TRANS, TRANS, k, p, p, 1.0, w.h.view_of()[p * g.q..], g.q, w.vectors, p, 0.0, mut w.e.view_of_mut(), p)
+    multiply(NO_TRANS, NO_TRANS, k, p, p, 1.0, w.e, p, w.vectors, p, 0.0, mut w.at.view_of_mut(), p)
     for i in 0..k {
         let from = (p + i) * g.q + p
-        copy_scaled(w.h.view_of()[from..from + i + 1], 1.0, mut w.gt[i * k..i * k + i + 1])
+        w.gt[i * k..i * k + i + 1].copy_from(w.h.view_of()[from..from + i + 1])
     }
-    Cblas.dsyrk(ROW_MAJOR, LOWER, NO_TRANS, ki, pi, -1.0, w.e, pi, 1.0, mut w.gt.view_of_mut(), ki)
+    gram(NO_TRANS, k, p, -1.0, w.e, p, 1.0, mut w.gt.view_of_mut(), k)
     true
 }
 
 /// Solves all pairs together into `w.x`, `(k, m)`. Keeps the projected block of every pair in `w.blocks`.
 fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
-    let (p, k, m2) = (g.p, g.k, g.m2)
-    let (pi, ki, mi) = (p.to_i32(), k.to_i32(), g.m.to_i32())
+    let (p, k, m, m2) = (g.p, g.k, g.m, g.m2)
     let ridge = std.f64.max(g.ridge, ROOT_EPS)
     let most: f64 = 0.0
     let own: Vec<f64> = Vec.filled(g.pairs, 0.0)
@@ -246,11 +243,11 @@ fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     }
 
     // x = z2 - G21 c1 - A' (z1 - G1 c1)
-    copy_scaled(w.z.view_of()[0..p * g.m], 1.0, mut w.r1.view_of_mut())
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pi, mi, pi, -1.0, w.g1, pi, w.c1, mi, 1.0, mut w.r1.view_of_mut(), mi)
-    copy_scaled(w.z.view_of()[p * g.m..], 1.0, mut w.x.view_of_mut())
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ki, mi, pi, -1.0, w.h.view_of()[p * g.q..], g.q.to_i32(), w.c1, mi, 1.0, mut w.x.view_of_mut(), mi)
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ki, mi, pi, -1.0, w.at, pi, w.r1, mi, 1.0, mut w.x.view_of_mut(), mi)
+    w.r1.copy_from(w.z.view_of()[0..p * g.m])
+    multiply(NO_TRANS, NO_TRANS, p, m, p, -1.0, w.g1, p, w.c1, m, 1.0, mut w.r1.view_of_mut(), m)
+    w.x.copy_from(w.z.view_of()[p * g.m..])
+    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.h.view_of()[p * g.q..], g.q, w.c1, m, 1.0, mut w.x.view_of_mut(), m)
+    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.r1, m, 1.0, mut w.x.view_of_mut(), m)
 
     for j in 0..g.pairs {
         let live = own[j] > ROOT_EPS * most
@@ -284,7 +281,7 @@ fn add_dots(a: [f64], b: [f64], mut to: [f64]) {
 /// Subtracts `n` times the squared mean of a term, whose values sum to `sums' c`, from `to`.
 fn drop_mean(sums: [f64], c: [f64], n: f64, mut mean: [f64], mut to: [f64]) {
     let m = to.len()
-    for v in mut mean { v = 0.0 }
+    mean.fill(0.0)
     for i in 0..sums.len() { take(c[i * m..(i + 1) * m], -sums[i], mut mean) }
     for o in 0..m { to[o] -= mean[o] * mean[o] / n }
 }
@@ -293,40 +290,39 @@ fn drop_mean(sums: [f64], c: [f64], n: f64, mut mean: [f64], mut to: [f64]) {
 /// also `-A c` on the first-order columns.
 fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let (p, k, m, m1, m2) = (g.p, g.k, g.m, g.m1, g.m2)
-    let (pi, ki, mi, qi) = (p.to_i32(), k.to_i32(), m.to_i32(), g.q.to_i32())
     let n = g.n.to_f64()
     let terms = g.d + g.pairs
-    copy_scaled(w.c1, 1.0, mut w.total[0..p * m])
-    copy_scaled(w.x, 1.0, mut w.total[p * m..])
-    Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, pi, mi, ki, -1.0, w.at, pi, w.x, mi, 1.0, mut w.total.view_of_mut(), mi)
+    w.total[0..p * m].copy_from(w.c1)
+    w.total[p * m..].copy_from(w.x)
+    multiply(TRANS, NO_TRANS, p, m, k, -1.0, w.at, p, w.x, m, 1.0, mut w.total.view_of_mut(), m)
     // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
-    Cblas.dsymm(ROW_MAJOR, LEFT, LOWER, qi, mi, 1.0, w.h, qi, w.total, mi, 0.0, mut w.ht.view_of_mut(), mi)
+    symmetric_product(w.h, g.q, w.total, m, mut w.ht.view_of_mut())
     let mean: Vec<f64> = Vec.filled(m, 0.0)
     for i in 0..g.q { take(w.total.view_of()[i * m..(i + 1) * m], -w.colsum[i] / n, mut mean.view_of_mut()) }
     for i in 0..g.q { take(mean, w.colsum[i], mut w.ht[i * m..(i + 1) * m]) }
     // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column sums.
     let pair_h: Vec<f64> = Vec.filled(k * m, 0.0)
-    copy_scaled(w.ht.view_of()[p * m..], 1.0, mut pair_h.view_of_mut())
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ki, mi, pi, -1.0, w.at, pi, w.ht, mi, 1.0, mut pair_h.view_of_mut(), mi)
+    pair_h.copy_from(w.ht.view_of()[p * m..])
+    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.ht, m, 1.0, mut pair_h.view_of_mut(), m)
     let sums: Vec<f64> = Vec.filled(k, 0.0)
-    copy_scaled(w.colsum.view_of()[p..], 1.0, mut sums.view_of_mut())
-    Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ki, 1, pi, -1.0, w.at, pi, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
+    sums.copy_from(w.colsum.view_of()[p..])
+    multiply(NO_TRANS, NO_TRANS, k, 1, p, -1.0, w.at, p, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
 
     let own: Vec<f64> = Vec.filled(m, 0.0)
     let all: Vec<f64> = Vec.filled(m, 0.0)
     for t in 0..terms {
-        for v in mut own { v = 0.0 }
-        for v in mut all { v = 0.0 }
+        own.fill(0.0)
+        all.fill(0.0)
         if t < g.d {
             let c = w.c1.view_of()[t * m1 * m..(t + 1) * m1 * m]
-            Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m1.to_i32(), mi, m1.to_i32(), 1.0, w.g1.view_of()[t * m1 * (p + 1)..], pi, c, mi, 0.0, mut w.bx.view_of_mut(), mi)
+            multiply(NO_TRANS, NO_TRANS, m1, m, m1, 1.0, w.g1.view_of()[t * m1 * (p + 1)..], p, c, m, 0.0, mut w.bx.view_of_mut(), m)
             add_dots(c, w.bx, mut own.view_of_mut())
             add_dots(c, w.ht.view_of()[t * m1 * m..], mut all.view_of_mut())
             drop_mean(w.colsum.view_of()[t * m1..(t + 1) * m1], c, n, mut mean.view_of_mut(), mut own.view_of_mut())
         } else {
             let j = t - g.d
             let c = w.x.view_of()[j * m2 * m..(j + 1) * m2 * m]
-            Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m2.to_i32(), mi, m2.to_i32(), 1.0, w.blocks.view_of()[j * m2 * m2..], m2.to_i32(), c, mi, 0.0, mut w.bx.view_of_mut(), mi)
+            multiply(NO_TRANS, NO_TRANS, m2, m, m2, 1.0, w.blocks.view_of()[j * m2 * m2..], m2, c, m, 0.0, mut w.bx.view_of_mut(), m)
             add_dots(c, w.bx, mut own.view_of_mut())
             add_dots(c, pair_h.view_of()[j * m2 * m..], mut all.view_of_mut())
             drop_mean(sums.view_of()[j * m2..(j + 1) * m2], c, n, mut mean.view_of_mut(), mut own.view_of_mut())
@@ -341,7 +337,7 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
 /// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
 fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let last = out.len() - 1
-    for v in mut out { v = std.f64.NAN }
+    out.fill(std.f64.NAN)
     out[last] = 0.0
     output_moments(y, rows, g, mut w)
     weighted_gram(b, y, g, mut w)

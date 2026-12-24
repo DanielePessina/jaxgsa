@@ -81,3 +81,52 @@ test "a small Cholesky solve inverts the product" {
     solve_small(l, mut b.view_of_mut())
     assert (b[0] - 1.0).abs() < 1e-14 && (b[1] - 2.0).abs() < 1e-14
 }
+
+test "rows are sorted with ties in order and NaN last" {
+    let nan = std.f64.NAN
+    let x: Vec<f64> = [nan, 2.0, 0.0, -1.0, -0.0, nan, 2.0]
+    let want: Vec<u64> = [3, 2, 4, 1, 6, 0, 5]
+    let k: u64 = 0
+    for (_, i) in sorted_places(x) {
+        assert i == want[k]
+        k += 1
+    }
+    assert k == 7
+}
+
+fn some_values(n: u64, mut random: std.Tape) -> Vec<f64> {
+    let x: Vec<f64> = []
+    for i in 0..n { x.push(random.pick(2001).to_f64() / 100.0 - 10.0) }
+    x
+}
+
+test "the vector loops match plain ones at every length" (seed: u64, mut random: std.Tape) {
+    for n in 0..19 {
+        let (a, b, ab, c) = (some_values(n, mut random), some_values(n, mut random), some_values(n, mut random), some_values(n, mut random))
+        let centred = a.clone()
+        add_centred(mut centred.view_of_mut(), b, c)
+        let products = c.clone()
+        add_products(mut products.view_of_mut(), a, b, ab, a, c)
+        // Rows of three sums, one place in and with a place between them.
+        let gap = n + 1
+        let three: Vec<f64> = Vec.filled(3 * gap + 1, 1.0)
+        add_difference(mut three.view_of_mut(), 1, gap, a, b, ab, c)
+        let (squares, plain): (f64, f64) = (0.0, 0.0)
+        for s in 0..n {
+            let e = ab[s] - a[s]
+            assert (centred[s] - (a[s] + b[s] - c[s])).abs() < 1e-9
+            assert (products[s] - (c[s] + (a[s] - c[s]) * (b[s] - c[s]) + (ab[s] - c[s]) * (a[s] - c[s]))).abs() < 1e-9
+            assert (three[1 + s] - (1.0 + e)).abs() < 1e-9
+            assert (three[1 + gap + s] - (1.0 + (b[s] - c[s]) * e)).abs() < 1e-9
+            assert (three[1 + 2 * gap + s] - (1.0 + e * e)).abs() < 1e-9
+            squares += (a[s] - 3.0) * (a[s] - 3.0)
+            plain += a[s]
+        }
+        assert (sum_squares(a, 3.0) - squares).abs() < 1e-9 && (sum_of(a) - plain).abs() < 1e-9
+        if n > 0 {
+            let lag: f64 = 0.0
+            for s in 0..n { lag += a[s] * a[(s + 1) % n] }
+            assert (lag_sum(a) - lag).abs() < 1e-9
+        }
+    }
+}
