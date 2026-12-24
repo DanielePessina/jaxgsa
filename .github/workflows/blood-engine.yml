@@ -82,6 +82,9 @@ jobs:
           dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)" >> "$GITHUB_PATH"
       - name: Build the wheel
         run: uv run --script engines/blood/build.py ${{ matrix.platform }}
+      - name: Run the unit tests of the kernels
+        if: matrix.platform == 'macos-arm64'
+        run: cd engines/blood/kernels && blood test
       - name: Compare the committed browser module with a new build
         if: matrix.platform == 'macos-arm64' && inputs.ref == ''
         run: |
