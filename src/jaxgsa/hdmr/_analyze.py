@@ -662,9 +662,10 @@ def analyze(
             It uses the same draws and gives the same values to within
             rounding. The point estimates come from JAX either way, so it needs
             ``n_bootstrap`` above 0. It serves ``order=1`` and ``order=2``. The
-            refits run in float64, also for float32 data. An order-2 fit needs
-            the CPU and at least as many rows as pair coefficients. It does
-            not take ``batch_size`` or ``slice_chunk_size``.
+            refits run in float64, also for float32 data, so a resample whose
+            variance is too small for float32 keeps its value. An order-2 fit
+            needs the CPU and at least as many rows as pair coefficients. It
+            does not take ``batch_size`` or ``slice_chunk_size``.
 
     Raises:
         ImportError: If ``engine="blood"`` and this installation has no
@@ -1414,8 +1415,8 @@ def _bootstrap_indices(
         ridge: Tikhonov regularization strength.
         slice_chunk_size: Output slices per vmap batch, or ``None``.
         batch_size: Rows per fit batch, or ``None``.
-        engine: As in :func:`analyze`, which refuses a fit that
-            :mod:`jaxgsa.hdmr._resample` does not serve.
+        engine: As in :func:`analyze`, which refuses a fit that the
+            compiled kernel does not serve.
 
     Returns:
         One stacked draw array per index field, each with a leading axis of
@@ -1440,7 +1441,8 @@ def _bootstrap_indices(
         draws = in_float64(draws_f64, X, Y)
         if min(order, X.shape[1]) == 1:
             # The point fit ran in float32, where the variance of an output can underflow to 0.
-            zero_var = _centred_zero_variance_stats_of(_prepare_Y(Y)[0])[0][..., None]
+            Y_3d = _prepare_Y(Y)[0]
+            zero_var = _centred_zero_variance_stats_of(Y_3d)[0].reshape(*Y_3d.shape[1:], 1)
             draws = {name: jnp.where(zero_var, jnp.nan, draw) for name, draw in draws.items()}
         return draws
     N, D = X.shape

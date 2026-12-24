@@ -132,6 +132,17 @@ def test_order_one_agrees_with_options(options, d):
 
 
 @needs_blood
+@pytest.mark.parametrize("shape", [(), (3,), (3, 2), (3, 1), (1, 2)])
+def test_order_one_agrees_in_float32_for_every_output_shape(shape):
+    X, Y = _data(shape, "float32")
+    if len(shape) == 2:
+        Y = Y.at[:, 0, -1].set(0.1)
+        assert np.isnan(_compare(X, Y, tol=1e-4, order=1)[0].S1[0, -1]).all()
+    else:
+        _compare(X, Y, tol=1e-4, order=1)
+
+
+@needs_blood
 def test_one_input_makes_order_two_an_order_one_fit():
     with jax.enable_x64(True):
         X, Y = _data((2,))
