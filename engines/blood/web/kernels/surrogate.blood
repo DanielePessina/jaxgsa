@@ -315,3 +315,129 @@ fn margins(l: [f64], phi: [f64], p: u64, k: u64, mut turned: [f64], mut left: [f
     for v in mut left { v = 1.0 }
     for t in 0..p { for s in 0..k { left[s] -= turned[t * k + s] * turned[t * k + s] } }
 }
+
+/// Above this pivot share the Gram matrix of a resample gives about 8 digits.
+const ENOUGH: f64 = 1e-7
+
+/// Refits every output on resamples of the rows, with the arguments of [[surrogate]]. `rows`, `(r, n)`,
+/// holds the rows that each resample drew. The default ridge follows each resample.
+///
+/// `out`, `(r, m, 3 d + 1)`, receives S1, ST and the Shapley effects, and then 1 for an unreliable fit:
+/// a pivot share below 1e-9, or an ST that moves by more than 1e-3 with twice the ridge. The indices are
+/// NaN for an output that is constant on the rows drawn, and for a fit that fails. Returns 0, or 1 when a
+/// size does not match.
+///
+/// A resample with a pivot share of `ENOUGH` or less gets a fit of its own. The others share the polynomials of each block of
+/// rows. The memory is `r terms^2` numbers, so the caller passes few resamples at a time.
+@export("gsa_surrogate_draws")
+pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, rows: [i32], mut out: [f64]) -> i32 {
+    let d = hermite.len()
+    if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
+    let n = x.len() / d
+    let (m, r, width) = (y.len() / n, rows.len() / n, 3 * d + 1)
+    if m == 0 || r == 0 || y.len() != m * n || rows.len() != r * n || index.len() == 0 || index.len() % d != 0 || out.len() != r * m * width { return 1 }
+    for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
+    let g = Basis { d, degree, terms: index.len() / d, hermite, index }
+    let p = g.terms
+    let counts: Vec<f64> = Vec.filled(r * n, 0.0)
+    for i in 0..r {
+        for j in 0..n {
+            let row = rows[i * n + j]
+            if row < 0 || row.to_u64() >= n { return 1 }
+            counts[i * n + row.to_u64()] += 1.0
+        }
+    }
+    // Any offset will do. A value that is not finite only matters to a resample that drew it.
+    let mean: Vec<f64> = Vec.filled(m, 0.0)
+    for q in 0..m { for v in y[q * n..(q + 1) * n] { if v.is_finite() { mean[q] += v / n.to_f64() } } }
+    let gram: Vec<f64> = Vec.filled(r * p * p, 0.0)
+    let b: Vec<f64> = Vec.filled(r * m * p, 0.0)
+    let table: Vec<f64> = Vec.filled(d * (degree + 1) * ROWS, 0.0)
+    let phi: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    // The rows that a resample drew, each times the square root of its count.
+    let drawn: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    let part: Vec<f64> = Vec.filled(ROWS, 0.0)
+    let (at, root): (Vec<u64>, Vec<f64>) = (Vec.filled(ROWS, 0), Vec.filled(ROWS, 0.0))
+
+    let from: u64 = 0
+    while from < n {
+        let k = std.num.min(ROWS, n - from)
+        design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
+        for i in 0..r {
+            let held: u64 = 0
+            for s in 0..k {
+                let count = counts[i * n + from + s]
+                if count > 0.0 {
+                    at[held] = s
+                    root[held] = count.sqrt()
+                    held += 1
+                }
+            }
+            if held == 0 { continue }
+            for t in 0..p { for s in 0..held { drawn[t * held + s] = root[s] * phi[t * k + at[s]] } }
+            add_gram(drawn.view_of()[0..p * held], p, held, 1.0, mut gram[i * p * p..(i + 1) * p * p], 0, p)
+            for q in 0..m {
+                for s in 0..held { part[s] = root[s] * (y[q * n + from + at[s]] - mean[q]) }
+                for t in 0..p { b[(i * m + q) * p + t] += dot(drawn.view_of()[t * held..(t + 1) * held], part.view_of()[0..held]) }
+            }
+        }
+        from += k
+    }
+    // The fits stay in the basis of `Phi`.
+    let same: Vec<f64> = Vec.filled(p * p, 0.0)
+    for t in 0..p { same[t * p + t] = 1.0 }
+    let square: Vec<f64> = Vec.filled(p, 0.0)
+    for i in 0..r {
+        let inner = gram.view_of()[i * p * p..(i + 1) * p * p]
+        for t in 0..p { square[t] = inner[t * p + t] }
+        let own = Sample { p, l1: same.view_of(), k: same.view_of(), inner, square: square.view_of(), b: b.view_of()[i * m * p..(i + 1) * m * p], mean: mean.view_of() }
+        let (used, share, plain) = choose_ridge(own, ridge)
+        let to = i * m * width
+        if !(share > ENOUGH) {
+            refit(x, y, g, ridge, rows[i * n..(i + 1) * n], mut out[to..to + m * width])
+            continue
+        }
+        let clear = share > CLEAR && ridge.is_nan()
+        let fit = if clear || !ridge.is_nan() { plain } else { solve(own, used) }
+        let twice = if clear { Solved { ok: false, l: [], z: [] } } else { solve(own, 2.0 * used) }
+        for q in 0..m {
+            let constant = is_constant_on(y[q * n..(q + 1) * n], counts.view_of()[i * n..(i + 1) * n])
+            let moved = indices(g, own, fit, twice, q, constant, mut out[to + q * width..to + q * width + 3 * d])
+            out[to + q * width + 3 * d] = if moved > 1e-3 { 1.0 } else { 0.0 }
+        }
+    }
+    0
+}
+
+/// The part of `out` in [[surrogate_draws]] for one resample, from a fit on its rows.
+fn refit(x: [f64], y: [f64], g: Basis, ridge: f64, rows: [i32], mut out: [f64]) {
+    let (d, n) = (g.d, rows.len())
+    let m = y.len() / n
+    let own_x: Vec<f64> = Vec.filled(n * d, 0.0)
+    let own_y: Vec<f64> = Vec.filled(m * n, 0.0)
+    for i in 0..n {
+        let row = rows[i].to_u64()
+        for j in 0..d { own_x[i * d + j] = x[row * d + j] }
+        for q in 0..m { own_y[q * n + i] = y[q * n + row] }
+    }
+    let found: Vec<f64> = Vec.filled(m * (3 * d + 5), std.f64.NAN)
+    let code = fit_outputs(own_x, own_y, g.hermite, g.index, g.degree, ridge, false, mut found.view_of_mut())
+    for q in 0..m {
+        let (at, to) = (q * (3 * d + 5), q * (3 * d + 1))
+        for j in 0..3 * d { out[to + j] = found[at + j] }
+        out[to + 3 * d] = if code != 0 || found[at + 3 * d + 3] < 1e-9 || found[at + 3 * d + 4] > 1e-3 { 1.0 } else { 0.0 }
+    }
+}
+
+/// Whether `y` has one value on the rows with a count.
+fn is_constant_on(y: [f64], counts: [f64]) -> bool {
+    let first: Option<f64> = .None
+    for i in 0..y.len() {
+        if counts[i] > 0.0 {
+            let v = first ?? y[i]
+            first = .Some(v)
+            if y[i] != v { return false }
+        }
+    }
+    true
+}

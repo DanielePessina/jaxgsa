@@ -97,6 +97,16 @@ await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
 const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
 ```
 
+With the option `bootstrap: { resamples, seed, level }`, every function but `analyzeEfast` also returns
+`conf`, a low and a high value per input for each index, and `droppedDraws`, the number of NaN draws
+left out. PCE adds `weakDraws`, the number of draws whose fit was nearly singular. The estimates stay
+the same. The rules are those of jaxgsa's percentile intervals: it draws rows, base points (Sobol,
+Kucherenko) or trajectories (Morris), and PAWN's draws move to the estimate. The random numbers are not
+those of jaxgsa, so the intervals agree statistically.
+
+A call blocks its worker until it ends. The option `onDraws` is called after each batch with the number
+of resamples finished so far, which the worker can post to the page. To stop a run, end the worker.
+
 `web/wasm/jaxgsa_blood.wasm` is committed, so the studio needs no Blood. After a change in `kernels` or
 `web/kernels`, build it again. CI does the same and fails if the file differs.
 

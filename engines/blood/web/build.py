@@ -23,12 +23,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from build import run, toolchain_folder  # noqa: E402
 
-SHARED = ("rows", "point", "kde", "borgonovo", "pawn")
+SHARED = ("rows", "point", "boot", "kde", "borgonovo", "pawn")
 RULES = [
     ("std.tasks.par_for_chunks_mut(", "each_chunk("),
     ("std.tasks.par_map_dynamic(slices, 1, ", "each_ladder(slices, "),
     ("provide { std.tasks.PoolTasks } {", "if true {"),
     (" needs { std.tasks.Tasks }", ""),
+    # boot.blood: no BLAS, and the wrapper draws the resamples in small batches.
+    ("provide { std.tasks.PoolTasks, Cblas } {", "if true {"),
+    (" needs { std.tasks.Tasks, Cblas }", ""),
+    ("Cblas.dgemm(101, 111, 111, ", "weighted_sums("),
+    ('@export("gsa_bootstrap")\n', ""),
     ("namespace gsablood", "namespace gsawasm"),
 ]
 PACKAGE = 'Package {\n    name: "gsawasm"\n    version: "0.1.0"\n    ffi: Ffi { symbols: ["gsa_*"] }\n}\n'
