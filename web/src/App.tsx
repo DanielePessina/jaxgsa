@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, Route, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -12,12 +12,14 @@ import { Separator } from "@/components/ui/separator";
 import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
+import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
+import { EXAMPLES } from "@/studio/examples";
 import { METHOD_FACTS } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
 import { ExampleMenu, StartPane } from "@/studio/StartPane";
 import { TablePane } from "@/studio/TablePane";
-import { useStudy } from "@/studio/useStudy";
+import { useStudy, type Study } from "@/studio/useStudy";
 
 const SamplingDesignDialog = lazy(() => import("@/studio/SamplingDesignDialog"));
 
@@ -51,10 +53,51 @@ function usePastedTable(onTable: (text: string) => void) {
   }, []);
 }
 
+/** The walkthrough. Without a table it loads the first example. A table that is there stays. */
+function useTour(study: Study) {
+  const [visit, setVisit] = useState(0);
+  const [asked, setAsked] = useState(false);
+  const { raw, recipe, making, opening } = study;
+
+  useEffect(() => {
+    if (!asked || (!raw && !recipe) || making || opening) return;
+
+    // The columns of the table get their place one frame after the table.
+    const timer = setTimeout(() => {
+      setAsked(false);
+      void import("@/studio/tour").then(({ startTour }) => startTour(() => document.getElementById("tour")?.focus()));
+    }, 150);
+
+    return () => clearTimeout(timer);
+  }, [asked, raw, recipe, making, opening]);
+
+  const start = () => {
+    if (!raw && !recipe && !opening) study.loadExample(EXAMPLES[0].id);
+    // The grid shows again, also when one method was open.
+    setVisit((v) => v + 1);
+    setAsked(true);
+  };
+
+  return { visit, start };
+}
+
+/** The help and the walkthrough stand at the same place, with or without a table. */
+function HelpButtons({ onTour }: { onTour: () => void }) {
+  const show = useHelp();
+
+  return (
+    <span className="flex items-center">
+      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[80rem]:sr-only">Help</span></Button>
+      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[80rem]:sr-only">Show me around</span></Button>
+    </span>
+  );
+}
+
 function Page() {
   const [engine, setEngine] = useEngine();
   const study = useStudy(engine);
   const [asking, setAsking] = useState(false);
+  const { visit, start: startTour } = useTour(study);
 
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
     noClick: true, noKeyboard: true, multiple: false, disabled: asking,
@@ -67,6 +110,7 @@ function Page() {
   const blank = !study.raw && !study.recipe;
 
   return (
+    <HelpProvider onTour={startTour}>
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
@@ -83,10 +127,11 @@ function Page() {
           {!blank && (
             <>
               <ExampleMenu study={study} quiet />
-              <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Generate a sampling design</Button>
-              <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+              <Button variant="ghost" onClick={() => setAsking(true)}>Generate a sampling design</Button>
+              <Button variant="outline" onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
             </>
           )}
+          <HelpButtons onTour={startTour} />
           <EngineSwitch engine={engine} onChange={setEngine} />
           <ThemeToggle />
         </span>
@@ -96,11 +141,11 @@ function Page() {
         {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} /> : <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel defaultSize="46%" minSize="25%"><TablePane study={study} /></ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
-          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
+          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
         </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
-        <span className="mr-auto truncate">Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
+        <span className="mr-auto truncate">Your data stays in this browser.</span>
         {engine === "blood" && (
           <span className="flex gap-3">
             The Blood engine is experimental.
@@ -128,6 +173,7 @@ function Page() {
         </Suspense>
       </Dialog>
     </div>
+    </HelpProvider>
   );
 }
 

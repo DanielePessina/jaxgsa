@@ -238,3 +238,28 @@
         transition-duration: 0.01ms !important;
     }
 }
+
+/* The walkthrough takes the colours and the type of the page. */
+.driver-popover.studio-tour {
+    max-width: 340px;
+    padding: 16px;
+    border-radius: var(--radius);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    font-family: inherit;
+    box-shadow: 0 0 0 1px var(--border), 0 8px 24px rgb(0 0 0 / 0.18);
+
+    .driver-popover-title { padding-right: 24px; font-size: 1rem; font-weight: 500; }
+    .driver-popover-description { font-size: 0.875rem; }
+    .driver-popover-progress-text { color: var(--muted-foreground); }
+    .driver-popover-close-btn { color: var(--muted-foreground); }
+    .driver-popover-footer-btn { padding: 5px 10px; border-color: var(--border); border-radius: calc(var(--radius) - 2px); background: transparent; color: inherit; font-size: 0.8125rem; }
+    .driver-popover-next-btn { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+    .driver-popover-footer-btn:hover { opacity: 0.85; }
+    :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+    .driver-popover-arrow-side-left { border-left-color: var(--popover); }
+    .driver-popover-arrow-side-right { border-right-color: var(--popover); }
+    .driver-popover-arrow-side-top { border-top-color: var(--popover); }
+    .driver-popover-arrow-side-bottom { border-bottom-color: var(--popover); }
+}
