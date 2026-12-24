@@ -12,6 +12,7 @@ import pytest
 from _fixtures_givendata import BOOT, invalid_sample
 
 import jaxgsa
+from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa._core.partition import _build_class_indices, _class_layout
 from jaxgsa.benchmarks import gaussian_linear, ishigami
 from jaxgsa.optimal_transport import analyze
@@ -1346,3 +1347,39 @@ def test_float32_matches_float64_with_an_outlier(epsilon):
                 )
             values.append(np.asarray(result.ot, np.float64))
     np.testing.assert_allclose(values[0], values[1], atol=1e-4)
+
+
+@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
+@pytest.mark.parametrize("standardize", [False, True])
+@pytest.mark.parametrize("x64", [False, True])
+def test_a_constant_resample_counts_as_the_point_estimate(mode, standardize, x64):
+    """Its variance rounded to a little above 0, and its draw was noise, once 642098."""
+    n = 203
+    options: dict[str, Any] = {
+        "n_bootstrap": 60,
+        "key": jax.random.key(2),
+        "keep_replicates": True,
+    }
+    X = np.random.default_rng(0).random((n, 3))
+    Y = np.zeros((n, 1, 2))
+    Y[:3] = 1
+    Y[..., 1] = 0.1 + 0.1 * Y[..., 1]
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+        rows = np.asarray(draw_row_matrix(jax.random.split(options["key"])[0], 60, n))
+        result = analyze(
+            problem,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            mode=mode,
+            n_classes=7,
+            standardize_outputs=standardize,
+            verbose=False,
+            **options,
+        )
+    constant = (rows >= 3).all(axis=1)
+    assert constant.any() and not constant.all()
+    assert result.ci is not None and result.ci.replicates is not None
+    draws, point = np.asarray(result.ci.replicates["ot"])[constant], np.asarray(result.ot)
+    np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))

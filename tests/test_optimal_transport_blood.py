@@ -16,6 +16,7 @@ import pytest
 import jaxgsa
 from jaxgsa import optimal_transport
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa.problem import CategoricalSpec
 
 try:
@@ -174,6 +175,22 @@ def test_rare_events_agree():
     _agree(a, b, atol=1e-6)
     np.testing.assert_allclose(a.ot_conf, b.ot_conf, atol=1e-6)
     assert wa == wb
+
+
+@needs_blood
+@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_a_resample_of_equal_points_counts_as_the_point_estimate(mode, dtype):
+    """Its variance rounded to a little above 0, and its draw was 0."""
+    X, _ = _data(n=203, dtype=dtype)
+    Y = jnp.full((203, 1, 2), 0.1, dtype).at[:3].set(0.2)
+    options: dict[str, Any] = {"n_bootstrap": 60, "key": 2, "keep_replicates": True}
+    result, _ = _run(X, Y, "blood", mode=mode, **options)
+    rows = draw_row_matrix(jax.random.split(jax.random.key(2))[0], 60, 203)
+    constant = np.asarray((rows >= 3).all(axis=1))
+    assert constant.any() and not constant.all()
+    draws, point = np.asarray(result.ci.replicates["ot"])[constant], np.asarray(result.ot)
+    np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
 
 
 @needs_blood
