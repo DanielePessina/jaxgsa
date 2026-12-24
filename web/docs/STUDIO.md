@@ -61,7 +61,7 @@ PCE and Shapley are left out when an input is a linear combination of others. Th
 
 ## Engines
 
-The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The run tables do not depend on the engine.
+The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. The build also holds the licence texts of Blood (`vite.config.ts`), and the footer links them when Blood is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The run tables do not depend on the engine.
 
 The colours follow the engine through `data-engine` on the root element (`src/index.css`). With Blood, red is the accent, so problems are orange. Every problem also has an icon or text.
 

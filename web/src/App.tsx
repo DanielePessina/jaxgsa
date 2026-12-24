@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
+import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { ENGINES } from "@/studio/engines";
@@ -89,9 +90,15 @@ function Page() {
           <ResizablePanel defaultSize="36%" minSize="26%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
         </ResizablePanelGroup>
       </main>
-      <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs text-muted-foreground">
-        <span>Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
-        <a className="ml-auto hover:underline" href="https://danielepessina.github.io/jaxgsa/">jaxgsa {__JAXGSA_VERSION__}</a>
+      <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
+        <span className="mr-auto truncate">Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
+        {engine === "blood" && (
+          <span className="flex gap-3">
+            The Blood engine is experimental.
+            {BLOOD_LICENCES.map(({ path, title }) => <a key={path} className="hover:underline" href={import.meta.env.BASE_URL + path} target="_blank" rel="noreferrer"><span className="sr-only">Blood: </span>{title}</a>)}
+          </span>
+        )}
+        <a className="hover:underline" href="https://danielepessina.github.io/jaxgsa/">jaxgsa {__JAXGSA_VERSION__}</a>
       </footer>
       {isDragActive && (
         <div className="absolute inset-2 z-50 flex items-center justify-center gap-3 rounded-xl border-2 border-dashed border-primary bg-background/90 text-lg font-medium">

@@ -85,3 +85,20 @@ for (const scheme of ["light", "dark"] as const) {
     await check("form with errors");
   });
 }
+
+test("engine: Blood is called experimental, and its licences are there to read", async ({ studio, page }) => {
+  const note = page.getByText("The Blood engine is experimental.");
+  await expect(note).toHaveCount(0);
+  await page.getByRole("radio", { name: "Blood" }).click();
+  await expect(note).toBeVisible();
+
+  for (const [name, text] of [["Blood: Licence", "Permission is hereby granted"], ["Blood: Third-party notices", "MIT"], ["Blood: Unicode licence", "UNICODE"]]) {
+    const href = await page.getByRole("link", { name, exact: true }).getAttribute("href");
+    const answer = await page.request.get(new URL(href ?? "", page.url()).href);
+    expect(answer.headers()["content-type"]).toContain("text/plain");
+    expect(await answer.text()).toContain(text);
+  }
+
+  await studio.done();
+  studio.expectClean();
+});
