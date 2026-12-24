@@ -1,0 +1,103 @@
+# Builds and tests jaxgsa-blood, the package in engines/blood. It publishes nothing.
+#
+# It runs only when the engine or its interface to jaxgsa changes, and weekly.
+name: Blood engine
+
+on:
+  push:
+    branches: [master, dev]
+    paths: &paths
+      - ".github/workflows/blood-engine.yml"
+      - "engines/blood/**"
+      - "src/jaxgsa/_core/engines.py"
+      - "src/jaxgsa/_core/bootstrap.py"
+      - "src/jaxgsa/*/_blood.py"
+      - "tests/test_engines.py"
+      - "tests/test_*_blood.py"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  schedule:
+    # Mondays, 04:17 UTC. The ordinary CI skips the engine tests, so this finds
+    # a change elsewhere in jaxgsa that breaks the engine.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One Mac builds every wheel, as a developer's Mac does. The Linux wheels
+  # link against the glibc 2.27 stubs that Zig brings.
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-arm64, linux-x86_64, linux-arm64]
+    env:
+      BLOOD_VERSION: "0.0.19"
+      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar xzf "$archive" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)" >> "$GITHUB_PATH"
+      - name: Build the wheel
+        run: uv run --script engines/blood/build.py ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.platform }}
+          path: engines/blood/dist/*.whl
+
+  test:
+    needs: build
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-14 } # the oldest macOS that GitHub offers
+          - { platform: linux-x86_64, runner: ubuntu-latest }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel-${{ matrix.platform }}
+          path: wheel/
+      - name: Install jaxgsa and the wheel, without Blood
+        run: |
+          uv sync --locked --extra dev
+          uv pip install wheel/*.whl
+      # The tests skip without the engine, so check first that it loads.
+      - name: Load the engine
+        run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('blood', 'ci'))"
+      - name: Test the kernels
+        run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
+      - name: Test the engine keyword of jaxgsa
+        run: uv run --no-sync pytest -q -n auto tests/test_engines.py tests/test_*_blood.py
+      # auditwheel checks the tag, glibc 2.27. The image has 2.28, the oldest that is maintained.
+      - name: Check the platform tag and load the wheel on an old Linux
+        if: runner.os == 'Linux'
+        run: |
+          uvx auditwheel show wheel/*.whl
+          docker run --rm -v "$PWD/wheel:/wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c '
+            /opt/python/cp312-cp312/bin/pip install -q /wheel/*.whl &&
+            /opt/python/cp312-cp312/bin/python -c "import jaxgsa_blood"'
