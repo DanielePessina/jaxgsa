@@ -1162,8 +1162,9 @@ def _warn_lost_total(R2: Array, T: Array, raw: Array, stacklevel: int) -> None:
     Warns:
         JaxgsaWarning: If any output slice has a finite ``R2`` and a NaN ``T``.
     """
-    clean = jnp.all(jnp.isfinite(raw), axis=-1)
-    lost = int(jnp.sum(clean & jnp.any(jnp.isfinite(R2) & jnp.isnan(T), axis=-1)))
+    r2, t, values = (np.asarray(a) for a in (R2, T, raw))
+    clean = np.isfinite(values).all(axis=-1)
+    lost = int(np.sum(clean & (np.isfinite(r2) & np.isnan(t)).any(axis=-1)))
     if lost == 0:
         return
     hint = " Use float64 (jax_enable_x64)." if T.dtype != jnp.float64 else ""
@@ -1192,8 +1193,8 @@ def _warn_lost_first_order(R2: Array, raw: Array, zero_var: Array, stacklevel: i
     Warns:
         JaxgsaWarning: If ``R2`` is NaN for any other reason.
     """
-    lost_params = jnp.any(jnp.isnan(R2) & jnp.isfinite(raw), axis=-1).reshape(-1)
-    lost = int(jnp.sum(lost_params & ~zero_var))
+    lost_params = (np.isnan(np.asarray(R2)) & np.isfinite(np.asarray(raw))).any(axis=-1)
+    lost = int(np.sum(lost_params.reshape(-1) & ~np.asarray(zero_var)))
     if lost == 0:
         return
     hint = " or use float64 (jax_enable_x64)" if R2.dtype != jnp.float64 else ""

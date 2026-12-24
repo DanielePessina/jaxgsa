@@ -388,11 +388,18 @@ def warn_gram_rank_replicates(namespace: str, pivot_share: Array, *, advice: str
 
 
 @jax.jit
-def _input_fingerprints(X: Array) -> tuple[Array, Array]:
+def all_finite(*arrays: Array) -> Array:
+    """Say whether every value of every array is finite, in one compiled program."""
+    return jnp.all(jnp.stack([jnp.all(jnp.isfinite(a)) for a in arrays]))
+
+
+@jax.jit
+def _input_fingerprints(X: Array, weights: Array) -> tuple[Array, Array]:
     """Per-column spread and a projection that identical columns share.
 
     Args:
         X: Inputs, shape ``(N, D)``, of any real, integer or boolean dtype.
+        weights: One random weight per row, shape ``(N,)``.
 
     Returns:
         ``(spread, projection)``, each of shape ``(D,)``. ``spread`` is
@@ -401,10 +408,9 @@ def _input_fingerprints(X: Array) -> tuple[Array, Array]:
         floating point even for integer ``X``.
     """
     dtype = jnp.result_type(X.dtype, jnp.float32)
-    weights = jax.random.normal(jax.random.key(0), (X.shape[0], 1), dtype)
     values = X.astype(dtype)
     spread = jnp.max(values, axis=0) - jnp.min(values, axis=0)
-    return spread, jnp.sum(values * weights, axis=0)
+    return spread, jnp.sum(values * weights.astype(dtype)[:, None], axis=0)
 
 
 def _linear_dependence(X: Array, names: Sequence[str]) -> list[tuple[str, list[str]]]:
@@ -492,7 +498,9 @@ def check_degenerate_inputs(namespace: str, X: Array, names: Sequence[str]) -> N
             equal in every row, or an input is a linear combination of the
             inputs before it to within rounding error.
     """
-    spread_dev, projection_dev = _input_fingerprints(X)
+    # Drawn with NumPy: a jax.random draw here took 0.1 s to compile.
+    weights = jnp.asarray(np.random.default_rng(0).standard_normal(X.shape[0], np.float32))
+    spread_dev, projection_dev = _input_fingerprints(X, weights)
     spread = np.asarray(spread_dev)
     constant = [names[int(j)] for j in np.flatnonzero(spread == 0)]
     if constant:
