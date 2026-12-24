@@ -91,7 +91,9 @@ from jaxgsa._core.partition import (
     plan_partition,
     replicate_blocks,
 )
+from jaxgsa._core.precision import is_traced
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.validation import (
     _join_capped,
     _prepare_Y,
@@ -143,6 +145,12 @@ _CHUNK_LIVE_TENSORS = 2
 # Live copies of the continuous group's (D, M, P) tensors; see
 # ``_ot_1d_chunked``. Each is of size about ``D * N``.
 _CONT_LIVE_TENSORS = 6
+
+# Most output columns per step for which the resamples run in threads. XLA uses
+# several cores itself on wide steps. With 40 resamples at N = 1024, threads
+# took 48 to 21 ms at 10 columns and 100 to 80 ms at 50. At 500 they gained
+# nothing and took three times the memory.
+_THREADED_COLUMNS = 32
 
 _MODES = ("univariate", "multivariate", "trajectory")
 
@@ -611,215 +619,26 @@ def _ot_1d_columns(
     )
 
 
-@jax.jit
-def _joint_kernel(
-    Z: Array,
-    all_idx: Array,
-    groups: tuple[tuple[Array, Array], ...],
-    dm_grids: tuple[Array, ...],
-    epsilon: Array,
-    max_iter: Array,
-    tol: Array,
-) -> tuple[Array, Array, Array, Array, Array]:
-    """Joint (point-cloud) optimal-transport indices for every replicate.
+class _Cloud(NamedTuple):
+    """One point cloud, prepared once for every input and resample.
 
-    For every parameter and class, transports the unconditional output
-    cloud onto the class's conditional cloud with entropic
-    regularization. It then aggregates the per-class costs into one index
-    per parameter. The entropic bias of the regularized cost lands
-    entirely in ``diffusive``: ``advective`` comes from exact class means,
-    and ``diffusive`` is the remainder ``ot - advective``.
-
-    ``groups`` is a tuple of canonical ``(cls_idx, counts)``
-    partition-group layouts from
-    :func:`jaxgsa._core.partition.replicate_blocks`. Results
-    concatenate on the parameter axis in group order, and the shared
-    per-replicate cloud statistics are computed once. ``dm_grids`` gives,
-    per group, the flat ``d * Mg + m`` class slots to solve. A categorical
-    group's class axis is padded to the largest level count, so the
-    statically empty pad slots are excluded from the grid instead of
-    running dead Sinkhorn solves. Dynamically empty classes (declared
-    levels with no observed samples) still carry zero weight and do not
-    count as convergence failures.
-
-    Args:
-        Z: Output point cloud, shape ``(N, E)``, already standardized when
-            the caller requested it.
-        all_idx: Replicate row indices, shape ``(R, N)``. Row 0 is the
-            identity.
-        groups: Canonical partition groups; see
-            :mod:`jaxgsa._core.partition`.
-        dm_grids: Per-group int32 arrays of flat class slots to solve.
-        epsilon: Entropic regularization strength (scalar).
-        max_iter: Sinkhorn iteration cap (scalar).
-        tol: Sinkhorn marginal stopping tolerance (scalar).
-
-    Returns:
-        ``(ot, advective, diffusive, n_bad, degenerate)``. The three index
-        arrays have shape ``(R, D)``. ``n_bad`` has shape ``(R,)`` and
-        counts, per replicate, the Sinkhorn solves whose marginal residual
-        stayed above ``tol``. ``degenerate`` has shape ``(R,)`` and flags
-        constant (zero-variance) replicate clouds, which yield zero
-        indices.
+    Attributes:
+        Z: The centred cloud, shape ``(N, E)``.
+        sq: Squared norm of each point, shape ``(N,)``.
+        gram: ``Z @ Z.T``, shape ``(N, N)``, or ``None``. The costs of every
+            class of every input and resample are entries of it.
     """
-    dtype = jnp.result_type(Z.dtype, jnp.float32)
-    Z = Z.astype(dtype)
-    # See the matching comment in _ot_1d_kernel: the cost and the advective
-    # mean shift are both differences of Z values, so centering each output
-    # coordinate first keeps that cancellation accurate in float32 when the
-    # raw output sits far from 0.
-    Z = Z - Z.mean(axis=0, keepdims=True)
-    N = Z.shape[0]
-    counts_list = tuple(counts for _, counts in groups)
-    cls_list = tuple(cls_idx for cls_idx, _ in groups)
 
-    def _group_stats(Z_r, mean_all, sq_full, V, cls_idx, counts_r, dm_grid):
-        """Normalized cost sums and failure count for one group's parameters.
-
-        ``counts_r (G, M)`` broadcasts against the group's parameter axis
-        Dg. ``G`` is always Dg.
-        """
-        Dg, M, P = cls_idx.shape[0], cls_idx.shape[1], cls_idx.shape[2]
-        mask_r = _mask_from_counts(counts_r, P)  # (G, M, P)
-        safe_counts = jnp.maximum(counts_r, 1.0)
-        log_b_all = jnp.where(mask_r, -jnp.log(safe_counts)[..., None], -jnp.inf)  # (G, M, P)
-
-        def _class_problem(dm: Array):
-            """Cost block, target weights and class data of class dm % M of parameter dm // M."""
-            m = dm % M
-            g = dm // M  # G is always Dg (per D4), so no clamp is needed
-            idx = cls_idx[dm // M, m]  # (P,)
-            mask_dm = mask_r[g, m].astype(dtype)  # (P,)
-            count_dm = counts_r[g, m]
-            Z_c = Z[idx]  # (P, E)
-            # Squared Euclidean cost block (N, P). Padded columns carry
-            # zero target mass, so zeroing their costs is exact and keeps
-            # <P, C> correct regardless of what a pad's raw coordinates are.
-            C = sq_full[:, None] + (Z_c**2).sum(axis=-1)[None, :] - 2.0 * (Z_r @ Z_c.T)
-            C = jnp.maximum(C, 0.0) * mask_dm[None, :]
-            # scale=V, not this class's own max cost: see _sinkhorn_w2's
-            # docstring (M3) for why the regularization must be relative to
-            # one fixed, class-independent normalizer.
-            # An empty class has no valid column, so its log_b is all -inf
-            # and the solve returns NaN. jnp.where below discards that value,
-            # but a NaN still leaks into a reverse-mode gradient through
-            # the discarded branch. So give an empty class one dummy column
-            # of mass 1: the solve stays finite and is discarded anyway.
-            empty = ~(count_dm > 0)
-            dummy_log_b = jnp.full((P,), -jnp.inf, dtype).at[0].set(0.0)
-            log_b = jnp.where(empty, dummy_log_b, log_b_all[g, m])
-            # A constant cloud has V == 0, and every class cost is then 0 and
-            # discarded by the aggregation. The solver's own floor on the
-            # scale has a NaN derivative at exactly 0, which would leak into a
-            # reverse-mode gradient. So hand it 1.0 in that case; V > 0 passes
-            # through unchanged, bit for bit.
-            safe_V = jnp.where(V > 0, V, jnp.ones_like(V))
-            return C, log_b, safe_V, Z_c, mask_dm, count_dm, empty
-
-        # Rematerialized under reverse mode: the backward pass rebuilds this
-        # class's (N, P) blocks instead of saving those of every class, which
-        # grew the gradient's memory as N**2 (3.6 GiB at N=4096 against 8 MiB
-        # for the forward pass). Only the class index and the converged
-        # potential are saved per class.
-        @jax.checkpoint
-        def _class_cost(dm: Array, potential: _Potential):
-            """Transport cost of the full cloud onto one class, from its solved potential."""
-            C, log_b, safe_V, Z_c, mask_dm, count_dm, empty = _class_problem(dm)
-            cost, err = _sinkhorn_w2(C, log_b, epsilon, max_iter, tol, safe_V, potential)
-            cls_mean = (Z_c * mask_dm[:, None]).sum(axis=0) / jnp.maximum(count_dm, 1.0)
-            adv = ((cls_mean - mean_all) ** 2).sum()
-            # An empty class carries zero weight; discard its (junk) solve
-            # so it neither poisons the sum nor counts as a failure.
-            zero = jnp.zeros((), dtype)
-            return (
-                jnp.where(empty, zero, cost),
-                jnp.where(empty, zero, adv),
-                jnp.where(empty, zero, err),
-            )
-
-        def _one_class(dm: Array):
-            """Solve one class outside the derivative, then take its cost."""
-            # The loop is never differentiated (the implicit derivative in
-            # _sinkhorn_w2 replaces it), so it runs on stopped values, once,
-            # and the checkpointed cost below never runs it again.
-            C, log_b, safe_V = jax.lax.stop_gradient(_class_problem(dm)[:3])
-            potential = _sinkhorn_potential(
-                C,
-                log_b,
-                jax.lax.stop_gradient(epsilon),
-                max_iter,
-                jax.lax.stop_gradient(tol),
-                safe_V,
-            )
-            return _class_cost(dm, potential)
-
-        # Sequential map keeps peak memory at one (N, P) cost block.
-        costs, advs, errs = jax.lax.map(_one_class, dm_grid)
-        # Scatter the solved slots back onto the dense (Dg, M) class grid
-        # (each slot is unique, so this is a set, not an add). Excluded
-        # pad slots stay 0 and carry zero weight, so the weighted
-        # aggregation below is unchanged from a full-grid solve.
-        d_idx = dm_grid // M
-        m_idx = dm_grid % M
-        w2 = jnp.zeros((Dg, M), dtype).at[d_idx, m_idx].set(costs)
-        adv = jnp.zeros((Dg, M), dtype).at[d_idx, m_idx].set(advs)
-        diff = jnp.maximum(w2 - adv, 0.0)
-        weights = counts_r / N  # (G, M)
-        return (
-            _aggregate_normalized(w2, weights, V),
-            _aggregate_normalized(adv, weights, V),
-            _aggregate_normalized(diff, weights, V),
-            # ``~(errs <= tol)`` and not ``errs > tol``: a NaN residual fails the
-            # first test too, so it counts as not converged.
-            (~(errs <= tol)).sum(),
-        )
-
-    def _one_replicate(carry, xs):
-        i, r, cls_parts = xs
-        Z_r = Z[r]  # resampled cloud
-        mean_all = Z_r.mean(axis=0)
-        V = 2.0 * jnp.var(Z_r, axis=0, ddof=1).sum()  # == 2 * Tr(Cov)
-        sq_full = (Z_r**2).sum(axis=-1)  # (N,)
-
-        outs = [
-            _group_stats(
-                Z_r,
-                mean_all,
-                sq_full,
-                V,
-                cls_r,
-                counts_g[i].astype(dtype),
-                dm_grid,
-            )
-            for cls_r, counts_g, dm_grid in zip(cls_parts, counts_list, dm_grids)
-        ]
-        merged = [jnp.concatenate([o[i_out] for o in outs]) for i_out in range(3)]
-        n_bad = jnp.stack([o[3] for o in outs]).sum()
-        return carry, (merged[0], merged[1], merged[2], n_bad, ~(V > 0))
-
-    R = all_idx.shape[0]
-    scan_xs = (jnp.arange(R), all_idx, cls_list)
-    _, (ot, adv, diff, n_bad, degen) = jax.lax.scan(_one_replicate, None, scan_xs)
-    return ot, adv, diff, n_bad, degen
+    Z: Array
+    sq: Array
+    gram: Array | None
 
 
-@functools.partial(jax.jit, static_argnames=("mode", "standardize_outputs"))
-def _joint_cloud_kernel(
-    Y_3d: Array,
-    k: Array,
-    mode: str,
-    standardize_outputs: bool,
-    all_idx: Array,
-    groups: tuple[tuple[Array, Array], ...],
-    dm_grids: tuple[Array, ...],
-    epsilon: Array,
-    max_iter: Array,
-    tol: Array,
-) -> tuple[Array, Array, Array, Array, Array]:
-    """Build one point cloud from ``Y_3d`` and run :func:`_joint_kernel` on it.
-
-    The cloud is cut and standardized inside this program, so no eager copy
-    of the output is made per cloud.
+@functools.partial(jax.jit, static_argnames=("mode", "standardize_outputs", "with_gram"))
+def _make_cloud(
+    Y_3d: Array, k: Array, mode: str, standardize_outputs: bool, with_gram: bool
+) -> _Cloud:
+    """Build one point cloud from ``Y_3d``.
 
     Args:
         Y_3d: Output promoted to ``(N, T, K)``.
@@ -831,15 +650,10 @@ def _joint_cloud_kernel(
         standardize_outputs: Divide each cloud column by its standard
             deviation first, so no single output dominates the joint
             distance through its units.
-        all_idx: Replicate row indices ``(R, N)``.
-        groups: Canonical partition groups.
-        dm_grids: Per-group class slots to solve.
-        epsilon: Entropic regularization strength.
-        max_iter: Sinkhorn iteration cap.
-        tol: Sinkhorn marginal stopping tolerance.
+        with_gram: Also build the product of the cloud with itself.
 
     Returns:
-        The outputs of :func:`_joint_kernel` for this cloud.
+        The cloud.
     """
     N, T, K = Y_3d.shape
     if mode == "multivariate":
@@ -848,7 +662,189 @@ def _joint_cloud_kernel(
         Z = jax.lax.dynamic_index_in_dim(Y_3d, k, axis=2, keepdims=False)
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
-    return _joint_kernel(Z, all_idx, groups, dm_grids, epsilon, max_iter, tol)
+    Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
+    # See the matching comment in _ot_1d_kernel: the cost and the advective
+    # mean shift are both differences of Z values, so centering each output
+    # coordinate first keeps that cancellation accurate in float32 when the
+    # raw output sits far from 0.
+    Z = Z - Z.mean(axis=0, keepdims=True)
+    return _Cloud(Z, (Z**2).sum(axis=-1), Z @ Z.T if with_gram else None)
+
+
+@jax.jit
+def _replicate_stats(Z: Array, all_idx: Array) -> tuple[Array, Array]:
+    """Mean and ``2 * Tr(Cov)`` of each resampled cloud, shapes ``(R, E)`` and ``(R,)``."""
+
+    def one(rows: Array) -> tuple[Array, Array]:
+        Z_r = Z[rows]
+        return Z_r.mean(axis=0), 2.0 * jnp.var(Z_r, axis=0, ddof=1).sum()
+
+    return jax.lax.map(one, all_idx)
+
+
+class _Slots(NamedTuple):
+    """Class slots to solve. A slot is any class of any input of any replicate.
+
+    Attributes:
+        rows: Rows of the slot's resample, shape ``(Q, N)``.
+        mean: Mean of the resampled cloud, shape ``(Q, E)``.
+        V: ``2 * Tr(Cov)`` of the resampled cloud, shape ``(Q,)``.
+        cls_idx: Cloud rows of the class, padded, shape ``(Q, P)``.
+        counts: Class size, shape ``(Q,)``.
+    """
+
+    rows: Array
+    mean: Array
+    V: Array
+    cls_idx: Array
+    counts: Array
+
+
+@jax.jit
+def _take_slots(
+    all_idx: Array, stats: tuple[Array, Array], group: tuple[Array, Array], r: Array, dm: Array
+) -> _Slots:
+    """Gather the slots ``dm = d * M + m`` of the replicates ``r``."""
+    cls_idx, counts = group
+    d, m = dm // cls_idx.shape[2], dm % cls_idx.shape[2]
+    return _Slots(all_idx[r], stats[0][r], stats[1][r], cls_idx[r, d, m], counts[r, d, m])
+
+
+@jax.jit
+def _slot_costs(
+    cloud: _Cloud, slots: _Slots, epsilon: Array, max_iter: Array, tol: Array
+) -> tuple[Array, Array, Array]:
+    """Transport each slot's resampled cloud onto its class.
+
+    The slots are solved one after another, so the peak memory is that of one
+    solve.
+
+    Args:
+        cloud: The cloud from :func:`_make_cloud`.
+        slots: The slots to solve.
+        epsilon: Entropic regularization strength (scalar).
+        max_iter: Iteration cap per solve (scalar).
+        tol: Marginal stopping tolerance (scalar).
+
+    Returns:
+        ``(cost, adv, err)``, each of shape ``(Q,)`` and 0 for an empty class:
+        the entropic transport cost, the squared shift of the class mean, and
+        the marginal residual of the solve.
+    """
+    Z, sq, gram = cloud
+    dtype = Z.dtype
+    P = slots.cls_idx.shape[1]
+
+    def _class_problem(slot: _Slots) -> tuple[Array, Array, Array, Array]:
+        """Cost block, target weights, normalizer and empty flag of one class."""
+        rows, _, V, idx, count = slot
+        count = count.astype(dtype)
+        mask = _mask_from_counts(count, P)
+        # Squared Euclidean cost block (N, P). Padded columns carry zero
+        # target mass, so zeroing their costs is exact and keeps <P, C>
+        # correct regardless of what a pad's raw coordinates are.
+        cross = Z[rows] @ Z[idx].T if gram is None else gram[rows[:, None], idx[None, :]]
+        C = sq[rows][:, None] + sq[idx][None, :] - 2.0 * cross
+        C = jnp.maximum(C, 0.0) * mask[None, :].astype(dtype)
+        # An empty class has no valid column, so its log_b is all -inf and the
+        # solve returns NaN. jnp.where below discards that value, but a NaN
+        # still leaks into a reverse-mode gradient through the discarded
+        # branch. So give an empty class one dummy column of mass 1: the solve
+        # stays finite and is discarded anyway.
+        empty = ~(count > 0)
+        log_b = jnp.where(mask, -jnp.log(jnp.maximum(count, 1.0)), -jnp.inf)
+        log_b = jnp.where(empty, jnp.full((P,), -jnp.inf, dtype).at[0].set(0.0), log_b)
+        # A constant cloud has V == 0, and every class cost is then 0 and
+        # discarded by the aggregation. The solver's own floor on the scale has
+        # a NaN derivative at exactly 0, which would leak into a reverse-mode
+        # gradient. So hand it 1.0 in that case; V > 0 passes through
+        # unchanged, bit for bit.
+        # The regularization is relative to V, not to this class's own max
+        # cost: see _sinkhorn_w2's docstring for why it must be one fixed,
+        # class-independent normalizer.
+        return C, log_b, jnp.where(V > 0, V, jnp.ones_like(V)), empty
+
+    # Rematerialized under reverse mode: the backward pass rebuilds this
+    # class's (N, P) blocks instead of saving those of every class, which grew
+    # the gradient's memory as N**2 (3.6 GiB at N=4096 against 8 MiB for the
+    # forward pass). Only the class index and the converged potential are
+    # saved per class.
+    @jax.checkpoint
+    def _class_cost(slot: _Slots, potential: _Potential) -> tuple[Array, Array, Array]:
+        """Transport cost of the cloud onto one class, from its solved potential."""
+        C, log_b, safe_V, empty = _class_problem(slot)
+        cost, err = _sinkhorn_w2(C, log_b, epsilon, max_iter, tol, safe_V, potential)
+        count = slot.counts.astype(dtype)
+        mask = _mask_from_counts(count, P).astype(dtype)
+        cls_mean = (Z[slot.cls_idx] * mask[:, None]).sum(axis=0) / jnp.maximum(count, 1.0)
+        adv = ((cls_mean - slot.mean) ** 2).sum()
+        # An empty class carries zero weight; discard its (junk) solve so it
+        # neither poisons the sum nor counts as a failure.
+        zero = jnp.zeros((), dtype)
+        return (
+            jnp.where(empty, zero, cost),
+            jnp.where(empty, zero, adv),
+            jnp.where(empty, zero, err),
+        )
+
+    def _one_class(slot: _Slots) -> tuple[Array, Array, Array]:
+        """Solve one class outside the derivative, then take its cost."""
+        # The loop is never differentiated (the implicit derivative in
+        # _sinkhorn_w2 replaces it), so it runs on stopped values, once, and
+        # the checkpointed cost below never runs it again.
+        C, log_b, safe_V = jax.lax.stop_gradient(_class_problem(slot)[:3])
+        eps, stop = jax.lax.stop_gradient((epsilon, tol))
+        return _class_cost(slot, _sinkhorn_potential(C, log_b, eps, max_iter, stop, safe_V))
+
+    return jax.lax.map(_one_class, slots)
+
+
+@jax.jit
+def _joint_indices(
+    costs: tuple[Array, Array, Array],
+    V: Array,
+    counts: Array,
+    dm_grid: Array,
+    N: int,
+    tol: Array,
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Turn the class costs of one partition group into indices.
+
+    Args:
+        costs: ``(cost, adv, err)`` of :func:`_slot_costs` for every slot of
+            ``dm_grid``, one replicate after another.
+        V: ``2 * Tr(Cov)`` per replicate, shape ``(R,)``.
+        counts: Class sizes, shape ``(R, Dg, M)``.
+        dm_grid: The solved class slots ``d * M + m``, shape ``(L,)``.
+        N: Number of samples.
+        tol: Marginal stopping tolerance.
+
+    Returns:
+        ``(ot, advective, diffusive, n_bad, degenerate)``. The three index
+        arrays have shape ``(R, Dg)``. ``n_bad`` is the number of solves whose
+        marginal residual stayed above ``tol``. ``degenerate`` has shape
+        ``(R,)`` and flags constant (zero-variance) replicate clouds, which
+        yield zero indices.
+    """
+    R, Dg, M = counts.shape
+
+    def _dense(values: Array) -> Array:
+        """The values on the class grid. A slot that was not solved stays 0."""
+        grid = jnp.zeros((R, Dg * M), values.dtype)
+        return grid.at[:, dm_grid].set(values.reshape(R, -1)).reshape(R, Dg, M)
+
+    cost, adv, err = (_dense(values) for values in costs)
+    weights = counts.astype(cost.dtype) / N
+    normalize = jax.vmap(_aggregate_normalized)
+    return (
+        normalize(cost, weights, V),
+        normalize(adv, weights, V),
+        normalize(jnp.maximum(cost - adv, 0.0), weights, V),
+        # ``~(err <= tol)`` and not ``err > tol``: a NaN residual fails the
+        # first test too, so it counts as not converged.
+        (~(err <= tol)).sum(),
+        ~(V > 0),
+    )
 
 
 def _static_dm_grid(group: tuple[Array, Array], levels: list[int] | None) -> Array:
@@ -881,7 +877,7 @@ def _univariate_slice_width(
     groups: list[tuple[Array, Array]],
     group_levels: list[list[int] | None],
     slice_chunk_size: int | None,
-) -> int:
+) -> tuple[int, int]:
     """Resolve the output columns per ``lax.map`` step of the univariate run.
 
     Args:
@@ -894,7 +890,7 @@ def _univariate_slice_width(
             memory-aware default.
 
     Returns:
-        The slice width, between 1 and ``T*K``.
+        ``(width, bytes_per_column)``. The width is between 1 and ``T*K``.
     """
     N, T, K = Y_3d.shape
     total = T * K
@@ -915,7 +911,7 @@ def _univariate_slice_width(
     bytes_per_column = (
         _CHUNK_LIVE_TENSORS * layout_elems * N + _CONT_LIVE_TENSORS * cont_elems
     ) * itemsize
-    return resolve_batch_size(bytes_per_column, total, slice_chunk_size)
+    return resolve_batch_size(bytes_per_column, total, slice_chunk_size), bytes_per_column
 
 
 def _run_univariate(
@@ -953,9 +949,19 @@ def _run_univariate(
     _, T, K = Y_3d.shape
     R_run = all_idx.shape[0]
     D_run = sum(g[0].shape[1] for g in groups)
-    cs = _univariate_slice_width(Y_3d, groups, group_levels, slice_chunk_size)
+    cs, bytes_per_column = _univariate_slice_width(Y_3d, groups, group_levels, slice_chunk_size)
     levels_static = tuple(tuple(lv) if lv is not None else None for lv in group_levels)
-    ot, adv, diff, degen = _ot_1d_columns(Y_3d, all_idx, tuple(groups), levels_static, cs)
+
+    def columns(Y: Array, block: tuple) -> tuple[Array, Array, Array, Array]:
+        return _ot_1d_columns(Y, *block, levels_static, cs)
+
+    rows = (all_idx, tuple(groups))
+    if cs <= _THREADED_COLUMNS:
+        ot, adv, diff, degen = map_blocks(
+            columns, (Y_3d,), rows, bytes_per_task=cs * bytes_per_column
+        )
+    else:
+        ot, adv, diff, degen = columns(Y_3d, rows)
     if col_order is not None:
         ot, adv, diff = (arr[..., col_order] for arr in (ot, adv, diff))
     return (
@@ -978,7 +984,7 @@ def _run_joint(
     max_iter_s: Array,
     tol_s: Array,
 ) -> tuple[Array, Array, Array, Array, Array, int]:
-    """Run :func:`_joint_kernel` over every point cloud.
+    """Transport every point cloud onto every class of every input and resample.
 
     This is the whole point-cloud estimator, and nothing else: it branches
     on shapes and Python scalars only, reads no array value on the host, and
@@ -1012,29 +1018,48 @@ def _run_joint(
         parameter axis, ``n_bad`` is a scalar array counting the solves that
         stayed above ``tol``, and ``n_solves`` is how many ran.
     """
-    dm_grids = tuple(_static_dm_grid(group, levels) for group, levels in zip(groups, group_levels))
-    n_clouds = 1 if mode == "multivariate" else Y_3d.shape[2]
-    n_solves = n_clouds * all_idx.shape[0] * sum(grid.shape[0] for grid in dm_grids)
+    dm_grids = [_static_dm_grid(group, levels) for group, levels in zip(groups, group_levels)]
+    N, T, K = Y_3d.shape
+    R = all_idx.shape[0]
+    n_clouds, E = (1, T * K) if mode == "multivariate" else (K, T)
+    n_solves = n_clouds * R * sum(grid.shape[0] for grid in dm_grids)
+    itemsize = jnp.dtype(jnp.result_type(Y_3d.dtype, jnp.float32)).itemsize
+    # A traced call keeps the small blocks, for the memory of its backward pass.
+    with_gram = (
+        E >= _GRAM_MIN_WIDTH
+        and N * N * itemsize <= get_memory_budget() // 4
+        and not is_traced(Y_3d, all_idx)
+    )
 
-    def _one_cloud(k: int) -> tuple[Array, Array, Array, Array, Array]:
-        ot, adv, diff, n_bad, degen = _joint_cloud_kernel(
-            Y_3d,
-            jnp.asarray(k, jnp.int32),
-            mode,
-            standardize_outputs,
+    def _one_cloud(k: int) -> list[tuple[Array, Array, Array, Array, Array]]:
+        cloud = _make_cloud(Y_3d, jnp.asarray(k, jnp.int32), mode, standardize_outputs, with_gram)
+        stats = map_blocks(
+            _replicate_stats,
+            (cloud.Z,),
             all_idx,
-            tuple(groups),
-            dm_grids,
-            eps_s,
-            max_iter_s,
-            tol_s,
+            bytes_per_task=2 * N * E * itemsize,
         )
-        merged = [ot, adv, diff]
+        out = []
+        for group, grid in zip(groups, dm_grids):
+            P = group[0].shape[-1]
+            costs = map_blocks(
+                _solve_slots,
+                (cloud, stats, all_idx, group, eps_s, max_iter_s, tol_s),
+                (jnp.repeat(jnp.arange(R), grid.shape[0]), jnp.tile(grid, R)),
+                bytes_per_task=(_SOLVE_BLOCKS * N * P + 3 * P**2) * itemsize,
+                size=_slots_per_task(N, *group[0].shape[2:]),
+            )
+            out.append(_joint_indices(costs, stats[1], group[1], grid, N, tol_s))
+        return out
+
+    cloud_outs = []
+    for k in range(n_clouds):
+        per_group = _one_cloud(k)
+        merged = [jnp.concatenate([o[i] for o in per_group], axis=-1) for i in range(3)]
         if col_order is not None:
             merged = [arr[..., col_order] for arr in merged]
-        return merged[0], merged[1], merged[2], n_bad.sum(), degen
-
-    cloud_outs = [_one_cloud(k) for k in range(n_clouds)]
+        n_bad = jnp.stack([o[3] for o in per_group]).sum()
+        cloud_outs.append((*merged, n_bad, per_group[0][4]))
     n_bad_total = jnp.stack([o[3] for o in cloud_outs]).sum()
     if mode == "multivariate":
         ot, adv, diff, _, degen = cloud_outs[0]  # (R, D) / (R,)
@@ -1049,19 +1074,53 @@ def _run_joint(
     )
 
 
+def _solve_slots(
+    cloud: _Cloud,
+    stats: tuple[Array, Array],
+    all_idx: Array,
+    group: tuple[Array, Array],
+    epsilon: Array,
+    max_iter: Array,
+    tol: Array,
+    ids: tuple[Array, Array],
+) -> tuple[Array, Array, Array]:
+    """Gather the slots ``ids = (r, dm)`` and solve them, in two programs.
+
+    The second one does not depend on the number of inputs and resamples, so a
+    dummy input shares it.
+    """
+    return _slot_costs(cloud, _take_slots(all_idx, stats, group, *ids), epsilon, max_iter, tol)
+
+
+# Cloud columns from which one (N, N) product is cheaper than one product per class.
+_GRAM_MIN_WIDTH = 128
+
+# Live (N, P) blocks of one solve with Newton steps: 7.2 to 9.4 by compile-only
+# analysis.
+_SOLVE_BLOCKS = 10
+
+
+def _slots_per_task(N: int, M: int, P: int) -> int:
+    """Return how many classes one thread solves at a time.
+
+    The dummy input has ``M`` classes. With a size below ``M`` that does not
+    depend on the number of inputs, it shares their compiled program.
+    """
+    return 1 if N * P > 2**20 else min(4, M)
+
+
 def _joint_blocks(N: int, P: int) -> int:
     """Return how many ``(N, P)`` blocks one joint solve holds at its peak.
 
     The scaling updates hold 4: the cost, the log-kernel, the plan and the new
-    plan (4.07 by compile-only analysis of ``_joint_kernel``). Newton steps
-    hold more: 7.2 to 9.4 by the same analysis, priced at 10.
+    plan (4.07 by compile-only analysis). Newton steps hold ``_SOLVE_BLOCKS``.
 
     Args:
         N: Number of samples.
         P: Padded class width.
     """
     newton = P <= _NEWTON_MAX_WIDTH or N * P <= _NEWTON_MAX_SIZE
-    return 10 if newton else 4
+    return _SOLVE_BLOCKS if newton else 4
 
 
 def _joint_peak_bytes(N: int, P: int, dtype: DTypeLike) -> int:
@@ -1744,7 +1803,7 @@ def analyze(
             if verbose and not slice_widths:
                 # The width the first (real) run resolves, for the summary.
                 slice_widths.append(
-                    _univariate_slice_width(Y_3d, run_groups, run_levels, slice_chunk_size)
+                    _univariate_slice_width(Y_3d, run_groups, run_levels, slice_chunk_size)[0]
                 )
             ot, adv, diff, degen = _run_univariate(
                 Y_3d, idx, run_groups, run_levels, None, slice_chunk_size

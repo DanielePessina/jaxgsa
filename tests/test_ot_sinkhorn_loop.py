@@ -41,7 +41,7 @@ def test_loop_matches_log_domain(max_iter, epsilon):
         log_b = jnp.asarray(np.r_[np.full(7, -np.log(7)), [-np.inf, -np.inf]])
         log_a = jnp.full(40, -np.log(40))
         tol = 1e-9
-        got, err = _loop_potential(log_K, log_b, log_a, jnp.asarray(max_iter), jnp.asarray(tol))
+        got, err, _ = _loop_potential(log_K, log_b, log_a, jnp.asarray(max_iter), jnp.asarray(tol))
         want, want_err = _reference(log_K, log_b, log_a, max_iter, tol)
         assert np.isfinite(got).all()
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-7)
@@ -59,7 +59,7 @@ def test_loop_falls_back_to_the_log_domain():
     log_K = jnp.asarray(-((x - np.arange(p)) ** 2) / 1e-4, jnp.float32)
     log_a = jnp.full(n, -np.log(n), jnp.float32)
     log_b = jnp.full(p, -np.log(p), jnp.float32)
-    got, err = _loop_potential(log_K, log_b, log_a, jnp.asarray(30), jnp.asarray(1e-6))
+    got, err, _ = _loop_potential(log_K, log_b, log_a, jnp.asarray(30), jnp.asarray(1e-6))
     want, want_err = _reference(log_K, log_b, log_a, 30, 1e-6)
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-2)
     np.testing.assert_allclose(err, want_err, atol=1e-2)
@@ -95,7 +95,9 @@ def _centered(g):
 def test_newton_gives_the_potential_of_the_converged_loop(dtype):
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=0.03)
-        want, want_err = _loop_potential(log_K, log_b, log_a, jnp.asarray(20000), jnp.asarray(tol))
+        want, want_err, _ = _loop_potential(
+            log_K, log_b, log_a, jnp.asarray(20000), jnp.asarray(tol)
+        )
         got, err = _newton_potential(log_K, log_b, log_a, jnp.asarray(60), jnp.asarray(tol))
         assert float(want_err) <= tol
         assert float(err) <= tol
@@ -111,7 +113,7 @@ def test_newton_converges_where_the_loop_does_not(dtype, offset):
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=1e-5 if offset else 3e-4, offset=offset)
         args = (log_K, log_b, log_a, jnp.asarray(2000), jnp.asarray(tol))
-        _, loop_err = _loop_potential(*args)
+        _, loop_err, _ = _loop_potential(*args)
         got, err = _newton_potential(*args)
         assert float(loop_err) > tol
         assert float(err) <= tol
@@ -124,7 +126,7 @@ def test_newton_with_few_iterations_stays_finite(max_iter):
     log_K, log_b, log_a, tol = _problem("float32", epsilon=3e-4)
     args = (log_K, log_b, log_a)
     got, err = _newton_potential(*args, jnp.asarray(max_iter), jnp.asarray(tol))
-    _, warm = _loop_potential(*args, jnp.asarray(min(max_iter, 10)), jnp.asarray(tol))
+    _, warm, _ = _loop_potential(*args, jnp.asarray(min(max_iter, 10)), jnp.asarray(tol))
     assert np.isfinite(got).all()
     assert float(err) <= float(warm) * (1 + 1e-3)
 
@@ -171,7 +173,7 @@ def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
         for epsilon, loop_converges in ((0.1, True), (3e-4, False)):
             log_K, log_b, log_a, tol = _problem("float64", epsilon=epsilon)
             args = (log_K, log_b, log_a, jnp.asarray(1000), jnp.asarray(tol))
-            loop, loop_err = _loop_potential(*args)
+            loop, loop_err, _ = _loop_potential(*args)
             got, err = _newton_potential(*args)
             assert (float(loop_err) <= tol) is loop_converges
             assert float(err) <= tol
@@ -180,3 +182,36 @@ def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
         monkeypatch.setattr(solver, "_NEWTON_MAX_SIZE", 100)
         _, err = _newton_potential(*args)
         np.testing.assert_allclose(err, loop_err, rtol=1e-6)
+
+
+def _wide_problem(n, epsilon):
+    """One of two levels, with a far outlier in the class."""
+    g = np.random.default_rng(0)
+    level = np.arange(n) % 2
+    Z = g.random((n, 3))
+    t = np.linspace(0.1, 3, 4)
+    y = np.exp(-(0.5 + level[:, None]) * t) * (1 + Z[:, :1]) + 0.3 * np.sin(3 * t * Z[:, 1:2])
+    y += 0.07 * g.normal(size=(n, 1))
+    y[1] += 20
+    cost = jnp.asarray(((y[:, None] - y[None, 1::2]) ** 2).sum(-1))
+    log_b = jnp.full(cost.shape[1], -np.log(cost.shape[1]))
+    scale = 2 * jnp.asarray(y).var(axis=0, ddof=1).sum()
+    return cost, log_b, jnp.asarray(epsilon), jnp.asarray(2000), jnp.asarray(1e-9), scale
+
+
+def test_a_wide_class_converges_next_to_an_outlier(monkeypatch):
+    """T4: the updates are left early, and Newton steps finish the solve."""
+    monkeypatch.setattr(solver, "_NEWTON_MAX_WIDTH", 16)
+    with jax.enable_x64(True):
+        assert float(solver._sinkhorn_potential(*_wide_problem(300, 0.03)).err) <= 1e-9
+
+
+@pytest.mark.slow
+def test_a_class_above_the_width_limit_converges_next_to_an_outlier():
+    """T4: the larger epsilons must move a sample that holds 1/N of the mass.
+
+    With a tolerance of 1e-3 there, they left the outlier where it was, and the
+    solve stopped at a residual of 9e-4. Small classes converge either way.
+    """
+    with jax.enable_x64(True):
+        assert float(solver._sinkhorn_potential(*_wide_problem(2300, 0.03)).err) <= 1e-9
