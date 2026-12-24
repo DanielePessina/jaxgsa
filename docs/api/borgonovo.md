@@ -17,6 +17,7 @@ jaxgsa.borgonovo.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> BorgonovoResult | IrregularResult
 ```
 
@@ -105,10 +106,12 @@ print(np.asarray(r.delta).round(4))
 ```
 
 The correction is small here, about 0.004 on each parameter, and it moves in the
-direction you would expect. The plug-in delta is positively biased: a KDE
-separation is a distance, so sampling noise can only push it up. Use
-`bias_correct=True` with `n_bootstrap >= 100` when the value matters and not
-only the ranking.
+direction you would expect. Noise biases the plug-in delta upward: a KDE
+separation is a distance, so sampling noise can only push it up. The smoothing
+of the KDE works the other way for an input with a strong effect, and the
+correction does not remove that part. The
+[guide](/guide/methods/borgonovo#the-bias-correct-flag) gives a measured
+comparison. Pair `bias_correct=True` with `n_bootstrap >= 100`.
 
 `S1` is never bias-corrected, matching SALib.
 
@@ -126,6 +129,7 @@ only the ranking.
 | `degenerate_bandwidth` | `"auto"` | Bandwidth floor for a degenerate class. `"auto"` uses `max(0.1 * h_full, grid_step)`, which never goes below what the output grid can integrate. A float is a fraction of `h_full` applied exactly, with no grid-step bound, and a value far below `grid_step / h_full` risks aliasing. Whether it aliases depends on where the narrow class falls relative to the grid, so `analyze` does not refuse the setting up front. It checks the returned delta instead, and the error message then names this argument and the value that would fix it. On data with no degenerate class this argument cannot change the result at any value. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. The check runs before the KDE, so a failed model run is named for what it is instead of turning up later as a bandwidth complaint. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps `n_bootstrap` copies of both index arrays on `result.ci.replicates`. The `delta` draws are the ones the interval was taken from, so they carry the bias correction when it was applied. |
 
 `conf_level` and `ci_method` behave as on every other method.

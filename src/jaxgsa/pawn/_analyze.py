@@ -69,15 +69,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from jax.typing import DTypeLike
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -93,9 +96,11 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _validate_output, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -112,6 +117,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Fewest samples that still define both an unconditional and a conditional
@@ -513,6 +519,168 @@ def _bootstrap_subkeys(key: Array, n_bootstrap: int) -> Array:
     return subkeys
 
 
+def _resample_rows(key: Array, n: int) -> Array:
+    """Draw the rows of one replicate, shape ``(n,)``."""
+    # int32 keeps the draw identical with x64 on and off.
+    return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
+
+
+class _ClassOrder(NamedTuple):
+    """One output column sorted by class, then by value, for one input.
+
+    A tie group is a run of equal outputs in the sorted column. All arrays but
+    ``starts`` have shape ``(N,)`` and one entry per row in the class order.
+
+    Attributes:
+        position: Position of the row in the column sorted by value.
+        label: Class of the row, ``n_classes`` for an excluded row.
+        is_first: True on the first row of its tie group within its class.
+        is_last: True on the last row of its tie group within its class.
+        before: Rows of the sorted column before the row's tie group.
+        through: Rows of the sorted column up to the end of that group.
+        starts: First entry of every class, shape ``(n_classes + 1,)``.
+    """
+
+    position: Array
+    label: Array
+    is_first: Array
+    is_last: Array
+    before: Array
+    through: Array
+    starts: Array
+
+
+def _class_orders(bin_idx: Array, y: Array, n_classes: int) -> tuple[Array, _ClassOrder]:
+    """Sort one output column by value, and by class for every input.
+
+    Args:
+        bin_idx: Integer bin indices, shape ``(N, D)``, ``-1`` for an excluded
+            sample.
+        y: Output values, shape ``(N,)``.
+        n_classes: Number of bins (static).
+
+    Returns:
+        ``(order, by_class)``: the rows sorted by value, shape ``(N,)``, and a
+        :class:`_ClassOrder` with a leading axis of length ``D``.
+    """
+    N = y.shape[0]
+    order = jnp.argsort(y, stable=False)
+    y_sorted = y[order]
+    places = jnp.arange(N, dtype=jnp.int32)
+    edge = y_sorted[1:] != y_sorted[:-1]
+    true = jnp.ones(1, dtype=bool)
+    before = jax.lax.cummax(jnp.where(jnp.concatenate([true, edge]), places, 0))
+    ends = jnp.where(jnp.concatenate([edge, true]), places, N - 1)
+    through = jax.lax.cummin(ends, reverse=True) + 1
+
+    def _one_input(bins: Array) -> _ClassOrder:
+        label = jnp.where(bins < 0, n_classes, bins).astype(jnp.int32)[order]
+        position = jnp.argsort(label, stable=True).astype(jnp.int32)
+        label, group = label[position], before[position]
+        change = (label[1:] != label[:-1]) | (group[1:] != group[:-1])
+        starts = jnp.searchsorted(label, jnp.arange(n_classes + 1, dtype=jnp.int32))
+        return _ClassOrder(
+            position=position,
+            label=label,
+            is_first=jnp.concatenate([true, change]),
+            is_last=jnp.concatenate([change, true]),
+            before=group,
+            through=through[position],
+            starts=starts.astype(jnp.int32),
+        )
+
+    return order, jax.vmap(_one_input, in_axes=1)(bin_idx)
+
+
+def _ks_from_counts(draws: Array, by_class: _ClassOrder, n_classes: int) -> Array:
+    """KS statistic of every class of one input, for one resample.
+
+    Between two points of a class its ECDF is constant and the ECDF of all
+    outputs rises. So the largest gap is at a point of the class, or just
+    before one, and no other place is read. That is ``2 N`` gaps for all
+    classes together, not ``N`` for each class.
+
+    Args:
+        draws: Times each row of the sorted column was drawn, shape ``(N,)``.
+        by_class: The class order of the input.
+        n_classes: Number of bins (static).
+
+    Returns:
+        KS statistics, shape ``(n_classes,)``, ``NaN`` where a bin has fewer
+        than two samples. Equal to :func:`_ks_from_sorted` of the resample.
+    """
+    N = draws.shape[0]
+    dtype = jnp.result_type(float)
+    # Exact integers, as in _ks_from_sorted. N * N must fit the type.
+    int_t = jnp.int64 if jax.config.jax_enable_x64 else jnp.uint32
+    n = jnp.asarray(N, dtype=int_t)
+    zero = jnp.zeros(1, dtype=jnp.int32)
+    below = jnp.concatenate([zero, jnp.cumsum(draws)])  # draws before each place
+    cum = jnp.concatenate([zero, jnp.cumsum(draws[by_class.position])])
+    base = cum[by_class.starts]
+    cnt = base[1:] - base[:-1]
+    # An excluded row reads the last class, and its gap is set to 0 below.
+    label = jnp.minimum(by_class.label, n_classes - 1)
+    cnt_row, base_row = cnt[label].astype(int_t), base[label]
+
+    def _gap(n_all: Array, n_class: Array) -> Array:
+        """``|n_all / N - n_class / cnt|`` times ``N * cnt``."""
+        lhs, rhs = n_all.astype(int_t) * cnt_row, n_class.astype(int_t) * n
+        return jnp.maximum(lhs, rhs) - jnp.minimum(lhs, rhs)
+
+    at_point = _gap(below[by_class.through], cum[1:] - base_row)
+    before_point = _gap(below[by_class.before], cum[:-1] - base_row)
+    gaps = jnp.maximum(
+        jnp.where(by_class.is_last, at_point, 0), jnp.where(by_class.is_first, before_point, 0)
+    )
+    gaps = jnp.where(by_class.label < n_classes, gaps, 0)
+    num = jnp.zeros(n_classes, dtype=int_t).at[label].max(gaps, indices_are_sorted=True)
+    den = jnp.maximum(cnt, 1).astype(int_t) * n
+    return jnp.where(cnt >= 2, num.astype(dtype) / den.astype(dtype), jnp.nan)
+
+
+def _counts_fit(N: int) -> bool:
+    """Report whether the exact integer gaps of ``N`` rows fit their type."""
+    return bool(jax.config.jax_enable_x64) or N <= _MAX_UINT32_N
+
+
+@partial(jax.jit, static_argnames=("n_classes",))
+def _column_orders(bin_idx: Array, Y_cols: Array, n_classes: int) -> tuple[Array, _ClassOrder]:
+    """Return :func:`_class_orders` of every column of ``Y_cols``, stacked first."""
+    return jax.vmap(lambda y: _class_orders(bin_idx, y, n_classes), in_axes=1)(Y_cols)
+
+
+@partial(jax.jit, static_argnames=("n_classes", "statistic", "dtype"))
+def _boot_from_orders(
+    orders: tuple[Array, _ClassOrder],
+    subkeys: Array,
+    n_classes: int,
+    statistic: Literal["median", "max", "mean"],
+    dtype: DTypeLike,
+) -> Array:
+    """PAWN indices of every resample from the columns that are already sorted.
+
+    Args:
+        orders: From :func:`_column_orders`.
+        subkeys: One PRNG key per replicate, shape ``(R,)``.
+        n_classes: Number of bins (static).
+        statistic: Aggregation across bins (static).
+        dtype: Dtype of the KS values (static).
+
+    Returns:
+        PAWN indices, shape ``(R, M, D)``.
+    """
+    N = orders[0].shape[1]
+
+    def one(subkey: Array) -> Array:
+        draws = jnp.zeros(N, dtype=jnp.int32).at[_resample_rows(subkey, N)].add(1)
+        one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
+        ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(*orders)
+        return _aggregate_ks(ks.astype(dtype), statistic)
+
+    return jax.lax.map(one, subkeys)
+
+
 def _boot_columns(
     bin_idx: Array,
     Y_cols: Array,
@@ -525,10 +693,11 @@ def _boot_columns(
     The replicates run one after another under ``lax.map``, so the working
     set is that of a single replicate.
 
-    Each column is sorted once on the full sample. A replicate then sorts the
-    integer ranks of its drawn rows instead of re-sorting floats, and reads
-    the values back from the full sorted column. That gives a valid sorted
-    order of the resample, so the statistic is the same.
+    Each column is sorted once on the full sample. A replicate is then the
+    number of times each row was drawn, and needs no sort. Above
+    ``_MAX_UINT32_N`` rows without x64 the counts do not fit the integer type.
+    A replicate then sorts the integer ranks of its drawn rows and reads the
+    values back from the full sorted column.
 
     Args:
         bin_idx: Integer bin indices, shape ``(N, D)``.
@@ -541,6 +710,12 @@ def _boot_columns(
         PAWN indices, shape ``(R, M, D)``.
     """
     N, M = Y_cols.shape
+
+    if _counts_fit(N):
+        orders = _column_orders(bin_idx, Y_cols, n_classes)
+        dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
+        return _boot_from_orders(orders, subkeys, n_classes, statistic, dtype)
+
     order = jnp.argsort(Y_cols, axis=0, stable=False)
     y_full = jnp.take_along_axis(Y_cols, order, axis=0)
     rank = (
@@ -549,9 +724,8 @@ def _boot_columns(
         .set(jnp.arange(N, dtype=jnp.int32)[:, None])
     )
 
-    def _one_replicate(subkey: Array) -> Array:
-        # int32 keeps the draw identical with x64 on and off.
-        rows = jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
+    def _from_ranks(subkey: Array) -> Array:
+        rows = _resample_rows(subkey, N)
         bins_rep = bin_idx[rows]
 
         def _ks_one_col(rank_c: Array, y_c: Array) -> Array:
@@ -562,7 +736,7 @@ def _boot_columns(
         ks = jax.vmap(_ks_one_col, in_axes=(1, 1))(rank, y_full)  # (M, D, C)
         return _aggregate_ks(ks, statistic)
 
-    return jax.lax.map(_one_replicate, subkeys)
+    return jax.lax.map(_from_ranks, subkeys)
 
 
 @partial(jax.jit, static_argnames=("n_classes", "statistic", "chunk"))
@@ -712,26 +886,37 @@ def _pawn_bootstrap(
     itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
     cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
     subkeys = _bootstrap_subkeys(key, n_bootstrap)
-    return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
+    if cs < total or not _counts_fit(N):
+        return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
+    dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
+    boot = map_blocks(
+        lambda orders, keys: _boot_from_orders(orders, keys, n_eff, statistic, dtype),
+        (_column_orders(bin_idx, Y_3d.reshape(N, total), n_eff),),
+        subkeys,
+        bytes_per_task=16 * total * D * N * itemsize,
+    )  # (R, T*K, D)
+    return boot.reshape(n_bootstrap, T, K, D)
 
 
-def _nan_where_output_is_nan(pawn: Array, Y_3d: Array) -> Array:
-    """Set every index of an output that holds a NaN to NaN.
+def _nan_where_output_is_not_finite(pawn: Array, Y_3d: Array) -> Array:
+    """Set every index of an output that holds a NaN or an infinity to NaN.
 
     The KS kernel reads only the order of the outputs, and a NaN has no place
     in that order. The sort puts the NaN rows last, in an order that depends
     on the row order of the sample, so the kernel returns a finite number that
-    is not an index of anything.
+    is not an index of anything. An infinity does have a place in the order.
+    It gives NaN too, so that ``"propagate"`` marks a failed run in PAWN as it
+    does in rank, HSIC and Borgonovo.
 
     Args:
         pawn: Indices or bootstrap draws, shape ``(..., T, K, D)``.
         Y_3d: Output array, shape ``(N, T, K)``.
 
     Returns:
-        ``pawn`` with NaN for the outputs that hold a NaN.
+        ``pawn`` with NaN for the outputs that hold a NaN or an infinity.
     """
-    has_nan = jnp.isnan(Y_3d).any(axis=0)
-    return jnp.where(has_nan[..., None], jnp.nan, pawn)
+    finite = jnp.isfinite(Y_3d).all(axis=0)
+    return jnp.where(finite[..., None], pawn, jnp.nan)
 
 
 def _warn_all_empty(n_valid: np.ndarray) -> None:
@@ -875,6 +1060,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> PAWNResult | IrregularResult:
     """Compute PAWN sensitivity indices.
 
@@ -965,7 +1151,7 @@ def analyze(
             non-finite value. ``"raise"`` (default) refuses the sample,
             ``"drop"`` removes those rows and analyzes the rest, and
             ``"propagate"`` warns and computes anyway. Every index of an
-            output that holds a NaN is then NaN. ``X`` and ``Y`` are
+            output that holds a NaN or an infinity is then NaN. ``X`` and ``Y`` are
             checked together, so a bad input takes its own output with it.
             See :mod:`jaxgsa._core.invalid`.
         verbose: If ``True`` (default), print a short summary to stdout: the
@@ -976,6 +1162,10 @@ def analyze(
             large: ``n_bootstrap`` copies of the index array. Turn it on to
             recompute an interval at another level without re-running the
             analysis.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
+            classes and resamples. It has no slice batches, so it refuses
+            ``slice_chunk_size``. It works in float64 for float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -985,6 +1175,8 @@ def analyze(
         ``invalid``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``statistic`` is
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,
@@ -1035,6 +1227,11 @@ def analyze(
             at_least("n_classes", n_classes, 2),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or slice_chunk_size is None,
+                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+            ),
         ),
         min_kept=_MIN_KEPT,
         # A constant slice leaves every conditional distribution equal to
@@ -1042,6 +1239,8 @@ def analyze(
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.pawn.analyze")  # before any work, in case it is missing
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
@@ -1057,23 +1256,32 @@ def analyze(
     n_valid_classes_per_param = _count_valid_bins(bin_idx, n_eff)
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
-    pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
+    if engine == "blood":
+        pawn_3d = _blood.point_estimates(bin_idx, Y_3d, n_eff, statistic)
+    else:
+        pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
     bad_output = "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
-        pawn_3d = _nan_where_output_is_nan(pawn_3d, Y_3d)
+        pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
 
     pawn_conf: Array | None = None
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        boot_stack = _pawn_bootstrap(
-            bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
-        )
+        if engine == "blood":
+            keys = _bootstrap_subkeys(key, n_bootstrap)
+            boot_stack = _blood.bootstrap_estimates(
+                _resample_rows, keys, bin_idx, Y_3d, n_eff, statistic
+            )
+        else:
+            boot_stack = _pawn_bootstrap(
+                bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
+            )
         if bad_output:
-            boot_stack = _nan_where_output_is_nan(boot_stack, Y_3d)
+            boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
 
         # Squeeze the point estimate and the draws to the caller's own
         # layout first; interval() returns conf/ci already at that layout.
@@ -1129,7 +1337,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
-                f"slice_chunk_size: {cs} ({origin})",
+                "engine: blood" if engine == "blood" else f"slice_chunk_size: {cs} ({origin})",
                 f"statistic: {statistic}",
                 f"n_classes: {n_classes}",
             ],

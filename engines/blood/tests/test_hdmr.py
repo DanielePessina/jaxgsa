@@ -1,0 +1,135 @@
+"""Compare the Blood HDMR refits with jaxgsa's Gram-matrix refit, resample by resample, on the same rows."""
+
+import itertools
+import json
+from functools import partial
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jaxgsa._engines import blood
+
+host = pytest.importorskip("jaxgsa.hdmr._resample")
+
+
+def _case(n=700, m=2, d=3, r=4, *, n_intervals=2, low=0.0, seed=0):
+    """Return bases, outputs and rows; the first input fills only ``[low, 1]``."""
+    rng = np.random.default_rng(seed)
+    x = rng.random((n, d))
+    x[:, 0] = low + (1 - low) * x[:, 0]
+    m1 = n_intervals + 3
+    pairs = np.array(list(itertools.combinations(range(d), 2)))
+    products = np.array(list(itertools.product(range(m1), repeat=2)))
+    basis = host.build_basis(*map(jnp.asarray, (x, pairs, products)), n_intervals=n_intervals)
+    y = np.sin(3 * x[:, :1]) * np.arange(1, m + 1) + x[:, 1:2] * x[:, -1:] * np.arange(m)
+    y = y + 5 + 0.1 * rng.normal(size=(n, m))
+    return np.asarray(basis), y, rng.integers(0, n, (r, n)).astype(np.int32)
+
+
+def _by_jax(basis, y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
+    f = partial(host.refit, D=inputs, n_intervals=n_intervals, max_iter=max_iter, ridge=ridge)
+    f = jax.jit(f)
+    draws = [f(jnp.asarray(r), jnp.asarray(basis), jnp.asarray(y)) for r in rows]
+    return (np.stack([d[i] for d in draws]) for i in (0, 2))
+
+
+def _compare(basis, y, rows, tol=1e-7, **options):
+    sa, s, ok = blood.hdmr(basis, y, rows, **options)
+    assert ok.all()
+    for got, want in zip((sa, s), _by_jax(basis, y, rows, **options)):
+        assert got.shape == want.shape
+        np.testing.assert_allclose(got, want, rtol=0, atol=tol)
+    return sa, s
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"n_intervals": 1},
+        {"n_intervals": 4},
+        {"ridge": 0.0},
+        {"ridge": 0.01},
+        {"max_iter": 0},
+        {"max_iter": 1},
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize(("n", "m", "d"), [(700, 1, 3), (900, 7, 4), (257, 40, 2)])
+def test_every_refit_matches_jaxgsa(n, m, d, options):
+    basis, y, rows = _case(n, m, d, n_intervals=options.get("n_intervals", 2))
+    _compare(basis, y, rows, inputs=d, **options)
+
+
+@pytest.mark.parametrize("low", [0.5, 0.9, 0.999])
+def test_an_input_that_does_not_fill_its_bounds(low):
+    """Needs jaxgsa 9711edd or later: before it, jaxgsa itself was off by up to 5e-5 here."""
+    _compare(*_case(800, 3, 4, low=low), inputs=4, tol=1e-6)
+
+
+def test_a_hard_case_matches_forty_digits():
+    want = json.loads(Path(__file__).with_name("exact_hdmr.json").read_text())
+    basis, y, rows = _case(**want["case"])
+    sa, s, ok = blood.hdmr(basis, y, rows, inputs=want["case"]["d"])
+    assert ok.all()
+    np.testing.assert_allclose(sa[0, 0], want["Sa"], rtol=0, atol=1e-7)
+    np.testing.assert_allclose(s[0, 0], want["S"], rtol=0, atol=1e-7)
+
+
+def test_few_more_rows_than_columns():
+    basis, y, rows = _case(180, 2, 4)
+    assert basis.shape[1] < 180
+    _compare(basis, y, rows, inputs=4, tol=1e-6)
+
+
+def test_an_input_that_never_moves_is_left_out():
+    basis, y, rows = _case(600, 2, 3, low=1.0)
+    sa, _ = _compare(basis, y, rows, inputs=3, tol=1e-6)
+    assert (np.abs(sa[..., [0, 3, 4]]) < 1e-6).all()
+
+
+@pytest.mark.parametrize("scale", [1e-150, 1e-3, 1e150])
+def test_the_units_of_the_output_do_not_matter(scale):
+    basis, y, rows = _case()
+    one = blood.hdmr(basis, y, rows, inputs=3)
+    for got, want in zip(_compare(basis, y * scale, rows, inputs=3), one):
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_constant_and_non_finite_outputs(bad):
+    basis, y, rows = _case(400, 4, r=8)
+    y[:, 0] = 0.1
+    y[7, 0] = 0.3
+    y[7, 1] = bad
+    y[:, 3] = 1e-170 * y[:, 2]  # its variance is below the smallest normal number
+    _, s = _compare(basis, y, rows, inputs=3)
+    drawn = (rows == 7).any(axis=1)
+    assert drawn.any() and not drawn.all()
+    np.testing.assert_array_equal(np.isnan(s[:, 0]).all(-1), ~drawn)
+    np.testing.assert_array_equal(np.isnan(s[:, 1]).all(-1), drawn)
+    assert np.isfinite(s[:, 2]).all() and np.isnan(s[:, 3]).all()
+
+
+def test_a_failed_factorization_is_reported():
+    """Without a ridge, functions that no row reaches leave a block singular."""
+    basis, y, rows = _case(600, 2, 3, low=0.95, n_intervals=4)
+    sa, s, ok = blood.hdmr(basis, y, rows, inputs=3, n_intervals=4, ridge=0.0)
+    assert not ok.any()
+    assert np.isnan(sa).all() and np.isnan(s).all()
+
+
+def test_resamples_do_not_depend_on_their_batch():
+    basis, y, rows = _case(300, 2, r=150)
+    whole = blood.hdmr(basis, y, rows, inputs=3)
+    alone = blood.hdmr(basis, y, rows[-3:], inputs=3)
+    for got, want in zip(alone[:2], whole[:2]):
+        np.testing.assert_allclose(got, want[-3:], rtol=0, atol=1e-9)
+
+
+def test_wrong_shapes_are_refused():
+    basis, y, rows = _case()
+    with pytest.raises(ValueError, match="shapes do not fit"):
+        blood.hdmr(basis[:, 1:], y, rows, inputs=3)

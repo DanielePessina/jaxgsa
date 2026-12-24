@@ -81,7 +81,9 @@ outputs you keep beside it. Estimate those arrays before generating them.
 Some estimators have additional structural costs:
 
 - HSIC constructs sample-by-sample kernels, so its core storage grows with
-  $N^2$ and is repeated across parameters and permutations.
+  $N^2$ and is repeated across parameters. From 512 samples on, the
+  permutation test uses a compact form of each kernel when one exists, so a
+  permutation then has a cost that grows with $N$ instead of $N^2$.
 - HDMR at `order=2` fits pairwise components, whose count grows with $D^2$.
 - PCE basis size grows combinatorially with dimension and polynomial order;
   the implementation reduces the order when the sample budget cannot support

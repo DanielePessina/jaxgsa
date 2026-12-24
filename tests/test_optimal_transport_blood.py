@@ -1,0 +1,225 @@
+"""The ``engine="blood"`` of ``optimal_transport.analyze`` against JAX.
+
+The comparison tests need the compiled engine and are skipped without it.
+"""
+
+import importlib
+import sys
+import warnings
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import jaxgsa
+from jaxgsa import optimal_transport
+from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_row_matrix
+from jaxgsa.problem import CategoricalSpec
+
+try:
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "ot")
+except (ImportError, OSError):
+    _MISSING = True
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+
+_INDICES = ("ot", "advective", "diffusive", "S1")
+
+
+@pytest.fixture(autouse=True)
+def _float64():
+    with jax.enable_x64(True):
+        yield
+
+
+def _data(shape: tuple[int, ...] = (3,), dtype: str = "float64", n: int = 200):
+    rng = np.random.default_rng(0)
+    X = rng.random((n, 3))
+    c = np.arange(1, 1 + int(np.prod(shape)))
+    Y = np.sin(6 * X[:, :1]) * c + X[:, 1:2] * X[:, 2:] + 0.2 * rng.normal(size=(n, c.size))
+    return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
+
+
+def _run(X, Y, engine: Any, problem=None, **kwargs: Any) -> tuple[Any, list[str]]:
+    problem = problem or jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    kwargs = {
+        "mode": "multivariate",
+        "n_classes": 5,
+        "max_iter": 20000,
+        "tol": 1e-10,
+        "verbose": False,
+    } | kwargs
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        result = optimal_transport.analyze(problem, X, Y, engine=engine, **kwargs)
+    return result, [str(w.message) for w in caught]
+
+
+def _agree(a, b, atol: float = 1e-7) -> None:
+    for name in _INDICES:
+        np.testing.assert_allclose(getattr(a, name), getattr(b, name), atol=atol, err_msg=name)
+
+
+@needs_blood
+@pytest.mark.parametrize(
+    ("mode", "shape"),
+    [("multivariate", (3,)), ("multivariate", (4, 2)), ("trajectory", (4, 2))],
+)
+@pytest.mark.parametrize("standardize", [False, True])
+def test_the_engines_agree(mode, shape, standardize):
+    X, Y = _data(shape)
+    kwargs = {"mode": mode, "standardize_outputs": standardize}
+    (a, _), (b, _) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b)
+
+
+@needs_blood
+def test_intervals_dummy_and_uneven_classes_agree():
+    # 203 rows in 5 classes: the classes differ in size.
+    X, Y = _data(n=203)
+    kwargs = {"n_bootstrap": 6, "key": 1, "dummy": True, "keep_replicates": True}
+    (a, _), (b, _) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b)
+    np.testing.assert_allclose(a.ot_dummy, b.ot_dummy, atol=1e-7)
+    for name in _INDICES[:3]:
+        np.testing.assert_allclose(a.ci.replicates[name], b.ci.replicates[name], atol=1e-7)
+        np.testing.assert_allclose(
+            getattr(a, f"{name}_conf"), getattr(b, f"{name}_conf"), atol=1e-7
+        )
+
+
+@needs_blood
+def test_categorical_inputs_agree():
+    X, Y = _data()
+    # The middle column is categorical, so the groups are not in column order.
+    level = np.digitize(np.asarray(X[:, 1]), [0.1, 0.7])
+    X = X.at[:, 1].set(level)
+    problem = jaxgsa.Problem.from_dict(
+        {
+            "a": (0.0, 1.0),
+            "b": CategoricalSpec((0.1, 0.6, 0.3)),
+            "c": (0.0, 1.0),
+        }
+    )
+    kwargs: dict[str, Any] = {"n_bootstrap": 4, "key": 2, "dummy": True}
+    (a, _), (b, _) = (_run(X, Y, e, problem, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b)
+    np.testing.assert_allclose(a.ot_dummy, b.ot_dummy, atol=1e-7)
+
+
+@needs_blood
+def test_a_stop_at_max_iter_warns_the_same():
+    X, Y = _data()
+    (a, wa), (b, wb) = (_run(X, Y, e, max_iter=10, tol=1e-12) for e in ("jax", "blood"))
+    _agree(a, b, atol=1e-10)
+    assert wa and wa == wb
+
+
+@needs_blood
+def test_a_constant_output_agrees():
+    X, Y = _data((4, 2))
+    Y = Y.at[:, :, 1].set(0.1)
+    (a, wa), (b, wb) = (_run(X, Y, e, mode="trajectory") for e in ("jax", "blood"))
+    _agree(a, b)
+    assert wa == wb
+    assert not np.asarray(b.ot[1]).any()
+
+
+@needs_blood
+def test_a_non_finite_output_agrees():
+    X, Y = _data((4, 2))
+    Y = Y.at[3, 1, 0].set(jnp.nan)
+    kwargs = {"mode": "trajectory", "on_invalid": "propagate"}
+    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b)
+    assert np.isnan(b.ot[0]).all() and np.isfinite(b.ot[1]).all()
+    assert wa == wb
+
+
+@needs_blood
+def test_single_precision_keeps_its_dtype():
+    X, Y = _data(dtype="float32")
+    (a, _), (b, _) = (_run(X, Y, e, tol=1e-5) for e in ("jax", "blood"))
+    assert b.ot.dtype == a.ot.dtype == jnp.float32
+    _agree(a, b, atol=1e-4)
+
+
+@needs_blood
+@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
+@pytest.mark.parametrize("standardize", [True, False])
+@pytest.mark.parametrize("dtype", ["int32", "bool"])
+def test_integer_and_boolean_outputs_agree(mode, standardize, dtype):
+    X, Y = _data((3, 2))
+    counts = jnp.round(10 * (Y - Y.mean(axis=0)))
+    Y = counts > 0 if dtype == "bool" else counts.astype(dtype)
+    options = {"mode": mode, "standardize_outputs": standardize, "n_bootstrap": 5, "key": 1}
+    (a, _), (b, _) = (_run(X, Y, engine, **options) for engine in ("jax", "blood"))
+    _agree(a, b, atol=1e-5)
+    np.testing.assert_allclose(a.ot_conf, b.ot_conf, atol=1e-5)
+    assert float(b.ot.max()) > 0.1
+
+
+@needs_blood
+def test_rare_events_agree():
+    """Outputs that are nearly always 0: a class then has only a few distinct points."""
+    rng = np.random.default_rng(0)
+    points = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    X = jnp.asarray(rng.random((160, 3)))
+    Y = jnp.asarray(points[np.digitize(X[:, 0] + X[:, 1], [1.5, 1.7])])
+    kwargs: dict[str, Any] = {"max_iter": 2000, "tol": 1e-9, "n_bootstrap": 6, "key": 1}
+    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    _agree(a, b, atol=1e-6)
+    np.testing.assert_allclose(a.ot_conf, b.ot_conf, atol=1e-6)
+    assert wa == wb
+
+
+@needs_blood
+@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_a_resample_of_equal_points_counts_as_the_point_estimate(mode, dtype):
+    """Its variance rounded to a little above 0, and its draw was 0."""
+    X, _ = _data(n=203, dtype=dtype)
+    Y = jnp.full((203, 1, 2), 0.1, dtype).at[:3].set(0.2)
+    options: dict[str, Any] = {"n_bootstrap": 60, "key": 2, "keep_replicates": True}
+    result, _ = _run(X, Y, "blood", mode=mode, **options)
+    rows = draw_row_matrix(jax.random.split(jax.random.key(2))[0], 60, 203)
+    constant = np.asarray((rows >= 3).all(axis=1))
+    assert constant.any() and not constant.all()
+    by_jax, _ = _run(X, Y, "jax", mode=mode, **options)
+    # A few solves of the JAX engine stop at max_iter in float32, and it warns about them.
+    atol = 2e-3 if dtype == "float32" else 1e-8
+    for name in ("ot_conf", "S1_conf"):
+        np.testing.assert_allclose(getattr(result, name), getattr(by_jax, name), atol=atol)
+    draws, point = np.asarray(result.ci.replicates["ot"])[constant], np.asarray(result.ot)
+    np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
+
+
+@needs_blood
+def test_the_memory_budget_does_not_change_the_result():
+    X, Y = _data()
+    whole, _ = _run(X, Y, "blood")
+    before = get_memory_budget()
+    try:
+        jaxgsa.config.set_memory_budget(1, unit="b")
+        split, _ = _run(X, Y, "blood")
+    finally:
+        jaxgsa.config.set_memory_budget(before, unit="b")
+    _agree(whole, split)
+
+
+@pytest.mark.parametrize("kwargs", [{"engine": "rust"}, {"engine": "blood", "mode": "univariate"}])
+def test_a_wrong_engine_is_refused(kwargs):
+    X, Y = _data()
+    with pytest.raises(ValueError, match="engine"):
+        _run(X, Y, **kwargs)
+
+
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+    X, Y = _data()
+    with pytest.raises(ImportError, match="no compiled engine"):
+        _run(X, Y, "blood")

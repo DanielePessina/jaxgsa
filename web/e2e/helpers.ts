@@ -1,17 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 
-export type Stage = "problem" | "data" | "analyze" | "results";
-
-export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
-
 /** The Ishigami function with the studio's constants (a = 7, b = 0.1). */
 export function ishigami(x: readonly number[]): number {
   return Math.sin(x[0]) + 7 * Math.sin(x[1]) ** 2 + 0.1 * x[2] ** 4 * Math.sin(x[0]);
 }
 
-/** Analytic first-order indices of Ishigami (a = 7, b = 0.1). */
-export const ISHIGAMI_S1 = [0.3139, 0.4424, 0.0];
+/** Exact Ishigami indices (a = 7, b = 0.1). */
+export const ISHIGAMI = { S1: [0.3139, 0.4424, 0], ST: [0.5576, 0.4424, 0.2436] };
 
 /** Small seeded generator, so a failing run can be replayed. */
 export function seededRandom(seed: number): () => number {
@@ -37,22 +33,22 @@ export function shuffled<T>(items: readonly T[], random: () => number): T[] {
   return out;
 }
 
-export interface Csv {
-  headers: string[];
-  rows: string[][];
-}
+export type Grid = (string | number)[][];
 
-export function parseCsv(text: string): Csv {
-  const lines = text.trim().split(/\r?\n/);
+/** Text table. Cells that hold the delimiter are quoted. */
+export function toText(rows: Grid, delimiter = ","): string {
+  const cell = (c: string | number) => {
+    const text = String(c);
 
-  return {
-    headers: lines[0].split(","),
-    rows: lines.slice(1).map((l) => l.split(",")),
+    return text.includes(delimiter) || text.includes('"') ? `"${text.replaceAll('"', '""')}"` : text;
   };
+
+  return `${rows.map((r) => r.map(cell).join(delimiter)).join("\n")}\n`;
 }
 
-export function toCsv(headers: readonly string[], rows: readonly (readonly (string | number)[])[]): string {
-  return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n") + "\n";
+/** Reads what the studio writes: a byte order mark, CRLF, and no quoted cells. */
+export function fromText(text: string): string[][] {
+  return text.replace(/^\uFEFF/, "").trim().split(/\r?\n/).map((l) => l.split(","));
 }
 
 export interface UploadFile {
@@ -61,213 +57,199 @@ export interface UploadFile {
   buffer: Buffer;
 }
 
-export function csvFile(name: string, text: string): UploadFile {
-  return { name, mimeType: "text/csv", buffer: Buffer.from(text) };
+export function file(name: string, content: string | Buffer): UploadFile {
+  return { name, mimeType: "application/octet-stream", buffer: Buffer.from(content) };
 }
 
-/** A parsed "results csv" download: one row per parameter and output slice. */
-export interface ResultsTable {
-  headers: string[];
-  rows: Record<string, string>[];
+/** A lab export: an ID, text, a constant and free notes around the numbers. */
+export function labTable(n = 300): Grid {
+  const random = seededRandom(4);
+  const round = (v: number) => Number(v.toFixed(3));
+
+  const rows = Array.from({ length: n }, (_, i) => {
+    const x = [60 + 30 * random(), 0.5 + 2 * random(), 10 + 30 * random(), 6 + 2 * random()].map(round);
+    const rate = Math.exp((x[0] - 75) / 18) * x[1] ** 0.6;
+    const y = 100 * (1 - Math.exp(-0.035 * rate * x[2])) - 3 * (x[3] - 7) ** 2;
+
+    return [`EXP-${1000 + i}`, ["Ana", "Ben"][i % 2], ...x, 2, round(y), i % 40 === 0 ? "checked, twice" : "ok"];
+  });
+
+  return [["Sample ID", "Operator", "Temperature (°C)", "Catalyst (g/L)", "Residence time (min)", "pH", "Volume (L)", "Yield (%)", "Notes"], ...rows];
 }
 
-export function parseResultsCsv(text: string): ResultsTable {
-  const { headers, rows } = parseCsv(text);
+export const LAB_INPUTS = ["Temperature (°C)", "Catalyst (g/L)", "Residence time (min)", "pH"];
 
-  return {
-    headers,
-    rows: rows.map((r) => Object.fromEntries(headers.map((h, i) => [h, r[i]]))),
-  };
+export interface ResultRow {
+  method: string;
+  output: string;
+  time: string;
+  input: string;
+  index: string;
+  value: number;
 }
 
-/** Index values of one column, in parameter order. */
-export function column(table: ResultsTable, label: string): number[] {
-  expect(table.headers, `results csv has a ${label} column`).toContain(label);
+/** The inputs of a method, in order. */
+export const inputsOf = (rows: ResultRow[]): string[] => [...new Set(rows.map((r) => r.input))];
 
-  return table.rows.map((r) => Number(r[label]));
+/** Values of one index in input order. */
+export function values(rows: ResultRow[], method: string, index: string, output?: string): number[] {
+  const hits = rows.filter((r) => r.method === method && r.index === index && (output === undefined || r.output === output));
+  expect(hits.length, `${method} ${index} is in the results`).toBeGreaterThan(0);
+
+  return hits.map((r) => r.value);
 }
 
-/**
- * Page object for the studio. It also records console errors, page errors and
- * failed requests, so a test can assert that a flow stayed clean.
- */
+export function expectClose(got: number[], want: number[], tolerance: number, what: string) {
+  expect(got, what).toHaveLength(want.length);
+  want.forEach((w, i) => expect(Math.abs(got[i] - w), `${what}[${i}]: ${got[i]} against ${w}`).toBeLessThanOrEqual(tolerance));
+}
+
+/** Page object. It records console errors, page errors and every request. */
 export class Studio {
   readonly problems: string[] = [];
+  readonly requests: string[] = [];
 
   constructor(readonly page: Page) {
     page.on("console", (m) => {
       if (m.type() === "error") this.problems.push(`[console.error] ${m.text()}`);
     });
     page.on("pageerror", (e) => this.problems.push(`[pageerror] ${e.message}`));
-    page.on("requestfailed", (r) => {
-      this.problems.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText ?? ""}`);
-    });
+    page.on("request", (r) => this.requests.push(r.url()));
+    page.on("requestfailed", (r) => this.problems.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText ?? ""}`));
     page.on("response", (r) => {
       if (r.status() >= 400) this.problems.push(`[http ${r.status()}] ${r.url()}`);
     });
   }
 
-  /** Open the app and wait until the engine is ready (the demo button is on). */
-  async open(): Promise<void> {
-    await this.page.goto("/");
-    await expect(this.demoButton).toBeEnabled({ timeout: 90_000 });
-  }
-
-  get demoButton(): Locator {
-    return this.page.getByRole("button", { name: "Run the demo" });
+  button(name: string | RegExp): Locator {
+    return this.page.getByRole("button", { name });
   }
 
   get alerts(): Locator {
     return this.page.getByRole("alert");
   }
 
-  get runButton(): Locator {
-    return this.page.getByRole("button", { name: /^Run selected/ });
+  /** The line above the table: rows, inputs and outputs. */
+  get counts(): Locator {
+    return this.page.getByRole("region", { name: "Table", exact: true }).locator("h2 + span");
   }
 
-  get nextToMethods(): Locator {
-    return this.page.getByRole("button", { name: /^Choose the methods/ });
+  /** Every method that starts by itself is done. */
+  get ready(): Locator {
+    return this.page.getByRole("status").filter({ hasText: "Results are ready" });
   }
 
-  get resultCards(): Locator {
-    return this.page.locator("#stage-results h3");
+  async done(): Promise<void> {
+    await expect(this.ready).toBeAttached({ timeout: 150_000 });
   }
 
-  get resultsCsvButtons(): Locator {
-    return this.page.locator("#stage-results").getByRole("button", { name: "results csv" });
+  /** Open a file as the user would, and wait until its table is there. */
+  async open(upload: UploadFile | string, name = upload instanceof Object ? upload.name : (upload.split("/").at(-1) ?? "")): Promise<void> {
+    await this.page.getByLabel("Table file").setInputFiles(upload);
+    await expect(this.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
   }
 
-  stageButton(stage: Stage): Locator {
-    const label = { problem: "Problem", data: "Data", analyze: "Analyze", results: "Results" }[stage];
-
-    return this.page
-      .getByRole("navigation", { name: "workflow steps" })
-      .getByRole("button", { name: new RegExp(`${label}$`) });
+  /** Load an example with its outputs. The menu stands in the header, and on the page without a table. */
+  async example(name = "Reactor"): Promise<void> {
+    await this.button("Load an example").click();
+    await this.page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
+    await expect(this.page.getByRole("heading", { level: 1 })).toContainText(name);
   }
 
-  async go(stage: Stage): Promise<void> {
-    await this.stageButton(stage).click();
-    await expect(this.stageButton(stage)).toHaveAttribute("aria-current", "step");
+  /** Open the notes under the results. A new table closes them. */
+  async about(): Promise<void> {
+    await this.page.getByText(/^About these results/).click();
   }
 
-  /** Fail with every console error, page error and failed request seen so far. */
+  /** Open the page again, with the first example. */
+  async restart(): Promise<void> {
+    await this.page.reload();
+    await this.example();
+  }
+
+  /** The header of a column, with its range. */
+  header(name: string): Locator {
+    return this.page.getByRole("columnheader").filter({ has: this.button(`Settings of ${name}`) });
+  }
+
+  /** The table of all inputs and methods. */
+  get grid(): Locator {
+    return this.page.getByRole("region", { name: "All inputs and methods" });
+  }
+
+  /** Open the page of one method, from the grid or from the page of another method. */
+  async method(name: string): Promise<void> {
+    const tab = this.page.getByRole("tab", { name, exact: true });
+    const link = this.page.getByRole("button", { name: `Details of ${name}`, exact: true });
+    await tab.or(link).click();
+    await expect(this.button("All methods")).toBeVisible();
+  }
+
+  async allMethods(): Promise<void> {
+    await this.button("All methods").click();
+    await expect(this.grid).toBeVisible();
+  }
+
+  /** The methods of the grid, in their order. */
+  async methods(): Promise<string[]> {
+    const names = await this.page.getByRole("button", { name: /^Details of/ }).allTextContents();
+
+    return names.map((n) => n.replace("Details of ", ""));
+  }
+
+  async choose(label: string, option: string): Promise<void> {
+    await this.page.getByRole("combobox", { name: label, exact: true }).click();
+    await this.page.getByRole("option", { name: option, exact: true }).click();
+  }
+
+  /** Open the settings of a column from its header. */
+  async column(name: string): Promise<void> {
+    await this.page.getByRole("button", { name: `Settings of ${name}` }).click();
+    await expect(this.page.getByRole("dialog", { name, exact: true })).toBeVisible();
+  }
+
+  async closePopover(): Promise<void> {
+    await this.page.keyboard.press("Escape");
+    await expect(this.page.getByRole("dialog")).toHaveCount(0);
+  }
+
+  async download(click: () => Promise<void>): Promise<{ name: string; bytes: Buffer }> {
+    const [dl] = await Promise.all([this.page.waitForEvent("download"), click()]);
+
+    return { name: dl.suggestedFilename(), bytes: await readFile(await dl.path()) };
+  }
+
+  async export(kind: "Excel" | "CSV" | "image"): Promise<{ name: string; bytes: Buffer }> {
+    await this.button("Export").click();
+
+    return this.download(() => this.page.getByRole("menuitem", { name: new RegExp(kind) }).click());
+  }
+
+  /** All results as rows. Waits until they are ready. */
+  async results(): Promise<ResultRow[]> {
+    await this.done();
+    const { bytes } = await this.export("CSV");
+
+    return fromText(bytes.toString("utf8"))
+      .slice(1)
+      .map(([method, output, time, input, index, value]) => ({ method, output, time, input, index, value: Number(value) }));
+  }
+
+  /** Fail on any error, or on any request that leaves the site. */
   expectClean(): void {
     expect(this.problems, "console errors, page errors and failed requests").toEqual([]);
-  }
-
-  /** Load the Ishigami benchmark through the Problem step ("Start Sobol demo"). */
-  async loadIshigamiProblem(): Promise<void> {
-    await this.go("problem");
-    await this.page
-      .locator("#stage-problem select")
-      .filter({ has: this.page.locator("option[value=ishigami]") })
-      .selectOption("ishigami");
-    await this.page.getByRole("button", { name: "Start Sobol demo" }).click();
-    await expect(this.problemNameInputs).toHaveCount(3);
-    await expect(this.problemHighInputs.first()).toHaveValue(/^3\.14/);
-  }
-
-  get problemNameInputs(): Locator {
-    return this.page.locator("#stage-problem input[placeholder=x1]");
-  }
-
-  get problemHighInputs(): Locator {
-    return this.page.locator("#stage-problem input[placeholder=high]");
-  }
-
-  async problemSnapshot(): Promise<{ names: string[]; highs: string[]; outputs: string }> {
-    return {
-      names: await this.problemNameInputs.evaluateAll((els) => els.map((e) => (e instanceof HTMLInputElement ? e.value : ""))),
-      highs: await this.problemHighInputs.evaluateAll((els) => els.map((e) => (e instanceof HTMLInputElement ? e.value : ""))),
-      outputs: await this.page.locator("#output-names").inputValue(),
-    };
-  }
-
-  /** Pick a design method on the Data step, fill its fields and generate. */
-  async generateDesign(method: DesignMethod, fields: Record<string, string> = {}): Promise<void> {
-    await this.go("data");
-    await this.page.getByRole("button", { name: "Start a new experiment" }).click();
-    await this.page.getByRole("button", { name: new RegExp(`^${method}`, "i") }).click();
-
-    for (const [label, value] of Object.entries(fields)) {
-      await this.page.getByLabel(label, { exact: true }).fill(value);
-    }
-
-    await this.page.getByRole("button", { name: /^(Generate|Regenerate) design$/ }).click();
-    await expect(this.page.getByRole("button", { name: "Download design CSV" })).toBeVisible();
-
-    const use = this.page.getByRole("button", { name: "Use this design" });
-
-    if ((await use.count()) > 0) await use.click();
-    await expect(this.page.getByText("in use", { exact: true })).toBeVisible();
-  }
-
-  /** Click a button that starts a download and return the file text. */
-  async download(click: () => Promise<void>): Promise<{ name: string; text: string }> {
-    const [dl] = await Promise.all([this.page.waitForEvent("download"), click()]);
-    const path = await dl.path();
-
-    return { name: dl.suggestedFilename(), text: await readFile(path, "utf8") };
-  }
-
-  async downloadDesign(): Promise<Csv> {
-    const file = await this.download(() =>
-      this.page.getByRole("button", { name: "Download design CSV" }).click(),
-    );
-
-    return parseCsv(file.text);
-  }
-
-  /** The Y file input of the Data step (design route) or the n-th input (given route). */
-  fileInput(label: "Upload inputs (X)" | "Upload outputs (Y)"): Locator {
-    return this.page.getByLabel(label, { exact: true });
-  }
-
-  async uploadY(file: UploadFile): Promise<void> {
-    await this.fileInput("Upload outputs (Y)").setInputFiles(file);
-  }
-
-  /** Wait until an upload either failed (an alert shows) or the data is ready. */
-  async settleUpload(): Promise<"error" | "ready"> {
-    await expect(async () => {
-      const failed = (await this.alerts.count()) > 0;
-      const ready = await this.nextToMethods.isEnabled();
-      expect(failed || ready).toBe(true);
-    }).toPass({ timeout: 15_000 });
-
-    return (await this.alerts.count()) > 0 ? "error" : "ready";
-  }
-
-  /** Run the selected methods and wait for the run to end. */
-  async run(): Promise<void> {
-    await this.go("analyze");
-    await expect(this.runButton).toBeEnabled();
-    await this.runButton.click();
-    await expect(this.page.getByRole("button", { name: /^Running|^Computing/ })).toHaveCount(0, {
-      timeout: 150_000,
-    });
-  }
-
-  async resultsCsv(index: number): Promise<ResultsTable> {
-    await this.go("results");
-    const file = await this.download(() => this.resultsCsvButtons.nth(index).click());
-
-    return parseResultsCsv(file.text);
-  }
-
-  /** Check that every result card shows a table and a chart. */
-  async expectResultCardsRender(count: number): Promise<void> {
-    await this.go("results");
-    await expect(this.resultCards).toHaveCount(count);
-    await expect(this.page.locator("#stage-results table")).toHaveCount(count);
-    await expect(this.page.locator("#stage-results svg[role=img]")).toHaveCount(count);
+    const home = new URL(this.page.url()).origin;
+    const away = this.requests.filter((u) => !u.startsWith(home) && !/^(?:data|blob):/.test(u));
+    expect(away, "requests to other sites").toEqual([]);
   }
 }
 
 export const test = base.extend<{ studio: Studio }>({
   studio: async ({ page }, use) => {
     const studio = new Studio(page);
-    await studio.open();
+    await page.goto("/");
+    // The tests start with the first example. `start.spec.ts` covers the page without a table.
+    await studio.example();
     await use(studio);
   },
 });

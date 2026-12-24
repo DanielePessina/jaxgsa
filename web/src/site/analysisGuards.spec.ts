@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   EFAST_LOW_N,
-  createRunGuard,
   efastLowNWarning,
   parseOrder,
   pceFitWarnings,
@@ -26,61 +25,13 @@ describe("parseOrder", () => {
   );
 });
 
-describe("createRunGuard", () => {
-  it("keeps the newest token current", () => {
-    const guard = createRunGuard();
-    const token = guard.start();
-
-    expect(guard.isCurrent(token)).toBe(true);
-  });
-
-  it("makes a token stale after cancel", () => {
-    const guard = createRunGuard();
-    const token = guard.start();
-    guard.cancel();
-
-    expect(guard.isCurrent(token)).toBe(false);
-  });
-
-  it("makes an older run stale when a new run starts", () => {
-    const guard = createRunGuard();
-    const first = guard.start();
-    const second = guard.start();
-
-    expect(guard.isCurrent(first)).toBe(false);
-    expect(guard.isCurrent(second)).toBe(true);
-  });
-
-  it("drops results from a loop whose data changed mid-run", async () => {
-    const guard = createRunGuard();
-    const stored: string[] = [];
-
-    const run = async (methods: string[], onWait: (i: number) => void) => {
-      const token = guard.start();
-
-      for (let i = 0; i < methods.length; i++) {
-        await Promise.resolve();
-        onWait(i);
-
-        if (!guard.isCurrent(token)) return;
-        stored.push(methods[i]);
-      }
-    };
-
-    // The user changes Y while the loop waits before its second method.
-    await run(["pce", "pawn", "borgonovo"], (i) => {
-      if (i === 1) guard.cancel();
-    });
-
-    expect(stored).toEqual(["pce"]);
-  });
-});
-
 const fit = (label: string, explainedVariance: number, cvRmse: number, stdY = 1): SliceFit => ({
   label,
   explainedVariance,
   cvRmse,
   stdY,
+  pivotShare: 1e-3,
+  ridgeSensitivity: 1e-7,
 });
 
 const same = { requested: 3, effective: 3, nRows: 200 };
@@ -96,6 +47,12 @@ describe("pceFitWarnings", () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/Explained variance is 0\.25 on b, below 0\.5/);
     expect(out[0]).toMatch(/more than half of the output variance unexplained/);
+  });
+
+  it("warns about a near-singular design, and otherwise about indices that depend on the ridge", () => {
+    const good = fit("y", 0.99, 0.1);
+    expect(pceFitWarnings([{ ...good, pivotShare: 1e-10, ridgeSensitivity: 0.2 }], same)).toEqual([expect.stringContaining("hardly separate")]);
+    expect(pceFitWarnings([good, { ...good, ridgeSensitivity: 0.05 }], same)).toEqual([expect.stringContaining("ST moves by 0.05")]);
   });
 
   it("does not warn at exactly 0.5", () => {

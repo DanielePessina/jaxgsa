@@ -11,6 +11,7 @@ import jaxgsa.hsic as hsic
 import jaxgsa.hsic._analyze as hsic_impl
 from jaxgsa._core.batching import _set_memory_budget as _set_budget
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_width
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic import HSICResult
 from jaxgsa.problem import Problem
@@ -284,3 +285,88 @@ def test_hsic_gradient_memory_does_not_grow_with_chunking() -> None:
     finally:
         _set_budget(old_budget)
     assert max(temps) <= 4 * d
+
+
+_FACTOR_OUTPUTS = {
+    "smooth": lambda z: z,
+    "lognormal": lambda z: np.exp(z),
+    "heavy tail": lambda z: np.exp(4 * z),
+    "0/1 flag": lambda z: (z > 1.0) * 1.0,
+    "one outlier": lambda z: np.r_[z[1:], 1e4],
+}
+
+
+@pytest.mark.parametrize("bandwidth", [1.0, 0.05, 1000.0])
+@pytest.mark.parametrize("impl", ["threefry2x32", "rbg"])
+def test_factor_counts_match_the_full_matrix_counts(bandwidth: float, impl: str) -> None:
+    """The permutation counts from thin factors equal those from (N, N) kernels.
+
+    At the median bandwidth every output must go through the factors. A very
+    narrow kernel has too high a rank, and a very wide one is nearly constant:
+    both must be left to the exact pass.
+    """
+    rng = np.random.default_rng(0)
+    n = 300
+    x = np.stack([rng.random(n), rng.random(n), np.round(3 * rng.random(n)) / 3], axis=1)
+    z = x[:, 0] + 0.3 * x[:, 2] + rng.normal(size=n)
+    X = jnp.asarray(x)
+    Y, _ = hsic_impl._scaled_outputs(
+        jnp.asarray(np.stack([f(z) for f in _FACTOR_OUTPUTS.values()], axis=1))
+    )
+    x_med, y_med = hsic_impl._medians(X, Y)
+    keys = jax.random.split(jax.random.key(1, impl=impl), Y.shape[1])
+    args = (X, Y, x_med, y_med, keys)
+    # 20 leaves a short last block. rbg draws depend on the batch, so its width is 1.
+    width = min(20, draw_width(keys, 50, n))
+    counts, ok = (
+        np.asarray(a)
+        for a in hsic_impl._count_with_factors(
+            *args, n_perms=50, bandwidth=bandwidth, chunk=2, width=width
+        )
+    )
+    exact = np.asarray(
+        hsic_impl._first_order_pass(*args, n_perms=50, bandwidth=bandwidth, chunk=2)[3]
+    )
+    assert ok.all() if bandwidth == 1.0 else not ok[:, :2].any()
+    # One permutation may sit within rounding of the unpermuted value.
+    assert np.all(np.abs(counts - exact)[ok] <= 1)
+
+    joined = hsic_impl._first_order_pass(
+        *args, (jnp.asarray(counts), jnp.asarray(ok)), n_perms=50, bandwidth=bandwidth, chunk=2
+    )[3]
+    assert np.all(np.abs(np.asarray(joined) - exact) <= 1)
+
+
+def test_vmap_takes_one_branch_per_member() -> None:
+    """Members with a different factor width, or none, keep their own values under ``vmap``."""
+    n = 600
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.random((n, 2)))
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    noise = rng.normal(size=n)
+    # Normal, heavy-tailed, and too rough for any factor (values on a wide scale).
+    Y = jnp.asarray(np.stack([X[:, 0] + noise, rng.standard_cauchy(n), np.exp(8 * noise)]))
+
+    def values(y: jax.Array) -> tuple[jax.Array, ...]:
+        out = hsic.indices(problem, X, y, key=0, n_perms=40)
+        return out.R2, out.T, out.p_values
+
+    single = [values(y) for y in Y]
+    for batched in (jax.jit(jax.vmap(values))(Y), jax.vmap(jax.jit(values))(Y)):
+        for i, want in enumerate(single):
+            for got, w in zip(batched, want, strict=True):
+                np.testing.assert_allclose(got[i], w, atol=1e-5)
+
+    def branches(jaxpr) -> int:
+        """Conditionals that survive batching, in this program and its sub-programs."""
+        count = 0
+        for eqn in jaxpr.eqns:
+            count += eqn.primitive.name == "cond"
+            for value in eqn.params.values():
+                for item in value if isinstance(value, tuple) else (value,):
+                    inner = getattr(item, "jaxpr", item)
+                    count += branches(inner) if hasattr(inner, "eqns") else 0
+        return count
+
+    # One for the factor width and one for the exact pass.
+    assert branches(jax.make_jaxpr(jax.vmap(values))(Y).jaxpr) >= 2

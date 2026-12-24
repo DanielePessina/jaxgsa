@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 import jax
@@ -43,6 +44,8 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.moments import overflow_scale
+from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
     _is_constant_slice,
@@ -149,9 +152,12 @@ def _pce_allocation(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(T, K, D)``.
     """
-    partial = coefficients[..., 1:] ** 2
+    # One scale for the outputs and their coefficients keeps the squares of very
+    # large values finite, and cancels in every share.
+    scale = overflow_scale(Y_3d)
+    partial = (coefficients[..., 1:] * scale[..., None]) ** 2
     total = partial.sum(axis=-1)
-    total_var = jnp.var(Y_3d, axis=0)
+    total_var = jnp.var(Y_3d * scale, axis=0)
     # A constant slice's sample variance is almost never bit-exact zero
     # in float32 (the mean itself rounds), so gate on the slice being
     # numerically constant instead of on var == 0.
@@ -311,7 +317,7 @@ def indices(
     slice_chunk_size: int | None = None,
     **backend_kwargs: Any,
 ) -> ShapleyIndices:
-    """Compute Shapley effects as plain arrays, with no diagnostics.
+    """Compute Shapley effects as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     surrogate on the same data and allocates the same variance, and it
@@ -330,6 +336,11 @@ def indices(
     one that matters most for Shapley effects: an allocation of a surrogate's
     variance is only as good as the surrogate, and nothing here tells you the
     fit was poor.
+
+    There is one warning, because it needs no array value: with
+    ``backend="hdmr"``, an ``order=2`` fit that runs in float32 can give
+    clearly wrong effects. It appears once per trace. See
+    :func:`jaxgsa.hdmr._analyze.warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -391,15 +402,21 @@ def indices(
         _raise_correlated_pce_backend(problem, "jaxgsa.shapley.indices")
     else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.indices")
+    X = jnp.asarray(X)
     Y_3d, layout = _prepare_Y(Y)
     Sh, S1, ST = _indices_3d(
         problem,
-        jnp.asarray(X),
+        X,
         Y_3d,
         backend=backend,
         include_correlative=include_correlative,
         backend_kwargs=backend_kwargs,
     )
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import warn_float32_pairs
+
+        # The default order is that of _hdmr_core.
+        warn_float32_pairs("jaxgsa.shapley.indices", X, Y_3d, backend_kwargs.get("order", 2))
     return ShapleyIndices(Sh=layout.squeeze(Sh), S1=layout.squeeze(S1), ST=layout.squeeze(ST))
 
 
@@ -491,6 +508,20 @@ def _bootstrap_indices(
         One stacked draw array per index field, each with a leading axis of
         length ``n_bootstrap`` followed by the canonical ``(T, K, D)`` shape.
     """
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import _fit_dtype
+
+        if _fit_dtype(X, Y_3d, backend_kwargs.get("order", 2)) != jnp.result_type(X, Y_3d):
+            draws_f64 = partial(
+                _bootstrap_indices,
+                problem,
+                key=key,
+                n_bootstrap=n_bootstrap,
+                backend=backend,
+                include_correlative=include_correlative,
+                backend_kwargs=backend_kwargs,
+            )
+            return in_float64(draws_f64, X, Y_3d)
     run = bootstrap_draws
     operands: tuple[Array, ...] = (X, Y_3d)
     if backend == "pce":
@@ -858,14 +889,15 @@ def _chunk_notes(
 
         fitted = order if order is not None else int(backend_kwargs.get("order", 3))
         return [_batch_note(problem, n_runs, n_slices, dtype, fitted, batch_size)]
-    from jaxgsa.hdmr._analyze import _resolved_widths
+    from jaxgsa.hdmr._analyze import _fit_dtype, _resolved_widths
 
+    fitted = order if order is not None else int(backend_kwargs.get("order", 2))
     b, cs = _resolved_widths(
         problem,
         n_runs,
         n_slices,
-        dtype,
-        order=order if order is not None else int(backend_kwargs.get("order", 2)),
+        _fit_dtype(jnp.asarray(X), jnp.asarray(Y), fitted),
+        order=fitted,
         n_intervals=int(backend_kwargs.get("n_intervals", 2)),
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,

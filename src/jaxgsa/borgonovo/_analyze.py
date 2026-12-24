@@ -67,10 +67,12 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -98,6 +100,7 @@ from jaxgsa._core.validation import (
     as_key,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.borgonovo import _blood
 from jaxgsa.borgonovo._result import BorgonovoResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -105,6 +108,7 @@ from jaxgsa.problem import Problem, _categorical_dims
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
 _IRREGULAR_KWARGS = (
+    "engine",
     "n_classes",
     "grid_size",
     "bandwidth",
@@ -990,6 +994,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> BorgonovoResult | IrregularResult:
     """Compute Borgonovo delta and given-data first-order Sobol indices.
 
@@ -1053,10 +1058,12 @@ def analyze(
             ``ValueError`` is raised. S1 is never bias-corrected, matching
             SALib.
 
-            The plain delta is positively biased: a KDE separation is
-            a distance, so sampling noise can only push it up. Use
-            ``bias_correct=True`` with ``n_bootstrap >= 100`` when the value
-            matters, not only the ranking.
+            Noise biases the plain delta upward: a KDE separation is a
+            distance, so sampling noise can only push it up. The smoothing
+            of the KDE makes delta too low for an input with a strong
+            effect. The correction does not remove that part, and lowers
+            such a delta further. Pair ``bias_correct=True`` with
+            ``n_bootstrap >= 100``.
         key: A ``jax.random`` key for the bootstrap resampling. Required
             when ``n_bootstrap > 0``. Pass ``jax.random.key(0)`` if you have
             an integer seed.
@@ -1108,6 +1115,10 @@ def analyze(
             The check runs before the KDE, so a failed model run is named
             for what it is instead of surfacing later as a bandwidth
             complaint. See :mod:`jaxgsa._core.invalid`.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernel. ``"blood"`` runs a compiled CPU kernel. It uses the same
+            draws and gives the same values to within rounding. It does not
+            take ``slice_chunk_size``.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``delta``. Pass ``False`` for a silent run.
@@ -1184,6 +1195,8 @@ def analyze(
             the note above. It is raised again when the returned delta
             leaves ``[0, 1]`` by more than 0.05, which means the
             computation failed rather than returned an estimate.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
 
     Warns:
         JaxgsaWarning: On any of four conditions. An output slice has zero
@@ -1232,6 +1245,11 @@ def analyze(
                 f"degenerate_tol must be in [0, 1), got {degenerate_tol}",
             ),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or slice_chunk_size is None,
+                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+            ),
             require(
                 not (bias_correct and n_bootstrap == 0),
                 "bias_correct=True needs bootstrap replicates, but "
@@ -1245,6 +1263,8 @@ def analyze(
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.borgonovo.analyze")  # before any work, in case it is missing
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     # Check the continuous-output contract before any expensive work.
@@ -1323,6 +1343,7 @@ def analyze(
     # Shapes of the first block's groups, kept for the verbose summary. The
     # tensors themselves are freed before the next block is built.
     group_shapes: list[tuple[jax.ShapeDtypeStruct, ...]] = []
+    run_kernel = _blood.run_delta_kernel if engine == "blood" else _run_delta_kernel
     col_order = plan.col_order
     d_parts, s1_parts, degen_parts = [], [], []
     floored_cols = None
@@ -1331,7 +1352,7 @@ def analyze(
             group_shapes = [
                 tuple(jax.ShapeDtypeStruct(a.shape, a.dtype) for a in g) for g in groups_block
             ]
-        d_b, s1_b, degen_b, floored_b = _run_delta_kernel(
+        d_b, s1_b, degen_b, floored_b = run_kernel(
             Y_cols,
             idx_block,
             groups_block,
@@ -1460,8 +1481,14 @@ def analyze(
         elapsed = _verbose.stop(t0, result.delta)
         # Same resolver the kernel loop ran, on the same layout: cheap
         # arithmetic, reported rather than re-derived by hand.
-        cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+        if engine == "blood":
+            first_note = "engine: blood"
+        else:
+            cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
+            origin = (
+                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+            )
+            first_note = f"slice_chunk_size: {cs} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.borgonovo.analyze",
             problem=problem,
@@ -1471,7 +1498,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
-                f"slice_chunk_size: {cs} ({origin})",
+                first_note,
                 f"grid_size: {grid_size}",
                 f"bandwidth: {bandwidth}",
             ],

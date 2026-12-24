@@ -19,6 +19,7 @@ jaxgsa.vkoga.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> VKOGAResult | IrregularResult
 ```
 
@@ -219,6 +220,7 @@ See the [runnable custom-dependence example](/examples/correlated-inputs#custom-
 | `batch_size` | `None` | Rows per device call. It bounds every row-wise step: the surrogate evaluations behind `predict`, and the nested conditional draws. `None` derives one from the memory budget. It never changes the answer. |
 | `on_invalid` | `"raise"` | One training row is one unit, so `"drop"` removes the `(X, Y)` pair. The check runs before the hyperparameter search on purpose: one non-finite `Y` makes every cross-validation score non-finite, and the caller would otherwise meet a `RuntimeError` about failed kernel solves that names the wrong cause. `"drop"` needs at least `n_folds` rows to survive. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 
 Leaving both `gamma` and `ridge` to cross-validation costs a grid of k-fold
 refits (10 `gamma` values by 10 `ridge` values in float32, 14 in float64, where

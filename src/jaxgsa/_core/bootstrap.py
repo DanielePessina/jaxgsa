@@ -40,10 +40,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 _T = TypeVar("_T")
@@ -93,6 +95,9 @@ def draw_rows(key: Array, n: int) -> Array:
 # Compiled temporary bytes per index while a block of rows is drawn together:
 # measured 12 for a full block (65 MB of indices use 197 MB), rounded up.
 _DRAW_BYTES_PER_INDEX = 16
+
+# Copies of its operands that one replicate of bootstrap_draws may hold.
+_REPLICATE_COPIES = 3
 
 
 def draw_width(key: Array, n_bootstrap: int, n: int) -> int:
@@ -163,25 +168,23 @@ def _draw_row_matrix(key: Array, n_bootstrap: int, n: int, width: int) -> Array:
     return map_draws(lambda k: draw_rows(k, n), keys, width)
 
 
-@partial(jax.jit, static_argnames=("replicate_fn", "static", "n_bootstrap", "budget"))
+@partial(jax.jit, static_argnames=("replicate_fn", "static", "budget"))
 def _mapped_draws(
-    key: Array,
     operands: tuple[Array, ...],
+    subkeys: Array,
     *,
     replicate_fn: Callable[..., _T],
     static: tuple[tuple[str, Any], ...],
-    n_bootstrap: int,
     budget: int | float,
 ) -> _T:
     """Run the replicates under one cached ``jit`` with a sequential ``lax.map``.
 
     Args:
-        key: PRNG key the split chain starts from.
         operands: Arrays passed to ``replicate_fn``. The first one sets the
             row count.
+        subkeys: One key per replicate, from :func:`_split_chain`.
         replicate_fn: Module-level per-replicate fit.
         static: Hashable keyword arguments for ``replicate_fn``.
-        n_bootstrap: Number of replicates.
         budget: Memory budget in bytes at call time. The fits read it while
             tracing (streamed-versus-single-pass, batch widths), so it is part
             of the cache key and a budget change rebuilds the program. The
@@ -193,7 +196,6 @@ def _mapped_draws(
     del budget
     N = operands[0].shape[0]
     kwargs = dict(static)
-    subkeys = _split_chain(key, n_bootstrap)
 
     def _one(sub: Array) -> _T:
         return replicate_fn(_replicate_rows(sub, N), *operands, **kwargs)
@@ -239,6 +241,21 @@ _split_chain_jit = jax.jit(_split_chain, static_argnames=("n_bootstrap",))
 _replicate_rows_jit = jax.jit(_replicate_rows, static_argnames=("n",))
 
 
+@partial(jax.jit, static_argnames=("n_bootstrap", "n"))
+def replicate_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
+    """The row indices :func:`bootstrap_draws` gives its replicates, as one array.
+
+    Args:
+        key: PRNG key the split chain starts from.
+        n_bootstrap: Number of replicates, ``R``.
+        n: Number of rows to draw from, which is also the resample size.
+
+    Returns:
+        An ``int32`` array of shape ``(R, n)``.
+    """
+    return jax.lax.map(lambda sub: _replicate_rows(sub, n), _split_chain(key, n_bootstrap))
+
+
 def bootstrap_draws(
     key: Array,
     n_bootstrap: int,
@@ -253,7 +270,8 @@ def bootstrap_draws(
     sequential ``lax.map`` over the replicates, so the program compiles once
     and a repeat call compiles nothing. Each replicate draws ``N`` row
     indices with replacement from its own key, split from ``key`` in order.
-    Only one replicate runs at a time. Peak memory is still higher than in a
+    On the CPU, blocks of replicates run in several threads (see
+    :func:`~jaxgsa._core.threads.map_blocks`). Peak memory is still higher than in a
     Python loop, because the streamed fit's row batches unroll under one jit.
     :func:`bootstrap_draws_host` runs the same draws as a host loop.
 
@@ -273,13 +291,17 @@ def bootstrap_draws(
         The pytree ``replicate_fn`` returns, with every leaf array gaining a
         new leading axis of length ``n_bootstrap``.
     """
-    return _mapped_draws(
-        key,
-        tuple(operands),
+    draws = partial(
+        _mapped_draws,
         replicate_fn=replicate_fn,
         static=_hashable_static(static),
-        n_bootstrap=n_bootstrap,
         budget=get_memory_budget(),
+    )
+    return map_blocks(
+        draws,
+        (tuple(operands),),
+        _split_chain_jit(key, n_bootstrap=n_bootstrap),
+        bytes_per_task=_REPLICATE_COPIES * sum(a.nbytes for a in operands),
     )
 
 
@@ -380,24 +402,68 @@ def _bootstrap_ci_endpoints(
     Returns:
         A tuple ``(lower, upper)``, each shaped like ``estimate``.
     """
-    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
-    alpha = (1.0 - conf_level) / 2.0
+    ends = ci_array(estimate, draws, conf_level=conf_level, ci_method=ci_method)
+    return ends[0], ends[1]
 
+
+@partial(jax.jit, static_argnames=("ci_method",))
+def _ci_kernel(
+    estimate: Array,
+    draws: Array,
+    level: Array,
+    *,
+    ci_method: Literal["quantile", "gaussian"],
+) -> Array:
+    """Return the ``[lower, upper]`` array of one field, in one compiled program.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        level: The two percentiles for ``"quantile"``, the z-score for
+            ``"gaussian"``. It is not static, so a new confidence level
+            compiles nothing.
+        ci_method: Endpoint rule (static).
+
+    Returns:
+        Shape ``(2, *estimate.shape)``.
+    """
     if ci_method == "quantile":
         # Non-parametric: read endpoints directly from the empirical bootstrap
         # distribution.  No normality assumption, but needs enough resamples.
-        percentiles = jnp.array([alpha * 100, (1.0 - alpha) * 100])
-        endpoints = jnp.nanpercentile(draws, percentiles, axis=0)
-        return endpoints[0], endpoints[1]
-
+        return jnp.nanpercentile(draws, level, axis=0)
     # Parametric (Gaussian) CI: assumes the bootstrap distribution is normal.
-    # ndtri is the inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
     # CI = estimate +/- z * sigma_boot.  nanstd tolerates degenerate bootstrap
     # resamples that collapse to a single unique value and produce NaN.
-    z_score = jax.scipy.special.ndtri(1.0 - alpha)
-    bootstrap_sd = jnp.nanstd(draws, axis=0, ddof=1)
-    half_width = z_score * bootstrap_sd
-    return estimate - half_width, estimate + half_width
+    half_width = level * jnp.nanstd(draws, axis=0, ddof=1)
+    return jnp.stack([estimate - half_width, estimate + half_width])
+
+
+def ci_array(
+    estimate: Array,
+    draws: Array,
+    *,
+    conf_level: float,
+    ci_method: Literal["quantile", "gaussian"],
+) -> Array:
+    """Return the interval of :func:`_bootstrap_ci_endpoints` as one array.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        conf_level: Two-sided confidence level.
+        ci_method: Endpoint rule.
+
+    Returns:
+        ``[lower, upper]``, shape ``(2, *estimate.shape)``.
+    """
+    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
+    alpha = (1.0 - conf_level) / 2.0
+    if ci_method == "quantile":
+        level = jnp.asarray([alpha * 100, (1.0 - alpha) * 100])
+    else:
+        # The inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
+        level = jnp.asarray(ndtri(1.0 - alpha), dtype=draws.dtype)
+    return _ci_kernel(estimate, draws, level, ci_method=ci_method)
 
 
 def interval(
@@ -458,9 +524,7 @@ def interval(
         :class:`~jaxgsa._core.result.CIInfo` to store on the result.
     """
     conf = {
-        name: jnp.stack(
-            _bootstrap_ci_endpoints(points[name], draws[name], conf_level=level, ci_method=method)
-        )
+        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method)
         for name in points
     }
     ci = CIInfo(

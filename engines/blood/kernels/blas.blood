@@ -1,0 +1,56 @@
+/// The BLAS and LAPACK routines the kernels call: Accelerate on macOS, OpenBLAS on Linux.
+namespace gsablood
+
+/// Workers may call these: both libraries allow calls from several threads.
+shareable extern service Cblas {
+    fn dgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr b: [f64], ldb: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dgemm";
+    fn dgemv(order: i32, trans: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr x: [f64], incx: i32, beta: f64, @ptr mut y: [f64], incy: i32) = "cblas_dgemv";
+    fn dsyrk(order: i32, uplo: i32, trans: i32, n: i32, k: i32, alpha: f64, @ptr a: [f64], lda: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dsyrk";
+    fn dtrsm(order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr mut b: [f64], ldb: i32) = "cblas_dtrsm";
+    fn dtrmm(order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr mut b: [f64], ldb: i32) = "cblas_dtrmm";
+    fn dsymm(order: i32, side: i32, uplo: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr b: [f64], ldb: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dsymm";
+    fn dsyev(@ptr job: [u8], @ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut w: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dsyev_";
+    fn dpotrf(@ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut info: [i32]) = "dpotrf_";
+}
+
+const ROW_MAJOR: i32 = 101
+const NO_TRANS: i32 = 111
+const TRANS: i32 = 112
+const UPPER: i32 = 121
+const LOWER: i32 = 122
+const NON_UNIT: i32 = 131
+const LEFT: i32 = 141
+
+/// Replaces the lower triangle of the row-major `(p, p)` matrix `a` by its Cholesky factor. Returns
+/// false when `a` is not positive definite.
+fn cholesky(mut a: [f64], p: u64) -> bool needs { Cblas } {
+    // LAPACK counts by columns, so the lower triangle here is its upper one: 85 is "U".
+    let uplo: Vec<u8> = [85]
+    let size: Vec<i32> = [p.to_i32()]
+    let info: Vec<i32> = [0]
+    Cblas.dpotrf(uplo, size, mut a, size, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// `b = op(a)^-1 b` for a triangular `(p, p)` matrix `a` and `(p, m)` right-hand sides `b`.
+fn solve(uplo: i32, trans: i32, a: [f64], p: u64, mut b: [f64], m: u64) needs { Cblas } {
+    Cblas.dtrsm(ROW_MAJOR, LEFT, uplo, trans, NON_UNIT, p.to_i32(), m.to_i32(), 1.0, a, p.to_i32(), mut b, m.to_i32())
+}
+
+/// `r = l' r` for a lower triangular `l` and an upper triangular `r`, both `(p, p)`.
+fn lift(l: [f64], mut r: [f64], p: u64) needs { Cblas } {
+    Cblas.dtrmm(ROW_MAJOR, LEFT, LOWER, TRANS, NON_UNIT, p.to_i32(), p.to_i32(), 1.0, l, p.to_i32(), mut r, p.to_i32())
+}
+
+/// Replaces the symmetric `(p, p)` matrix `a` by its eigenvectors, one per row, and fills `w` with the
+/// eigenvalues in ascending order. `work` needs `34 p` values. Returns false when LAPACK fails.
+fn eigen(mut a: [f64], p: u64, mut w: [f64], mut work: [f64]) -> bool needs { Cblas } {
+    // 86 is "V", 85 is "U".
+    let job: Vec<u8> = [86]
+    let uplo: Vec<u8> = [85]
+    let size: Vec<i32> = [p.to_i32()]
+    let len: Vec<i32> = [work.len().to_i32()]
+    let info: Vec<i32> = [0]
+    Cblas.dsyev(job, uplo, size, mut a, size, mut w, mut work, len, mut info.view_of_mut())
+    info[0] == 0
+}

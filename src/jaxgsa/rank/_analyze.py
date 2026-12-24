@@ -58,13 +58,16 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import draw_width, interval, report_dropped_draws
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
     check_scalars,
     gates,
+    one_of,
     positive_int,
     prepare,
+    require,
     validate_inputs,
 )
 from jaxgsa._core.invalid import OnInvalid
@@ -77,6 +80,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.partition import _MAX_PACKED_ROWS, _dense_ranks
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.validation import (
     _centred_zero_variance_stats_of,
     _prepare_Y,
@@ -86,6 +90,7 @@ from jaxgsa._core.validation import (
     as_key,
 )
 from jaxgsa.problem import Problem
+from jaxgsa.rank import _blood
 from jaxgsa.rank._result import RankResult
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -98,6 +103,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Fewest samples for which "the next-ranked row" means something.
@@ -142,24 +148,100 @@ def _slice_width(
     return resolve_batch_size(_RANK_LIVE_ARRAYS * n_rows * itemsize, n_slices, slice_chunk_size)
 
 
-def _subsample_order(ranks: Array, rows: Array) -> Array:
+# Largest group of equal values that a subsample order handles without a sort.
+_MAX_SMALL_TIE = 4
+
+
+class _FullOrder(NamedTuple):
+    """The order of the full sample, from which each subsample's order is read.
+
+    Attributes:
+        order: Rows of the full sample sorted by each input, shape ``(N, D)``.
+        ranks: Dense ranks from :func:`jaxgsa._core.partition._dense_ranks`,
+            shape ``(N, D)``.
+        tied: ``tied[j - 1, i, d]`` is True if places ``i`` and ``i + j`` of
+            the order hold equal values, for ``j < _MAX_SMALL_TIE``. Shape
+            ``(_MAX_SMALL_TIE - 1, N, D)``.
+        small_ties: True if no value occurs more than ``_MAX_SMALL_TIE`` times
+            in an input (scalar). Rounding to float32 gives such ties by
+            chance.
+    """
+
+    order: Array
+    ranks: Array
+    tied: Array
+    small_ties: Array
+
+
+@jax.jit
+def _full_order(X: Array) -> _FullOrder:
+    """Sort the full sample once, for :func:`_subsample_order`."""
+    ranks = _dense_ranks(X)
+    order = jnp.argsort(X, axis=0, stable=True).astype(jnp.int32)
+    in_order = jnp.take_along_axis(ranks, order, axis=0)
+
+    def _equal(j: int) -> Array:
+        end = jnp.zeros((min(j, X.shape[0]), X.shape[1]), dtype=bool)
+        return jnp.concatenate([in_order[j:] == in_order[:-j], end])
+
+    tied = jnp.stack([_equal(j) for j in range(1, _MAX_SMALL_TIE)])
+    return _FullOrder(order, ranks, tied, ~jnp.any(_equal(_MAX_SMALL_TIE)))
+
+
+def _subsample_order(X: Array, full: _FullOrder, rows: Array) -> Array:
     """Sort the rows of a subsample by every input, ties in subsample order.
 
+    The subsample's rows come in the same order as in the full sample. So one
+    pass over the full order that skips the other rows gives the result, and
+    no sort is needed. Within a tie the pass has the order of the full sample.
+    Each row of a small tie is moved past the rows of its tie that are on the
+    wrong side of it. Data with a larger tie is sorted.
+
     Args:
-        ranks: Dense ranks of the full sample's inputs, shape ``(N, D)``, from
-            :func:`jaxgsa._core.partition._dense_ranks`, with ``N`` at most
-            ``_MAX_PACKED_ROWS``.
-        rows: Rows of the subsample, shape ``(m,)``.
+        X: Input samples, shape ``(N, D)``.
+        full: The order of the full sample, from :func:`_full_order`.
+        rows: Rows of the subsample, distinct, shape ``(m,)``.
 
     Returns:
-        ``jnp.argsort(X[rows], axis=0, stable=True)``, shape ``(m, D)``, from
-        a sort of the integers ``rank * N + position``. On a CPU that is 3x
-        faster than an argsort of floats.
+        ``jnp.argsort(X[rows], axis=0, stable=True)``, shape ``(m, D)``.
     """
-    n = jnp.uint32(ranks.shape[0])
-    position = jnp.arange(rows.shape[0], dtype=jnp.uint32)
-    keys = jax.lax.sort(ranks.T[:, rows] * n + position)  # (D, m)
-    return (keys % n).astype(jnp.int32).T
+    n, m = X.shape[0], rows.shape[0]
+
+    def skip(*, reorder_ties: bool) -> Array:
+        # Position of each full-sample row in the subsample, m if it is out.
+        position = jnp.full(n, m, dtype=jnp.int32).at[rows].set(jnp.arange(m, dtype=jnp.int32))
+
+        def one_input(order: Array, tied: Array) -> Array:
+            positions = position[order]
+            kept = positions < m
+            slot = jnp.cumsum(kept, dtype=jnp.int32) - 1
+            for j in range(1, min(_MAX_SMALL_TIE, n) if reorder_ties else 1):
+                # A row that is out has the largest position, m, so as the
+                # second of a pair it never swaps. As the first it must not
+                # move the other.
+                swapped = tied[j - 1, :-j] & kept[:-j] & (positions[:-j] > positions[j:])
+                none = jnp.zeros(j, dtype=jnp.int32)
+                step = swapped.astype(jnp.int32)
+                slot = slot + jnp.concatenate([step, none]) - jnp.concatenate([none, step])
+            # A row that is out writes to the spare last slot.
+            slot = jnp.where(kept, slot, m)
+            return jnp.zeros(m + 1, dtype=jnp.int32).at[slot].set(positions)[:m]
+
+        return jax.vmap(one_input, in_axes=(1, 2), out_axes=1)(full.order, full.tied)
+
+    def sort() -> Array:
+        if n > _MAX_PACKED_ROWS:
+            return jnp.argsort(X[rows], axis=0, stable=True).astype(jnp.int32)
+        # A sort of the integers rank * N + position. On a CPU that is 3x
+        # faster than an argsort of floats.
+        position = jnp.arange(m, dtype=jnp.uint32)
+        keys = jax.lax.sort(full.ranks.T[:, rows] * jnp.uint32(n) + position)  # (D, m)
+        return (keys % jnp.uint32(n)).astype(jnp.int32).T
+
+    # The cheapest route for the data: no tie, small ties only, or a larger tie.
+    route = jnp.where(jnp.any(full.tied), jnp.where(full.small_ties, 1, 2), 0)
+    routes = (partial(skip, reorder_ties=False), partial(skip, reorder_ties=True), sort)
+    return jax.lax.switch(route, routes)
 
 
 def _rank_columns(
@@ -167,7 +249,7 @@ def _rank_columns(
     Y_cols: Array,
     width: int,
     rows: Array | None = None,
-    ranks: Array | None = None,
+    full: _FullOrder | None = None,
 ) -> Array:
     """Compute rank-based first-order indices for every output column.
 
@@ -182,8 +264,8 @@ def _rank_columns(
         rows: Rows to keep, shape ``(m,)``, or ``None`` for all. A subsample
             gathers its rows inside each chunk, so no subsampled copy of the
             whole of ``Y`` is formed.
-        ranks: Dense ranks of ``X`` for :func:`_subsample_order`, or ``None``
-            to sort the values of ``X``. Read only with ``rows``.
+        full: The order of ``X`` for :func:`_subsample_order`. Needed with
+            ``rows``.
 
     Returns:
         Indices, shape ``(T * K, D)``. A column with zero variance gives
@@ -193,10 +275,9 @@ def _rank_columns(
     # every chunk.
     if rows is None:
         order = jnp.argsort(X, axis=0, stable=True)  # (N, D)
-    elif ranks is not None:
-        order = _subsample_order(ranks, rows)
     else:
-        order = jnp.argsort(X[rows], axis=0, stable=True)
+        assert full is not None
+        order = _subsample_order(X, full, rows)
 
     def one_chunk(cols: Array) -> Array:
         """Indices of one chunk of columns, shape ``(width, D)``."""
@@ -207,7 +288,9 @@ def _rank_columns(
         # the lag product and the variance gain its square, so their ratio
         # goes to 1 (float32, Y = 1 + 1e-6 * x1, N = 256: an inert input
         # scored 0.45, exact -0.07). See jaxgsa._core.moments.
-        centred = _moments.centre(cols, axis=0)
+        # The index does not depend on the scale. Without the shrink, the squares
+        # of outputs above about 1e19 (float32) or 1e154 (float64) overflow.
+        centred = _moments.centre(_moments.shrink_large(cols), axis=0)
         variance = jnp.mean(centred**2, axis=0)  # (width,)
         # The zero-variance warning's own test. On a constant column the
         # ratio below is 0 / 0, or 1.0 if the centring leaves one repeated
@@ -256,9 +339,19 @@ def _rank_core(X: Array, Y_3d: Array, width: int) -> Array:
     return _rank_columns(X, Y_3d.reshape(n, T * K), width).reshape(T, K, -1)
 
 
+def _subsample_size(n: int) -> int:
+    """Return how many of the ``n`` rows a subsample keeps."""
+    return min(max(int(_SUBSAMPLE_FRACTION * n), 2), n - 1)
+
+
+def _subsample_rows(key: Array, n: int) -> Array:
+    """Draw the distinct rows of one subsample, shape ``(_subsample_size(n),)``."""
+    return jax.random.permutation(key, n)[: _subsample_size(n)]
+
+
 @partial(jax.jit, static_argnames=("m", "width", "draw_together"))
 def _subsample_estimates(
-    keys: Array, X: Array, Y_3d: Array, m: int, width: int, draw_together: bool
+    X: Array, Y_3d: Array, full: _FullOrder, keys: Array, m: int, width: int, draw_together: bool
 ) -> Array:
     """Compute the index on one subsample of ``m`` distinct rows per key.
 
@@ -267,9 +360,10 @@ def _subsample_estimates(
     them.
 
     Args:
-        keys: PRNG keys, one per resample, shape ``(n_resamples,)``.
         X: Input samples, shape ``(N, D)``.
         Y_3d: Outputs, shape ``(N, T, K)``.
+        full: The order of ``X``, from :func:`_full_order`.
+        keys: PRNG keys, one per resample, shape ``(n_resamples,)``.
         m: Rows kept in each subsample.
         width: Output slices per chunk.
         draw_together: Draw the rows of every subsample first, in one batch.
@@ -281,21 +375,23 @@ def _subsample_estimates(
     """
     n, T, K = Y_3d.shape
     Y_cols = Y_3d.reshape(n, T * K)
-    ranks = _dense_ranks(X) if n <= _MAX_PACKED_ROWS else None
-
-    def draw(subkey: Array) -> Array:
-        return jax.random.permutation(subkey, n)[:m]
 
     def estimate(rows: Array) -> Array:
-        return _rank_columns(X, Y_cols, width, rows, ranks).reshape(T, K, -1)
+        return _rank_columns(X, Y_cols, width, rows, full).reshape(T, K, -1)
 
     if draw_together:
-        return jax.lax.map(estimate, jax.vmap(draw)(keys))
-    return jax.lax.map(lambda subkey: estimate(draw(subkey)), keys)
+        return jax.lax.map(estimate, jax.vmap(lambda subkey: _subsample_rows(subkey, n))(keys))
+    return jax.lax.map(lambda subkey: estimate(_subsample_rows(subkey, n)), keys)
 
 
 def _subsample_draws(
-    key: Array, s1_3d: Array, X: Array, Y_3d: Array, n_resamples: int, width: int
+    key: Array,
+    s1_3d: Array,
+    X: Array,
+    Y_3d: Array,
+    n_resamples: int,
+    width: int,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array]:
     """Draw resampled indices by subsampling rows without replacement.
 
@@ -336,6 +432,7 @@ def _subsample_draws(
         Y_3d: Outputs, shape ``(N, T, K)``.
         n_resamples: Number of resamples.
         width: Output slices per chunk.
+        engine: What computes the estimates; see :func:`analyze`.
 
     Returns:
         ``(plain, corrected)`` scaled draws, each of shape
@@ -346,16 +443,24 @@ def _subsample_draws(
         taken over the other subsamples.
     """
     n = int(X.shape[0])
-    m = min(max(int(_SUBSAMPLE_FRACTION * n), 2), n - 1)
+    m = _subsample_size(n)
     scale = (m / (n - m)) ** 0.5
-    stacked = _subsample_estimates(
-        jax.random.split(key, n_resamples),
-        X,
-        Y_3d,
-        m,
-        width,
-        draw_together=draw_width(key, n_resamples, n) >= n_resamples,
-    )
+    keys = jax.random.split(key, n_resamples)
+    if engine == "blood":
+        stacked = _blood.subsample_estimates(_subsample_rows, keys, X, Y_3d)
+    else:
+        n_slices = Y_3d.shape[1] * Y_3d.shape[2]
+        stacked = map_blocks(
+            partial(
+                _subsample_estimates,
+                m=m,
+                width=width,
+                draw_together=draw_width(key, n_resamples, n) >= n_resamples,
+            ),
+            (X, Y_3d, _full_order(X)),
+            keys,
+            bytes_per_task=8 * n * (min(width, n_slices) + X.shape[1]) * Y_3d.dtype.itemsize,
+        )
     # A subsample whose outputs are all equal has a NaN index, which is right
     # for that subsample. A plain mean would carry the NaN into every draw
     # through ``spread`` and ``corrected`` (N = 32, a 0/1 output with two
@@ -449,6 +554,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> RankResult | IrregularResult:
     """Compute first-order Sobol' indices from a given sample by rank statistics.
 
@@ -527,6 +633,10 @@ def analyze(
             field is the hull of the plain and the bias-corrected
             intervals. A draw is NaN when its subsample had a constant
             output, so use ``np.nanpercentile`` on them.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
+            subsamples. It has no slice chunks, so it refuses
+            ``slice_chunk_size``. It works in float64 for float32 data too.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or
@@ -535,6 +645,8 @@ def analyze(
         ``invalid``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If the problem has categorical parameters, X is not 2-D,
             its column count does not match the problem, X and Y have differing
             row counts, ``conf_level`` is not in ``(0, 1)``, ``on_invalid`` is
@@ -577,11 +689,18 @@ def analyze(
         checks=(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or slice_chunk_size is None,
+                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+            ),
         ),
         min_kept=_MIN_KEPT,
         # rank warns below, with the variance its kernel divides by.
         warn_zero_variance=False,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.rank.analyze")  # before any work, in case it is missing
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (float32, a standard
@@ -603,13 +722,13 @@ def analyze(
     n, T, K = Y_3d.shape
     width = _slice_width(n, T * K, Y_3d.dtype, slice_chunk_size)
     t0 = _verbose.tic()
-    s1_3d = _rank_core(X, Y_3d, width)
+    s1_3d = _rank_core(X, Y_3d, width) if engine == "jax" else _blood.point_estimates(X, Y_3d)
 
     s1_conf: Array | None = None
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        plain, corrected = _subsample_draws(key, s1_3d, X, Y_3d, n_bootstrap, width)
+        plain, corrected = _subsample_draws(key, s1_3d, X, Y_3d, n_bootstrap, width, engine)
         confs, ci = interval(
             {"S1": ctx.squeeze(s1_3d)},
             {"S1": ctx.squeeze(plain)},
@@ -652,6 +771,7 @@ def analyze(
     if verbose:
         elapsed = _verbose.stop(t0, result.S1)
         origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+        chunks = f"slice_chunk_size: {width} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.rank.analyze",
             problem=problem,
@@ -660,7 +780,7 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
-            notes=[f"slice_chunk_size: {width} ({origin})"],
+            notes=["engine: blood" if engine == "blood" else chunks],
             index_name="S1",
             values=result.S1,
             conf=result.S1_conf,

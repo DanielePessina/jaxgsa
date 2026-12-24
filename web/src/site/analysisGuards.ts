@@ -1,11 +1,10 @@
 /**
- * Pure checks the Analyze step runs before and after a fit: the PCE order
- * field, the run token that drops stale results, and the fit-quality and
- * low-N messages shown on result cards. They have no React or wasm
- * dependencies, so they are cheap to test.
+ * Pure checks around a fit: the PCE order field, and the messages about fit
+ * quality and short eFAST curves.
  */
 
-import type { PceDiagnostics } from "@/jaxgsa/pce/analyze";
+import { NEAR_SINGULAR, RIDGE_SENSITIVITY } from "@/jaxgsa/pce/leastSquares";
+import type { FitQuality } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
 export const POORFIT_THRESHOLD = 0.5;
@@ -16,15 +15,26 @@ export const POORFIT_THRESHOLD = 0.5;
  */
 export const LOO_RATIO_THRESHOLD = Math.sqrt(1 - POORFIT_THRESHOLD);
 
-export type OrderParse =
+export type NumberParse =
   | { ok: true; value: number }
   | { ok: false; message: string };
+
+/** Fewer resamples make the ends of an interval jump. More make it slow and change little. */
+const RESAMPLES = { least: 100, most: 10_000 };
+
+export function parseResamples(text: string): NumberParse {
+  const value = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
+
+  return value >= RESAMPLES.least && value <= RESAMPLES.most
+    ? { ok: true, value }
+    : { ok: false, message: `Enter a whole number from ${RESAMPLES.least} to ${RESAMPLES.most.toLocaleString("en")}.` };
+}
 
 /**
  * Read the PCE order field. The order must be a whole number of at least 1
  * (Python raises `order must be >= 1`). An empty field is an error, not 0.
  */
-export function parseOrder(text: string): OrderParse {
+export function parseOrder(text: string): NumberParse {
   const trimmed = text.trim();
 
   if (trimmed === "") {
@@ -44,31 +54,8 @@ export function parseOrder(text: string): OrderParse {
   return { ok: true, value };
 }
 
-/**
- * A run token. `start()` begins a run and returns its token. `cancel()`
- * makes every earlier token stale. A loop that awaits between methods checks
- * `isCurrent(token)` after each await and drops its result when it is stale.
- */
-export interface RunGuard {
-  start: () => number;
-  cancel: () => void;
-  isCurrent: (token: number) => boolean;
-}
-
-export function createRunGuard(): RunGuard {
-  let current = 0;
-
-  return {
-    start: () => ++current,
-    cancel: () => {
-      current += 1;
-    },
-    isCurrent: (token) => token === current,
-  };
-}
-
 /** Fit quality of one output slice, labelled for messages. */
-export interface SliceFit extends PceDiagnostics {
+export interface SliceFit extends FitQuality {
   label: string;
 }
 
@@ -87,6 +74,8 @@ function fixed(v: number): string {
  * words and with the same thresholds:
  *
  * - order reduced to fit the sample budget,
+ * - a design that is near singular,
+ * - indices that depend on the ridge,
  * - `explained_variance` below 0.5 on the worst slice,
  * - `cv_rmse / std(Y)` above sqrt(0.5) on the worst slice, unless the
  *   in-sample fit already failed (that is underfitting, not overfitting).
@@ -105,6 +94,17 @@ export function pceFitWarnings(
       `The PCE order was lowered from ${order.requested} to ${order.effective} so the number of terms fits ` +
         `the sample budget (fit_ratio ${fitRatio}, ${order.nRows} rows). Add runs to use a higher order.`,
     );
+  }
+
+  // All outputs share the design, so the first fit speaks for it.
+  if (fits.some((f) => f.pivotShare < NEAR_SINGULAR)) {
+    out.push("Your rows hardly separate some terms of the polynomial. The indices can be wrong. Use a lower order, add rows, or ignore inputs that move together.");
+  } else {
+    const moved = Math.max(0, ...fits.map((f) => f.ridgeSensitivity));
+
+    if (moved > RIDGE_SENSITIVITY) {
+      out.push(`The indices depend on a small stabilising term in the fit: ST moves by ${Number(moved.toPrecision(2))} when that term doubles. This happens when the values fill a small part of the input ranges. Check the ranges, or use a lower order.`);
+    }
   }
 
   const explained = fits.filter((f) => Number.isFinite(f.explainedVariance));
