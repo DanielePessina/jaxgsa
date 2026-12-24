@@ -7,6 +7,7 @@ import { bootstrapBorgonovo } from "./borgonovo/bootstrap";
 import raw from "./intervals.golden.json";
 import { bootstrapKucherenko } from "./kucherenko/bootstrap";
 import { bootstrapMorris } from "./morris/bootstrap";
+import { analyzePawn } from "./pawn/analyze";
 import { bootstrapPawn } from "./pawn/bootstrap";
 import { analyzePce } from "./pce/analyze";
 import { bootstrapSurrogate } from "./pce/bootstrap";
@@ -126,6 +127,28 @@ describe("one draw is the analysis of the drawn rows", () => {
     const { conf } = bootstrapBorgonovo(problem, x, y, one);
     close(conf.delta.low, want.delta, 1e-10);
     close(conf.S1.low, want.S1, 1e-10);
+  });
+
+  // One input of 5 levels, and an output with ties.
+  const stepped = x.map((v, i) => (i % 3 === 0 ? Math.round(v) : v));
+  const ties = y.map((v) => Math.round(v * 4) / 4);
+  const pick = (own: Int32Array) => [Float64Array.from({ length: n * 3 }, (_, i) => stepped[own[Math.floor(i / 3)] * 3 + (i % 3)]), Float64Array.from(own, (i) => ties[i])] as const;
+
+  it("borgonovo, with equal values", () => {
+    const own = rows.slice();
+    own[2] = ties.indexOf(Math.min(...ties));
+    own[3] = ties.indexOf(Math.max(...ties));
+    const { conf } = bootstrapBorgonovo(problem, stepped, ties, { ...one, rows: () => own });
+    close(conf.delta.low, analyzeBorgonovo(problem, ...pick(own)).delta, 1e-10);
+  });
+
+  it("pawn, with equal values: two draws lie as far apart as their analyses", () => {
+    // The draws are moved to the point estimate, so only their distance shows.
+    const other = Int32Array.from({ length: n }, (_, i) => (i * 11 + 5) % Math.floor(n / 2));
+    const { conf } = bootstrapPawn(problem, stepped, ties, { resamples: 2, seed: 0, rows: (r) => (r === 0 ? rows : other) });
+    const [a, b] = [rows, other].map((own) => analyzePawn(problem, ...pick(own)).pawn);
+    close(conf.pawn.high.map((v, d) => v - conf.pawn.low[d]), a.map((v, d) => 0.95 * Math.abs(v - b[d])), 1e-12);
+    expect(Math.max(...a.map((v, d) => Math.abs(v - b[d])))).toBeGreaterThan(0.01);
   });
 
   it("pce, for two outputs at once", async () => {
