@@ -27,8 +27,8 @@ const STOPS: Stop[] = [
 
 /** The parts that are not on screen are left out. A table without results has no grid, for example. */
 export function startTour(onEnd: () => void): void {
-  const steps = STOPS.filter((s) => document.querySelector(selector(s.part)))
-    .map(({ part, title, description, side }): DriveStep => ({ element: selector(part), popover: { title, description, side, align: "start" } }));
+  const steps = STOPS.flatMap(({ part, title, description, side }): DriveStep[] =>
+    document.querySelector(selector(part)) ? [{ element: selector(part), popover: { title, description, side, align: "start" } }] : []);
 
   driver({
     steps,

@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
+import { CALM } from "./calm";
 import { MethodHelpButton } from "./Help";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
@@ -460,7 +461,7 @@ function Results({ study }: { study: Study }) {
           ) : (
             <>
               {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
-              {methods.length > 0 && <GridKey study={study} />}
+              {methods.length > 0 && !CALM && <GridKey study={study} />}
               {input !== null && points && (
                 <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                   <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
@@ -479,8 +480,21 @@ function Results({ study }: { study: Study }) {
             <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
           ))}
         </div>
-        {rowsText(study) && <p className={QUIET}>{rowsText(study)}</p>}
-        <LeftOut study={study} />
+        {CALM ? (
+          <details className={QUIET}>
+            <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{study.left.length > 0 && `, ${plural(study.left.length, "method")} left out`}</summary>
+            <div className="flex flex-col gap-3 pt-3">
+              <GridKey study={study} />
+              {rowsText(study) && <p>{rowsText(study)}</p>}
+              <LeftOut study={study} />
+            </div>
+          </details>
+        ) : (
+          <>
+            {rowsText(study) && <p className={QUIET}>{rowsText(study)}</p>}
+            <LeftOut study={study} />
+          </>
+        )}
       </div>
     </>
   );

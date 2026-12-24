@@ -11,6 +11,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Separator } from "@/components/ui/separator";
 import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
+import { CALM } from "@/studio/calm";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
@@ -121,8 +122,8 @@ function Page() {
           {!blank && (
             <>
               <ExampleMenu study={study} quiet />
-              <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Generate a sampling design</Button>
-              <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+              <Button variant={CALM ? "ghost" : "outline"} onClick={() => setAsking(true)}>{!CALM && <TableProperties aria-hidden />} Generate a sampling design</Button>
+              <Button variant={CALM ? "outline" : "default"} onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
             </>
           )}
           <HelpButton />
@@ -139,7 +140,7 @@ function Page() {
         </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
-        <span className="mr-auto truncate">Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
+        <span className="mr-auto truncate">{CALM ? "Your data stays in this browser." : "Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells."}</span>
         {engine === "blood" && (
           <span className="flex gap-3">
             The Blood engine is experimental.
