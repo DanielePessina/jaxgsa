@@ -871,7 +871,9 @@ def _blood_cloud(
     Z = Y_3d.reshape(Y_3d.shape[0], -1) if mode == "multivariate" else Y_3d[:, :, k]
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
-    Z = Z * _moments.overflow_scale(Z.reshape(-1))  # as in _make_cloud
+    # The next two steps are those of _make_cloud. The class costs take the dtype of Z.
+    Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
+    Z = Z * _moments.overflow_scale(Z.reshape(-1))
     parts = _blood.class_costs(
         Z, all_idx, groups, epsilon=float(epsilon), max_iter=int(max_iter), tol=float(tol)
     )

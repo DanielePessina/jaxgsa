@@ -148,6 +148,21 @@ def test_single_precision_keeps_its_dtype():
 
 
 @needs_blood
+@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
+@pytest.mark.parametrize("standardize", [True, False])
+@pytest.mark.parametrize("dtype", ["int32", "bool"])
+def test_integer_and_boolean_outputs_agree(mode, standardize, dtype):
+    X, Y = _data((3, 2))
+    counts = jnp.round(10 * (Y - Y.mean(axis=0)))
+    Y = counts > 0 if dtype == "bool" else counts.astype(dtype)
+    options = {"mode": mode, "standardize_outputs": standardize, "n_bootstrap": 5, "key": 1}
+    (a, _), (b, _) = (_run(X, Y, engine, **options) for engine in ("jax", "blood"))
+    _agree(a, b, atol=1e-5)
+    np.testing.assert_allclose(a.ot_conf, b.ot_conf, atol=1e-5)
+    assert float(b.ot.max()) > 0.1
+
+
+@needs_blood
 def test_rare_events_agree():
     """Outputs that are nearly always 0: a class then has only a few distinct points."""
     rng = np.random.default_rng(0)

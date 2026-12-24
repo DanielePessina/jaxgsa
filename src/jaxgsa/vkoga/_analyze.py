@@ -435,6 +435,8 @@ def analyze(
     # One fit dtype for the inputs and the outputs. Mixed float32/float64
     # inputs would otherwise meet in the greedy loop's carry and fail there.
     fit_dtype = jnp.result_type(X.dtype, Y_canonical.dtype)
+    if not jnp.issubdtype(fit_dtype, jnp.floating):
+        fit_dtype = jnp.result_type(float)
     Y_flat = Y_canonical.reshape(Y_canonical.shape[0], n_time * n_out).astype(fit_dtype)
 
     # The squares of very large outputs overflow. Such an output is fitted at

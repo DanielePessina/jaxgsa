@@ -245,3 +245,23 @@ def test_shrink_large_leaves_ordinary_and_small_slices():
     assert float(jnp.max(jnp.abs(out[:, 2]))) < 4.0
     grad = jax.grad(lambda y: moments.shrink_large(y)[1, 2])(Y)
     np.testing.assert_allclose(grad[1, 2], out[1, 2] / Y[1, 2], rtol=1e-6)
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
+def test_vkoga_of_integer_inputs_and_outputs(x64):
+    """T4: the same result as the same values stored as floats."""
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 50.0) for i in range(3)})
+    x = np.round(50 * X).astype(np.int32)
+    counts = np.round(50 * _model(X)).astype(np.int32)
+    options = {"key": KEY, "gamma": 1.0, "ridge": 1e-4, "verbose": False}
+    with jax.enable_x64(x64):
+        dtype = jnp.result_type(float)
+        for y in (counts, counts > 60):
+            got = jaxgsa.vkoga.analyze(problem, jnp.asarray(x), jnp.asarray(y), **options)
+            data = (jnp.asarray(a, dtype) for a in (x, y))
+            expected = jaxgsa.vkoga.analyze(problem, *data, **options)
+            assert got.S_TC.dtype == dtype
+            np.testing.assert_allclose(got.S_TC, expected.S_TC, atol=1e-5)
+            np.testing.assert_allclose(
+                got.predict(jnp.asarray(x)), expected.predict(jnp.asarray(x)), atol=1e-3
+            )
