@@ -332,6 +332,32 @@ function onceWrong() {
   const design = { nParams: 1, nPerCurve: 400, M: 4 };
   agree("efast, outputs near 1e200", blood.analyzeEfast(design, huge), blood.analyzeEfast(design, y), 1e-10);
 
+  // The squares of these outputs overflow, but the measures with their unit fit.
+  const options = { bootstrap: { resamples: 50, seed: 1 } };
+  const unit = 2 ** 660;
+  const vast = y.map((v) => v * unit);
+  const down = (values: Float64Array) => values.map((v) => v / unit);
+  const [surface, tall] = [y, vast].map((v) => blood.analyzePce(p, x, v, { ...options, diagnostics: true }));
+  agree("pce, outputs near 1e199", { S1: tall.S1, ST: tall.ST, all: ends(tall) }, { S1: surface.S1, ST: surface.ST, all: ends(surface) }, 1e-10);
+  agree(
+    "pce diagnostics, outputs near 1e199",
+    { all: [tall.diagnostics!.cvRmse / unit, tall.diagnostics!.stdY / unit, tall.diagnostics!.explainedVariance] },
+    { all: [surface.diagnostics!.cvRmse, surface.diagnostics!.stdY, surface.diagnostics!.explainedVariance] },
+    1e-10,
+  );
+  const [runs, high] = [y, vast].map((v) => blood.analyzeKucherenko(v.subarray(0, 399), 3, options));
+  agree("kucherenko, outputs near 1e199", { S1: high.S1, ST: high.ST, all: ends(high) }, { S1: runs.S1, ST: runs.ST, all: ends(runs) }, 1e-10);
+  check("a variance that does not fit is infinite", high.variance[0] === Infinity);
+  const paths = sampleMorris(p, 20, { verbose: false });
+  const count = paths.samples.length / 3;
+  const [low, top] = [y, vast].map((v) => blood.analyzeMorris(paths, v.subarray(0, count), options));
+  agree(
+    "morris, outputs near 1e199",
+    { mu: down(top.mu), star: down(top.mu_star), sigma: down(top.sigma), all: ends(top).map((v) => v / unit) },
+    { mu: low.mu, star: low.mu_star, sigma: low.sigma, all: ends(low) },
+    1e-10,
+  );
+
   const faint = y.map((v) => v * 1e-160);
   check("a variance that vanishes is 0, as in Python", blood.analyzeBorgonovo(p, x, faint).delta.every((v) => v === 0) && blood.analyzeEfast(design, faint).S1.every(Number.isNaN));
 

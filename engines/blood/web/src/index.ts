@@ -195,6 +195,17 @@ function scaled(y: Float64Array): Float64Array {
   return y.map((v) => v * scale);
 }
 
+/**
+ * `y` times the scale that jaxgsa uses for values so large that their squares can overflow, and that
+ * scale. It is 1 for ordinary values. Divide a result with the unit of `y` by it.
+ */
+function limited(y: Float64Array): [Float64Array, number] {
+  const large = y.some((v) => Number.isFinite(v) && Math.abs(v) > 2 ** 384);
+  const scale = large ? 2 ** -640 : 1;
+
+  return [large ? y.map((v) => v * scale) : y, scale];
+}
+
 function variance(values: Float64Array): number {
   const mean = values.reduce((sum, v) => sum + v / values.length, 0);
 
@@ -807,10 +818,13 @@ export function analyzePceOutputs(
 
   if (!Number.isInteger(n) || n === 0) throw new Error(`pce: x length ${xs.length} is not a multiple of D=${d}`);
   const outputs = new Float64Array(ys.length * n);
+  const scales: number[] = [];
 
   for (const [q, y] of ys.entries()) {
     if (y.length !== n) throw new Error(`pce: x has ${n} rows but output ${q} of ys has ${y.length} values`);
-    outputs.set(y, q * n);
+    const [values, scale] = limited(floats(y));
+    outputs.set(values, q * n);
+    scales.push(scale);
   }
 
   const { out: inputs, hermite } = reference(problem, xs);
@@ -859,7 +873,7 @@ export function analyzePceOutputs(
       ST: own.slice(d, 2 * d),
       Sh: own.slice(2 * d, 3 * d),
       order,
-      diagnostics: { explainedVariance, cvRmse, stdY, pivotShare, ridgeSensitivity },
+      diagnostics: { explainedVariance, cvRmse: cvRmse / scales[q], stdY: stdY / scales[q], pivotShare, ridgeSensitivity },
       ...(boot && all && {
         ...intervals(boot, all, ["S1", "ST", "Sh"], d, q * step),
         weakDraws: column(all, ys.length * step, q * step + 3 * d).reduce((sum, v) => sum + v, 0),
@@ -910,7 +924,7 @@ export function analyzeMorris(
   options: { bootstrap?: BootstrapOptions } = {},
 ): Result<Floats<"mu" | "mu_star" | "sigma">, "mu" | "mu_star" | "sigma"> {
   const d = design.nParams;
-  const ys = floats(y);
+  const [ys, scale] = limited(floats(y));
 
   const { expandedToUnique, eeIdxAfter, eeIdxBefore, eeDelta } = design;
   requireWhole("morris: nParams", d, 1);
@@ -926,7 +940,7 @@ export function analyzeMorris(
     const out = new Float64Array(3 * d);
     check("morris", call("gsa_morris", [ys, expandedToUnique, after, before, delta, BigInt(d)], out));
 
-    return out;
+    return out.map((v) => v / scale);
   };
 
   const out = run(eeIdxAfter, eeIdxBefore, eeDelta);
@@ -968,7 +982,7 @@ export function analyzeKucherenko(
   nParams: number,
   options: { bootstrap?: BootstrapOptions } = {},
 ): Result<Floats<"S1" | "ST" | "variance">, "S1" | "ST"> {
-  const ys = floats(y);
+  const [ys, scale] = limited(floats(y));
   requireWhole("kucherenko: nParams", nParams, 1);
 
   if (ys.length === 0 || ys.length % (2 * nParams + 1) !== 0) {
@@ -985,7 +999,7 @@ export function analyzeKucherenko(
   };
 
   const out = run(ys);
-  const result = { S1: out.slice(0, nParams), ST: out.slice(nParams, 2 * nParams), variance: out.slice(2 * nParams) };
+  const result = { S1: out.slice(0, nParams), ST: out.slice(nParams, 2 * nParams), variance: out.slice(2 * nParams).map((v) => v / scale / scale) };
   const boot = options.bootstrap;
 
   if (!boot) return result;
