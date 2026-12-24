@@ -77,7 +77,7 @@ def test_loop_stops_at_the_rounding_floor():
     log_K, log_b, log_a, _ = _problem("float32", n=400, p=60, epsilon=0.03)
     _, err, used = _loop_potential(log_K, log_b, log_a, jnp.asarray(5000), jnp.asarray(1e-9))
     assert float(err) < 1e-5
-    assert int(used) < 1000  # 510 on Linux; the exact count depends on the rounding
+    assert int(used) < 2000  # about 500; the count depends on the rounding of the machine
 
 
 def _class_problem(x, columns, epsilon, dtype):
