@@ -88,6 +88,10 @@ functions in `web/src/index.ts` have the names, arguments and results of the stu
 Only `analyzeKucherenko(y, nParams)` differs: it takes plain arrays. `analyzePceOutputs` fits many
 outputs of one design together, which costs little more than one output.
 
+The functions give the numbers of the Python package. They refuse categorical inputs, and the PCE fit
+refuses inputs that depend on each other. They give no warnings: for PCE, `diagnostics` has the two
+numbers that Python's warnings use, `pivotShare` and `ridgeSensitivity`.
+
 ```ts
 await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
 const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
