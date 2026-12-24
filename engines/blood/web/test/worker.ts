@@ -146,6 +146,9 @@ function onceWrong() {
   const design = { nParams: 1, nPerCurve: 400, M: 4 };
   agree("efast, outputs near 1e200", blood.analyzeEfast(design, huge), blood.analyzeEfast(design, y), 1e-10);
 
+  const faint = y.map((v) => v * 1e-160);
+  check("a variance that vanishes is 0, as in Python", blood.analyzeBorgonovo(p, x, faint).delta.every((v) => v === 0) && blood.analyzeEfast(design, faint).S1.every(Number.isNaN));
+
   for (const bad of [NaN, Infinity]) {
     const failed = y.map((v, i) => (i === 5 ? bad : v));
     check(`pawn, an output of ${bad}`, blood.analyzePawn(p, x, failed).pawn.every(Number.isNaN));

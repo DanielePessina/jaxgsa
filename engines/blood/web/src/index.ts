@@ -174,10 +174,11 @@ function extremes(values: Float64Array): [number, number] {
 }
 
 /**
- * `y` times a power of 2 that brings its spread near 1, so that its squares neither overflow nor vanish.
- * It is for an index that does not depend on the scale. `onlyDown` leaves a small spread as it is.
+ * `y` times a power of 2 that brings a spread above 1 near 1, so that its squares do not overflow. It is
+ * for an index that does not depend on the scale. A small spread stays: jaxgsa takes a variance that
+ * vanishes for 0.
  */
-function scaled(y: Float64Array, onlyDown = false): Float64Array {
+function scaled(y: Float64Array): Float64Array {
   const [low, high] = extremes(y);
   // Half of the spread is finite for all finite values.
   const half = high / 2 - low / 2;
@@ -185,10 +186,16 @@ function scaled(y: Float64Array, onlyDown = false): Float64Array {
   if (!(half > 0 && half < Infinity)) return y;
   const exponent = Math.floor(Math.log2(half)) + 2;
 
-  if (exponent === 0 || (onlyDown && exponent < 0)) return y;
-  const scale = 2 ** -Math.max(-1023, Math.min(exponent, 1022));
+  if (exponent <= 0) return y;
+  const scale = 2 ** -Math.min(exponent, 1022);
 
   return y.map((v) => v * scale);
+}
+
+function variance(values: Float64Array): number {
+  const mean = values.reduce((sum, v) => sum + v / values.length, 0);
+
+  return values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length;
 }
 
 /** Rows of `x`, `(rows, d)`, checked against the outputs. */
@@ -221,7 +228,7 @@ export function analyzeSobol(y: Values, nParams: number, options: AnalyzeSobolOp
   const own = floats(y);
 
   if (map) requireIndices("jaxgsa.sobol.analyze: expandedToUnique", map, own.length);
-  const expanded = scaled(map ? gather(own, map) : own, true);
+  const expanded = scaled(map ? gather(own, map) : own);
   const n = expanded.length / (nParams + 2);
 
   if (!Number.isInteger(n) || n === 0) {
@@ -288,10 +295,12 @@ export function analyzeBorgonovo(problem: ProblemSpec, x: Values, y: Values, opt
   const members = new Int32Array(d * m * width);
   const counts = new BigInt64Array(d * m);
   const constant: boolean[] = [];
+  // jaxgsa takes a variance below the normal numbers for 0, and the indices of a constant output are 0.
+  const still = variance(ys) < 2 ** -1022;
 
   for (let k = 0; k < d; k++) {
     const order = rowOrder(xs, d, k);
-    constant.push(xs[order[0] * d + k] === xs[order[n - 1] * d + k]);
+    constant.push(still || xs[order[0] * d + k] === xs[order[n - 1] * d + k]);
 
     for (let c = 0; c < m; c++) {
       members.set(order.subarray(edges[c], edges[c + 1]), (k * m + c) * width);

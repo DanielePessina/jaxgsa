@@ -167,10 +167,16 @@ fn indices(g: Basis, own: Sample, fit: Solved, twice: Solved, q: u64, constant: 
 ///
 /// `out` receives per output S1, ST and the Shapley effects, each of length `d`, then the explained
 /// variance, the leave-one-out error, the standard deviation of `y`, the smallest pivot share and how far
-/// ST moves with twice the ridge. If `out` has room for them, `L1` and `K` follow. Returns 0, 1 when a
-/// size does not match, or 2 when the terms cannot be told apart.
+/// ST moves with twice the ridge. Returns 0, 1 when a size does not match, or 2 when the terms cannot be
+/// told apart.
 @export("gsa_surrogate")
 pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, mut out: [f64]) -> i32 {
+    fit_outputs(x, y, hermite, index, degree, ridge, true, mut out)
+}
+
+/// The work of [[surrogate]]. Without `errors` it leaves out the pass for the explained variance and the
+/// leave-one-out error.
+fn fit_outputs(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, errors: bool, mut out: [f64]) -> i32 {
     let d = hermite.len()
     if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
     let n = x.len() / d
@@ -179,7 +185,7 @@ pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, 
     for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
     let g = Basis { d, degree, terms: index.len() / d, hermite, index }
     let p = g.terms
-    if out.len() != m * width && out.len() != m * width + 2 * p * p { return 1 }
+    if out.len() != m * width { return 1 }
     let count = n.to_f64()
     let mean: Vec<f64> = Vec.filled(m, 0.0)
     for q in 0..m { mean[q] = sum_of(y[q * n..(q + 1) * n]) / count }
@@ -246,7 +252,7 @@ pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, 
     let turned: Vec<f64> = Vec.filled(p * ROWS, 0.0)
     let left: Vec<f64> = Vec.filled(3 * ROWS, 0.0)
     from = 0
-    while from < n {
+    while errors && from < n {
         let k = std.num.min(ROWS, n - from)
         design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
         solve_lower(l1, p, mut phi[0..p * k], k)
@@ -288,12 +294,6 @@ pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, 
         out[at + 3 * d + 2] = if constant { std.f64.NAN } else { var.sqrt() }
         out[at + 3 * d + 3] = share
         out[at + 3 * d + 4] = moved
-    }
-    if out.len() > m * width {
-        for t in 0..p * p {
-            out[m * width + t] = l1[t]
-            out[m * width + p * p + t] = k1[t]
-        }
     }
     0
 }
