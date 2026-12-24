@@ -20,12 +20,19 @@ test("the page opens with an example and its results", async ({ studio, page }) 
   studio.expectClean();
 });
 
-test("the inputs of the example fit in a laptop window", async ({ studio, page }) => {
+test("the inputs of the example and the chosen output fit in a laptop window", async ({ studio, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await studio.done();
   const table = await page.getByRole("region", { name: "Table", exact: true }).boundingBox();
-  const last = await studio.button("Settings of pH").boundingBox();
-  expect((last?.x ?? Infinity) + (last?.width ?? 0)).toBeLessThanOrEqual((table?.x ?? 0) + (table?.width ?? 0) + 1);
+
+  for (const output of ["Yield (%)", "Purity (%)"]) {
+    await studio.choose("Output", output);
+    await expect(studio.header(output).getByRole("button", { name: `Plot ${output}` })).toHaveAttribute("aria-pressed", "true");
+    const shown = await studio.header(output).boundingBox();
+    expect((shown?.x ?? Infinity) + (shown?.width ?? 0), output).toBeLessThanOrEqual((table?.x ?? 0) + (table?.width ?? 0) + 1);
+    const input = await studio.button("Settings of pH").boundingBox();
+    expect((input?.x ?? Infinity) + (input?.width ?? 0), "the last input is not under the output").toBeLessThanOrEqual((shown?.x ?? 0) + 1);
+  }
 });
 
 test("the boxes of a run table have headings that follow the distribution", async ({ studio, page }) => {

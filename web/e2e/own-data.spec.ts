@@ -134,6 +134,9 @@ test("own data: several outputs over time", async ({ studio, page }) => {
   await studio.done();
   await studio.choose("Time", "10");
   await expect(page.getByRole("combobox", { name: "Time" })).toContainText("10");
+  await expect(studio.header("y_t10").getByRole("button", { name: "Plot y_t10" })).toHaveAttribute("aria-pressed", "true");
+  await studio.header("y_t2.5").getByRole("button", { name: "Plot y_t2.5" }).click();
+  await expect(page.getByRole("combobox", { name: "Time" })).toContainText("2.5");
   await studio.choose("Output", "z");
   await expect(page.getByRole("combobox", { name: "Time" })).toHaveCount(0);
   await expect(studio.grid.getByRole("row").nth(1).getByRole("button", { name: "Plot b" })).toBeVisible();

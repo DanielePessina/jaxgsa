@@ -5,7 +5,7 @@ import { ChevronDown, CircleAlert } from "lucide-react";
 import { DataGrid, type Column, type ColumnOrColumnGroup, type DataGridHandle } from "react-data-grid";
 import "react-data-grid/lib/styles.css";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import type { GeneratedDesign } from "@/site/model";
+import { classifyYColumn, yColumnLabel, type GeneratedDesign } from "@/site/model";
 import { cellText, isNumber, type Cell } from "@/tables/cells";
 import { readNumber, RUN_ID, type DecimalMark, type Role, type TableColumn } from "@/tables/interpret";
 import { ColumnSettings } from "./ColumnSettings";
@@ -23,6 +23,13 @@ const Shown = createContext<Study | null>(null);
 
 /** Three digits are enough under a name. The settings of the column show the whole number. */
 const brief = (v: number | string) => (Number.isFinite(Number(v)) && String(v).trim() !== "" ? String(Number(Number(v).toPrecision(3))) : String(v));
+
+/** The label that the results use for an output column. A column such as y_t10 is y at time 10. */
+function labelOf(name: string): string {
+  const { output, time } = classifyYColumn(name);
+
+  return yColumnLabel(output, time);
+}
 
 /** The second line of a header: the range of an input, or what the column holds. */
 function rangeText(study: Study, column: TableColumn): string {
@@ -58,7 +65,7 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
   const role = study.roles.get(column.index) ?? "ignore";
   const range = study.inputRanges.find((r) => r.index === column.index);
 
-  const plotted = (role === "input" && study.input === column.name) || (role === "output" && study.output?.output === column.name);
+  const plotted = (role === "input" && study.input === column.name) || (role === "output" && study.output?.label === labelOf(column.name));
   const click = "cursor-pointer outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
   const colour = role === "input" && study.ready ? { background: study.colourOf(column.name) } : undefined;
 
@@ -77,7 +84,7 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
       {study.ready && role !== "ignore" ? (
         <button
           type="button" tabIndex={tabIndex} aria-pressed={plotted} className={`flex min-w-0 flex-1 items-center pl-2 text-left ${click}`}
-          onClick={() => (role === "input" ? study.pickInput(column.name) : study.showOutput(study.outputs.find((o) => o.output === column.name)?.label ?? null))}
+          onClick={() => (role === "input" ? study.pickInput(column.name) : study.showOutput(labelOf(column.name)))}
         >
           <span className="sr-only">Plot </span>{label}
         </button>
@@ -103,19 +110,22 @@ export interface RowTarget {
 export function StudyGrid({ study, target }: { study: Study; target: RowTarget | null }) {
   const { sheet, table, roles, recipe, rowProblems, view } = study;
   const grid = useRef<DataGridHandle>(null);
+  /** The output of the results. It stays in view on the right, however many inputs there are. */
+  const pinned = study.ready ? table?.columns.find((c) => roles.get(c.index) === "output" && labelOf(c.name) === study.output?.label)?.index : undefined;
   const rows = useMemo(() => (table?.dataRows ?? []).map((at): Row => ({ at })), [table]);
 
   const columns = useMemo((): ColumnOrColumnGroup<Row>[] => {
     if (!sheet || !table) return [];
     const role = (c: TableColumn) => roles.get(c.index) ?? "ignore";
-    const last = GROUPS.flatMap(([r]) => table.columns.filter((c) => role(c) === r)).at(-1);
+    const shown = table.columns.find((c) => c.index === pinned);
+    const last = shown ?? GROUPS.flatMap(([r]) => table.columns.filter((c) => role(c) === r)).at(-1);
 
     const column = (c: TableColumn): Column<Row> => {
       const used = role(c) === "output" || (role(c) === "input" && !recipe);
       const isBad = (row: Row) => used && !isNumber(readNumber(sheet.rows[row.at][c.index], table.decimalMark));
 
       return {
-        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, `${brief(c.min)} to ${brief(c.max)}`), c === last), minWidth: 80,
+        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, `${brief(c.min)} to ${brief(c.max)}`), c === last), minWidth: 80, frozen: c === shown && "end",
         cellClass: (row) =>
           `c-${c.index} ${c.kind === "number" ? "text-right tabular-nums" : ""} ${role(c) === "ignore" ? "text-muted-foreground" : ""} ${isBad(row) ? "bg-destructive/15! text-destructive-text" : ""}`,
         renderHeaderCell: ({ tabIndex }) => <HeaderCell column={c} tabIndex={tabIndex} />,
@@ -133,12 +143,13 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
         cellClass: "bg-muted! text-right text-muted-foreground tabular-nums", renderCell: ({ row }) => row.at + 1,
       },
       ...GROUPS.flatMap(([r, name]) => {
-        const children = table.columns.filter((c) => role(c) === r).map(column);
+        const children = table.columns.filter((c) => role(c) === r && c !== shown).map(column);
 
-        return children.length > 0 ? [{ name, children, headerCellClass: QUIET }] : [];
+        return children.length > 0 ? [{ name: r === "output" && shown ? "Other outputs" : name, children, headerCellClass: QUIET }] : [];
       }),
+      ...(shown ? [{ name: "Output shown", children: [column(shown)], headerCellClass: QUIET }] : []),
     ];
-  }, [sheet, table, roles, recipe]);
+  }, [sheet, table, roles, recipe, pinned]);
 
   const out = useMemo(() => new Set(view.leaveOut ? rowProblems.map((p) => p.row) : []), [view.leaveOut, rowProblems]);
 

@@ -1,7 +1,7 @@
 /** The opening view: every input in every method, for one output. A bar compares the inputs within one column only. */
 
 import { Meter } from "@base-ui/react/meter";
-import { ArrowDown, ArrowUpDown, ChevronRight, LoaderCircle, TriangleAlert } from "lucide-react";
+import { ArrowDown, ArrowUpDown, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ResultColumn } from "@/site/model";
@@ -139,8 +139,8 @@ export function EffectGrid({ methods, output, inputs, selected, colourOf, onSele
     <div className="flex h-full flex-col items-start gap-1 py-2 text-xs font-normal text-muted-foreground">
       <span className="flex w-full items-center gap-1">
         {c.first && (
-          <button type="button" onClick={() => onOpen(c.state.method)} className="group flex min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-sm font-semibold text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-            <span className="sr-only">Details of </span><span className="truncate">{c.state.title}</span><ChevronRight aria-hidden className={`size-3.5 shrink-0 text-muted-foreground @max-[42rem]:hidden ${narrow ? "hidden" : ""}`} />
+          <button type="button" onClick={() => onOpen(c.state.method)} className="min-w-0 cursor-pointer truncate rounded-sm text-sm font-semibold text-foreground underline decoration-foreground/35 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            <span className="sr-only">Details of </span>{c.state.title}
           </button>
         )}
         {(c.state.result?.warnings ?? []).length > 0 && c.first && <span title="Check this result: open the details" className="text-output-text"><TriangleAlert aria-hidden className="size-3.5" /><span className="sr-only">Check this result</span></span>}
