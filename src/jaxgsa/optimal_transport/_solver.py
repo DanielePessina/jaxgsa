@@ -82,9 +82,14 @@ _STAGE_STEPS = 30
 _STAGE_TOL = 1e-3
 _LAST_STEPS = 100
 
-# Widest class solved with Newton steps. One step costs about N P^2 / 2 for the
-# Hessian, against 2 N P for a scaling update.
+# Widest class that starts with Newton steps after the warm-up. One step costs
+# about N P^2 / 2 for the Hessian, against 2 N P for a scaling update. So a wider
+# class runs its scaling updates first, and Newton steps only if they fail.
 _NEWTON_MAX_WIDTH = 1024
+
+# Most entries of the (N, P) kernel of such a wide class. Newton steps hold
+# several more blocks of that size. Above the limit only scaling updates run.
+_NEWTON_MAX_SIZE = 2**24
 
 
 def _log_kernel(C: Array, epsilon: Array, scale: Array) -> tuple[Array, Array]:
@@ -355,6 +360,10 @@ def _newton_potential(
     result, multiplied by 4, starts the next solve. If that fails too, scaling
     updates use up the iterations that are left.
 
+    A class wider than ``_NEWTON_MAX_WIDTH`` starts with up to ``max_iter``
+    scaling updates. If they do not converge, up to ``max_iter`` Newton steps
+    follow. Above ``_NEWTON_MAX_SIZE`` kernel entries there are no Newton steps.
+
     Args:
         log_K: Log-kernel, shape ``(N, P)``.
         log_b: Log target weights, shape ``(P,)``, ``-inf`` on padding.
@@ -371,7 +380,8 @@ def _newton_potential(
         """A potential from the loop, which has no separate shift."""
         return _Potential(g, jnp.zeros_like(g), err)
 
-    if log_K.shape[1] > _NEWTON_MAX_WIDTH:
+    wide = log_K.shape[1] > _NEWTON_MAX_WIDTH
+    if wide and log_K.size > _NEWTON_MAX_SIZE:
         return _whole(*_loop_potential(log_K, log_b, log_a, max_iter, tol))
     dtype = log_K.dtype
     valid = jnp.isfinite(log_b)
@@ -393,18 +403,24 @@ def _newton_potential(
         candidate = new._replace(err=jnp.where(last, new.err, jnp.inf))
         return 4.0 * (new.base + new.shift), _better(candidate, best), level - 1, it + used
 
-    warm = jnp.minimum(jnp.asarray(_WARM_UP, dtype=jnp.int32), max_iter)
+    warm = max_iter if wide else jnp.minimum(jnp.asarray(_WARM_UP, dtype=jnp.int32), max_iter)
     start = _whole(*_loop_potential(log_K, log_b, log_a, warm, tol))
+    # The iterations that count against max_iter: a wide class counts its Newton
+    # steps apart from its scaling updates.
+    spent = jnp.zeros_like(warm) if wide else warm
     # The direct attempt, with no steps if the warm-up converged.
-    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, max_iter - warm))
+    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, max_iter - spent))
     new, used = _newton_steps(log_K, log_b, log_a, start.base, left, tol)
     best = _better(new, start)
     # The restart. The loop is not entered if the direct attempt converged.
     _, best, _, it = jax.lax.while_loop(
         lambda s: ~(s[1].err <= tol) & (s[2] >= 0) & (s[3] < max_iter),
         _stage,
-        (jnp.zeros_like(start.base), best, jnp.asarray(_LEVELS, jnp.int32), warm + used),
+        (jnp.zeros_like(start.base), best, jnp.asarray(_LEVELS, jnp.int32), spent + used),
     )
+
+    if wide:  # The scaling updates have had their turn.
+        return best
 
     def _finish() -> _Potential:
         """Go on with scaling updates from the best potential."""
