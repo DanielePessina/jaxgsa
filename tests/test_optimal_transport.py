@@ -224,26 +224,28 @@ class TestOTSolverProperties:
         discarded branch. So the kernel gives that class a dummy column, and
         the gradient stays finite.
         """
-        from jaxgsa.optimal_transport._analyze import _joint_kernel
+        from jaxgsa.optimal_transport._analyze import _Cloud, _slot_costs, _Slots
 
         with jax.enable_x64():
             N = 40
             Z = jnp.asarray(np.random.default_rng(1).normal(size=(N, 2)))
             # One parameter, two classes: all N rows, then an empty class.
-            cls_idx = jnp.stack([jnp.arange(N), jnp.zeros(N, dtype=int)])
-            cls_idx = cls_idx[None, None].astype(jnp.int32)  # (R, D, M, P)
-            counts = jnp.asarray([[[float(N), 0.0]]])  # (R, D, M)
+            rows = jnp.arange(N)
+            cls_idx = jnp.stack([rows, jnp.zeros_like(rows)])
 
             def total(Z):
-                return _joint_kernel(
-                    Z,
-                    jnp.arange(N)[None],
-                    ((cls_idx, counts),),
-                    (jnp.arange(2, dtype=jnp.int32),),
-                    jnp.asarray(0.1),
-                    jnp.asarray(2000),
-                    jnp.asarray(1e-9),
-                )[0].sum()
+                slots = _Slots(
+                    rows=jnp.stack([rows, rows]),
+                    mean=jnp.stack([Z.mean(axis=0)] * 2),
+                    V=jnp.full(2, 2.0 * jnp.var(Z, axis=0, ddof=1).sum()),
+                    cls_idx=cls_idx,
+                    counts=jnp.asarray([N, 0]),
+                )
+                cloud = _Cloud(Z, (Z**2).sum(axis=-1), None)
+                cost, adv, _ = _slot_costs(
+                    cloud, slots, jnp.asarray(0.1), jnp.asarray(2000), jnp.asarray(1e-9)
+                )
+                return (cost + adv).sum()
 
             value, grad = jax.value_and_grad(total)(Z)
 

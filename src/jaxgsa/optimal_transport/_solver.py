@@ -43,6 +43,7 @@ References:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import NamedTuple
 
@@ -71,21 +72,42 @@ _DAMPING_MIN = 1e-3
 _DAMPING_STEP = 8.0
 _DAMPING_MAX = 1e8
 
+# A fall of the dual by less than this many units of machine epsilon, relative to
+# its size, counts as rounding.
+_DUAL_EPS = 1000
+
 # Newton steps at the target epsilon before the solve restarts from
 # 4**_LEVELS times that epsilon.
 _DIRECT_STEPS = 30
 _LEVELS = 6
 
+# After this many steps the direct attempt ends if the residual is above this
+# value, or above this fraction of the residual it started from. It then needs
+# more steps than the restart does.
+_TRIAL_STEPS = 5
+_TRIAL_ERR = 0.3
+_TRIAL_FALL = 0.9
+
+# The direct attempt does not end early when fewer iterations than this are left,
+# because the restart would not reach the target epsilon.
+_RESTART_STEPS = 40
+
 # Steps and tolerance of the solves at a larger epsilon, and steps of the last
-# solve at the target epsilon.
+# solve at the target epsilon. The tolerance is a fraction of the mass of one
+# sample: a looser one is met while the mass of a far outlier is still missing.
 _STAGE_STEPS = 30
-_STAGE_TOL = 1e-3
+_STAGE_TOL = 0.3
 _LAST_STEPS = 100
 
 # Widest class that starts with Newton steps after the warm-up. One step costs
 # about N P^2 / 2 for the Hessian, against 2 N P for a scaling update. So a wider
-# class runs its scaling updates first, and Newton steps only if they fail.
+# class goes on with scaling updates while they converge fast enough.
 _NEWTON_MAX_WIDTH = 1024
+
+# Scaling updates that cost as much as the Newton steps of a wide class, per
+# column. On an M1 Pro at P = 1150, one Newton step costs about 40 updates, and
+# most solves need 5 to 20 steps.
+_NEWTON_COST = 0.5
 
 # Most entries of the (N, P) kernel of such a wide class. Newton steps hold
 # several more blocks of that size. Above the limit only scaling updates run.
@@ -102,13 +124,19 @@ def _log_kernel(C: Array, epsilon: Array, scale: Array) -> tuple[Array, Array]:
 
     Returns:
         ``(scale, log_K)``: the floored normalizer and the ``(N, P)``
-        log-kernel ``-(C / scale) / epsilon``.
+        log-kernel ``-C / (scale * epsilon)``.
     """
     dtype = C.dtype
     # Regularization relative to the index's own normalizer, not the cost
     # matrix's per-class maximum: see the docstring of _sinkhorn_w2.
-    scale = jnp.maximum(scale, jnp.asarray(jnp.finfo(dtype).tiny, dtype))
-    return scale, -(C / scale) / epsilon
+    # The floor keeps scale * epsilon above 0. The factor 2 leaves room for the
+    # rounding of the division: a product below tiny counts as 0.
+    scale = jnp.maximum(scale, 2.0 * jnp.finfo(dtype).tiny / epsilon)
+    # The kernel of the final cost must be rounded like the kernel of the solve,
+    # or float32 indices are off by up to 3e-5 next to an outlier. XLA turns two
+    # divisions into one in some places only, so this writes one. The barrier
+    # stops XLA from merging it with the sum that comes next.
+    return scale, jax.lax.optimization_barrier(-C / (scale * epsilon))
 
 
 def _log_source(C: Array) -> Array:
@@ -153,7 +181,8 @@ def _loop_potential(
     max_iter: Array,
     tol: Array,
     log_f: Array | None = None,
-) -> tuple[Array, Array]:
+    patience: float = math.inf,
+) -> tuple[Array, Array, Array]:
     """Run the Sinkhorn loop to its stopping rule.
 
     The potentials are held in the log domain. Between two convergence
@@ -171,10 +200,13 @@ def _loop_potential(
         tol: Stopping tolerance on the L1 target-marginal violation.
         log_f: Source potential to start from, shape ``(N,)``. ``None``
             starts from 0.
+        patience: Stop also when the last two checks predict that the loop
+            needs more than this many further iterations.
 
     Returns:
-        ``(g_safe, err)``: the target potential with the padded entries
-        set to 0, and the L1 target-marginal violation at exit.
+        ``(g_safe, err, used)``: the target potential with the padded entries
+        set to 0, the L1 target-marginal violation at exit, and the number of
+        iterations.
     """
     dtype = log_K.dtype
     N = log_K.shape[0]
@@ -195,8 +227,8 @@ def _loop_potential(
         plan = jnp.exp(log_f[:, None] + log_K + log_g[None, :])
         return plan, jnp.abs(plan.sum(axis=0) - b).sum()
 
-    def _body(state: tuple[Array, Array, Array, Array, Array]):
-        log_f, log_g, plan, it, _ = state
+    def _body(state: tuple[Array, Array, Array, Array, Array, Array]):
+        log_f, log_g, plan, it, before, _ = state
         # Measuring the residual costs a full (N, P) exponential, so it is
         # done every _CHECK_EVERY iterations and on the final one.
         stop = jnp.minimum((it // _CHECK_EVERY + 1) * _CHECK_EVERY, max_iter)
@@ -224,10 +256,15 @@ def _loop_potential(
             ),
         )
         plan, err = _plan(log_f, log_g)
-        return log_f, log_g, plan, stop, jnp.where(ok, err_uv, err)
+        return log_f, log_g, plan, stop, jnp.where(ok, err_uv, err), before
 
-    def _cond(state: tuple[Array, Array, Array, Array, Array]) -> Array:
-        return (state[4] > tol) & (state[3] < max_iter)
+    def _cond(state: tuple[Array, Array, Array, Array, Array, Array]) -> Array:
+        *_, it, err, before = state
+        # The residual falls by a constant factor per check in the end. No fall
+        # at all gives an infinite prediction. The first check has no factor yet.
+        checks = jnp.log(err / tol) / jnp.maximum(jnp.log(before / err), 0.0)
+        slow = jnp.isfinite(before) & (_CHECK_EVERY * checks > patience)
+        return (err > tol) & (it < max_iter) & ~slow
 
     # The first iteration starts from the raw kernel, which can underflow in
     # a whole column, so it runs in the log domain. Its residual counts only
@@ -236,12 +273,21 @@ def _loop_potential(
     plan, err = _plan(log_f, log_g)
     one = jnp.asarray(1, dtype=jnp.int32)
     err = jnp.where(one >= max_iter, err, jnp.inf)
-    _, log_g, _, _, err = jax.lax.while_loop(_cond, _body, (log_f, log_g, plan, one, err))
-    return jnp.where(valid, log_g, 0.0), err
+    _, log_g, _, used, err, _ = jax.lax.while_loop(
+        _cond, _body, (log_f, log_g, plan, one, err, jnp.full_like(err, jnp.inf))
+    )
+    return jnp.where(valid, log_g, 0.0), err, used
 
 
 def _newton_steps(
-    log_K: Array, log_b: Array, log_a: Array, g: Array, max_iter: Array, tol: Array
+    log_K: Array,
+    log_b: Array,
+    log_a: Array,
+    g: Array,
+    max_iter: Array,
+    tol: Array,
+    *,
+    trial: bool | Array = False,
 ) -> tuple[_Potential, Array]:
     """Raise the dual with damped Newton steps on the target potential.
 
@@ -261,6 +307,8 @@ def _newton_steps(
         g: Target potential to start from, shape ``(P,)``, 0 on padding.
         max_iter: Largest number of steps, failed ones included (scalar).
         tol: Stopping tolerance on the L1 target-marginal violation.
+        trial: Give up after ``_TRIAL_STEPS`` steps if the residual has not
+            fallen enough (see ``_TRIAL_ERR`` and ``_TRIAL_FALL``).
 
     Returns:
         ``(potential, used)``: the new potential, and the number of steps.
@@ -313,9 +361,14 @@ def _newton_steps(
             far, lambda: _moved(base, shift + step), lambda: (base, *_held(base, shift + step))
         )
         # The dual cannot show the last steps, which change it by less than its
-        # rounding. The residual can. Both tests are False for a NaN, which a
-        # failed Cholesky factor gives.
-        good = (rise_new > rise + 1e-4 * (step @ slope)) | (err_new < 0.5 * err)
+        # rounding. The residual can, but a halved residual alone is not enough:
+        # next to an outlier a step can halve it while the potential jumps far
+        # away and the dual falls. Both tests are False for a NaN, which a failed
+        # Cholesky factor gives.
+        rounding = _DUAL_EPS * jnp.finfo(dtype).eps * (1.0 + jnp.abs(b @ (base[0] + shift)))
+        good = (rise_new > rise + 1e-4 * (step @ slope)) | (
+            (err_new < 0.5 * err) & (rise_new > rise - rounding)
+        )
         # On a new held plan the shift and the dual rise count from 0 again.
         zero = jnp.zeros((), dtype)
         new = (
@@ -340,7 +393,16 @@ def _newton_steps(
     zero = jnp.zeros((), dtype)
     err = jnp.abs(plan.sum(axis=0) - b).sum()
     base, shift, _, _, err, _, _, used = jax.lax.while_loop(
-        lambda s: ~(s[4] <= tol) & (s[7] < max_iter) & (s[6] < _DAMPING_MAX),
+        lambda s: (
+            ~(s[4] <= tol)
+            & (s[7] < max_iter)
+            & (s[6] < _DAMPING_MAX)
+            & ~(
+                trial
+                & (s[7] >= _TRIAL_STEPS)
+                & (s[4] > jnp.minimum(_TRIAL_ERR, _TRIAL_FALL * err))
+            )
+        ),
         _body,
         (base, jnp.zeros_like(g), plan, zero, err, _hessian(plan), zero, jnp.zeros((), jnp.int32)),
     )
@@ -354,15 +416,16 @@ def _newton_potential(
 
     A scaling update gains a fixed factor per iteration, and that factor is
     near 1 for a small epsilon. So the solve starts with ``_WARM_UP`` updates
-    and goes on with :func:`_newton_steps`. If those do not converge within
-    ``_DIRECT_STEPS``, the solve starts again from a larger epsilon, where the
-    dual is smoother, and divides it by 4 until it reaches the target. Each
-    result, multiplied by 4, starts the next solve. If that fails too, scaling
-    updates use up the iterations that are left.
+    and goes on with :func:`_newton_steps`. If those make too little progress, or
+    do not converge within ``_DIRECT_STEPS``, the solve starts again from a
+    larger epsilon, where the dual is smoother, and divides it by 4 until it
+    reaches the target. Each result, multiplied by 4, starts the next solve.
+    If that fails too, scaling updates use up the iterations that are left.
 
-    A class wider than ``_NEWTON_MAX_WIDTH`` starts with up to ``max_iter``
-    scaling updates. If they do not converge, up to ``max_iter`` Newton steps
-    follow. Above ``_NEWTON_MAX_SIZE`` kernel entries there are no Newton steps.
+    A class wider than ``_NEWTON_MAX_WIDTH`` goes on with scaling updates after
+    the warm-up, as long as they are likely to converge at a lower cost than
+    Newton steps. Its Newton steps are counted apart from the updates. Above
+    ``_NEWTON_MAX_SIZE`` kernel entries there are no Newton steps.
 
     Args:
         log_K: Log-kernel, shape ``(N, P)``.
@@ -382,7 +445,7 @@ def _newton_potential(
 
     wide = log_K.shape[1] > _NEWTON_MAX_WIDTH
     if wide and log_K.size > _NEWTON_MAX_SIZE:
-        return _whole(*_loop_potential(log_K, log_b, log_a, max_iter, tol))
+        return _whole(*_loop_potential(log_K, log_b, log_a, max_iter, tol)[:2])
     dtype = log_K.dtype
     valid = jnp.isfinite(log_b)
 
@@ -397,20 +460,25 @@ def _newton_potential(
         shrink = jnp.asarray(0.25, dtype) ** level
         cap = jnp.minimum(jnp.where(last, _LAST_STEPS, _STAGE_STEPS), max_iter - it)
         # The larger epsilons only give a start, so they stop early.
-        goal = jnp.where(last, tol, jnp.maximum(tol, _STAGE_TOL))
+        goal = jnp.where(last, tol, jnp.maximum(tol, _STAGE_TOL / log_K.shape[0]))
         new, used = _newton_steps(log_K * shrink, log_b, log_a, g, cap, goal)
         # Only a result at the target epsilon counts.
         candidate = new._replace(err=jnp.where(last, new.err, jnp.inf))
         return 4.0 * (new.base + new.shift), _better(candidate, best), level - 1, it + used
 
     warm = max_iter if wide else jnp.minimum(jnp.asarray(_WARM_UP, dtype=jnp.int32), max_iter)
-    start = _whole(*_loop_potential(log_K, log_b, log_a, warm, tol))
+    patience = _NEWTON_COST * log_K.shape[1] if wide else math.inf
+    g, err, updates = _loop_potential(log_K, log_b, log_a, warm, tol, patience=patience)
+    start = _whole(g, err)
     # The iterations that count against max_iter: a wide class counts its Newton
     # steps apart from its scaling updates.
-    spent = jnp.zeros_like(warm) if wide else warm
+    spent = jnp.zeros_like(updates) if wide else updates
     # The direct attempt, with no steps if the warm-up converged.
-    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, max_iter - spent))
-    new, used = _newton_steps(log_K, log_b, log_a, start.base, left, tol)
+    left_all = max_iter - spent
+    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, left_all))
+    new, used = _newton_steps(
+        log_K, log_b, log_a, start.base, left, tol, trial=left_all >= _RESTART_STEPS
+    )
     best = _better(new, start)
     # The restart. The loop is not entered if the direct attempt converged.
     _, best, _, it = jax.lax.while_loop(
@@ -419,15 +487,15 @@ def _newton_potential(
         (jnp.zeros_like(start.base), best, jnp.asarray(_LEVELS, jnp.int32), spent + used),
     )
 
-    if wide:  # The scaling updates have had their turn.
-        return best
+    if wide:
+        it = updates
 
     def _finish() -> _Potential:
         """Go on with scaling updates from the best potential."""
         log_g = jnp.where(valid, best.base + best.shift, -jnp.inf)
         log_f = log_a - logsumexp(log_K + log_g[None, :], axis=1)
         return _better(
-            _whole(*_loop_potential(log_K, log_b, log_a, max_iter - it, tol, log_f)), best
+            _whole(*_loop_potential(log_K, log_b, log_a, max_iter - it, tol, log_f)[:2]), best
         )
 
     return jax.lax.cond((best.err <= tol) | (it >= max_iter), lambda: best, _finish)
@@ -601,7 +669,7 @@ def _sinkhorn_w2(
     # 5e-3.
     rows = jax.nn.softmax(log_based + root[None, :], axis=1)
     # <P, C> on the scaled cost, mapped back to the original scale. Since
-    # log_K = -(C / scale) / epsilon, C / scale = -epsilon * log_K, so the
+    # log_K = -C / (scale * epsilon), C / scale = -epsilon * log_K, so the
     # cost reads off log_K and C need not stay live. The softmax of -inf
     # (padded columns) is exactly 0, and log_K is finite there, so pads add
     # nothing.
