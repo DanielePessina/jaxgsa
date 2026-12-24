@@ -1,0 +1,105 @@
+/// The estimators of the Morris, Kucherenko and eFAST designs, for one output.
+namespace gsawasm
+
+fn all_equal(y: [f64]) -> bool {
+    for v in y { if v != y[0] { return false } }
+    true
+}
+
+/// Elementary effects `(y[map[after]] - y[map[before]]) / delta`, each `(r, d)`. `out` receives their
+/// mean, the mean of their sizes and their sample deviation, each of length `d`. Returns 0, or 1 when a
+/// size does not match.
+@export("gsa_morris")
+pub fn morris(y: [f64], map: [i32], after: [i32], before: [i32], delta: [f64], d: u64, mut out: [f64]) -> i32 {
+    if d == 0 || delta.len() == 0 || delta.len() % d != 0 || after.len() != delta.len() || before.len() != delta.len() || out.len() != 3 * d { return 1 }
+    let r = delta.len() / d
+    for j in 0..d {
+        let effect: Vec<f64> = []
+        let size: f64 = 0.0
+        for i in 0..r {
+            let at = i * d + j
+            let e = (y[map[after[at].to_u64()].to_u64()] - y[map[before[at].to_u64()].to_u64()]) / delta[at]
+            effect.push(e)
+            size += e.abs()
+        }
+        let mean = sum_of(effect) / r.to_f64()
+        out[j] = mean
+        out[d + j] = size / r.to_f64()
+        out[2 * d + j] = (sum_squares(effect, mean) / (r - 1).to_f64()).sqrt()
+    }
+    0
+}
+
+/// `y` holds `2 d + 1` blocks of `n` outputs: the joint sample, then per input the block that shares
+/// only this input with it, then per input the block that shares all others. `out` receives S1 and ST,
+/// each of length `d`, and the variance. Returns 0, or 1 when a size does not match.
+@export("gsa_kucherenko")
+pub fn kucherenko(y: [f64], d: u64, mut out: [f64]) -> i32 {
+    let blocks = 2 * d + 1
+    if d == 0 || y.len() == 0 || y.len() % blocks != 0 || out.len() != blocks { return 1 }
+    let n = y.len() / blocks
+    let joint = y[0..n]
+    let count = n.to_f64()
+    let mean = sum_of(joint) / count
+    let var = sum_squares(joint, mean) / count
+    let inv = if all_equal(joint) || !(var >= std.f64.MIN_POSITIVE) { std.f64.NAN } else { 1.0 / var }
+    for j in 0..d {
+        let (first, total) = (y[(1 + j) * n..(2 + j) * n], y[(1 + d + j) * n..(2 + d + j) * n])
+        let (cross, change): (f64, f64) = (0.0, 0.0)
+        let own = sum_of(first) / count
+        for i in 0..n {
+            cross += (joint[i] - mean) * (first[i] - own)
+            change += (joint[i] - total[i]) * (joint[i] - total[i])
+        }
+        out[j] = cross / count * inv
+        out[d + j] = 0.5 * change / count * inv
+    }
+    out[2 * d] = var
+    0
+}
+
+/// `|sum y[r] exp(-2 pi i k r / n)|^2`, where `turn` holds the cosines and then the sines of `n` steps.
+fn power(y: [f64], k: u64, turn: [f64]) -> f64 {
+    let n = y.len()
+    let (re, im): (f64, f64) = (0.0, 0.0)
+    let at: u64 = 0
+    for v in y {
+        re += v * turn[at]
+        im += v * turn[n + at]
+        at += k
+        if at >= n { at -= n }
+    }
+    re * re + im * im
+}
+
+/// `y`, `(d, n)`, holds one search curve per input. The input of a curve moves at the frequency `omega`,
+/// and the others at `low` or less. `out` receives S1, the share of the variance at `omega` and its
+/// first `harmonics` multiples, and ST, the share above `low`. Returns 0, or 1 when a size does not match.
+///
+/// Only these few frequencies are needed, and Parseval's theorem gives the whole variance, so there is
+/// no fast Fourier transform.
+@export("gsa_efast")
+pub fn efast(y: [f64], n: u64, omega: u64, harmonics: u64, low: u64, mut out: [f64]) -> i32 {
+    if n == 0 || y.len() == 0 || y.len() % n != 0 || omega * harmonics >= n || low >= n || out.len() != 2 * (y.len() / n) { return 1 }
+    let d = y.len() / n
+    let turn: Vec<f64> = Vec.filled(2 * n, 0.0)
+    for r in 0..n {
+        let angle = 2.0 * std.f64.PI * r.to_f64() / n.to_f64()
+        turn[r] = angle.cos()
+        turn[n + r] = angle.sin()
+    }
+    for j in 0..d {
+        let curve = y[j * n..(j + 1) * n]
+        let mean = sum_of(curve) / n.to_f64()
+        let own: Vec<f64> = []
+        for v in curve { own.push(v - mean) }
+        let total = n.to_f64() * sum_squares(own, 0.0)
+        let inv = if all_equal(curve) || !(total >= std.f64.MIN_POSITIVE) { std.f64.NAN } else { 2.0 / total }
+        let (first, rest): (f64, f64) = (0.0, 0.0)
+        for p in 1..harmonics + 1 { first += power(own, p * omega, turn) }
+        for k in 1..low + 1 { rest += power(own, k, turn) }
+        out[j] = first * inv
+        out[d + j] = 1.0 - rest * inv
+    }
+    0
+}

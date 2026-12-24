@@ -50,11 +50,16 @@ def test_a_repeated_hdmr_call_compiles_nothing_large_again():
     assert _compiled(fit()) == []
     wider = jaxgsa.Problem.from_dict({f"x{i}": (-0.5, 1.5) for i in range(4)})
     assert _compiled(fit(problem=wider)) == []
+    solves = ("_projected_pair_system", "_first_order_system", "_fold_projection")
+    # The first ridge above the default compiles the check of its loss, once.
+    names = _compiled(fit(ridge=1e-4))
+    assert len(names) < 7  # one at a time, the steps of the check were 10 programs
+    assert not any(solve in " ".join(names) for solve in solves)
     # The ridge is a constant of the two first-order and pair solvers only.
     assert len(_compiled(fit(ridge=1e-3))) <= 2
     names = " ".join(_compiled(fit(X=X[:450], Y=Y[:450])))
     assert "step" in names  # it depends on the number of rows
-    for solve in ("backfit", "_projected_pair_system", "_first_order_system", "_fold_projection"):
+    for solve in ("backfit", *solves):
         assert solve not in names
 
 

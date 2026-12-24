@@ -1,5 +1,8 @@
 """The Sinkhorn loop against the log-domain iteration, and the Newton solve against the loop."""
 
+import itertools
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -41,7 +44,7 @@ def test_loop_matches_log_domain(max_iter, epsilon):
         log_b = jnp.asarray(np.r_[np.full(7, -np.log(7)), [-np.inf, -np.inf]])
         log_a = jnp.full(40, -np.log(40))
         tol = 1e-9
-        got, err = _loop_potential(log_K, log_b, log_a, jnp.asarray(max_iter), jnp.asarray(tol))
+        got, err, _ = _loop_potential(log_K, log_b, log_a, jnp.asarray(max_iter), jnp.asarray(tol))
         want, want_err = _reference(log_K, log_b, log_a, max_iter, tol)
         assert np.isfinite(got).all()
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-7)
@@ -59,7 +62,7 @@ def test_loop_falls_back_to_the_log_domain():
     log_K = jnp.asarray(-((x - np.arange(p)) ** 2) / 1e-4, jnp.float32)
     log_a = jnp.full(n, -np.log(n), jnp.float32)
     log_b = jnp.full(p, -np.log(p), jnp.float32)
-    got, err = _loop_potential(log_K, log_b, log_a, jnp.asarray(30), jnp.asarray(1e-6))
+    got, err, _ = _loop_potential(log_K, log_b, log_a, jnp.asarray(30), jnp.asarray(1e-6))
     want, want_err = _reference(log_K, log_b, log_a, 30, 1e-6)
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-2)
     np.testing.assert_allclose(err, want_err, atol=1e-2)
@@ -95,7 +98,9 @@ def _centered(g):
 def test_newton_gives_the_potential_of_the_converged_loop(dtype):
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=0.03)
-        want, want_err = _loop_potential(log_K, log_b, log_a, jnp.asarray(20000), jnp.asarray(tol))
+        want, want_err, _ = _loop_potential(
+            log_K, log_b, log_a, jnp.asarray(20000), jnp.asarray(tol)
+        )
         got, err = _newton_potential(log_K, log_b, log_a, jnp.asarray(60), jnp.asarray(tol))
         assert float(want_err) <= tol
         assert float(err) <= tol
@@ -111,7 +116,7 @@ def test_newton_converges_where_the_loop_does_not(dtype, offset):
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=1e-5 if offset else 3e-4, offset=offset)
         args = (log_K, log_b, log_a, jnp.asarray(2000), jnp.asarray(tol))
-        _, loop_err = _loop_potential(*args)
+        _, loop_err, _ = _loop_potential(*args)
         got, err = _newton_potential(*args)
         assert float(loop_err) > tol
         assert float(err) <= tol
@@ -124,7 +129,7 @@ def test_newton_with_few_iterations_stays_finite(max_iter):
     log_K, log_b, log_a, tol = _problem("float32", epsilon=3e-4)
     args = (log_K, log_b, log_a)
     got, err = _newton_potential(*args, jnp.asarray(max_iter), jnp.asarray(tol))
-    _, warm = _loop_potential(*args, jnp.asarray(min(max_iter, 10)), jnp.asarray(tol))
+    _, warm, _ = _loop_potential(*args, jnp.asarray(min(max_iter, 10)), jnp.asarray(tol))
     assert np.isfinite(got).all()
     assert float(err) <= float(warm) * (1 + 1e-3)
 
@@ -171,7 +176,7 @@ def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
         for epsilon, loop_converges in ((0.1, True), (3e-4, False)):
             log_K, log_b, log_a, tol = _problem("float64", epsilon=epsilon)
             args = (log_K, log_b, log_a, jnp.asarray(1000), jnp.asarray(tol))
-            loop, loop_err = _loop_potential(*args)
+            loop, loop_err, _ = _loop_potential(*args)
             got, err = _newton_potential(*args)
             assert (float(loop_err) <= tol) is loop_converges
             assert float(err) <= tol
@@ -180,3 +185,110 @@ def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
         monkeypatch.setattr(solver, "_NEWTON_MAX_SIZE", 100)
         _, err = _newton_potential(*args)
         np.testing.assert_allclose(err, loop_err, rtol=1e-6)
+
+
+def _wide_problem(n, epsilon):
+    """One of two levels, with a far outlier in the class."""
+    g = np.random.default_rng(0)
+    level = np.arange(n) % 2
+    Z = g.random((n, 3))
+    t = np.linspace(0.1, 3, 4)
+    y = np.exp(-(0.5 + level[:, None]) * t) * (1 + Z[:, :1]) + 0.3 * np.sin(3 * t * Z[:, 1:2])
+    y += 0.07 * g.normal(size=(n, 1))
+    y[1] += 20
+    cost = jnp.asarray(((y[:, None] - y[None, 1::2]) ** 2).sum(-1))
+    log_b = jnp.full(cost.shape[1], -np.log(cost.shape[1]))
+    scale = 2 * jnp.asarray(y).var(axis=0, ddof=1).sum()
+    return cost, log_b, jnp.asarray(epsilon), jnp.asarray(2000), jnp.asarray(1e-9), scale
+
+
+def test_a_wide_class_converges_next_to_an_outlier(monkeypatch):
+    """T4: the updates are left early, and Newton steps finish the solve."""
+    monkeypatch.setattr(solver, "_NEWTON_MAX_WIDTH", 16)
+    with jax.enable_x64(True):
+        assert float(solver._sinkhorn_potential(*_wide_problem(300, 0.03)).err) <= 1e-9
+
+
+@pytest.mark.slow
+def test_a_class_above_the_width_limit_converges_next_to_an_outlier():
+    """T4: the larger epsilons must move a sample that holds 1/N of the mass.
+
+    With a tolerance of 1e-3 there, they left the outlier where it was, and the
+    solve stopped at a residual of 9e-4. Small classes converge either way.
+    """
+    with jax.enable_x64(True):
+        assert float(solver._sinkhorn_potential(*_wide_problem(2300, 0.03)).err) <= 1e-9
+
+
+def _outlier_problem(n, p, seed, size, epsilon):
+    """A class of the first ``p`` samples of a normal output, with one far outlier."""
+    Z = np.random.default_rng(seed).standard_normal((n, 2))
+    Z[3] *= size
+    Z = (Z - Z.mean(axis=0)) / Z.std(axis=0)
+    tol = 1e-9 if jax.config.jax_enable_x64 else 1e-6
+    return (
+        jnp.asarray(((Z[:, None] - Z[None, :p]) ** 2).sum(-1)),
+        jnp.full(p, -jnp.log(p)),
+        jnp.asarray(epsilon),
+        jnp.asarray(2000),
+        jnp.asarray(tol),
+        jnp.asarray(2 * Z.var(axis=0, ddof=1).sum()),
+    )
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
+def test_a_step_that_lowers_the_dual_is_refused_next_to_an_outlier(x64):
+    """T4: such a step can halve the residual, and the solve never came back from it."""
+    with jax.enable_x64(x64):
+        solve = jax.jit(solver._sinkhorn_potential)
+        failed = [
+            case
+            for case in itertools.product(range(6), (30, 100, 1000), (0.003, 0.03, 0.1))
+            if not float(solve(*(args := _outlier_problem(300, 220, *case))).err) <= args[4]
+        ]
+    assert failed == []
+
+
+def test_analyze_with_one_outlier_and_a_large_level():
+    """T4: the index of a level with 1100 of 1500 samples, at the default settings."""
+    rng = np.random.default_rng(2)
+    Y = rng.standard_normal((1500, 2))
+    Y[3] *= 100
+    X = np.stack([rng.random(1500), np.arange(1500) < 1100], axis=1)
+    level = jaxgsa.CategoricalInputSpec(dist="categorical", probs=(0.27, 0.73))
+    problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "c": level})
+    with jax.enable_x64(True), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = jaxgsa.optimal_transport.analyze(
+            problem,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            mode="multivariate",
+            verbose=False,
+        )
+    assert not [w for w in caught if "did not reach" in str(w.message)]
+    # From plain Sinkhorn updates, which converge here.
+    np.testing.assert_allclose(result.ot, [0.58497, 0.17740], atol=2e-5)
+
+
+@pytest.mark.parametrize("epsilon", [0.03, 0.001, 1e-4])
+def test_a_scale_near_the_smallest_float_gives_no_nan(epsilon):
+    """The product of the floored scale and epsilon must not round to 0."""
+    with jax.enable_x64(False):
+        cost = jnp.asarray([[0.0, 1e-35], [1e-35, 0.0]], jnp.float32)
+        scale, log_K = solver._log_kernel(
+            cost, jnp.float32(epsilon), jnp.asarray(5e-38, jnp.float32)
+        )
+        assert float(scale * jnp.float32(epsilon)) > 0.0
+        assert jnp.isfinite(log_K).all()
+
+
+def test_few_iterations_are_not_spent_on_a_restart():
+    """T4: with 40 iterations the direct attempt converges, and a restart does not."""
+    Z = np.exp(np.random.default_rng(20).standard_normal((400, 2)))
+    Z = (Z - Z.mean(axis=0)) / Z.std(axis=0)
+    with jax.enable_x64(True):
+        cost = jnp.asarray(((Z[:, None] - Z[None, :60]) ** 2).sum(-1))
+        scale = jnp.asarray(2 * Z.var(axis=0, ddof=1).sum())
+        args = (cost, jnp.full(60, -np.log(60)), jnp.asarray(0.01), jnp.asarray(40))
+        assert float(solver._sinkhorn_potential(*args, jnp.asarray(1e-9), scale).err) <= 1e-9
