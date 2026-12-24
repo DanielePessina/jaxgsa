@@ -10,6 +10,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/site/ThemeToggle";
+import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { ENGINES } from "@/studio/engines";
 import { METHOD_FACTS } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
@@ -49,7 +50,8 @@ function usePastedTable(onTable: (text: string) => void) {
 }
 
 function Page() {
-  const study = useStudy("jax");
+  const [engine, setEngine] = useEngine();
+  const study = useStudy(engine);
   const [asking, setAsking] = useState(false);
 
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
@@ -63,7 +65,7 @@ function Page() {
 
   return (
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
-      <header className="flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4">
+      <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
         <Separator orientation="vertical" className="my-4" />
         <span className="flex min-w-0 items-center gap-2 text-sm">
@@ -75,6 +77,7 @@ function Page() {
           {!study.view.example && <Button variant="ghost" onClick={study.openExample}>Show the example</Button>}
           <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Make a run table</Button>
           <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+          <EngineSwitch engine={engine} onChange={setEngine} />
           <ThemeToggle />
         </span>
         <input {...getInputProps({ "aria-label": "Table file" })} />
@@ -99,7 +102,7 @@ function Page() {
         <Suspense>
           {asking && (
             <RunTableDialog
-              available={ENGINES.jax.methods}
+              available={ENGINES[engine].methods}
               onMake={(recipe) => {
                 study.startStudy(recipe);
                 setAsking(false);

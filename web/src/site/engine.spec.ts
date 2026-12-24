@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultDevice, init } from "@jax-js/jax";
 import { ishigami } from "@/jaxgsa/benchmarks";
 import { sampleKucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
-import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "./engine";
+import { analyzeCloud, analyzeGenerated, generateDesign } from "./engine";
+import { initJax, jaxKernels } from "@/site/jaxKernels";
 import { classifyYColumn, type YData } from "./model";
 import { demoById } from "./demos";
 
@@ -66,7 +67,7 @@ describe("analyzeGenerated with multi-output Y (slice loop)", () => {
       label: "two slices",
     };
 
-    const res = await analyzeGenerated(gen, y);
+    const res = await analyzeGenerated(jaxKernels, gen, y);
     expect(res.slices).toHaveLength(2);
     expect(res.slices.map((s) => [s.output, s.time])).toEqual([
       ["y", 0],
@@ -132,11 +133,11 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
     const x = design.samples;
     const yData = single(demo.evaluate(design));
 
-    const borg = analyzeCloud("borgonovo", demo.problem, x, yData, 0);
+    const borg = analyzeCloud(jaxKernels, "borgonovo", demo.problem, x, yData, 0);
     expect(borg.method).toBe("borgonovo");
     expect(borg.slices[0].columns.map((c) => c.key)).toEqual(["delta", "S1"]);
 
-    const pawn = analyzeCloud("pawn", demo.problem, x, yData, 0);
+    const pawn = analyzeCloud(jaxKernels, "pawn", demo.problem, x, yData, 0);
     expect(pawn.method).toBe("pawn");
     expect(pawn.slices[0].columns.map((c) => c.key)).toEqual(["pawn"]);
   });
@@ -155,7 +156,7 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
       label: "demo efast",
     };
 
-    const res = await analyzeGenerated(gen, yData);
+    const res = await analyzeGenerated(jaxKernels, gen, yData);
     expect(res.slices[0].columns.map((c) => c.key)).toEqual(["S1", "ST"]);
     expect(res.slices[0].columns[0].values.length).toBe(3);
   });
@@ -163,7 +164,7 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
 
 describe("PCE through analyzeCloud", () => {
   it("rejects an invalid PCE order instead of running order 0", async () => {
-    await initEngine();
+    await initJax();
 
     const demo = demoById("linear");
 
@@ -176,12 +177,12 @@ describe("PCE through analyzeCloud", () => {
     const y = single(demo.evaluate(design));
 
     for (const bad of [0, 2.5, -1, NaN]) {
-      expect(() => analyzeCloud("pce", demo.problem, design.samples, y, bad)).toThrow(/order/);
+      expect(() => analyzeCloud(jaxKernels, "pce", demo.problem, design.samples, y, bad)).toThrow(/order/);
     }
   });
 
   it("records the effective order, the request, the fit and a warning when the order is lowered", async () => {
-    await initEngine();
+    await initJax();
 
     const demo = demoById("linear");
 
@@ -192,7 +193,7 @@ describe("PCE through analyzeCloud", () => {
     });
 
     const y = single(demo.evaluate(design));
-    const result = analyzeCloud("pce", demo.problem, design.samples, y, 10);
+    const result = analyzeCloud(jaxKernels, "pce", demo.problem, design.samples, y, 10);
 
     expect(result.settings.order_requested).toBe(10);
     expect(result.settings.order).toBeLessThan(10);
@@ -201,7 +202,7 @@ describe("PCE through analyzeCloud", () => {
   });
 
   it("runs PCE on the generated Sobol demo inputs and outputs", async () => {
-    await initEngine();
+    await initJax();
 
     const demo = demoById("linear");
 
@@ -213,7 +214,7 @@ describe("PCE through analyzeCloud", () => {
 
     const y = single(demo.evaluate(design));
 
-    const result = analyzeCloud("pce", demo.problem, design.samples, y, 3);
+    const result = analyzeCloud(jaxKernels, "pce", demo.problem, design.samples, y, 3);
 
     expect(result.slices[0].columns[0].values).toHaveLength(3);
     expect(result.slices[0].columns[0].values[0]).toBeCloseTo(1 / 14, 2);

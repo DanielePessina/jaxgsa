@@ -1,29 +1,15 @@
 /**
- * The jax-js engine: device start-up, and the thin wrappers that call the
- * method ports. It runs in the analysis worker. The page never imports it;
- * it sees only `model.ts` and `studio/engineApi.ts`.
- *
- * Ownership rule (see web/docs/PLAN-WASM.md): every port call consumes its input
- * arrays. The analyze ports build their own device copies from the host
- * arrays they receive, and `analyzeKucherenko` additionally consumes the
- * `np.Array` objects this module builds — so each workflow call creates
- * fresh arrays and never reuses a device buffer across calls.
+ * Makes the run tables, and turns the numbers of an engine into results. It
+ * runs in the analysis worker. The page sees only `model.ts` and
+ * `studio/engineApi.ts`.
  */
 
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
-import { analyzeBorgonovo, type BorgonovoIndices } from "@/jaxgsa/borgonovo/analyze";
-import { analyzeEfast } from "@/jaxgsa/efast/analyze";
 import { sampleEfast, type EfastDesign } from "@/jaxgsa/efast/sample";
-import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { sampleKucherenkoDesign, type KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
-import { analyzeMorris, type MorrisMeasures } from "@/jaxgsa/morris/analyze";
 import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
-import { analyzePawn, type PawnIndices } from "@/jaxgsa/pawn/analyze";
-import { analyzePce, type PceIndices } from "@/jaxgsa/pce/analyze";
-import { analyzeSobol, type SobolIndices } from "@/jaxgsa/sobol/analyze";
 import { sample, type SobolDesign } from "@/jaxgsa/sobol/sample";
 import { type ProblemSpec } from "@/jaxgsa/sampling";
-import { analyzeShapleyPce, type ShapleyPceResult } from "@/jaxgsa/shapley/analyze";
+import type { Kernels } from "./kernels";
 import { efastLowNWarning, pceFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
@@ -40,25 +26,6 @@ import type {
   YData,
 } from "./model";
 import { yColumnLabel } from "./model";
-
-// ---------------------------------------------------------------------------
-// Device bootstrap
-// ---------------------------------------------------------------------------
-
-let started: Promise<void> | null = null;
-
-/**
- * Start the jax-js runtime once, on the `wasm` device. It computes in float64,
- * which the comparison with Python needs. WebGPU has float32 only, so the
- * graphics card is never asked for.
- */
-export function initEngine(): Promise<void> {
-  started ??= init("wasm").then(() => {
-    defaultDevice("wasm");
-  });
-
-  return started;
-}
 
 /**
  * Generate a design for the given method. The Sobol' port cannot estimate
@@ -204,11 +171,10 @@ export type OnSlice = (done: number, total: number) => void;
 /**
  * Run the analysis for a generated design. `y` carries one or more output
  * columns in run_id order (use `parseYColumns` + `alignColumnsByRunId` after
- * an upload). Every (output, time) slice is analyzed independently through
- * the scalar ports. Fresh device arrays are built per port call; nothing is
- * reused.
+ * an upload). Every (output, time) slice is analyzed independently.
  */
 export async function analyzeGenerated(
+  kernels: Kernels,
   gen: GeneratedDesign,
   y: YData,
   onSlice?: OnSlice,
@@ -223,9 +189,7 @@ export async function analyzeGenerated(
       // SAFETY: the generated design's method discriminator matches its Sobol port.
       const design = gen.port as SobolDesign;
 
-      const { S1, ST }: SobolIndices = analyzeSobol(col.values, design.nParams, {
-        expandedToUnique: design.expandedToUnique,
-      });
+      const { S1, ST } = kernels.sobol(design, col.values);
 
       slices.push({
         output: col.output,
@@ -238,7 +202,7 @@ export async function analyzeGenerated(
     } else if (gen.method === "morris") {
       // SAFETY: the generated design's method discriminator matches its Morris port.
       const design = gen.port as MorrisDesign;
-      const { mu, mu_star, sigma }: MorrisMeasures = analyzeMorris(design, col.values);
+      const { mu, mu_star, sigma } = kernels.morris(design, col.values);
       slices.push({
         output: col.output,
         time: col.time,
@@ -252,7 +216,7 @@ export async function analyzeGenerated(
       // SAFETY: the generated design's method discriminator matches its eFAST port.
       const design = gen.port as EfastDesign;
 
-      const { S1, ST } = await analyzeEfast(design, col.values);
+      const { S1, ST } = await kernels.efast(design, col.values);
       slices.push({
         output: col.output,
         time: col.time,
@@ -264,19 +228,7 @@ export async function analyzeGenerated(
     } else {
       // SAFETY: the remaining generated design is Kucherenko by the DesignMethod union.
       const design = gen.port as KucherenkoDesign;
-      const nRuns = design.samples.length / design.nParams;
-
-      // SAFETY: generated design samples are stored as host Float64Array values.
-      const xNp = np
-        .array(design.samples as Float64Array<ArrayBuffer>, { dtype: np.float64 })
-        .reshape([nRuns, design.nParams]);
-
-      // SAFETY: normalized Y columns own host Float64Array values.
-      const yNp = np.array(col.values as Float64Array<ArrayBuffer>, {
-        dtype: np.float64,
-      });
-
-      const { S1, ST } = analyzeKucherenko(xNp, yNp);
+      const { S1, ST } = kernels.kucherenko(design.samples, col.values, design.nParams);
       slices.push({
         output: col.output,
         time: col.time,
@@ -307,10 +259,10 @@ export async function analyzeGenerated(
 /**
  * Run a PCE or Shapley(PCE) analysis on an arbitrary (X, Y) point cloud.
  * `x` is (N, D) row-major; `y` carries one or more output columns of length
- * N. Each (output, time) slice is analyzed independently. Each port call
- * builds its own device arrays from the host inputs.
+ * N, one slice each.
  */
 export function analyzeCloud(
+  kernels: Kernels,
   method: GivenDataMethod,
   problem: ProblemSpec,
   x: Float64Array | number[],
@@ -347,47 +299,10 @@ export function analyzeCloud(
       );
     }
 
-    if (method === "pce") {
-      const fit: PceIndices = analyzePce(problem, xf, col.values, { order, diagnostics: true });
-      effectiveOrder = fit.order;
+    if (method === "pce" || method === "shapley") continue;
 
-      if (fit.diagnostics) {
-        fits.push({ ...fit.diagnostics, label: yColumnLabel(col.output, col.time) });
-      }
-
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "S1", label: "S1", values: fit.S1 },
-          { key: "ST", label: "ST", values: fit.ST },
-        ],
-        fit: fit.diagnostics,
-      });
-    } else if (method === "shapley") {
-      const fit: ShapleyPceResult = analyzeShapleyPce(problem, xf, col.values, {
-        order,
-        diagnostics: true,
-      });
-
-      effectiveOrder = fit.order;
-
-      if (fit.diagnostics) {
-        fits.push({ ...fit.diagnostics, label: yColumnLabel(col.output, col.time) });
-      }
-
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "Sh", label: "Sh", values: fit.Sh },
-          { key: "S1", label: "S1", values: fit.S1 },
-          { key: "ST", label: "ST", values: fit.ST },
-        ],
-        fit: fit.diagnostics,
-      });
-    } else if (method === "borgonovo") {
-      const { delta, S1 }: BorgonovoIndices = analyzeBorgonovo(problem, xf, col.values);
+    if (method === "borgonovo") {
+      const { delta, S1 } = kernels.borgonovo(problem, xf, col.values);
       slices.push({
         output: col.output,
         time: col.time,
@@ -397,7 +312,7 @@ export function analyzeCloud(
         ],
       });
     } else {
-      const { pawn }: PawnIndices = analyzePawn(problem, xf, col.values);
+      const { pawn } = kernels.pawn(problem, xf, col.values);
       slices.push({
         output: col.output,
         time: col.time,
@@ -407,6 +322,24 @@ export function analyzeCloud(
   }
 
   if (!usesOrder) return result(method, params, slices, [], {});
+
+  // Outputs of one table can share a part of the fit, so an engine gets them together.
+  for (const [k, fit] of kernels.surrogate(problem, xf, y.columns.map((c) => c.values), order).entries()) {
+    const { output, time } = y.columns[k];
+    effectiveOrder = fit.order;
+
+    if (fit.diagnostics) fits.push({ ...fit.diagnostics, label: yColumnLabel(output, time) });
+
+    slices.push({
+      output, time,
+      columns: [
+        ...(method === "shapley" ? [{ key: "Sh", label: "Sh", values: fit.Sh }] : []),
+        { key: "S1", label: "S1", values: fit.S1 },
+        { key: "ST", label: "ST", values: fit.ST },
+      ],
+      fit: fit.diagnostics,
+    });
+  }
 
   // The effective order is what was fitted. autoOrder lowers the request when
   // the term count would not fit the sample budget.

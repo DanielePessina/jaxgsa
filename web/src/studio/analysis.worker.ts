@@ -22,7 +22,7 @@ self.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
 
   try {
     if (request.kind === "generate") {
-      send({ kind: "design", design: await computeDesign(request.recipe) });
+      send({ kind: "design", design: computeDesign(request.recipe) });
     } else {
       await computeJob(
         request.engine,

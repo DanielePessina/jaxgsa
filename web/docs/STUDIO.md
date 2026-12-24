@@ -12,7 +12,8 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 | `src/tables/` | Files to columns and numbers, checks, run matching, exports. No React. |
 | `src/studio/` | The page, its state (`useStudy.ts`), what runs (`plan.ts`, `useAnalyses.ts`), and the engine interface (`engineApi.ts`). |
 | `src/components/ui/` | Generated shadcn/ui components. Lint skips them. |
-| `src/site/engine.ts` | The jax-js engine. The page does not import it. |
+| `src/site/engine.ts` | Run tables, and results from the numbers of an engine. The page does not import it. |
+| `src/site/kernels.ts` | What an engine must compute. `jaxKernels.ts` and `bloodKernels.ts` do it. |
 | `src/site/model.ts` | Plain types that the page and the engine share. |
 | `src/jaxgsa/` | The method ports, checked against `../goldens`. |
 
@@ -35,17 +36,20 @@ There is no Run button. The studio runs every method that fits the table. `plan.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo and PAWN need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
 
-`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit.
+`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Blood fits all outputs of a table at once.
 
 A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
 
-Time from opening a file to all automatic results, measured on an Apple M1 Pro that was also busy with other work:
+Time from opening a file to all automatic results, measured once on an Apple M1 Pro:
 
-| Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
-| ---: | ---: | ---: | ---: | ---: |
-| 400 | 0.4 s | 1.8 s | 0.9 s | 1.7 s |
-| 2,000 | 0.9 s | 1.9 s | 2.9 s | 20 s |
-| 10,000 | 1.1 s | 2.8 s | 1.3 s* | 3.6 s* |
+| Engine | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JAX | 400 | 0.4 s | 1.8 s | 0.9 s | 1.7 s |
+| JAX | 2,000 | 0.9 s | 1.9 s | 2.9 s | 20 s |
+| JAX | 10,000 | 1.1 s | 2.8 s | 1.3 s* | 3.6 s* |
+| Blood | 400 | 0.4 s | 1.2 s | 0.4 s | 1.3 s |
+| Blood | 2,000 | 0.4 s | 0.8 s | 1.0 s | 1.0 s |
+| Blood | 10,000 | 0.5 s | 1.6 s | 1.7 s | 2.6 s |
 
 \* PCE and Shapley wait for a click. The estimate is 15 s per output.
 
@@ -56,6 +60,10 @@ The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSqu
 PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
 
 ## Engines
+
+The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The run tables do not depend on the engine.
+
+The colours follow the engine through `data-engine` on the root element (`src/index.css`). With Blood, red is the accent, so problems are orange. Every problem also has an icon or text.
 
 `engines.ts` lists the engines and the methods each one has. The page passes one engine key to `useStudy`. The key goes with every calculation, and it is part of the query key, so a change of engine computes again. A method that the engine does not have is left out with a reason. It never moves to another engine. The page and the exports name the engine and the calculation time. That time leaves out the start of the worker.
 

@@ -191,7 +191,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
             {state.method === "pawn" && <p>With this number of rows, an input without any effect still gets about {pawnFloor(study.independentRows).toFixed(2)}.</p>}
             <p>
               Settings: {settingsText(result)}.{" "}
-              <a href={facts.docs} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">How {facts.title} works</a>
+              <a href={facts.docs} target="_blank" rel="noreferrer" className="text-link underline underline-offset-4">How {facts.title} works</a>
             </p>
           </div>
         </details>
@@ -378,7 +378,7 @@ function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void
         <p className="text-muted-foreground">Open it here, or drop it anywhere on this page. The results then appear by themselves.</p>
         <Button variant="outline" onClick={onOpen}><FolderOpen aria-hidden /> Open the filled-in table</Button>
       </Step>
-      <li><Button variant="link" className="h-auto p-0" onClick={onEdit}>Change the study</Button></li>
+      <li><Button variant="link" className="h-auto p-0 text-link" onClick={onEdit}>Change the study</Button></li>
     </ol>
   );
 }

@@ -36,6 +36,8 @@ export default defineConfig(({ command }) => ({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // The Blood engine lives next to the web app, in engines/blood/web.
+  server: { fs: { allow: [".."] } },
   // jax-js loads parts of itself on demand, which the default worker format cannot do.
   worker: { format: "es" },
   test: {

@@ -1,0 +1,87 @@
+/** The switch between the two engines: the same page and the same numbers, made by another engine. */
+
+import AxeBuilder from "@axe-core/playwright";
+import { expect, file, labTable, test, toText, type ResultRow } from "./helpers";
+
+const BLOOD_FILE = /jaxgsa_blood.*\.wasm/;
+
+/** Both engines must agree far below what the page shows. */
+function expectSame(got: ResultRow[], want: ResultRow[]) {
+  const name = (r: ResultRow) => [r.method, r.output, r.time, r.input, r.index].join(" ");
+  expect(got.map(name).sort()).toEqual(want.map(name).sort());
+  const byName = new Map(got.map((r) => [name(r), r.value]));
+
+  for (const r of want) {
+    const other = byName.get(name(r)) ?? NaN;
+    expect(Math.abs(other - r.value), `${name(r)}: ${other} against ${r.value}`).toBeLessThanOrEqual(1e-8 + 1e-6 * Math.abs(r.value));
+  }
+}
+
+test("engine: the switch keeps the table, the settings and the tab, and gives the same numbers", async ({ studio, page }) => {
+  const table = labTable().map((r, i) => [...r, i === 0 ? "Purity result" : Number(r[7]) ** 2]);
+  await studio.open(file("lab.csv", toText(table)));
+  await studio.column("pH");
+  await page.getByLabel("Lowest value").fill("5");
+  await studio.closePopover();
+  await studio.tab("Compare");
+  const jax = await studio.results();
+  await expect(page.getByRole("cell", { name: "Time, JAX" })).toBeVisible();
+  expect(studio.requests.some((u) => BLOOD_FILE.test(u)), "the Blood file loads only when it is chosen").toBe(false);
+
+  await page.getByRole("radio", { name: "JAX" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("cell", { name: "Time, Blood" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Compare" })).toHaveAttribute("aria-selected", "true");
+  await expect(studio.button("Settings of pH")).toContainText("5 to");
+  expectSame(await studio.results(), jax);
+  const csv = (await studio.export("CSV")).bytes.toString("utf8").trim().split(/\r?\n/).slice(1);
+  expect(csv.every((line) => line.endsWith(",blood")), "the export names the engine").toBe(true);
+
+  await page.reload();
+  await expect(page.getByRole("radio", { name: "Blood" })).toBeChecked();
+  studio.expectClean();
+});
+
+for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
+  test(`engine: ${method} gives the same numbers with both`, async ({ studio, page }) => {
+    await studio.button("Make a run table").click();
+    await studio.choose("Fill in an example", "Ishigami");
+    await page.getByRole("radio", { name: new RegExp(`^${method}`) }).check();
+    await studio.button("Make the run table").click();
+    await studio.button("Fill in the Ishigami example").click();
+    const jax = await studio.results();
+    expect(jax.some((r) => r.method === method.toLowerCase())).toBe(true);
+    await page.getByRole("radio", { name: "Blood" }).click();
+    await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+    expectSame(await studio.results(), jax);
+    studio.expectClean();
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`engine: the Blood colours pass the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.reload();
+    await page.getByRole("radio", { name: "Blood" }).click();
+
+    const check = async (screen: string) => {
+      await page.evaluate(() => Promise.all(document.getAnimations().flatMap((a) => (a.effect?.getComputedTiming().endTime === Infinity ? [] : [a.finished]))));
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect.soft(violations.map((v) => `${v.id}: ${v.nodes[0].html.slice(0, 200)} ${v.nodes[0].failureSummary}`), screen).toEqual([]);
+    };
+
+    await studio.done();
+    await check("example");
+    await studio.tab("Compare");
+    await check("compare");
+    const broken = labTable();
+    broken[5][2] = "";
+    await studio.open(file("lab.csv", toText(broken)));
+    await expect(studio.alerts).toBeVisible();
+    await check("problems");
+    await studio.button("Make a run table").click();
+    await studio.button("Make the run table").click();
+    await expect(page.getByText("Give this a name.").first()).toBeVisible();
+    await check("form with errors");
+  });
+}
