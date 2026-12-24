@@ -70,10 +70,11 @@ rounding. There are two exceptions:
 `sobol`, `borgonovo` and `pce` calculate in the precision of your outputs. The
 other methods calculate in float64 in the engine, also for float32 data.
 
-### Known limit: VKOGA predictions from float32 data
+### Known limit: VKOGA predictions inside `jit` and `grad`
 
-With float32 data and a small `gamma`, given or chosen by cross-validation,
-`result.predict` can be much worse with `engine="blood"` than with
-`engine="jax"`. In one test at `gamma=0.05` its error was 7.1 instead of 0.16.
-`result.rmse` and the single-precision warning show this. The indices are not
-affected. Float64 data avoids it.
+After a fit of float32 data with `engine="blood"`, `result.predict` works in
+float64 and returns float32. Inside `jax.jit` or `jax.grad` it works in float32.
+With a small `gamma`, given or chosen by cross-validation, it can then be much
+worse than `result.rmse` says. In one test at `gamma=0.05` its error was 7.1,
+against 0.16 with `engine="jax"`. The indices are not affected. Float64 data
+avoids it.

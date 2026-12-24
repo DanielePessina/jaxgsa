@@ -58,7 +58,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.precision import x64_enabled
+from jaxgsa._core.precision import is_traced, x64_enabled
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import _next_power_of_2
 from jaxgsa._core.surrogate import _PredictPlan
@@ -291,13 +291,12 @@ def analyze(
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
             kernels. ``"blood"`` runs the cross-validation, the fit and the
             surrogate evaluations in compiled CPU kernels. It works in float64
-            for float32 data too. ``result.predict`` works in the dtype of the
-            data, and ``rmse`` measures what it returns. With float32 data and
-            a small ``gamma``, given or chosen by cross-validation,
-            ``result.predict`` can be much worse than with ``"jax"``: in one
-            test at ``gamma=0.05`` its error was 7.1 instead of 0.16. ``rmse``
-            and the single-precision warning show this. The indices are not
-            affected, and float64 data avoids it. The engine does not take
+            for float32 data too, and so does ``result.predict``, which returns
+            float32. Inside ``jax.jit`` or ``jax.grad``, ``result.predict``
+            runs in float32. With a small ``gamma``, given or chosen by
+            cross-validation, it can then be much worse than ``rmse`` says: in
+            one test at ``gamma=0.05`` its error was 7.1. Float64 data avoids
+            this. The engine does not take
             ``batch_size`` or ``greedy_update="incremental"``. The two engines
             agree to within rounding while the kernel matrix is well
             conditioned. For a small ``gamma``, rounding decides the last
@@ -539,12 +538,12 @@ def analyze(
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
-    if engine == "blood" and fit_dtype != jnp.float64:
-        # The kernel fits in float64. ``result.predict`` runs in float32, where a small gamma
-        # costs digits, so ``rmse`` is measured on what it returns.
-        fitted = _make_unit_predictor(state, y_mean[fit_cols], batch_size)(np.asarray(U))
-        error = fitted - np.asarray(Y_flat[:, fit_cols])
-        state = state._replace(rmse=jnp.asarray(np.sqrt(np.mean(error**2, axis=0)), fit_dtype))
+    exact_coefficients = None
+    if engine == "blood":
+        # The kernel fits in float64. ``result.predict`` needs these digits at a small gamma.
+        if fit_dtype != jnp.float64:
+            exact_coefficients = _expand(state.coefficients, -1) / y_scale
+        state = state._replace(coefficients=jnp.asarray(state.coefficients, fit_dtype))
     if cv_rmse is not None:
         cv_rmse = _expand(cv_rmse, -1)
     if not fit_slices.all():
@@ -657,6 +656,7 @@ def analyze(
         _fit=state,
         _y_mean=y_mean,
         _output_shape=output_shape,
+        _exact_coefficients=exact_coefficients,
         S_TC_conf=confs["S_TC"],
         S_TU_conf=confs["S_TU"],
         S_U_conf=confs["S_U"],
@@ -1491,6 +1491,12 @@ def _vkoga_predict_plan(result: VKOGAResult, X_new: Array) -> _PredictPlan:
 
     U = cdf_to_unit_interval(X_new, result.problem).astype(state.centers.dtype)
     unit_kernel, bytes_per_row = _unit_evaluator(state, result._y_mean)
+    exact = result._exact_coefficients
+    if exact is not None and not is_traced(U):
+        try:
+            unit_kernel = _blood.exact_kernel(state, exact, result._y_mean, result.gamma)
+        except ImportError:  # a pickled result on a computer without the engine
+            _warn_single_precision(state.centers.dtype)
     output_shape = result._output_shape
 
     def kernel(U_batch: Array) -> Array:

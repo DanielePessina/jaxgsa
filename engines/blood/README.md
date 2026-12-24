@@ -34,13 +34,12 @@ Sobol, Borgonovo and PCE run in float32 or float64, as your outputs do. The othe
 in float64. Sobol bootstrap intervals use another random generator than jaxgsa, so they agree
 statistically and not digit by digit.
 
-### Known limit: VKOGA predictions from float32 data
+### Known limit: VKOGA predictions inside `jit` and `grad`
 
-With float32 data and a small `gamma`, given or chosen by cross-validation, `result.predict` can be
-much worse with `engine="blood"` than with `engine="jax"`. In one test at `gamma=0.05` its error was
-7.1 instead of 0.16. The fit runs in float64 and gets large coefficients, and `predict` then loses
-their digits in float32. `result.rmse` and the single-precision warning show this. The indices are
-not affected. Float64 data avoids it.
+The fit runs in float64 and gets large coefficients at a small `gamma`. The result keeps them in float64,
+and `result.predict` uses them also for float32 data. Inside `jax.jit` or `jax.grad` the kernel cannot
+run, and `predict` works in float32 there. It then loses most digits: in one test at `gamma=0.05` its
+error was 7.1, against 0.16 with `engine="jax"`. The indices are not affected. Float64 data avoids it.
 
 ## Development
 
