@@ -1,14 +1,14 @@
 /** "I have a model to run elsewhere": make a run table, fill it in, bring it back. */
 
 import { readXlsx, writeXlsx } from "hucre/xlsx";
-import { expect, expectClose, file, fromText, ISHIGAMI, ishigami, seededRandom, shuffled, Studio, test, toText, values, type Grid } from "./helpers";
+import { expect, expectClose, file, fromText, inputsOf, ISHIGAMI, ishigami, seededRandom, shuffled, Studio, test, toText, values, type Grid } from "./helpers";
 
 type Method = "Sobol" | "Morris" | "Kucherenko" | "eFAST";
 
 /** Describe the Ishigami problem by hand and make a run table. */
-async function makeRunTable(studio: Studio, method: Method, size?: [string, string]): Promise<Grid> {
+async function makeStudy(studio: Studio, method: Method, size?: [string, string]): Promise<void> {
   const { page } = studio;
-  await studio.button("Describe my inputs").click();
+  await studio.button("Make a run table").click();
 
   for (const i of [1, 2, 3]) {
     if (i > 1) await studio.button("Add an input").click();
@@ -23,120 +23,117 @@ async function makeRunTable(studio: Studio, method: Method, size?: [string, stri
   if (size) await page.getByLabel(size[0]).fill(size[1]);
   await studio.button("Make the run table").click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${method} run table`);
-  const { bytes } = await studio.download("CSV");
-
-  return fromText(bytes.toString("utf8"));
 }
+
+const takeCsv = async (studio: Studio): Promise<Grid> =>
+  fromText((await studio.download(() => studio.button("CSV").click())).bytes.toString("utf8"));
 
 /** Run the model for every row, as a user would in other software. */
 function fill(table: Grid): Grid {
   return [table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), ishigami(r.slice(1, 4).map(Number))])];
 }
 
-const CASES: [Method, [string, string] | undefined, string, number][] = [
-  ["Sobol", ["Base samples (a power of 2)", "4096"], "ST", 0.03],
-  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06],
-  ["eFAST", ["Points per input", "1025"], "S1", 0.03],
-  ["Morris", undefined, "mu*", Infinity],
+const CASES: [Method, [string, string] | undefined, string, number, string[]][] = [
+  ["Sobol", ["Base samples", "4096"], "ST", 0.03, ["Sobol", "PCE", "Shapley", "Borgonovo", "PAWN", "Compare"]],
+  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06, ["Kucherenko", "PCE", "Shapley", "Borgonovo", "PAWN", "Compare"]],
+  ["eFAST", ["Points per input", "1025"], "S1", 0.03, ["eFAST"]],
+  ["Morris", undefined, "mu*", Infinity, ["Morris"]],
 ];
 
-for (const [method, size, index, tolerance] of CASES) {
-  test(`run table: ${method}, filled in elsewhere and returned in another order`, async ({ studio, page }) => {
-    const filled = fill(await makeRunTable(studio, method, size));
-    const [head, ...rows] = filled;
+for (const [method, size, index, tolerance, tabs] of CASES) {
+  test(`run table: ${method}, filled in elsewhere and returned in another order`, async ({ studio }) => {
+    await makeStudy(studio, method, size);
+    const [head, ...rows] = fill(await takeCsv(studio));
     expect(head).toEqual(["run_id", "x1", "x2", "x3", "Yield (%)"]);
 
-    await studio.drop(file("back.csv", toText([head, ...shuffled(rows, seededRandom(2))])));
-    await expect(studio.summary("Inputs")).toHaveText("x1, x2, x3");
-    await expect(studio.summary("Outputs")).toHaveText("Yield (%)");
-    await studio.run();
-    await expect(studio.alerts).toHaveCount(0);
+    await studio.open(file("back.csv", toText([head, ...shuffled(rows, seededRandom(2))])));
+    const results = await studio.results();
+    expect(inputsOf(results)).toEqual(["x1", "x2", "x3"]);
+    expect(await studio.tabs()).toEqual(tabs);
 
-    const got = values(await studio.results(), method.toLowerCase(), index);
+    const got = values(results, method.toLowerCase(), index);
     expect(got).toHaveLength(3);
     expect(got.every(Number.isFinite)).toBe(true);
 
     if (index === "S1" || index === "ST") expectClose(got, ISHIGAMI[index], tolerance, `${method} ${index}`);
-    await expect(page.getByRole("img", { name: new RegExp(`${method} indices`) })).toBeVisible();
     studio.expectClean();
   });
 }
 
 test("run table: the Excel file reopens the study in a new browser", async ({ studio, browser }) => {
-  await makeRunTable(studio, "Sobol");
-  const { bytes, name } = await studio.download("Excel");
+  await makeStudy(studio, "Sobol");
+  const { bytes, name } = await studio.download(() => studio.button("Excel").click());
   expect(name).toBe("runs.xlsx");
 
   // A clean browser profile: nothing is remembered there.
   const context = await browser.newContext({ baseURL: studio.page.url(), acceptDownloads: true });
   const other = new Studio(await context.newPage());
   await other.page.goto("/");
-  await other.drop({ name, mimeType: "application/octet-stream", buffer: bytes });
+  await other.open({ name, mimeType: "application/octet-stream", buffer: bytes });
   await expect(other.alerts).toContainText("The result column is still empty.");
 
   const book = await readXlsx(new Uint8Array(bytes));
   const [runs, about] = book.sheets;
   const rows = runs.rows.map((r, i) => (i === 0 ? r : [...r.slice(0, 4), ishigami(r.slice(1, 4).map(Number))]));
   const back = await writeXlsx({ sheets: [{ name: runs.name, rows }, { name: about.name, rows: about.rows }] });
-  await other.drop({ name: "runs-done.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from(back) });
-  await expect(other.page.getByText("Sobol study: 3 inputs")).toBeVisible();
-  await other.run();
+  await other.open({ name: "runs-done.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from(back) });
+  await expect(other.counts).toContainText("Sobol study, 3 inputs");
   expect(values(await other.results(), "sobol", "ST")[0]).toBeGreaterThan(0.3);
   other.expectClean();
   await context.close();
 });
 
 test("run table: a plain CSV returns to the study this browser remembers", async ({ studio, page }) => {
-  const filled = fill(await makeRunTable(studio, "Morris"));
+  await makeStudy(studio, "Morris");
+  const filled = fill(await takeCsv(studio));
   await page.reload();
-  await studio.button("Continue the Morris study (3 inputs)").click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Morris run table");
-  await studio.drop(file("back.csv", toText(filled)));
-  await studio.run();
+  await studio.open(file("back.csv", toText(filled)));
+  await expect(studio.counts).toContainText("Morris study, 3 inputs");
   expect(values(await studio.results(), "morris", "mu*")).toHaveLength(3);
+
+  // Another table without run numbers is an ordinary one.
+  await studio.open(file("other.csv", toText([["a", "b", "c"], ...filled.slice(1).map((r) => r.slice(1, 4))])));
+  await expect(studio.counts).toContainText("2 inputs, 1 output");
 });
 
-test("run table: changed input values are reported and block the run", async ({ studio }) => {
-  const filled = fill(await makeRunTable(studio, "Sobol"));
+test("run table: changed input values are reported, and the table can be read without the study", async ({ studio }) => {
+  await makeStudy(studio, "Sobol");
+  const filled = fill(await takeCsv(studio));
   filled[4][2] = Number(filled[4][2]) + 0.5;
-  await studio.drop(file("back.csv", toText(filled)));
+  await studio.open(file("back.csv", toText(filled)));
   await expect(studio.alerts).toContainText("1 run has different inputs from the study.");
-  await expect(studio.compute).toBeDisabled();
+  await expect(studio.page.getByRole("tab")).toHaveCount(0);
+  await studio.button("Read it as an ordinary table").click();
+  await expect(studio.counts).toContainText("3 inputs, 1 output");
+  await studio.done();
 });
 
-test("run table: missing runs leave only the methods that accept any rows", async ({ studio, page }) => {
-  const filled = fill(await makeRunTable(studio, "Sobol"));
+test("run table: missing runs leave only the methods that accept any random sample", async ({ studio }) => {
+  await makeStudy(studio, "Sobol");
+  const filled = fill(await takeCsv(studio));
   filled.splice(10, 3);
   filled[2][4] = "failed";
-  await studio.drop(file("back.csv", toText(filled)));
-  await expect(page.getByText(/^4 runs of \d+ have no usable result: 1, 9, 10, 11\. Sobol needs every run\.$/)).toBeVisible();
-  await expect(studio.compute).toBeDisabled();
-  await page.getByRole("checkbox", { name: /Leave these runs out/ }).check();
-  await studio.chooseMethods(["Borgonovo"]);
-  await studio.run();
+  await studio.open(file("back.csv", toText(filled)));
+  await expect(studio.alerts).toContainText(/4 runs of \d+ have no usable result: 1, 9, 10, 11\..*Sobol needs every run\./);
+  await studio.button("Leave them out").click();
   const rows = await studio.results();
-  expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["borgonovo"]));
+  expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn"]));
+  await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
 });
 
-test("run table: without run_id and inputs, the row order needs a promise", async ({ studio, page }) => {
-  const filled = fill(await makeRunTable(studio, "Morris"));
-  await studio.drop(file("y.csv", toText(filled.map((r) => [r[4]]))));
-  await expect(studio.compute).toBeDisabled();
-  await page.getByRole("checkbox", { name: /same order as in the run table/ }).check();
-  await studio.run();
-});
-
-test("run table: extra methods can use the same runs", async ({ studio, page }) => {
-  await studio.drop(file("back.csv", toText(fill(await makeRunTable(studio, "Sobol")))));
-  await page.getByRole("checkbox", { name: "Borgonovo" }).check();
-  await studio.run();
-  expect(new Set((await studio.results()).map((r) => r.method))).toEqual(new Set(["sobol", "borgonovo"]));
+test("run table: without run_id and inputs, the row order needs a promise", async ({ studio }) => {
+  await makeStudy(studio, "Morris");
+  const filled = fill(await takeCsv(studio));
+  await studio.open(file("y.csv", toText(filled.map((r) => [r[4]]))));
+  await expect(studio.alerts).toContainText("cannot check which row belongs to which run");
+  await studio.button("The order is the same").click();
+  await studio.done();
 });
 
 test("run table: the form explains what is missing and takes inputs pasted from Excel", async ({ studio, page }) => {
-  await studio.button("Describe my inputs").click();
-  await expect(studio.button("Make the run table")).toBeDisabled();
-  await expect(page.getByText("Give every input and every result a name.")).toBeVisible();
+  await studio.button("Make a run table").click();
+  await studio.button("Make the run table").click();
+  await expect(page.getByText("Give this a name.")).toHaveCount(2);
 
   await page.getByLabel("Name of input 1").evaluate((el, text) => {
     const data = new DataTransfer();
@@ -148,29 +145,28 @@ test("run table: the form explains what is missing and takes inputs pasted from 
   await expect(page.getByLabel("Name of input 2")).toHaveValue("Pressure");
 
   await page.getByLabel("Name of result 1").fill("pressure");
-  await expect(page.getByText('"pressure" is used twice.', { exact: false })).toBeVisible();
+  await page.getByLabel("Base samples").fill("100");
+  await studio.button("Make the run table").click();
+  await expect(page.getByText('"pressure" is used twice.')).toBeVisible();
+  await expect(page.getByText(/must be a power of 2/)).toBeVisible();
   await page.getByLabel("Name of result 1").fill("y");
-  await page.getByRole("radio", { name: /^Sobol/ }).check();
-  await page.getByLabel("Base samples (a power of 2)").fill("100");
-  await expect(studio.button("Make the run table")).toBeDisabled();
-  await page.getByLabel("Base samples (a power of 2)").fill("64");
-  await expect(studio.button("Make the run table")).toBeEnabled();
+  await page.getByLabel("Base samples").fill("64");
+  await studio.button("Make the run table").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sobol run table");
 });
 
 test("run table: normal inputs with limits, and the methods that cannot use them", async ({ studio, page }) => {
-  await studio.button("Describe my inputs").click();
-  await page.getByLabel("Start from an example").selectOption("linear");
-  await page.getByLabel("Distribution of x1").selectOption("gaussian");
+  await studio.button("Make a run table").click();
+  await studio.choose("Fill in an example", "Linear");
+  await studio.choose("Distribution of x1", "Normal");
   await page.getByLabel("Mean of x1").fill("0.5");
   await page.getByLabel("Variance of x1").fill("0.04");
   await page.getByLabel("Lower limit of x1").fill("0");
   await page.getByLabel("Upper limit of x1").fill("1");
-  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await studio.button("Make the run table").click();
-  const table = fromText((await studio.download("CSV")).bytes.toString("utf8"));
-  const back = [table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])];
-  await studio.drop(file("back.csv", toText(back)));
-  await expect(page.getByRole("checkbox", { name: "PCE" })).toBeDisabled();
-  await expect(page.getByRole("checkbox", { name: "PAWN" })).toBeEnabled();
-  await studio.run();
+  const table = await takeCsv(studio);
+  await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
+  await studio.done();
+  expect(await studio.tabs()).toEqual(["Sobol", "Borgonovo", "PAWN", "Compare"]);
+  await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });

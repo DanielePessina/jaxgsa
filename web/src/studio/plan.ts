@@ -123,18 +123,18 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 
   if (method === "pce" || method === "shapley") {
     if (problem.marginals.some((m) => m.kind === "gaussian" && (m.low !== undefined || m.high !== undefined))) {
-      return "it cannot use a normal distribution with limits here";
+      return "a normal distribution with limits is not supported here";
     }
 
     const [link] = strongLinks(linked, N);
 
-    if (link) return `it needs independent inputs, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
+    if (link) return `independent inputs are required, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
 
-    return N < 2 * (D + 1) ? `it needs at least ${2 * (D + 1)} rows for ${D} inputs` : null;
+    return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
   }
 
   if (N < MIN_ROWS_FOR_DISTRIBUTIONS) {
-    return `it compares distributions and needs at least ${MIN_ROWS_FOR_DISTRIBUTIONS} ${design ? "independent runs" : "rows"}. There are ${N}`;
+    return `comparing distributions takes at least ${MIN_ROWS_FOR_DISTRIBUTIONS} ${design ? "independent runs" : "rows"}. There are ${N}`;
   }
 
   if (method === "pawn") {

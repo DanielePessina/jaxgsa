@@ -77,7 +77,7 @@ export function labTable(n = 300): Grid {
   return [["Sample ID", "Operator", "Temperature (°C)", "Catalyst (g/L)", "Residence time (min)", "pH", "Volume (L)", "Yield (%)", "Notes"], ...rows];
 }
 
-export const LAB_INPUTS = "Temperature (°C), Catalyst (g/L), Residence time (min), pH";
+export const LAB_INPUTS = ["Temperature (°C)", "Catalyst (g/L)", "Residence time (min)", "pH"];
 
 export interface ResultRow {
   method: string;
@@ -87,6 +87,9 @@ export interface ResultRow {
   index: string;
   value: number;
 }
+
+/** The inputs of a method, in order. */
+export const inputsOf = (rows: ResultRow[]): string[] => [...new Set(rows.map((r) => r.input))];
 
 /** Values of one index in input order. */
 export function values(rows: ResultRow[], method: string, index: string, output?: string): number[] {
@@ -126,40 +129,66 @@ export class Studio {
     return this.page.getByRole("alert");
   }
 
-  get compute(): Locator {
-    return this.button(/ompute( \(|$)/);
+  /** The line above the table: rows, inputs and outputs. */
+  get counts(): Locator {
+    return this.page.getByRole("region", { name: "Table", exact: true }).locator("h2 + span");
   }
 
-  /** The line above the table that names the columns of one kind. */
-  summary(kind: "Inputs" | "Outputs" | "Ignored"): Locator {
-    return this.page.locator("dl > div").filter({ hasText: new RegExp(`^${kind}`) }).locator("dd");
+  /** Every method that starts by itself is done. */
+  get ready(): Locator {
+    return this.page.getByRole("status").filter({ hasText: "Results are ready" });
   }
 
-  async drop(upload: UploadFile | string): Promise<void> {
-    await this.page.getByLabel(/^(Drop (your table|the filled-in table) here|Replace this table)$/).setInputFiles(upload);
+  async done(): Promise<void> {
+    await expect(this.ready).toBeAttached({ timeout: 150_000 });
   }
 
-  async chooseMethods(names: string[]): Promise<void> {
-    for (const box of await this.page.getByRole("checkbox").all()) {
-      const label = await box.evaluate((el) => el.closest("label")?.querySelector("span > span")?.textContent ?? "");
-
-      if (label !== "" && (await box.isEnabled())) await box.setChecked(names.includes(label));
-    }
+  /** Open a file as the user would, and wait until its table is there. */
+  async open(upload: UploadFile | string, name = upload instanceof Object ? upload.name : (upload.split("/").at(-1) ?? "")): Promise<void> {
+    await this.page.getByLabel("Table file").setInputFiles(upload);
+    await expect(this.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
   }
 
-  async run(): Promise<void> {
-    await this.compute.click();
-    await expect(this.button("CSV")).toBeVisible({ timeout: 150_000 });
+  async tab(name: string): Promise<void> {
+    await this.page.getByRole("tab", { name, exact: true }).click();
   }
 
-  async download(name: string): Promise<{ name: string; bytes: Buffer }> {
-    const [dl] = await Promise.all([this.page.waitForEvent("download"), this.button(name).click()]);
+  tabs(): Promise<string[]> {
+    return this.page.getByRole("tab").allTextContents();
+  }
+
+  async choose(label: string, option: string): Promise<void> {
+    await this.page.getByRole("combobox", { name: label, exact: true }).click();
+    await this.page.getByRole("option", { name: option, exact: true }).click();
+  }
+
+  /** Open the settings of a column from its header. */
+  async column(name: string): Promise<void> {
+    await this.page.getByRole("button", { name: `Settings of ${name}` }).click();
+    await expect(this.page.getByRole("dialog", { name, exact: true })).toBeVisible();
+  }
+
+  async closePopover(): Promise<void> {
+    await this.page.keyboard.press("Escape");
+    await expect(this.page.getByRole("dialog")).toHaveCount(0);
+  }
+
+  async download(click: () => Promise<void>): Promise<{ name: string; bytes: Buffer }> {
+    const [dl] = await Promise.all([this.page.waitForEvent("download"), click()]);
 
     return { name: dl.suggestedFilename(), bytes: await readFile(await dl.path()) };
   }
 
+  async export(kind: "Excel" | "CSV" | "image"): Promise<{ name: string; bytes: Buffer }> {
+    await this.button("Export").click();
+
+    return this.download(() => this.page.getByRole("menuitem", { name: new RegExp(kind) }).click());
+  }
+
+  /** All results as rows. Waits until they are ready. */
   async results(): Promise<ResultRow[]> {
-    const { bytes } = await this.download("CSV");
+    await this.done();
+    const { bytes } = await this.export("CSV");
 
     return fromText(bytes.toString("utf8"))
       .slice(1)

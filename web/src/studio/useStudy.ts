@@ -85,7 +85,13 @@ function pick(x: Float64Array, D: number, ids: number[]): Float64Array {
 export function useStudy(createEngine: () => Engine) {
   const available = useMemo(() => createEngine().methods, [createEngine]);
   const [view, setView] = useState<View>(() => open(readText(exampleTable(), "Reactor runs"), null, true));
-  const [order, setOrder] = useState(() => load("order") ?? "3");
+
+  const [order, setOrder] = useState(() => {
+    const saved = load("order") ?? "";
+
+    return parseOrder(saved).ok ? saved : "3";
+  });
+
   const [shown, setShown] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const { raw, recipe } = view;

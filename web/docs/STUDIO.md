@@ -1,16 +1,17 @@
 # How jaxgsa studio works
 
-The page has one screen: the user's table, with the study beside it. There are two ways in.
+jaxgsa studio is one page: the user's table on the left, the results on the right. It opens with an example and its results. There are two ways to use it.
 
-- **I already have data.** One table holds the inputs and the results.
-- **I have a model to run elsewhere.** The studio makes a run table. The user fills in the results and brings it back.
+- **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
+- **Make a run table.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
 
 ## Where the code is
 
 | Folder | Holds |
 | --- | --- |
 | `src/tables/` | Files to columns and numbers, checks, run matching, exports. No React. |
-| `src/studio/` | The screen, its state (`useStudy.ts`), and the engine interface (`engineApi.ts`). |
+| `src/studio/` | The page, its state (`useStudy.ts`), what runs (`plan.ts`, `useAnalyses.ts`), and the engine interface (`engineApi.ts`). |
+| `src/components/ui/` | Generated shadcn/ui components. Lint skips them. |
 | `src/site/engine.ts` | The jax-js engine. The page does not import it. |
 | `src/site/model.ts` | Plain types that the page and the engine share. |
 | `src/jaxgsa/` | The method ports, checked against `../goldens`. |
@@ -24,6 +25,29 @@ The page has one screen: the user's table, with the study beside it. There are t
 - Input ranges are a guess until the user confirms them.
 - The page says what each method measures and needs. It does not say which one to pick.
 - Colours come from the theme variables in `src/index.css`.
+
+## What runs by itself
+
+There is no Run button. The studio runs every method that fits the table. `plan.ts` decides, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
+
+- The method of a run table (Sobol, Kucherenko, eFAST, Morris) needs every run.
+- PCE, Shapley, Borgonovo and PAWN accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE and Shapley need independent inputs, and no normal input with limits.
+- Borgonovo and PAWN need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
+
+`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit.
+
+A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
+
+Time from opening a file to all automatic results, measured on an Apple M1 Pro that was also busy with other work:
+
+| Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
+| ---: | ---: | ---: | ---: | ---: |
+| 400 | 0.4 s | 1.8 s | 0.9 s | 2.2 s |
+| 2,000 | 0.9 s | 1.8 s | 0.5 s* | 1.4 s* |
+| 10,000 | 1.0 s | 3.1 s | 1.2 s* | 3.1 s* |
+
+\* PCE and Shapley wait for a click. With 2,000 rows they took about 13 s. With 10,000 rows the estimate is 55 s per output.
 
 ## Names in a table
 

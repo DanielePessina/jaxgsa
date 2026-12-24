@@ -60,10 +60,10 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
       <PopoverTrigger
         render={<button type="button" />}
         tabIndex={tabIndex}
-        aria-label={`Settings of ${column.name}`}
         className={`-mx-3 flex h-full w-[calc(100%+1.5rem)] cursor-pointer items-center gap-1 px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${range?.error ? "bg-destructive/15" : ""}`}
       >
         <span className="min-w-0 flex-1 leading-5">
+          <span className="sr-only">Settings of </span>
           <span className="block truncate font-medium" title={column.name}>{column.name}</span>
           <span className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
             <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[role]}`} />

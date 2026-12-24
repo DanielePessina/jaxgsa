@@ -33,9 +33,10 @@ Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--
 
 | File | Covers |
 | --- | --- |
-| `own-data.spec.ts` | "I already have data": messy files, problems, ranges, roles, and the same numbers as Python |
-| `run-table.spec.ts` | "I have a model to run elsewhere": all four designs, returned tables, changed and missing runs |
-| `page.spec.ts` | Examples, saved settings, keyboard, accessibility checks in both themes, narrow windows |
+| `own-data.spec.ts` | "Open your file": messy files, problems, ranges, roles, and the same numbers as Python |
+| `run-table.spec.ts` | "Make a run table": all four designs, returned tables, changed and missing runs |
+| `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows |
+| `worker.spec.ts` | Slow methods and Stop, a crash, an edit during a calculation |
 | `helpers.ts` | `Studio` page object, tables, Ishigami |
 | `fixtures/campaign.xlsx` | A workbook written by openpyxl, not by the studio |
 

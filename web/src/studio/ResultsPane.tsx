@@ -299,7 +299,7 @@ function Results({ study }: { study: Study }) {
           </DropdownMenuContent>
         </DropdownMenu>
       </PaneHead>
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" tabIndex={0} role="region" aria-label="Results of the methods">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" tabIndex={0} role="region" aria-label="Results of the methods">
         {failed && <p role="alert" className="text-sm text-destructive-text">The image could not be made. Export the results as Excel or CSV.</p>}
         {methods.length > 0 && (
           <Tabs value={tab} onValueChange={(v) => setChosen(String(v))} className="gap-4">

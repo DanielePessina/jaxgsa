@@ -1,7 +1,7 @@
 /** "I already have data": one table with inputs and results. */
 
 import { readFile } from "node:fs/promises";
-import { expect, expectClose, file, labTable, LAB_INPUTS, test, toText, values, type Grid, type UploadFile } from "./helpers";
+import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, test, toText, values, type Grid, type UploadFile } from "./helpers";
 
 const lab = labTable();
 
@@ -17,15 +17,14 @@ const FILES: [string, () => UploadFile][] = [
 
 for (const [name, make] of FILES) {
   test(`own data: a table with ${name}`, async ({ studio }) => {
-    await studio.drop(make());
-    await expect(studio.summary("Inputs")).toHaveText(LAB_INPUTS);
-    await expect(studio.summary("Outputs")).toHaveText("Yield (%)");
-    await expect(studio.summary("Ignored")).toHaveText("Sample ID, Operator, Volume (L), Notes");
-    await studio.chooseMethods(["PCE"]);
-    await studio.run();
+    await studio.open(make());
+    await expect(studio.counts).toHaveText("300 rows, 4 inputs, 1 output");
+    const rows = await studio.results();
+    expect(inputsOf(rows)).toEqual(LAB_INPUTS);
+    expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn"]));
 
     // Every version of the file holds the same numbers.
-    expectClose(values(await studio.results(), "pce", "ST"), REFERENCE_ST, 1e-9, "PCE ST");
+    expectClose(values(rows, "pce", "ST"), REFERENCE_ST, 1e-9, "PCE ST");
     studio.expectClean();
   });
 }
@@ -34,23 +33,21 @@ for (const [name, make] of FILES) {
 const REFERENCE_ST = [0.5412651613160521, 0.15620798588410648, 0.3135641740113275, 0.0020278559029636503];
 
 test("own data: an Excel workbook with several sheets and title rows", async ({ studio, page }) => {
-  await studio.drop("e2e/fixtures/campaign.xlsx");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("campaign.xlsx");
-  await expect(page.getByLabel("Sheet", { exact: true })).toHaveValue("1");
-  await expect(studio.summary("Inputs")).toHaveText(LAB_INPUTS);
-  await expect(studio.summary("Outputs")).toHaveText("Yield (%), Purity (%)");
-  await studio.run();
-  await expect(page.getByRole("img", { name: /PCE indices for Yield/ })).toBeVisible();
+  await studio.open("e2e/fixtures/campaign.xlsx");
+  await expect(studio.counts).toContainText("4 inputs, 2 outputs");
+  await studio.button("Reading options").click();
+  await expect(page.getByRole("combobox", { name: "Sheet", exact: true })).toBeVisible();
+  await studio.closePopover();
+  await studio.done();
+  await studio.choose("Output", "Purity (%)");
 
-  await page.getByLabel("Output", { exact: true }).selectOption("Purity (%)");
-  await expect(page.getByRole("heading", { name: "What moves Purity (%)" })).toBeVisible();
-
-  for (const m of ["Shapley", "Borgonovo", "PAWN"]) {
-    await studio.button(m).click();
-    await expect(page.getByRole("img", { name: new RegExp(`${m} indices for Purity`) })).toBeVisible();
+  for (const m of ["Shapley", "Borgonovo", "PAWN", "PCE"]) {
+    await studio.tab(m);
+    await expect(page.getByRole("tabpanel").getByRole("table")).toContainText("Temperature");
+    await expect(page.locator(".recharts-bar-rectangle").first()).toBeVisible();
   }
 
-  const { name, bytes } = await studio.download("Excel");
+  const { name, bytes } = await studio.export("Excel");
   expect(name).toBe("results.xlsx");
   expect(bytes.subarray(0, 2).toString()).toBe("PK");
   studio.expectClean();
@@ -61,81 +58,83 @@ test("own data: rows that cannot be used are left out only with consent", async 
   broken[5][2] = "";
   broken[9][7] = "n/a";
   broken[12][7] = "<LOD";
-  await studio.drop(file("lab.csv", toText(broken)));
-
-  await expect(page.getByText("3 rows of 300 cannot be used as they are.")).toBeVisible();
-  await expect(studio.compute).toBeDisabled();
+  await studio.open(file("lab.csv", toText(broken)));
+  await expect(studio.alerts).toContainText("3 rows of 300 cannot be used as they are.");
+  await expect(page.getByRole("tab")).toHaveCount(0);
 
   // A problem leads to its row.
+  await studio.button("Show them").click();
   await studio.button(/H10 .*n\/a/).click();
-  await expect(page.locator('[data-row="9"]')).toBeFocused();
+  await studio.closePopover();
+  await expect(page.locator('[role="gridcell"][aria-selected="true"]')).toHaveText("10");
 
-  await page.getByRole("checkbox", { name: "Leave these 3 rows out" }).check();
-  await studio.chooseMethods(["PCE"]);
-  await studio.run();
+  await studio.button("Leave them out").click();
+  await studio.done();
   await expect(page.getByText("From 297 rows. 3 rows left out.")).toBeVisible();
 
-  // Taking the consent back removes the results that depended on it.
-  await page.getByRole("checkbox", { name: "Leave these 3 rows out" }).uncheck();
-  await expect(studio.button("CSV")).toHaveCount(0);
+  // Another use of a column can change which rows are bad, so the consent is gone.
+  await studio.column("Catalyst (g/L)");
+  await studio.choose("Use of Catalyst (g/L)", "Ignored");
+  await expect(studio.alerts).toContainText("3 rows of 300");
 });
 
-test("own data: ranges are a guess until the user confirms them, and they change the result", async ({ studio, page }) => {
-  await studio.drop(file("lab.csv", toText(lab)));
-  await expect(page.getByText("A guess from your table")).toHaveCount(4);
-  await studio.chooseMethods(["PCE"]);
-  await expect(studio.button(/^Use these ranges and compute/)).toBeVisible();
-  await studio.run();
-  await expect(page.getByText("A guess from your table")).toHaveCount(0);
+test("own data: ranges are a guess until the user sets them, and they change the result", async ({ studio, page }) => {
+  await studio.open(file("lab.csv", toText(lab)));
   const before = values(await studio.results(), "pce", "S1");
+  await expect(page.getByText(/The input ranges are a guess from your table/)).toBeVisible();
 
-  await page.getByLabel("Lowest value of Temperature (°C)").fill("70");
-  await expect(studio.button("CSV"), "old results go away").toHaveCount(0);
-  await expect(page.getByText("Set by you")).toHaveCount(1);
-  await expect(page.getByText(/have a value of Temperature \(°C\) outside the range/)).toBeVisible();
-  await studio.run();
+  await studio.column("Temperature (°C)");
+  const low = page.getByLabel("Lowest value");
+  await low.fill("70");
+  await expect(page.getByText("Set by you.")).toBeVisible();
+  await studio.closePopover();
+  await expect(page.getByText(/3 input ranges are a guess/)).toBeVisible();
   expect(values(await studio.results(), "pce", "S1")[0]).not.toBeCloseTo(before[0], 3);
+  await studio.button(/note/).click();
+  await expect(page.getByText(/have a value of Temperature \(°C\) outside the range/)).toBeVisible();
+  await studio.closePopover();
 
-  await page.getByLabel("Lowest value of pH").fill("9");
-  await expect(studio.compute).toBeDisabled();
-  await expect(page.getByText(/lowest value must be below/).first()).toBeVisible();
+  // A range that makes no sense stops the calculation.
+  await studio.column("Temperature (°C)");
+  await low.fill("95");
+  await expect(studio.alerts.first()).toContainText("the lowest value must be below the highest");
+  await expect(page.getByRole("tab")).toHaveCount(0);
 });
 
 test("own data: a corrected copy of the file keeps the ranges, and can be dropped anywhere", async ({ studio, page }) => {
-  const broken = labTable();
-  broken[5][2] = "";
-  await studio.drop(file("lab.csv", toText(broken)));
-  await page.getByLabel("Lowest value of pH").fill("5");
+  await studio.open(file("lab.csv", toText(lab)));
+  await studio.column("Temperature (°C)");
+  await page.getByLabel("Lowest value").fill("50");
+  await studio.closePopover();
   await page.evaluate((text) => {
     const data = new DataTransfer();
     data.items.add(new File([text], "lab-fixed.csv"));
-    document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+    document.querySelector("main")?.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
   }, toText(lab));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("lab-fixed.csv");
-  await expect(page.getByText(/cannot be used/)).toHaveCount(0);
-  await expect(page.getByLabel("Lowest value of pH")).toHaveValue("5");
+  await expect(studio.button("Settings of Temperature (°C)")).toContainText("50 to");
 });
 
-test("own data: roles can be changed, and a bad choice is explained", async ({ studio, page }) => {
-  await studio.drop(file("lab.csv", toText(lab)));
-  await page.getByLabel("Use of Yield (%)").selectOption("ignore");
+test("own data: roles can be changed, and a bad choice is explained", async ({ studio }) => {
+  await studio.open(file("small.csv", toText(lab.map((r) => [r[1], r[2], r[7]]))));
+  await studio.column("Yield (%)");
+  await studio.choose("Use of Yield (%)", "Ignored");
   await expect(studio.alerts).toContainText("Choose at least one output column.");
-  await page.getByLabel("Use of Operator").selectOption("output");
+  await studio.column("Operator");
+  await studio.choose("Use of Operator", "Output");
   await expect(studio.alerts).toContainText('"Operator" does not hold numbers.');
-  await expect(studio.compute).toBeDisabled();
 });
 
 test("own data: several outputs over time", async ({ studio, page }) => {
   const rows = lab.slice(1).map((r) => [r[2], r[3], Number(r[7]), Number(r[7]) * 2, Number(r[3]) * 5]);
-  await studio.drop(file("t.csv", toText([["a", "b", "y_t10", "y_t2.5", "z"], ...rows])));
-  await expect(studio.summary("Outputs")).toHaveText("y_t10, y_t2.5, z");
-  await studio.chooseMethods(["Borgonovo"]);
-  await studio.run();
-  await expect(page.getByLabel("Time", { exact: true }).locator("option")).toHaveText(["2.5", "10"]);
-  await page.getByLabel("Time", { exact: true }).selectOption("10");
-  await expect(page.getByRole("heading", { name: "What moves y_t10" })).toBeVisible();
-  await page.getByLabel("Output", { exact: true }).selectOption("z");
-  await expect(page.getByLabel("Time", { exact: true })).toHaveCount(0);
+  await studio.open(file("t.csv", toText([["a", "b", "y_t10", "y_t2.5", "z"], ...rows])));
+  await expect(studio.counts).toHaveText("300 rows, 2 inputs, 3 outputs");
+  await studio.done();
+  await studio.choose("Time", "10");
+  await expect(page.getByRole("combobox", { name: "Time" })).toContainText("10");
+  await studio.choose("Output", "z");
+  await expect(page.getByRole("combobox", { name: "Time" })).toHaveCount(0);
+  await expect(page.getByRole("tabpanel").getByRole("row").nth(1)).toContainText("b");
 });
 
 test("own data: a pasted table", async ({ studio, page }) => {
@@ -145,7 +144,7 @@ test("own data: a pasted table", async ({ studio, page }) => {
     document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   }, toText(lab, "\t"));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Pasted table");
-  await expect(studio.summary("Inputs")).toHaveText(LAB_INPUTS);
+  await expect(studio.counts).toHaveText("300 rows, 4 inputs, 1 output");
 });
 
 for (const [name, upload, message] of [
@@ -154,22 +153,22 @@ for (const [name, upload, message] of [
   ["empty file", file("a.csv", ""), /empty/],
   ["broken workbook", file("a.xlsx", "PK\u0003\u0004 not a zip"), /./],
 ] as const) {
-  test(`own data: ${name} is refused with a reason`, async ({ studio }) => {
-    await studio.drop(upload);
+  test(`own data: ${name} is refused with a reason`, async ({ studio, page }) => {
+    await page.getByLabel("Table file").setInputFiles(upload);
     await expect(studio.alerts).toContainText(message);
 
     // The next good file clears it.
-    await studio.drop(file("lab.csv", toText(lab)));
-    await expect(studio.summary("Outputs")).toHaveText("Yield (%)");
+    await studio.open(file("lab.csv", toText(lab)));
     await expect(studio.alerts).toHaveCount(0);
   });
 }
 
 test("own data: order 0 cannot run", async ({ studio, page }) => {
-  await studio.drop(file("lab.csv", toText(lab)));
+  await studio.open(file("lab.csv", toText(lab)));
+  await studio.button(/^Settings$/).click();
   await page.getByLabel("Polynomial order").fill("0");
-  await expect(studio.compute).toBeDisabled();
-  await expect(page.getByText(/must be a whole number of 1 or more/)).toBeVisible();
+  await expect(studio.alerts.first()).toContainText(/must be a whole number of 1 or more/);
+  await expect(page.getByRole("tab")).toHaveCount(0);
 });
 
 interface Golden {
@@ -180,34 +179,39 @@ interface Golden {
   config: { order?: number };
 }
 
-const GOLDENS: [string, string, Record<string, string>][] = [
-  ["PCE", "pce", { S1: "S1", ST: "ST" }],
-  ["Shapley", "shapley", { Sh: "Sh" }],
-  ["Borgonovo", "borgonovo", { delta: "delta", S1: "S1" }],
-  ["PAWN", "pawn", { PAWN: "pawn" }],
+const GOLDENS: [string, Record<string, string>][] = [
+  ["pce", { S1: "S1", ST: "ST" }],
+  ["shapley", { Sh: "Sh" }],
+  ["borgonovo", { delta: "delta", S1: "S1" }],
+  ["pawn", { PAWN: "pawn" }],
 ];
 
-for (const [title, method, labels] of GOLDENS) {
-  test(`own data: ${title} gives the same numbers as the Python package`, async ({ studio, page }) => {
+for (const [method, labels] of GOLDENS) {
+  test(`own data: ${method} gives the same numbers as the Python package`, async ({ studio, page }) => {
     // SAFETY: the golden files are part of this repository and have this shape.
     const golden = JSON.parse(await readFile(`../goldens/v1.1.0/${method}.json`, "utf8")) as Golden;
-    await studio.drop(file("golden.csv", toText([["x1", "x2", "x3", "y"], ...golden.x.map((r, i) => [...r, golden.y[i]])])));
+    await studio.open(file("golden.csv", toText([["x1", "x2", "x3", "y"], ...golden.x.map((r, i) => [...r, golden.y[i]])])));
 
     for (const name of ["x1", "x2", "x3"]) {
-      await page.getByLabel(`Lowest value of ${name}`).fill(String(-Math.PI));
-      await page.getByLabel(`Highest value of ${name}`).fill(String(Math.PI));
+      await studio.column(name);
+      await page.getByLabel("Lowest value").fill(String(-Math.PI));
+      await page.getByLabel("Highest value").fill(String(Math.PI));
+      await studio.closePopover();
     }
 
-    if (golden.config.order) await page.getByLabel("Polynomial order").fill(String(golden.config.order));
-    await studio.chooseMethods([title]);
-    await studio.run();
+    if (golden.config.order) {
+      await studio.button(/^Settings$/).click();
+      await page.getByLabel("Polynomial order").fill(String(golden.config.order));
+      await studio.closePopover();
+    }
+
     const rows = await studio.results();
 
     for (const [index, key] of Object.entries(labels)) {
       const { rtol, atol } = golden.tolerance;
       const want = golden.expected[key];
       values(rows, method, index).forEach((got, i) =>
-        expect(Math.abs(got - want[i]), `${title} ${index}[${i}]: ${got} against ${want[i]}`).toBeLessThanOrEqual(atol + rtol * Math.abs(want[i])),
+        expect(Math.abs(got - want[i]), `${index}[${i}]: ${got} against ${want[i]}`).toBeLessThanOrEqual(atol + rtol * Math.abs(want[i])),
       );
     }
   });
@@ -215,8 +219,42 @@ for (const [title, method, labels] of GOLDENS) {
 
 test("own data: summary rows and columns that are easy to misread are pointed out", async ({ studio, page }) => {
   const rows = lab.slice(1, 60).map((r, i) => [i + 1, r[2], r[3], r[7]]);
-  await studio.drop(file("s.csv", toText([["Sample", "Flow", "EC50", "Pressure"], ...rows, ["Average", 75, 1.5, 60]])));
-  await expect(page.getByRole("checkbox", { name: /Leave this row out/ })).toBeVisible();
-  await expect(studio.summary("Ignored")).toHaveText("Sample");
-  await expect(page.getByText(/Pressure/).first()).toBeVisible();
+  await studio.open(file("s.csv", toText([["Sample", "Flow", "EC50", "Pressure"], ...rows, ["Average", 75, 1.5, 60]])));
+  await expect(studio.alerts).toContainText('looks like a summary ("Average")');
+  await studio.button(/note/).click();
+  await expect(page.getByText(/only the last number column, "Pressure", is used as an output/)).toBeVisible();
+});
+
+test("own data: methods that do not fit are left out, each with its reason", async ({ studio, page }) => {
+  const reasons = page.getByRole("list", { name: "Methods left out" });
+  const linked = lab.slice(1).map((r) => [r[2], Number(r[2]) * 2 + Number(r[3]), r[7]]);
+  await studio.open(file("linked.csv", toText([["a", "b", "y"], ...linked])));
+  await studio.done();
+  expect(await studio.tabs()).toEqual(["Borgonovo", "PAWN", "Compare"]);
+  await expect(reasons).toContainText("PCE and Shapley are left out: independent inputs are required, but a and b move together");
+
+  await studio.open(file("short.csv", toText(lab.slice(0, 41).map((r) => [r[2], r[3], r[7]]))));
+  await studio.done();
+  expect(await studio.tabs()).toEqual(["PCE", "Shapley", "Compare"]);
+  await expect(reasons).toContainText("at least 100 rows. There are 40");
+
+  // An output with a few levels: delta has no meaning for it.
+  await studio.open(file("levels.csv", toText([["a", "b", "score"], ...lab.slice(1).map((r) => [r[2], r[3], Math.round(Number(r[7]) / 20)])])));
+  await studio.done();
+  await studio.tab("Borgonovo");
+  await expect(page.getByRole("tabpanel")).toContainText("only a few different values");
+});
+
+test("own data: the compare tab ranks every input in every method, and sorts by the one chosen", async ({ studio, page }) => {
+  await studio.open(file("lab.csv", toText(lab)));
+  await studio.done();
+  await studio.tab("Compare");
+  const table = page.getByRole("tabpanel").getByRole("table");
+  const first = table.getByRole("row").nth(1);
+  await expect(table.getByRole("row")).toHaveCount(5);
+  await expect(first).toContainText("Temperature");
+  await expect(first.getByRole("meter", { name: "Temperature (°C), PCE" })).toHaveAttribute("aria-valuetext", /^0\.5413, rank 1$/);
+  await studio.button(/^Sort by PAWN/).click();
+  await expect(table.locator('th[aria-sort="descending"]')).toContainText("PAWN");
+  await expect(first).toContainText("#1");
 });

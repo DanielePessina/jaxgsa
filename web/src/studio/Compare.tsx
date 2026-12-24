@@ -41,8 +41,8 @@ export function Compare({ methods, output, inputs }: { methods: MethodState[]; o
             <TableHead className="h-14 align-bottom">Input</TableHead>
             {columns.map((c) => (
               <TableHead key={c.key} className="h-14 align-bottom" aria-sort={c === sorted ? "descending" : undefined}>
-                <Button variant="ghost" className="-mx-1.5 h-auto w-[calc(100%+0.75rem)] flex-col items-start gap-0 px-1.5 py-1" aria-label={`Sort by ${c.title}`} onClick={() => setBy(c.key)}>
-                  <span className="flex items-center gap-0.5 text-xs">{c.title}{c === sorted && <ArrowDown aria-hidden className="size-3" />}</span>
+                <Button variant="ghost" className="-mx-1.5 h-auto w-[calc(100%+0.75rem)] flex-col items-start gap-0 relative px-1.5 py-1" onClick={() => setBy(c.key)}>
+                  <span className="flex items-center gap-0.5 text-xs"><span className="sr-only">Sort by </span>{c.title}{c === sorted && <ArrowDown aria-hidden className="size-3" />}</span>
                   <span className="text-xs font-normal text-muted-foreground">{c.index}</span>
                 </Button>
               </TableHead>
