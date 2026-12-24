@@ -53,6 +53,8 @@ def _run(X, Y, engine: Any, problem=None, **kwargs: Any) -> tuple[Any, list[str]
     } | kwargs
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
         result = optimal_transport.analyze(problem, X, Y, engine=engine, **kwargs)
     return result, [str(w.message) for w in caught]
 

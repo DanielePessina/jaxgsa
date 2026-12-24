@@ -46,6 +46,8 @@ def _run(X, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
         result = rank.analyze(problem, X, Y, engine=engine, verbose=False, **kwargs)
     return result, [str(w.message) for w in caught]
 

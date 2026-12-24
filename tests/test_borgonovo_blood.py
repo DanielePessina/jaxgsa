@@ -37,6 +37,8 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 300):
 def _run(problem, X, Y, engine: Literal["jax", "blood"], **kwargs: Any):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
         r = borgonovo.analyze(problem, X, Y, engine=engine, verbose=False, **kwargs)
     assert isinstance(r, borgonovo.BorgonovoResult)
     return r, [str(w.message) for w in caught]

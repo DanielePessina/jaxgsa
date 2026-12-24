@@ -47,6 +47,8 @@ def _run(
 ) -> tuple[SobolResult, list[str]]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
         r = jaxgsa.sobol.analyze(design, Y, verbose=False, engine=engine, **kwargs)
     assert isinstance(r, SobolResult)
     return r, [str(w.message) for w in caught]

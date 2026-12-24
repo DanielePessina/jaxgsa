@@ -54,6 +54,8 @@ def _run(X, Y, engine: Any, rho: float = 0.0, **kwargs: Any) -> tuple[Any, list[
     kwargs = _SMALL | {"key": 0, "verbose": False} | kwargs
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
+        # Not from the engines: two test processes share one compile cache.
+        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
         result = vkoga.analyze(_problem(X.shape[1], rho), X, Y, engine=engine, **kwargs)
     return result, [str(w.message) for w in caught]
 

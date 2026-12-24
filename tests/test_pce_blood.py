@@ -41,6 +41,8 @@ def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[s
     for engine in ("jax", "blood"):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
+            # Not from the engines: two test processes share one compile cache.
+            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
             results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
