@@ -1,6 +1,7 @@
 """Python interface to the Blood kernels.
 
-A wheel brings its library. In the source folder, build it first with ``build.py``.
+Only the wheels for some platforms bring the library, so this import fails elsewhere. In a source
+checkout, ``engines/blood/build.py`` builds it.
 Outputs in float32 run in float32, and everything else runs in float64.
 """
 
@@ -12,10 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
-# The version of the interface to jaxgsa: the kernel functions below, their arguments and results.
-JAXGSA_INTERFACE = 1
-
-# What the compiled code needs, by the names of /proc/cpuinfo: Haswell, Zen or Armv8.2 with dot product.
+# What the compiled code needs, by the names of /proc/cpuinfo: Haswell, Zen or Armv8.2 with dot
+# product.
 _CPU_NEEDS = {
     "x86_64": ("flags", {"avx2", "bmi1", "bmi2", "f16c", "fma"}),
     "aarch64": ("Features", {"asimddp", "atomics"}),
@@ -29,15 +28,18 @@ def _check_cpu(info):
     missing = needs - set(line.split()) if line else set()
     if missing:
         raise ImportError(
-            f"jaxgsa-blood needs a newer processor: this one has no {', '.join(sorted(missing))}. "
-            "Use engine='jax' on this computer."
+            f"it needs a newer processor, because this one has no {', '.join(sorted(missing))}."
         )
 
 
+_LIBRARY = Path(__file__).with_name(
+    f"libjaxgsa_blood.{'dylib' if sys.platform == 'darwin' else 'so'}"
+)
+if not _LIBRARY.exists():
+    raise ModuleNotFoundError(f"{_LIBRARY.name} is not part of this installation")
 if sys.platform == "linux":
     _check_cpu(Path("/proc/cpuinfo").read_text())
-_SUFFIX = "dylib" if sys.platform == "darwin" else "so"
-_LIB = ct.CDLL(os.environ.get("JAXGSA_BLOOD_LIB", str(Path(__file__).with_name(f"libjaxgsa_blood.{_SUFFIX}"))))
+_LIB = ct.CDLL(str(_LIBRARY))
 # The kernels already use every core. With its own threads too, the OpenBLAS copy in a Linux wheel
 # makes them up to five times slower. This does not touch the OpenBLAS of numpy or SciPy.
 if hasattr(_LIB, "scipy_openblas_set_num_threads"):
@@ -164,7 +166,7 @@ def bootstrap(Y, d, *, second=False, n_bootstrap=1000, seed=0, level=0.95, with_
 
 
 def draws(Y, d, counts, *, second=False):
-    """Return the bootstrap draws ``(indices, S, R)`` for resample ``counts`` of shape ``(R, n)``."""
+    """Return the bootstrap draws ``(indices, S, R)`` for resample ``counts`` ``(R, n)``."""
     Y = _design(Y, d, second)
     counts = np.ascontiguousarray(counts, dtype=Y.dtype)
     if counts.ndim != 2 or counts.shape[1] != Y.shape[0] // _step(d, second):
@@ -174,7 +176,9 @@ def draws(Y, d, counts, *, second=False):
     return out
 
 
-def borgonovo(Y, all_idx, groups, *, grid_size=100, bw_factor=None, degenerate_tol=0.01, degenerate_bw=None):
+def borgonovo(
+    Y, all_idx, groups, *, grid_size=100, bw_factor=None, degenerate_tol=0.01, degenerate_bw=None
+):
     """Return Borgonovo's delta and the given-data S1 of every replicate.
 
     The arguments are those of jaxgsa's ``_run_delta_kernel``, without ``col_order``.
@@ -182,8 +186,8 @@ def borgonovo(Y, all_idx, groups, *, grid_size=100, bw_factor=None, degenerate_t
     Args:
         Y: Outputs ``(N, C)``.
         all_idx: Sample rows of each replicate, ``(R, N)``.
-        groups: Pairs ``(cls_idx, counts)``: class members ``(R, Dg, M, P)`` and the number of valid
-            members ``(R, Dg, M)`` or ``(R, 1, M)``.
+        groups: Pairs ``(cls_idx, counts)``: class members ``(R, Dg, M, P)`` and the number of
+            valid members ``(R, Dg, M)`` or ``(R, 1, M)``.
         grid_size: Points of the output grid.
         bw_factor: Bandwidth over standard deviation, or None for the Silverman rule.
         degenerate_tol: Share of the full-sample bandwidth below which a class gets the floor.
@@ -197,7 +201,9 @@ def borgonovo(Y, all_idx, groups, *, grid_size=100, bw_factor=None, degenerate_t
     rows = np.ascontiguousarray(all_idx, dtype=np.int32)
     members = [np.ascontiguousarray(c, dtype=np.int32) for c, _ in groups]
     sizes = [np.ascontiguousarray(n, dtype=np.int64) for _, n in groups]
-    layout = np.array([(c.shape[1], n.shape[1], *c.shape[2:]) for c, n in zip(members, sizes)], np.uint64)
+    layout = np.array(
+        [(c.shape[1], n.shape[1], *c.shape[2:]) for c, n in zip(members, sizes)], np.uint64
+    )
     d = sum(c.shape[1] for c in members)
     reps, cols = rows.shape[0], Y.shape[1]
     out = np.empty((reps, cols, 2 * d + 2), Y.dtype)
@@ -239,11 +245,12 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         ridge: Tikhonov parameter, or None for jaxgsa's default rule.
 
     Returns:
-        ``(S1, ST, S2, share, ratio, margin)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M, D, D)``,
-        ``(R,)``, ``(R,)`` and ``(R,)``. ``share`` is the smallest pivot share of the design and ``ratio``
-        the largest change of a total index when the ridge doubles. ``margin`` is a lower bound on
-        the smallest eigenvalue of ``Q' diag(w) Q``. Refit a resample by QR when its margin is not above
-        1e-7 in float64 or 3e-5 in float32. A NaN margin, with NaN in the rest, asks for that too.
+        ``(S1, ST, S2, share, ratio, margin)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M, D,
+        D)``, ``(R,)``, ``(R,)`` and ``(R,)``. ``share`` is the smallest pivot share of the design
+        and ``ratio`` the largest change of a total index when the ridge doubles. ``margin`` is a
+        lower bound on the smallest eigenvalue of ``Q' diag(w) Q``. Refit a resample by QR when
+        its margin is not above 1e-7 in float64 or 3e-5 in float32. A NaN margin, with NaN in the
+        rest, asks for that too.
     """
     Y = _columns(Y)
     Q, R0 = (np.ascontiguousarray(a, dtype=Y.dtype) for a in (Q, R0))
@@ -251,7 +258,9 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
     active = np.ascontiguousarray(active, dtype=np.uint8)
     (n, m), (p, d), r = Y.shape, active.shape, rows.shape[0]
     if Q.shape != (n, p) or R0.shape != (p, p) or rows.shape != (r, n):
-        raise ValueError(f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}")
+        raise ValueError(
+            f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}"
+        )
     out = np.empty((r, m * (2 * d + d * d) + 3), Y.dtype)
     _call("pce", Y, Q, R0, rows, active, n, p, m, d, float("nan") if ridge is None else ridge, out)
     s1, st, s2 = (out[:, i * m * d : (i + 1) * m * d if i < 2 else -3] for i in range(3))
@@ -266,7 +275,9 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
 
 
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
-    """Refit an order-2 HDMR expansion on row resamples, in float64, and return the indices of each refit.
+    """Refit an order-2 HDMR expansion on row resamples and return the indices of each refit.
+
+    It runs in float64.
 
     Args:
         B: Bases of every row from jaxgsa's ``build_basis``, ``(N, P + pairs * m1**2)`` with
@@ -279,18 +290,24 @@ def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
         ridge: Relative Tikhonov ridge.
 
     Returns:
-        ``(Sa, S, ok)`` of shapes ``(R, M, terms)``, ``(R, M, terms)`` and ``(R,)``: the inputs, then the
-        pairs. ``Sb`` is ``S - Sa``. Where ``ok`` is False a Cholesky factorization failed, the indices
-        are NaN and the caller has to refit that resample. A constant or non-finite output is also NaN,
-        with ``ok`` True.
+        ``(Sa, S, ok)`` of shapes ``(R, M, terms)``, ``(R, M, terms)`` and ``(R,)``: the inputs,
+        then the pairs. ``Sb`` is ``S - Sa``. Where ``ok`` is False a Cholesky factorization
+        failed, the indices are NaN and the caller has to refit that resample. A constant or
+        non-finite output is also NaN, with ``ok`` True.
     """
     Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
     rows = np.ascontiguousarray(rows, dtype=np.int32)
     m1, terms = n_intervals + 3, inputs * (inputs + 1) // 2
     n, m = Y.shape
     r = rows.shape[0]
-    if inputs < 2 or B.shape != (n, m1 * inputs + m1**2 * (terms - inputs)) or rows.shape != (r, n):
-        raise ValueError(f"shapes do not fit: B {B.shape}, Y {Y.shape}, rows {rows.shape}, inputs={inputs}")
+    if (
+        inputs < 2
+        or B.shape != (n, m1 * inputs + m1**2 * (terms - inputs))
+        or rows.shape != (r, n)
+    ):
+        raise ValueError(
+            f"shapes do not fit: B {B.shape}, Y {Y.shape}, rows {rows.shape}, inputs={inputs}"
+        )
     out = np.empty((r, 2 * m * terms + 1))
     _call("hdmr", Y, B, rows, n, m, inputs, m1, max_iter, ridge, out)
     sa, s = out[:, :-1].reshape(r, 2, m, terms).swapaxes(0, 1)
@@ -302,16 +319,18 @@ def hsic(X, Y, perms, *, bandwidth=1.0):
 
     Args:
         X: Inputs in [0, 1], ``(N, D)``.
-        Y: Outputs, scaled so that their squared differences neither overflow nor vanish, ``(N, M)``.
-            The kernel runs in float64 for any input, because compressing it needs the digits.
+        Y: Outputs, scaled so that their squared differences neither overflow nor vanish, ``(N,
+            M)``. The kernel runs in float64 for any input, because compressing it needs the
+            digits.
         perms: Row permutations of each output, ``(M, B, N)``.
         bandwidth: Multiplier on the median-heuristic width.
 
     Returns:
-        ``(own_y (M,), own_x (D,), raw (M, D), counts (M, D), without (M, D), full (M,))``: the HSIC of
-        each output and input with itself, of each output with each input, the number of permutations that
-        reach it, and the HSIC of each output with the product of the augmented kernels of all inputs but
-        one, and of all inputs. A column with a non-finite value gives NaN, with counts of 0.
+        ``(own_y (M,), own_x (D,), raw (M, D), counts (M, D), without (M, D), full (M,))``: the
+        HSIC of each output and input with itself, of each output with each input, the number of
+        permutations that reach it, and the HSIC of each output with the product of the augmented
+        kernels of all inputs but one, and of all inputs. A column with a non-finite value gives
+        NaN, with counts of 0.
     """
     Y = _columns(Y).astype(np.float64, copy=False)
     X = np.asarray(X, np.float64)
@@ -320,7 +339,9 @@ def hsic(X, Y, perms, *, bandwidth=1.0):
     if X.shape != (n, d) or perms.shape != (m, b, n):
         raise ValueError(f"shapes do not fit: X {X.shape}, Y {Y.shape}, perms {perms.shape}")
     bad_x, bad_y = ~np.isfinite(X).all(axis=0), ~np.isfinite(Y).all(axis=0)
-    x, y = (np.ascontiguousarray(np.where(bad, 0, a).T, Y.dtype) for bad, a in ((bad_x, X), (bad_y, Y)))
+    x, y = (
+        np.ascontiguousarray(np.where(bad, 0, a).T, Y.dtype) for bad, a in ((bad_x, X), (bad_y, Y))
+    )
     out = np.empty(m * (3 * d + 2) + d, Y.dtype)
     _call("hsic", y, x, perms, n, d, m, b, bandwidth**2, out)
     own_x = np.where(bad_x, np.nan, out[m * (3 * d + 2) :])
@@ -370,7 +391,8 @@ def vkoga_cv(
     fold = np.ascontiguousarray(fold, np.int32)
     gammas, ridges = (np.ascontiguousarray(a, np.float64).ravel() for a in (gammas, ridges))
     jobs = gammas.size * n_folds
-    # From one worker per core on, the thread pool is the limit, and no core waits for a batch to end.
+    # From one worker per core on, the thread pool is the limit, and no core waits for a
+    # batch to end.
     workers = jobs if workers is None or workers >= os.cpu_count() else workers
     out = np.empty((gammas.size, n_folds, ridges.size, Y.shape[1]))
     x, y = _rows(X), _rows(Y)
@@ -392,7 +414,7 @@ def vkoga_cv(
 
 
 def vkoga_fit(X, Y, gamma, ridge, *, max_centers, tol_power=5e-8, tol_residual=1e-4):
-    """Return ``(rows, coefficients)`` of the surrogate: the ``m`` centres and ``(m, S)`` values."""
+    """Return the ``m`` centres of the surrogate and its coefficients ``(m, S)``."""
     cap = min(max_centers, X.shape[0])
     picks, coef = np.empty(cap, np.int32), np.empty((cap, Y.shape[1]))
     _call(
@@ -412,7 +434,10 @@ def vkoga_fit(X, Y, gamma, ridge, *, max_centers, tol_power=5e-8, tol_residual=1
 
 
 def vkoga_eval(U, centers, coef, mean, gamma, *, group=1):
-    """Return the surrogate at the rows of ``U``, or its means over groups of rows, ``(rows / group, S)``."""
+    """Return the surrogate at the rows of ``U``, or its means over groups of rows.
+
+    The shape is ``(rows / group, S)``.
+    """
     U, coef, mean = (np.ascontiguousarray(a, np.float64) for a in (U, coef, mean))
     out = np.empty((U.shape[0] // group, mean.size))
     _call("vkoga_eval", U, _rows(centers), coef, mean, U.shape[1], group, gamma, out)
@@ -433,13 +458,15 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         workers: Most solves to hold in memory at a time, or None for as many as the cores can run.
 
     Returns:
-        ``(cost, advective, error, scale)``: per class, ``(R, G, M)``, the cost, the squared distance
-        between the means and the last error, and twice the total variance per replicate, ``(R,)``.
+        ``(cost, advective, error, scale)``: per class, ``(R, G, M)``, the cost, the squared
+        distance between the means and the last error, and twice the total variance per replicate,
+        ``(R,)``.
     """
     rows, classes, counts = (np.ascontiguousarray(a, np.int32) for a in (rows, classes, counts))
     if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Z.shape[0]):
         raise ValueError(
-            f"shapes do not fit: Z {Z.shape}, rows {rows.shape}, classes {classes.shape}, counts {counts.shape}"
+            f"shapes do not fit: Z {Z.shape}, rows {rows.shape}, "
+            f"classes {classes.shape}, counts {counts.shape}"
         )
     if workers is None or workers >= os.cpu_count():
         workers = max(counts.size, 1)
@@ -468,12 +495,15 @@ def rank(X, Y, rows):
         X: Inputs, ``(N, D)``.
         Y: Outputs, ``(N, S)``. The kernel runs in float64. A variance below the smallest normal
             number of the type of ``Y`` counts as 0 and gives NaN.
-        rows: Rows of each estimate, ``(R, m)``, all different within one estimate. Tied inputs keep the
-            order of these rows.
+        rows: Rows of each estimate, ``(R, m)``, all different within one estimate. Tied inputs
+            keep the order of these rows.
     """
     rows = np.ascontiguousarray(rows, np.int32)
     if X.shape[0] != Y.shape[0] or (rows.size and not 0 <= rows.min() <= rows.max() < X.shape[0]):
-        raise ValueError(f"shapes do not fit: X {X.shape}, Y {Y.shape}, rows {rows.shape} up to {rows.max(initial=0)}")
+        raise ValueError(
+            f"shapes do not fit: X {X.shape}, Y {Y.shape}, "
+            f"rows {rows.shape} up to {rows.max(initial=0)}"
+        )
     out = np.empty((rows.shape[0], Y.shape[1], X.shape[1]))
     # JAX on a CPU takes a variance below the smallest normal number of its type for 0.
     least = float(np.finfo(Y.dtype).tiny)
@@ -494,10 +524,14 @@ def pawn(Y, classes, rows, *, n_classes, statistic):
     rows, classes = (np.ascontiguousarray(a, np.int32) for a in (rows, np.asarray(classes).T))
     n, code = Y.shape[0], ("median", "max", "mean").index(statistic)
     if rows.shape[1:] != (n,) or classes.shape[1:] != (n,):
-        raise ValueError(f"shapes do not fit: Y {Y.shape}, classes {classes.T.shape}, rows {rows.shape}")
+        raise ValueError(
+            f"shapes do not fit: Y {Y.shape}, classes {classes.T.shape}, rows {rows.shape}"
+        )
     for a, low, high in ((rows, 0, n), (classes, -1, n_classes)):
         if a.size and not low <= a.min() <= a.max() < high:
-            raise ValueError(f"expected values from {low} to {high - 1}, got {a.min()} to {a.max()}")
+            raise ValueError(
+                f"expected values from {low} to {high - 1}, got {a.min()} to {a.max()}"
+            )
     out = np.empty((rows.shape[0], Y.shape[1], classes.shape[0]))
     _call(
         "pawn",

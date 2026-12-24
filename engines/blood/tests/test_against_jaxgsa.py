@@ -4,11 +4,10 @@ import jax.numpy as jnp
 import jaxgsa
 import numpy as np
 import pytest
+from jaxgsa._engines import blood
 from jaxgsa.benchmarks import ishigami, sobol_g
 from jaxgsa.sobol._analyze import _separate_output_values
 from jaxgsa.sobol._estimators import moment_form
-
-import jaxgsa_blood
 
 BENCH = {"ishigami": ishigami, "sobol_g": sobol_g}
 
@@ -37,7 +36,7 @@ def wave(slices):
 def test_single_output_matches_jaxgsa(name, n, second):
     s, y, Y = design(BENCH[name].PROBLEM, n, second, BENCH[name].evaluate)
     ref = jaxgsa.sobol.analyze(s, jnp.asarray(y), verbose=False)
-    S1, ST, S2 = jaxgsa_blood.point(Y, len(s.problem.names), second=second)
+    S1, ST, S2 = blood.point(Y, len(s.problem.names), second=second)
     np.testing.assert_allclose(S1[:, 0], ref.S1, atol=1e-10)
     np.testing.assert_allclose(ST[:, 0], ref.ST, atol=1e-10)
     if second:
@@ -49,7 +48,7 @@ def test_single_output_matches_jaxgsa(name, n, second):
 def test_many_outputs_match_jaxgsa(slices, second):
     s, y, Y = design(sobol_g.PROBLEM, 512, second, wave(slices))
     ref = jaxgsa.sobol.analyze(s, jnp.asarray(y), verbose=False)
-    S1, ST, S2 = jaxgsa_blood.point(Y, 8, second=second)
+    S1, ST, S2 = blood.point(Y, 8, second=second)
     np.testing.assert_allclose(S1.T, ref.S1, atol=1e-8)
     np.testing.assert_allclose(ST.T, ref.ST, atol=1e-8)
     if second:
@@ -60,7 +59,7 @@ def test_many_outputs_match_jaxgsa(slices, second):
 def test_analytical(name):
     bm = BENCH[name]
     s, _, Y = design(bm.PROBLEM, 16384, True, bm.evaluate)
-    S1, ST, _ = jaxgsa_blood.point(Y, len(s.problem.names), second=True)
+    S1, ST, _ = blood.point(Y, len(s.problem.names), second=True)
     exact = bm.analytical_indices()
     S1x, STx = (exact["S1"], exact["ST"]) if isinstance(exact, dict) else exact[:2]
     np.testing.assert_allclose(S1[:, 0], S1x, atol=0.01)
@@ -74,7 +73,7 @@ def test_draws_match_jaxgsa_for_the_same_resamples(slices, second):
     n, d = 128, 8
     _, _, Y = design(sobol_g.PROBLEM, n, second, wave(slices))
     counts = np.random.default_rng(0).multinomial(n, np.full(n, 1 / n), size=50).astype(float)
-    got = jaxgsa_blood.draws(Y, d, counts, second=second)
+    got = blood.draws(Y, d, counts, second=second)
     A, AB, BA, B = _separate_output_values(jnp.asarray(Y), d, second)
     feats, finalize = moment_form("saltelli-jansen", second, d)
     up = np.triu_indices(d, 1)
@@ -93,7 +92,7 @@ def test_intervals_agree_statistically():
     """The random draws differ, so compare widths and centres over many outputs."""
     s, y, Y = design(sobol_g.PROBLEM, 512, True, wave(20))
     ref = jaxgsa.sobol.analyze(s, jnp.asarray(y), n_bootstrap=4000, key=0, verbose=False)
-    got = jaxgsa_blood.bootstrap(Y, 8, second=True, n_bootstrap=4000)
+    got = blood.bootstrap(Y, 8, second=True, n_bootstrap=4000)
     for part, conf in ((got[:8], ref.S1_conf), (got[8:16], ref.ST_conf)):
         want = np.moveaxis(np.asarray(conf), 0, -1).swapaxes(0, 1)
         width = want[..., 1] - want[..., 0]
@@ -110,9 +109,9 @@ def test_constant_a_and_b_is_nan(slices, value):
     """Constant A and B rows make every index undefined, whatever the other rows hold."""
     n, d = 100, 3
     Y = np.full((n, d + 2, slices), value)
-    assert all(np.isnan(x).all() for x in jaxgsa_blood.point(Y.reshape(-1, slices), d)[:2])
+    assert all(np.isnan(x).all() for x in blood.point(Y.reshape(-1, slices), d)[:2])
     Y[:, 1 : d + 1] += np.random.default_rng(0).normal(size=(n, d, slices))
-    assert all(np.isnan(x).all() for x in jaxgsa_blood.point(Y.reshape(-1, slices), d)[:2])
+    assert all(np.isnan(x).all() for x in blood.point(Y.reshape(-1, slices), d)[:2])
 
 
 def test_constant_resamples_are_nan_and_others_are_not():
@@ -121,7 +120,7 @@ def test_constant_resamples_are_nan_and_others_are_not():
     Y = np.zeros((n, d + 2))
     Y[5] = 1.0
     counts = np.random.default_rng(0).multinomial(n, np.full(n, 1 / n), size=200).astype(float)
-    got = jaxgsa_blood.draws(Y.reshape(-1, 1), d, counts)
+    got = blood.draws(Y.reshape(-1, 1), d, counts)
     missed = counts[:, 5] == 0
     assert missed.any() and not missed.all()
     assert np.isnan(got[:, 0][:, missed]).all()
@@ -140,8 +139,8 @@ def test_non_finite_output_makes_every_index_of_its_slice_nan(slices, second, ba
     clean = np.random.default_rng(0).normal(size=(n * step, slices)).astype(dtype)
 
     def fields(Y):
-        point = [x for x in jaxgsa_blood.point(Y, d, second=second) if x is not None]
-        return [*point, jaxgsa_blood.bootstrap(Y, d, second=second, n_bootstrap=20).swapaxes(1, 2)]
+        point = [x for x in blood.point(Y, d, second=second) if x is not None]
+        return [*point, blood.bootstrap(Y, d, second=second, n_bootstrap=20).swapaxes(1, 2)]
 
     want = fields(clean)
     for row in range(step):
@@ -154,12 +153,12 @@ def test_non_finite_output_makes_every_index_of_its_slice_nan(slices, second, ba
 
 def test_large_offset_and_scale_do_not_move_the_indices():
     _, _, Y = design(sobol_g.PROBLEM, 1024, True, wave(3))
-    a = jaxgsa_blood.point(Y, 8, second=True)
-    b = jaxgsa_blood.point(1e-9 * Y + 1e-3, 8, second=True)
+    a = blood.point(Y, 8, second=True)
+    b = blood.point(1e-9 * Y + 1e-3, 8, second=True)
     for x, z in zip(a, b, strict=True):
         np.testing.assert_allclose(x, z, atol=1e-6)
 
 
 def test_bad_row_count_is_refused():
     with pytest.raises(ValueError, match="Saltelli"):
-        jaxgsa_blood.point(np.zeros((11, 1)), 3)
+        blood.point(np.zeros((11, 1)), 3)

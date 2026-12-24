@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-
-import jaxgsa_blood as gb
+from jaxgsa._engines import blood as gb
 
 STATISTICS = {"median": np.median, "max": np.max, "mean": np.mean}
 

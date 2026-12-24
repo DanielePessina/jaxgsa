@@ -1,7 +1,7 @@
 """Find the optional compiled engines behind ``engine="blood"``.
 
-The kernels live in a separate package, ``jaxgsa-blood``, with one wheel per
-platform. jaxgsa imports it on first use.
+jaxgsa imports an engine on first use. So a library that is missing or does
+not fit this computer affects neither ``import jaxgsa`` nor ``engine="jax"``.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import platform
 import sys
 from collections.abc import Callable
 from functools import partial
-from importlib.metadata import entry_points
+from importlib import import_module
 from types import ModuleType
 
 import jax
@@ -22,66 +22,37 @@ from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.moments import power_of_two_scale
 
-# The version of the kernel functions that the ``_blood.py`` adapters call. When a function, its
-# arguments or its result change, raise it together with ``JAXGSA_INTERFACE`` and the second part
-# of the version of the engine package. So interface 1 is jaxgsa-blood 0.1.*, and the extra of a
-# released jaxgsa never installs an engine with another interface.
-INTERFACE = 1
-
-# Engines by the name a user types: the package, and the platforms it has wheels for.
-_ENGINES = {
-    "blood": (
-        "jaxgsa-blood",
-        {("darwin", "arm64"), ("linux", "x86_64"), ("linux", "aarch64")},
-    )
-}
+# The module of each engine name. An engine can move to its own package with a change here.
+_ENGINES = {"blood": "jaxgsa._engines.blood"}
 
 
 def load_engine(name: str, method: str) -> ModuleType:
     """Import the compiled kernels of an engine.
-
-    An engine is a package with an entry point ``name`` in the group
-    ``jaxgsa.engines``. The entry point is a module with the kernel functions
-    and the integer ``JAXGSA_INTERFACE``.
 
     Args:
         name: Name of the engine, as in ``engine="blood"``.
         method: Name of the calling method, for the message.
 
     Returns:
-        The module.
+        The module with the kernel functions.
 
     Raises:
-        ImportError: If the package is missing, does not load, or has another
-            interface version. jaxgsa never changes to JAX by itself.
+        ImportError: If this installation has no such engine, or it does not
+            load. jaxgsa never changes to JAX by itself.
     """
-    package, platforms = _ENGINES[name]
-    use_jax = "Use engine='jax' instead."
-    found = next(iter(entry_points(group="jaxgsa.engines", name=name)), None)
-    if found is None:
-        here = (sys.platform, platform.machine())
-        if here not in platforms:
-            raise ImportError(
-                f"{method}: engine={name!r} needs {package}, which has no version for "
-                f"{' '.join(here)}. {use_jax}"
-            )
-        raise ImportError(
-            f"{method}: engine={name!r} needs {package}, which is not on PyPI yet. "
-            f"Build it as engines/{name}/README.md in the jaxgsa repository says. {use_jax}"
-        )
     try:
-        module = found.load()
-    except Exception as err:  # a broken package can raise anything, for example a SyntaxError
+        return import_module(_ENGINES[name])
+    except ModuleNotFoundError as err:
         raise ImportError(
-            f"{method}: engine={name!r}: {package} does not load: {err} {use_jax}"
+            f"{method}: this installation of jaxgsa has no compiled engine {name!r}. It is "
+            "experimental and comes only with the wheels on PyPI for macOS on Apple silicon and "
+            "for Linux with glibc on x86-64 and arm64. This computer is "
+            f"{sys.platform} {platform.machine()}. Use engine='jax' instead."
         ) from err
-    version = getattr(module, "JAXGSA_INTERFACE", None)
-    if version != INTERFACE:
+    except Exception as err:  # a broken library can raise anything, for example an OSError
         raise ImportError(
-            f"{method}: {package} has interface version {version}, and this jaxgsa needs "
-            f"{INTERFACE}. Update jaxgsa and {package} together. {use_jax}"
-        )
-    return module
+            f"{method}: engine={name!r} does not load: {err} Use engine='jax' instead."
+        ) from err
 
 
 def host_outputs(Y: Array, method: str) -> np.ndarray:

@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["ziglang==0.17.1"]
 # ///
-"""Build the library and the wheel of one platform.
+"""Build the compiled engine and the jaxgsa wheel of one platform.
 
 Usage: ``uv run --script build.py [macos-arm64 | linux-x86_64 | linux-arm64]``. The Linux ones build
 on a Mac too. It needs Blood and clang, see README.md.
@@ -19,10 +19,10 @@ from importlib.util import find_spec
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PACKAGE, NOTICES = HERE / "src/jaxgsa_blood", HERE / "licenses"
+ROOT = HERE.parents[1]
+PACKAGE, NOTICES = ROOT / "src/jaxgsa/_engines/blood", HERE / "licenses"
 # Blood's target, the wheel's tag and, for OpenBLAS on Linux, uv's platform and the wheel's hash.
-# The macOS and glibc versions are those of jaxlib. With a newer one, uv would silently choose an
-# old jaxgsa without the extra on the systems in between.
+# The macOS and glibc versions are those of jaxlib. Other systems get the pure Python wheel.
 PLATFORMS = {
     "macos-arm64": ("aarch64-apple-darwin", "macosx_11_0_arm64", None, None),
     "linux-x86_64": (
@@ -179,7 +179,7 @@ def main(name: str) -> None:
             folder=stage,
             **env,
         )
-    run("uv", "build", "--wheel", "--out-dir", str(HERE / "dist"), str(HERE), JAXGSA_BLOOD_TAG=tag)
+    run("uv", "build", "--wheel", "--out-dir", str(ROOT / "dist"), str(ROOT), JAXGSA_ENGINE_TAG=tag)
 
 
 def toolchain_folder(blood: Path) -> Path:

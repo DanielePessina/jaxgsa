@@ -4,9 +4,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jaxgsa._core.partition import _build_class_indices, _categorical_class_layout, _class_layout
+from jaxgsa._engines import blood
 from jaxgsa.borgonovo._analyze import _run_delta_kernel
-
-import jaxgsa_blood
 
 TOL = {np.float32: 1e-4, np.float64: 1e-10}
 SETTINGS = {"grid_size": 100, "bw_factor": None, "degenerate_tol": 0.01, "degenerate_bw": None}
@@ -50,7 +49,7 @@ def _compare(y, rows, groups, dtype, tol=None, **changes):
     y = y.astype(dtype)
     pairs = [(jnp.asarray(c), jnp.asarray(n)) for c, n in groups]
     want = _run_delta_kernel(jnp.asarray(y), jnp.asarray(rows), pairs, None, slice_chunk_size=None, **settings)
-    got = jaxgsa_blood.borgonovo(y, rows, groups, **settings)
+    got = blood.borgonovo(y, rows, groups, **settings)
     for g, w in zip(got, want):
         assert g.shape == w.shape
     assert got[0].dtype == dtype
@@ -112,8 +111,8 @@ def test_categorical_groups_match_jaxgsa(dtype):
 def test_one_count_row_serves_every_input():
     x, rows, groups = _layout(200, 3)
     y = _outputs(x)
-    full = jaxgsa_blood.borgonovo(y, rows, groups)
-    shared = jaxgsa_blood.borgonovo(y, rows, [(groups[0][0], groups[0][1][:, :1])])
+    full = blood.borgonovo(y, rows, groups)
+    shared = blood.borgonovo(y, rows, [(groups[0][0], groups[0][1][:, :1])])
     np.testing.assert_allclose(shared[0], full[0], rtol=1e-12)
 
 
@@ -134,11 +133,11 @@ def test_non_finite_column_is_nan_and_leaves_the_others_alone(bad):
     """JAX gives S1 = 0 here, so this checks the rule of the Blood kernel by itself."""
     x, rows, groups = _layout(200, 3)
     y = _outputs(x)
-    clean = jaxgsa_blood.borgonovo(y, rows, groups)
+    clean = blood.borgonovo(y, rows, groups)
     for row in (0, 77, 199):
         dirty = y.copy()
         dirty[row, 1] = bad
-        got = jaxgsa_blood.borgonovo(dirty, rows, groups)
+        got = blood.borgonovo(dirty, rows, groups)
         assert np.isnan(got[0][:, 1]).all() and np.isnan(got[1][:, 1]).all()
         np.testing.assert_allclose(np.delete(got[0], 1, axis=1), np.delete(clean[0], 1, axis=1), rtol=1e-12)
 
@@ -148,11 +147,11 @@ def test_bad_layouts_are_refused():
     y = _outputs(x)
     members, counts = groups[0]
     with pytest.raises(RuntimeError):
-        jaxgsa_blood.borgonovo(y[:-1], rows, groups)
+        blood.borgonovo(y[:-1], rows, groups)
     with pytest.raises(RuntimeError):
-        jaxgsa_blood.borgonovo(y, rows, [(members, counts + 1000)])
+        blood.borgonovo(y, rows, [(members, counts + 1000)])
     outside = np.array(members)
     outside[1, 2, 3, 0] = 100
     with pytest.raises(RuntimeError):
-        jaxgsa_blood.borgonovo(y, rows, [(outside, counts)])
-    assert np.isfinite(jaxgsa_blood.borgonovo(y, rows, groups)[0]).all()
+        blood.borgonovo(y, rows, [(outside, counts)])
+    assert np.isfinite(blood.borgonovo(y, rows, groups)[0]).all()

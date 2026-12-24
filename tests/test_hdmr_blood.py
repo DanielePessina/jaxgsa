@@ -1,8 +1,7 @@
 """The ``engine="blood"`` of ``hdmr.analyze`` against JAX.
 
 Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the ``jaxgsa-blood`` package, which is not a dependency.
-Without it they are skipped.
+comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -20,10 +19,10 @@ import jaxgsa
 from jaxgsa import hdmr
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "hdmr")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hdmr")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 FIELDS = ("Sa", "Sb", "S", "ST")
 
@@ -138,13 +137,13 @@ def test_an_infinite_input_gives_nan_in_the_same_draws():
 @pytest.mark.parametrize("x64", [False, True])
 def test_float32_data_is_fitted_in_float64(x64, monkeypatch):
     """The Blood kernel must run, and its draws must be those of the float64 fit."""
-    module, dtypes = importlib.import_module("jaxgsa_blood"), []
+    module, dtypes = importlib.import_module("jaxgsa._engines.blood"), []
 
     def spy(B, *args, **kwargs):
         dtypes.append(B.dtype)
         return module.hdmr(B, *args, **kwargs)
 
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", SimpleNamespace(JAXGSA_INTERFACE=1, hdmr=spy))
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", SimpleNamespace(hdmr=spy))
     with jax.enable_x64(x64):
         got, _ = _compare(*_data((2,), "float32"), tol=1e-6)
     assert dtypes == [np.float64]
@@ -159,9 +158,7 @@ def test_a_resample_the_kernel_cannot_fit_is_fitted_by_jax(monkeypatch):
         shape = (len(rows), Y.shape[1], inputs * (inputs + 1) // 2)
         return np.full(shape, np.nan), np.full(shape, np.nan), np.zeros(len(rows), bool)
 
-    monkeypatch.setitem(
-        sys.modules, "jaxgsa_blood", SimpleNamespace(JAXGSA_INTERFACE=1, hdmr=give_up)
-    )
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", SimpleNamespace(hdmr=give_up))
     with jax.enable_x64(True):
         got, _ = _compare(*_data((3, 2)), n_bootstrap=3)
         assert np.isfinite(got.ci.replicates["ST"]).all()
@@ -196,6 +193,6 @@ def test_the_engine_argument_is_checked(monkeypatch):
                 hdmr.analyze(problem, X, Y, engine="blood", **boot, **option)
         with pytest.raises(ValueError, match="n_bootstrap"):
             hdmr.analyze(problem, X, Y, engine="blood", verbose=False)
-        monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
-        with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*jaxgsa-blood"):
+        monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+        with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*no compiled engine"):
             hdmr.analyze(problem, X, Y, engine="blood", **boot)
