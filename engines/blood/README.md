@@ -1,17 +1,14 @@
-# jaxgsa-blood
+# The compiled engine of jaxgsa
 
-Compiled CPU kernels for [jaxgsa](https://github.com/DanielePessina/jaxgsa), written in
-[Blood](https://github.com/anomalyco/blood). This is a beta: numbers are tested against jaxgsa's
-own kernels, but the options and the interface can still change.
-
-It is not on PyPI yet. Once it is, `uv add "jaxgsa[blood]"` will install it. Until then, build it as
-described under Development.
+This folder holds the source of `engine="blood"`: compiled CPU kernels for jaxgsa, written in
+[Blood](https://github.com/anomalyco/blood). The engine is experimental. It comes with jaxgsa's
+wheels for macOS on Apple silicon and for Linux, so users install only jaxgsa.
 
 ```python
 result = jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood")
 ```
 
-The ready-built wheels need no compiler. The default stays `engine="jax"`. The result has the
+The default stays `engine="jax"`. The result has the
 same fields with both engines. Some options exist only with `engine="jax"` and raise an error here;
 the docstring of each `analyze` lists them. This engine has no gradients and does not use a GPU.
 
@@ -27,8 +24,8 @@ where this engine gives values.
 | Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
 
-There are no wheels for Windows, Intel Macs or Alpine Linux. There, `engine="blood"` raises an
-error that says so. It never changes to JAX by itself.
+Other systems, such as Windows, get jaxgsa's pure Python wheel. So does everybody who installs from
+source. There, `engine="blood"` raises an error that says so. It never changes to JAX by itself.
 
 ## Methods
 
@@ -54,17 +51,17 @@ Nobody needs this folder to work on jaxgsa. To change the kernels you need:
 3. [uv](https://docs.astral.sh/uv/)
 
 ```sh
-uv run --script build.py                 # library and wheel for this computer
+uv run --script build.py                 # library and jaxgsa wheel for this computer
 uv run --script build.py linux-x86_64    # or macos-arm64, linux-arm64; Linux wheels build on a Mac too
 ```
 
-Then, from the jaxgsa folder, install the wheel and run both sets of tests:
+The library goes to `src/jaxgsa/_engines/blood`, where git ignores it, and the wheel to `dist`. After a
+build for this computer, `uv sync` in the jaxgsa folder uses the library. Run both sets of tests there:
 
 ```sh
-uv pip install engines/blood/dist/jaxgsa_blood-*macosx*.whl
-uv run --no-sync pytest engines/blood/tests -c engines/blood/pytest.ini
-uv run --no-sync pytest tests/test_*_blood.py
-uv run --no-sync python engines/blood/bench/compare.py    # times and differences of both engines
+uv run pytest engines/blood/tests -c engines/blood/pytest.ini
+uv run pytest tests/test_*_blood.py
+uv run python engines/blood/bench/compare.py    # times and differences of both engines
 ```
 
 | Path | Contents |
@@ -77,14 +74,11 @@ uv run --no-sync python engines/blood/bench/compare.py    # times and difference
 | `kernels/vkoga.blood` | Choice of centres, ridge solves, evaluation of the surrogate |
 | `kernels/ot.blood` | Sinkhorn iterations, damped Newton steps, decreasing `epsilon` |
 | `kernels/rank.blood`, `pawn.blood` | One pass over the sorted sample per resample |
-| `src/jaxgsa_blood/__init__.py` | The NumPy functions that jaxgsa calls |
-| `build.py`, `linux_cc.sh`, `hatch_build.py` | Library, float32 kernels, Linux linker, wheel tag |
+| `../../src/jaxgsa/_engines/blood/__init__.py` | The NumPy functions that jaxgsa calls |
+| `build.py`, `linux_cc.sh`, `hatch_build.py` | Library, float32 kernels, Linux linker, contents and tag of the wheel |
 
-If a function in `__init__.py` is new, or its arguments or result change, raise three numbers
-together: `JAXGSA_INTERFACE` there, `INTERFACE` in `src/jaxgsa/_core/engines.py`, and the second
-part of the version in `pyproject.toml`. Interface 1 is version 0.1.*. A test checks this.
-
-There is no source distribution, because pip would try to compile it on platforms without a wheel.
+Without `build.py`, `uv build` gives the source distribution and the pure Python wheel, and neither
+contains a library. `scripts/check_dist.py` checks the files of a release.
 
 ## Licences
 

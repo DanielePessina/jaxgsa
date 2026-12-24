@@ -1162,11 +1162,10 @@ def analyze(
             large: ``n_bootstrap`` copies of the index array. Turn it on to
             recompute an interval at another level without re-running the
             analysis.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs a compiled CPU kernel from the separate
-            ``jaxgsa-blood`` package, on the same classes and resamples. It has
-            no slice batches, so it refuses ``slice_chunk_size``. It works in
-            float64 for float32 data too.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
+            classes and resamples. It has no slice batches, so it refuses
+            ``slice_chunk_size``. It works in float64 for float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -1176,8 +1175,8 @@ def analyze(
         ``invalid``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``statistic`` is
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Beta: `engine="blood"` in the `analyze` of `sobol`, `borgonovo`, `pce`, `hdmr`, `hsic`, `vkoga`, `optimal_transport`, `rank` and `pawn`. It runs compiled CPU kernels from a separate package, `jaxgsa-blood` (folder `engines/blood`, not on PyPI yet), for macOS on Apple silicon and for Linux. The default stays `engine="jax"`, and its results do not change. If the package is missing or has no version for the computer, `analyze` raises an error and does not change to JAX. The name and the place of the keyword can still change. Known limit: for `vkoga` with float32 data and a small `gamma`, `result.predict` can be much worse than with `engine="jax"` (error 7.1 instead of 0.16 in one test at `gamma=0.05`). `rmse` and a warning show it, the indices are not affected, and float64 data avoids it.
+- Experimental: `engine="blood"` on `analyze` of `sobol`, `borgonovo`, `pce`, `hdmr`, `hsic`, `vkoga`, `optimal_transport`, `rank` and `pawn`. It runs compiled CPU kernels that come with jaxgsa on macOS (Apple silicon) and Linux (x86-64 and arm64, glibc 2.27). On other systems, and after an installation from source, it raises an error that says so. This is experimental: the keyword can still change. The engine has no gradients and does not use a GPU, and some options exist only with `engine="jax"`. The default stays `engine="jax"`. See the guide page "Compiled engine". Known limit: for `vkoga` with float32 data and a small `gamma`, `result.predict` can be much worse than with `engine="jax"` (error 7.1 instead of 0.16 in one test at `gamma=0.05`). `rmse` and a warning show it, the indices are not affected, and float64 data avoids it.
 
 ### Fixed
 

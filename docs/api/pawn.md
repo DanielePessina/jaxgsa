@@ -13,6 +13,7 @@ jaxgsa.pawn.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> PAWNResult | IrregularResult
 ```
 
@@ -127,6 +128,7 @@ level count rather than `n_classes`.
 | `slice_chunk_size` | `None` | Flattened `T*K` output columns per kernel call. `None` derives one from the memory budget (`jaxgsa.config.set_memory_budget`). Peak memory is dominated by the ECDF tables, roughly `2 * slice_chunk_size * D * N * n_classes` elements, because the inner `vmap` holds a full `(N, n_classes)` table per (column, parameter) pair. Lower it when a time-series output runs the device out of memory. It changes no index: output columns are independent. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. Every index and interval of an output that holds a NaN or an infinity is then NaN. The other outputs do not change. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps the per-resample indices on `result.ci.replicates`, `n_bootstrap` copies of the index array. Turn it on to recompute an interval at another level without re-running the analysis. |
 
 ## PAWNResult

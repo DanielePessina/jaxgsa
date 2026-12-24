@@ -9,8 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
-import jaxgsa_blood
+from jaxgsa._engines import blood
 
 host = pytest.importorskip("jaxgsa.hdmr._resample")
 
@@ -37,7 +36,7 @@ def _by_jax(basis, y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
 
 
 def _compare(basis, y, rows, tol=1e-7, **options):
-    sa, s, ok = jaxgsa_blood.hdmr(basis, y, rows, **options)
+    sa, s, ok = blood.hdmr(basis, y, rows, **options)
     assert ok.all()
     for got, want in zip((sa, s), _by_jax(basis, y, rows, **options)):
         assert got.shape == want.shape
@@ -73,7 +72,7 @@ def test_an_input_that_does_not_fill_its_bounds(low):
 def test_a_hard_case_matches_forty_digits():
     want = json.loads(Path(__file__).with_name("exact_hdmr.json").read_text())
     basis, y, rows = _case(**want["case"])
-    sa, s, ok = jaxgsa_blood.hdmr(basis, y, rows, inputs=want["case"]["d"])
+    sa, s, ok = blood.hdmr(basis, y, rows, inputs=want["case"]["d"])
     assert ok.all()
     np.testing.assert_allclose(sa[0, 0], want["Sa"], rtol=0, atol=1e-7)
     np.testing.assert_allclose(s[0, 0], want["S"], rtol=0, atol=1e-7)
@@ -94,7 +93,7 @@ def test_an_input_that_never_moves_is_left_out():
 @pytest.mark.parametrize("scale", [1e-150, 1e-3, 1e150])
 def test_the_units_of_the_output_do_not_matter(scale):
     basis, y, rows = _case()
-    one = jaxgsa_blood.hdmr(basis, y, rows, inputs=3)
+    one = blood.hdmr(basis, y, rows, inputs=3)
     for got, want in zip(_compare(basis, y * scale, rows, inputs=3), one):
         np.testing.assert_allclose(got, want, rtol=0, atol=1e-7)
 
@@ -117,15 +116,15 @@ def test_constant_and_non_finite_outputs(bad):
 def test_a_failed_factorization_is_reported():
     """Without a ridge, functions that no row reaches leave a block singular."""
     basis, y, rows = _case(600, 2, 3, low=0.95, n_intervals=4)
-    sa, s, ok = jaxgsa_blood.hdmr(basis, y, rows, inputs=3, n_intervals=4, ridge=0.0)
+    sa, s, ok = blood.hdmr(basis, y, rows, inputs=3, n_intervals=4, ridge=0.0)
     assert not ok.any()
     assert np.isnan(sa).all() and np.isnan(s).all()
 
 
 def test_resamples_do_not_depend_on_their_batch():
     basis, y, rows = _case(300, 2, r=150)
-    whole = jaxgsa_blood.hdmr(basis, y, rows, inputs=3)
-    alone = jaxgsa_blood.hdmr(basis, y, rows[-3:], inputs=3)
+    whole = blood.hdmr(basis, y, rows, inputs=3)
+    alone = blood.hdmr(basis, y, rows[-3:], inputs=3)
     for got, want in zip(alone[:2], whole[:2]):
         np.testing.assert_allclose(got, want[-3:], rtol=0, atol=1e-9)
 
@@ -133,4 +132,4 @@ def test_resamples_do_not_depend_on_their_batch():
 def test_wrong_shapes_are_refused():
     basis, y, rows = _case()
     with pytest.raises(ValueError, match="shapes do not fit"):
-        jaxgsa_blood.hdmr(basis[:, 1:], y, rows, inputs=3)
+        blood.hdmr(basis[:, 1:], y, rows, inputs=3)
