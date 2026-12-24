@@ -15,6 +15,11 @@ from jaxgsa.optimal_transport._solver import _loop_potential
 from jaxgsa.optimal_transport._solver import _newton_potential as _newton_parts
 
 
+def _only_plain_updates(monkeypatch):
+    monkeypatch.setattr(solver, "_RELAX_MAX", 1.0)
+    monkeypatch.setattr(solver, "_RELAX_MAX_FAR", 1.0)
+
+
 def _reference(log_K, log_b, log_a, max_iter, tol):
     """Plain log-domain Sinkhorn, with a residual every 10 iterations and at the cap."""
     log_f, err, it = np.zeros(len(log_a)), np.inf, 0
@@ -31,8 +36,9 @@ def _reference(log_K, log_b, log_a, max_iter, tol):
 
 @pytest.mark.parametrize("max_iter", [1, 7, 10, 23, 200])
 @pytest.mark.parametrize("epsilon", [0.03, 1e-4])
-def test_loop_matches_log_domain(max_iter, epsilon):
+def test_plain_loop_matches_log_domain(max_iter, epsilon, monkeypatch):
     """Same potential and residual, also where the kernel underflows (small epsilon)."""
+    _only_plain_updates(monkeypatch)
     with jax.enable_x64(True):
         rng = np.random.default_rng(0)
         x = rng.normal(size=(40, 2))
@@ -49,6 +55,83 @@ def test_loop_matches_log_domain(max_iter, epsilon):
         assert np.isfinite(got).all()
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-7)
         np.testing.assert_allclose(err, want_err, rtol=1e-6, atol=1e-9)
+
+
+@pytest.mark.parametrize("epsilon", [0.03, 0.003])
+def test_relaxed_loop_needs_fewer_updates(epsilon, monkeypatch):
+    """T4: the same solution as Newton steps, in a third of the plain updates or less."""
+    with jax.enable_x64(True):
+        log_K, log_b, log_a, tol = _problem("float64", n=400, p=60, epsilon=epsilon)
+        args = (log_K, log_b, log_a, jnp.asarray(20_000), jnp.asarray(tol))
+        got, err, used = _loop_potential(*args)
+        want, _ = _newton_potential(*args)
+        assert float(err) <= tol
+        np.testing.assert_allclose(_centered(got), _centered(want), atol=1e-6)
+        _only_plain_updates(monkeypatch)
+        _, _, plain = _loop_potential(*args)
+        assert int(used) <= max(int(plain) // 3, 100)
+
+
+def test_loop_stops_at_the_rounding_floor():
+    """In float32, a tolerance below rounding does not use up all iterations."""
+    log_K, log_b, log_a, _ = _problem("float32", n=400, p=60, epsilon=0.03)
+    _, err, used = _loop_potential(log_K, log_b, log_a, jnp.asarray(5000), jnp.asarray(1e-9))
+    assert float(err) < 1e-5
+    assert int(used) < 2000  # about 500; the count depends on the rounding of the machine
+
+
+def _class_problem(x, columns, epsilon, dtype):
+    """The class ``columns`` of the cloud ``x``, scaled as ``analyze`` does it."""
+    cost = ((x[:, None] - x[columns][None]) ** 2).sum(axis=-1)
+    n, p = cost.shape
+    log_K = jnp.asarray(-cost / (2 * x.var(axis=0).sum() * epsilon), dtype)
+    return log_K, jnp.full(p, -np.log(p), dtype), jnp.full(n, -np.log(n), dtype)
+
+
+def _tail_and_random(x, p, rng):
+    """Half of the class from the largest values of the first output, half at random."""
+    order = np.argsort(x[:, 0], kind="stable")
+    half = p // 2
+    return np.r_[order[-half:], rng.choice(order[:-half], p - half, replace=False)]
+
+
+def _plan_cost(log_K, log_b, log_a, g):
+    """Transport cost over epsilon of the plan of ``g`` with the exact source marginal."""
+    plan = jnp.exp(log_a)[:, None] * jax.nn.softmax(log_K + g, axis=1)
+    return float(-(plan * log_K).sum())
+
+
+def test_relaxed_loop_does_not_stall_on_a_binary_output(monkeypatch):
+    """A 0/1 output has an early plateau, on which the measured rate is near 1."""
+    rng = np.random.default_rng(6)
+    x = (rng.normal(size=(120, 2)) > 0.3).astype(float)
+    with jax.enable_x64(True):
+        args = _class_problem(x, _tail_and_random(x, 40, rng), 0.03, jnp.float64)
+        args = (*args, jnp.asarray(2000), jnp.asarray(1e-9))
+        got, err, used = _loop_potential(*args)
+        _only_plain_updates(monkeypatch)
+        want, plain_err, _ = _loop_potential(*args)
+        assert float(plain_err) <= 1e-9
+        assert float(err) <= 1e-9
+        assert int(used) < 400
+        # The plan has two groups that are almost separate, so the potentials of one can
+        # shift against the other. The transport cost does not change with that shift.
+        costs = [_plan_cost(*args[:3], g) for g in (got, want)]
+        np.testing.assert_allclose(costs[0], costs[1], rtol=1e-7)
+
+
+@pytest.mark.parametrize("mix", [False, True])
+def test_float32_loop_goes_on_while_the_residual_can_still_fall(mix):
+    """Near its rounding floor the residual of a heavy-tailed cloud rises, then falls again."""
+    rng = np.random.default_rng(15)
+    rng.normal(size=(120, 2))  # moves the generator to a cloud that shows the fault
+    x = rng.standard_cauchy((120, 2))
+    columns = _tail_and_random(x, 40, rng) if mix else rng.permutation(120)[:40]
+    args = _class_problem(x, columns, 0.3, jnp.float32)
+    _, err, used = _loop_potential(*args, jnp.asarray(5000), jnp.asarray(1e-6, jnp.float32))
+    # The loop used to stop at 1.2e-5, after 350 updates.
+    assert float(err) < 4e-6
+    assert int(used) < 5000
 
 
 def test_loop_falls_back_to_the_log_domain():
@@ -111,11 +194,12 @@ def test_newton_gives_the_potential_of_the_converged_loop(dtype):
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 @pytest.mark.parametrize("offset", [0.0, 50.0])
-def test_newton_converges_where_the_loop_does_not(dtype, offset):
-    """A small epsilon: the loop uses all its iterations, also with a far outlier."""
+def test_newton_converges_where_the_plain_loop_does_not(dtype, offset, monkeypatch):
+    """A small epsilon: plain updates use all iterations, also with a far outlier."""
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=1e-5 if offset else 3e-4, offset=offset)
         args = (log_K, log_b, log_a, jnp.asarray(2000), jnp.asarray(tol))
+        _only_plain_updates(monkeypatch)
         _, loop_err, _ = _loop_potential(*args)
         got, err = _newton_potential(*args)
         assert float(loop_err) > tol
