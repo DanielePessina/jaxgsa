@@ -67,6 +67,8 @@ The random draws differ from those of Python, and between the engines. So the te
 
 The intervals never hold up the results. They start when the results that start by themselves are there, and the output on screen goes first. The same limits apply: more than 5 s for one output waits for a click, and more than 60 s for all outputs together computes only the output on screen. `expectedIntervalSeconds` in `useAnalyses.ts` makes the estimate. The number of resamples is a setting (1,000 at the start, 100 to 10,000). The studio never lowers it by itself.
 
+Every PCE resample chooses its ridge from its own rows, as in Python. The page and the About sheet count the resamples with a near singular design, and those whose indices depend on the ridge. These resamples stay in the interval.
+
 In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
 
 ## Engines

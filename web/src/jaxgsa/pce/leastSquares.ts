@@ -29,6 +29,12 @@ const LOO_FALLBACK_GATE = 1e-6;
 /** Keeps `1 - h` away from zero (`_LEVERAGE_CLIP`). */
 const LEVERAGE_CLIP = 1e-13;
 
+/** Below this pivot share a design is near singular (`ILL_CONDITIONED_PIVOT_THRESHOLD` in `fit_quality.py`). */
+export const NEAR_SINGULAR = 1e-9;
+
+/** Above this move of ST the ridge decides a part of the indices (`RIDGE_SENSITIVITY_THRESHOLD`). */
+export const RIDGE_SENSITIVITY = 1e-3;
+
 /** A least-squares problem as a triangle: `r` by columns, (terms, terms), and one right-hand side per output. */
 export interface Triangle {
   terms: number;
@@ -148,6 +154,27 @@ export function ridgeSensitivity(fit: RidgeFit, output: number, total: (c: Float
   const doubled = addRidge({ ...fit, z: [fit.z[output]] }, fit.ridge);
   const now = total(fit.coefficients[output]);
   const then = total(solveTriangle(doubled, doubled.z[0]));
+
+  return Math.max(0, ...Array.from(now, (v, d) => Math.abs(then[d] - v)).filter(Number.isFinite));
+}
+
+/**
+ * A cheap stand-in for `ridgeSensitivity`: the first step of a series for the
+ * coefficients at twice the ridge. In every direction of the design it moves
+ * them once to twice as far as the exact fit does.
+ */
+export function ridgeShift({ terms, r, coefficients, ridge }: RidgeFit, output: number, total: (c: Float64Array) => Float64Array): number {
+  const c = coefficients[output];
+  const w = c.slice();
+
+  for (let j = 0; j < terms; j++) {
+    for (let k = 0; k < j; k++) w[j] -= r[j][k] * w[k];
+    w[j] /= r[j][j];
+  }
+
+  const step = solveTriangle({ terms, r, z: [] }, w);
+  const now = total(c);
+  const then = total(c.map((v, t) => v - ridge * step[t]));
 
   return Math.max(0, ...Array.from(now, (v, d) => Math.abs(then[d] - v)).filter(Number.isFinite));
 }

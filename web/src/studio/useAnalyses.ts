@@ -110,8 +110,8 @@ export function expectedIntervalSeconds(method: MethodKey, rows: number, inputs:
   if (method === "pce" || method === "shapley") {
     const terms = polynomialTerms(rows, inputs, order);
 
-    // Every resample adds up the products of the terms over the rows, then solves for them.
-    return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 3 + terms ** 3 / 6) / refitSpeed);
+    // Every resample adds up the products of the terms over the rows. Then it factors them and adds the ridge.
+    return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" ? drawCost[method] : drawCost.design);
@@ -168,6 +168,7 @@ function merge(parts: TimedResult[], drawn: TimedIntervals[], rows: number, give
       level: drawn[0].level, resamples: drawn[0].resamples, seed: drawn[0].seed,
       milliseconds: drawn.reduce((sum, d) => sum + d.milliseconds, 0),
       droppedDraws: drawn.reduce((sum, d) => sum + d.droppedDraws, 0),
+      weakDraws: drawn.reduce((sum, d) => sum + d.weakDraws, 0),
       outputs: slices.filter((s) => found.has(yColumnLabel(s.output, s.time))).length,
     },
     failed: parts.flatMap((p) => p.failed ?? []),

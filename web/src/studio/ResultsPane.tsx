@@ -221,6 +221,7 @@ function IntervalLine({ study, state, result }: { study: Study; state: MethodSta
         <p className={QUIET}>
           The thin lines are 95% intervals from {plural(result.intervals.resamples, "resample")}. {study.engine} computed them in {durationText(result.intervals.milliseconds)}.
           {result.intervals.droppedDraws > 0 && ` ${plural(result.intervals.droppedDraws, "draw")} gave no number and ${result.intervals.droppedDraws === 1 ? "is" : "are"} left out.`}
+          {result.intervals.weakDraws > 0 && ` ${result.intervals.weakDraws.toLocaleString("en")} of ${plural(result.intervals.resamples * result.intervals.outputs, "fit")} had too little information in the drawn rows, so these intervals are less certain.`}
         </p>
       ) : null;
   }

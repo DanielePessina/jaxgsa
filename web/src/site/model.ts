@@ -163,6 +163,8 @@ export interface IntervalRun {
   milliseconds: number;
   /** Draws that gave no number and were left out. */
   droppedDraws: number;
+  /** Fits whose design was near singular, or whose indices depend on the ridge. PCE and Shapley only. */
+  weakDraws: number;
 }
 
 /** The intervals of some outputs, by the key of the index. They come after the result itself. */

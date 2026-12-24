@@ -344,7 +344,7 @@ describe("the run table comes back", () => {
 
   it("exports the ends of the intervals, and leaves them empty until they are there", () => {
     const column = { key: "S1", label: "S1", values: Float64Array.of(0.4, 0.1) };
-    const run = { level: 0.95, resamples: 1000, seed: 0, milliseconds: 5, droppedDraws: 0, outputs: 1 };
+    const run = { level: 0.95, resamples: 1000, seed: 0, milliseconds: 5, droppedDraws: 0, weakDraws: 0, outputs: 1 };
 
     const results = [{
       method: "pce", parameters: ["a", "b"], notes: [], settings: {}, engine: "jax", milliseconds: 1, intervals: run,

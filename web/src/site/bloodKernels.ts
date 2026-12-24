@@ -25,7 +25,7 @@ export const bloodKernels: Kernels = {
     sobol: (design, y, bootstrap) => drawn(analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique, bootstrap })),
     morris: (design, y, bootstrap) => drawn(analyzeMorris(design, y, { bootstrap })),
     kucherenko: (y, nParams, bootstrap) => drawn(analyzeKucherenko(y, nParams, { bootstrap })),
-    surrogate: (problem, x, ys, order, bootstrap) => analyzePceOutputs(problem, x, ys, { order, bootstrap }).map(drawn),
+    surrogate: (problem, x, ys, order, bootstrap) => analyzePceOutputs(problem, x, ys, { order, bootstrap }).map((fit) => ({ ...drawn(fit), weakDraws: fit.weakDraws ?? 0 })),
     borgonovo: (problem, x, y, bootstrap) => drawn(analyzeBorgonovo(problem, x, y, { bootstrap })),
     pawn: (problem, x, y, bootstrap) => drawn(analyzePawn(problem, x, y, { bootstrap })),
   },

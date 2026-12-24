@@ -7,6 +7,7 @@
 import type { BootstrapOptions, Intervals } from "@/jaxgsa/bootstrap";
 import type { EfastDesign } from "@/jaxgsa/efast/sample";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
+import type { SurrogateIntervals } from "@/jaxgsa/pce/bootstrap";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { FitQuality } from "./model";
@@ -41,7 +42,7 @@ export interface IntervalKernels {
   morris: (design: MorrisDesign, y: Float64Array, options: BootstrapOptions) => Intervals<"mu" | "mu_star" | "sigma">;
   kucherenko: (y: Float64Array, nParams: number, options: BootstrapOptions) => Intervals<"S1" | "ST">;
   /** All outputs share the resamples and most of the work. */
-  surrogate: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], order: number, options: BootstrapOptions) => Intervals<"S1" | "ST" | "Sh">[];
+  surrogate: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], order: number, options: BootstrapOptions) => SurrogateIntervals[];
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"delta" | "S1">;
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"pawn">;
 }

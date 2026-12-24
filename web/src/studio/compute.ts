@@ -74,6 +74,8 @@ export async function computeIntervals(engine: EngineKey, job: AnalysisJob, resa
   }
 }
 
+type Found = Intervals<string> & { weakDraws?: number };
+
 export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamples: number, onShare: (share: number) => void): TimedIntervals {
   const { problem, x, y: { columns }, order, design, methods: [method] } = job;
   const shared = method === "pce" || method === "shapley";
@@ -85,7 +87,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
     onDraws: (done: number) => onShare((output + done / resamples) / (shared ? 1 : columns.length)),
   });
 
-  const one = (values: Float64Array, k: number): Intervals<string> => {
+  const one = (values: Float64Array, k: number): Found => {
     if (method === "borgonovo") return kernels.borgonovo(problem, x, values, options(k));
 
     if (method === "pawn") return kernels.pawn(problem, x, values, options(k));
@@ -106,7 +108,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
     throw new Error("there is nothing to resample");
   };
 
-  const found: [YColumn, Intervals<string>][] = shared
+  const found: [YColumn, Found][] = shared
     ? together(columns, failed, (ys) => kernels.surrogate(problem, x, ys, order, options(0)))
     : columns.flatMap((c, k) => together([c], failed, ([values]) => [one(values, k)]));
 
@@ -116,6 +118,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
     level: LEVEL, resamples, seed: SEED, failed,
     milliseconds: performance.now() - began,
     droppedDraws: found.reduce((sum, [, f]) => sum + f.droppedDraws, 0),
+    weakDraws: found.reduce((sum, [, f]) => sum + (f.weakDraws ?? 0), 0),
     slices: found.map(([{ output, time }, { conf }]) => ({ output, time, conf })),
   };
 }

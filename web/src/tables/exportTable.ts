@@ -195,12 +195,13 @@ export function resultsTable(results: TimedResult[]): OutCell[][] {
 
 function intervalRows({ intervals, slices }: TimedResult): OutCell[][] {
   if (!intervals) return [["intervals", "not computed"]];
-  const { level, resamples, seed, outputs, milliseconds, droppedDraws } = intervals;
+  const { level, resamples, seed, outputs, milliseconds, droppedDraws, weakDraws } = intervals;
 
   return [
     ["intervals", `low and high are ${100 * level}% bootstrap intervals from ${resamples} resamples (seed ${seed}), for ${outputs} of ${slices.length} outputs`],
     ["time of the intervals in seconds", milliseconds / 1000],
     ...(droppedDraws > 0 ? [["draws left out, because they gave no number", droppedDraws]] : []),
+    ...(weakDraws > 0 ? [["draws with a near singular design, or with indices that depend on the ridge", weakDraws]] : []),
   ];
 }
 

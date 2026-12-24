@@ -133,9 +133,31 @@ describe("one draw is the analysis of the drawn rows", () => {
     defaultDevice("wasm");
     const [first, second] = bootstrapSurrogate(problem, x, [y, y.map((v) => -3 * v + 2)], 5, one);
     const want = analyzePce(problem, drawnX, drawnY, { order: 5 });
-    close(first.conf.S1.low, want.S1, 1e-6);
-    close(first.conf.ST.low, want.ST, 1e-6);
-    close(second.conf.S1.low, want.S1, 1e-6);
+    close(first.conf.S1.low, want.S1, 1e-10);
+    close(first.conf.ST.low, want.ST, 1e-10);
+    close(second.conf.S1.low, want.S1, 1e-10);
+    expect(first.weakDraws).toBe(0);
+  });
+
+  it("pce, when the values fill a small part of the ranges", async () => {
+    await init();
+    defaultDevice("wasm");
+    // The same rows, in ranges that are ten times as wide.
+    const wide = { kind: "uniform", low: -Math.PI, high: 19 * Math.PI } as const;
+    const narrow: ProblemSpec = { names: problem.names, marginals: [wide, wide, wide] };
+    const [got] = bootstrapSurrogate(narrow, x, [y], 5, one);
+    const want = analyzePce(narrow, drawnX, drawnY, { order: 5 });
+    close(got.conf.S1.low, want.S1, 1e-7);
+    close(got.conf.ST.low, want.ST, 1e-7);
+  });
+
+  it("pce, with fewer different rows than terms: a finite result that counts as weak", async () => {
+    await init();
+    defaultDevice("wasm");
+    const few = Int32Array.from({ length: n }, (_, i) => i % 40);
+    const [got] = bootstrapSurrogate(problem, x, [y], 5, { ...one, rows: () => few });
+    expect([...got.conf.ST.low].every(Number.isFinite)).toBe(true);
+    expect(got.weakDraws).toBe(1);
   });
 });
 
