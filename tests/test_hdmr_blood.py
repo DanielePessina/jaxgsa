@@ -167,6 +167,7 @@ def test_a_resample_the_kernel_cannot_fit_is_fitted_by_jax(monkeypatch):
         assert np.isfinite(got.ci.replicates["ST"]).all()
 
 
+@needs_blood
 @pytest.mark.parametrize("case", ["few rows", "budget"])
 def test_a_fit_the_kernel_does_not_serve_is_refused(case):
     problem = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})

@@ -154,12 +154,20 @@ def test_small_memory_budget():
 
 
 @needs_blood
-def test_rmse_is_that_of_predict_in_single_precision():
-    """A small gamma loses digits in a float32 ``predict``, and ``rmse`` must show it."""
-    X, Y = (a.astype("float32") for a in _data((2,)))
-    got, _ = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
-    error = np.asarray(got.predict(X)) - np.asarray(Y)
-    np.testing.assert_allclose(got.rmse, np.sqrt(np.mean(error**2, axis=0)), rtol=0.02)
+def test_rmse_shows_the_digits_that_a_single_precision_predict_loses():
+    """At a small gamma a float32 ``predict`` is mostly rounding error.
+
+    That error changes with the computer and the batch width, so only its size is
+    compared. The float64 fit is far better, and ``rmse`` must not report that one.
+    """
+    X, Y = _data((2,))
+    exact, _ = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
+    X, Y = X.astype("float32"), Y.astype("float32")
+    got, messages = _run(X, Y, "blood", gamma=0.05, ridge=1e-9)
+    of_predict = np.sqrt(np.mean((np.asarray(got.predict(X)) - np.asarray(Y)) ** 2, axis=0))
+    assert any("single precision" in m for m in messages)
+    assert np.all(np.asarray(got.rmse) > 3 * np.asarray(exact.rmse))
+    np.testing.assert_allclose(got.rmse, of_predict, rtol=0.5)
 
 
 @pytest.mark.parametrize("option", [{"batch_size": 50}, {"greedy_update": "incremental"}])
