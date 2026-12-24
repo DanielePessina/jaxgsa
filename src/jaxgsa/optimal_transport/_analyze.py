@@ -1411,7 +1411,8 @@ def analyze(
             cost, so it shifts the indices together and leaves their
             ranking and the ``above_dummy`` comparison alone.
         max_iter: Joint modes only. Iteration cap per solve. Sinkhorn updates
-            and Newton steps both count.
+            and Newton steps both count. In a class of more than 1024
+            samples each kind has its own count, up to ``max_iter``.
         tol: Joint modes only. Stopping tolerance on the L1 target-
             marginal violation. ``None`` selects ``1e-9`` in float64 and
             ``1e-6`` in float32, where a tighter value is unresolvable.
@@ -1957,7 +1958,8 @@ def indices(
     With a small ``epsilon`` (about 1e-3 or less), the solve can stop early on
     data with far outliers. Then the value and the gradient are both
     unreliable. Raise ``max_iter``, use a larger ``epsilon``, or enable
-    x64.
+    x64. In float32 the solve can also stop early on smooth data. In the
+    tested cases the indices still agreed with float64 to 1e-5.
 
     Index values are bitwise stable for :func:`analyze` and for an eager call
     of this function. Under your own outer ``jax.jit`` they can differ in the
@@ -1995,7 +1997,8 @@ def indices(
         epsilon: Joint modes only. Entropic regularization strength,
             relative to ``V``, as in :func:`analyze`.
         max_iter: Joint modes only. Iteration cap per solve. Sinkhorn updates
-            and Newton steps both count.
+            and Newton steps both count. In a class of more than 1024
+            samples each kind has its own count, up to ``max_iter``.
         tol: Joint modes only. Marginal stopping tolerance. ``None``
             selects ``1e-9`` in float64 and ``1e-6`` in float32. In
             float32 the residual can floor a little above ``1e-6`` for a

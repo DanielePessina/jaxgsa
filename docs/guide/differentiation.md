@@ -76,8 +76,10 @@ Optimal transport notes:
 - Hessian-vector products (`grad` of `grad`, `jacfwd` of `grad`) match
   finite differences to about 1e-8 for converged solves.
 - With `epsilon` of about 1e-3 or less, the solve can stop early on data with
-  far outliers. `analyze()` then warns, and the value and the gradient are both
-  unreliable.
+  far outliers. In float32 it can also stop early on smooth data. `analyze()`
+  then warns. With outliers, the value and the gradient are both unreliable. On
+  smooth float32 data, the indices of the tested cases still agreed with float64
+  to 1e-5.
 - Index values are bitwise stable for `analyze()` and for an eager
   `indices()` call. Under your own outer `jax.jit`, they can differ in the
   last float32 bits (XLA fusion), by up to about 5e-6 relative.
