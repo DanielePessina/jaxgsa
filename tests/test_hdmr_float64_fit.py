@@ -5,12 +5,15 @@ The reference in every test is the same data, cast to float64, under x64.
 
 from __future__ import annotations
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from jaxgsa import Problem, hdmr, shapley
+from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hdmr import _analyze as hdmr_impl
 
 pytestmark = pytest.mark.skipif(jax.default_backend() != "cpu", reason="CPU only")
@@ -116,3 +119,29 @@ def test_which_fits_run_in_float64(monkeypatch):
     monkeypatch.setattr(hdmr_impl, "runs_on_cpu", lambda *arrays: False)
     assert hdmr_impl._fit_dtype(X, Y, 2) == np.float32
     assert _indices(X, Y).ST.dtype == np.float32
+
+
+@pytest.mark.parametrize("scale", [1e-20, 1e25])
+def test_every_route_agrees_where_the_float32_variance_is_out_of_range(scale):
+    """The variance of the output underflows or overflows in float32, but not in float64."""
+    X, Y = (jnp.asarray(a) for a in _data())
+    want = np.asarray(_indices(X, Y).ST)
+    Y = Y * jnp.float32(scale)
+    np.testing.assert_allclose(_indices(X, Y).ST, want, atol=1e-5)
+    kwargs = dict(n_bootstrap=5, key=0, verbose=False)
+    for policy in ("raise", "propagate", "skip", "drop"):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*zero variance")
+            result = hdmr.analyze(PROBLEM, X, Y, order=2, on_invalid=policy, **kwargs)
+        np.testing.assert_allclose(result.ST, want, atol=1e-5)
+        assert np.isfinite(result.ST_conf).all()
+    effects = shapley.analyze(PROBLEM, X, Y, backend="hdmr", **kwargs)
+    assert np.isfinite(effects.Sh).all() and np.isfinite(effects.Sh_conf).all()
+
+
+def test_a_constant_output_still_gives_nan_and_a_warning():
+    X, Y = (jnp.asarray(a) for a in _data())
+    Y = Y.at[:, 1].set(0.1)
+    with pytest.warns(JaxgsaWarning, match="zero variance"):
+        result = hdmr.analyze(PROBLEM, X, Y, order=2, verbose=False)
+    assert np.isfinite(result.ST[0]).all() and np.isnan(result.ST[1]).all()

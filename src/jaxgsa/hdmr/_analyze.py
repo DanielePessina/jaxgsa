@@ -666,10 +666,15 @@ def analyze(
     # two-pass variance is 0 though its values differ (a variance below the
     # smallest normal float, about 1e-38 in float32). The fit reports NaN
     # for both (see jaxgsa.hdmr._fit._get_finalize).
-    # The fit reuses the mask, so it is computed once.
+    # The fit reuses the mask, so it is computed once. It is computed in the
+    # dtype of the fit: a variance that underflows in float32 does not in float64.
     zero_stats = None
     if ctx.policy != "skip":
-        zero_stats = _centred_zero_variance_stats_of(ctx.Y)
+        assert ctx.X is not None
+        if _fit_dtype(ctx.X, ctx.Y, order) != jnp.result_type(ctx.X, ctx.Y):
+            zero_stats = in_float64(_centred_zero_variance_stats_of, ctx.Y)
+        else:
+            zero_stats = _centred_zero_variance_stats_of(ctx.Y)
         _warn_zero_variance_slices(
             ctx.Y,
             output_names=problem.output_names,
