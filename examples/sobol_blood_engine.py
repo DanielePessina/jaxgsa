@@ -1,6 +1,6 @@
 """One Sobol workflow on two engines. Only the ``engine`` keyword changes.
 
-``engine="blood"`` needs the separate ``jaxgsa-blood`` package, see ``engines/blood``.
+``engine="blood"`` comes with jaxgsa on macOS (Apple silicon) and Linux only.
 """
 
 import time

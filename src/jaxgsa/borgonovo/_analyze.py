@@ -1113,10 +1113,10 @@ def analyze(
             The check runs before the KDE, so a failed model run is named
             for what it is instead of surfacing later as a bandwidth
             complaint. See :mod:`jaxgsa._core.invalid`.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
-            kernel. ``"blood"`` runs a compiled CPU kernel from the separate
-            ``jaxgsa-blood`` package. It uses the same draws and gives the same
-            values to within rounding. It does not take ``slice_chunk_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernel. ``"blood"`` runs a compiled CPU kernel. It uses the same
+            draws and gives the same values to within rounding. It does not
+            take ``slice_chunk_size``.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``delta``. Pass ``False`` for a silent run.
@@ -1193,8 +1193,8 @@ def analyze(
             the note above. It is raised again when the returned delta
             leaves ``[0, 1]`` by more than 0.05, which means the
             computation failed rather than returned an estimate.
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
 
     Warns:
         JaxgsaWarning: On any of four conditions. An output slice has zero

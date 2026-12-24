@@ -1,8 +1,7 @@
 """The ``engine="blood"`` of ``borgonovo.analyze`` against JAX.
 
 Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the ``jaxgsa-blood`` package, which is not a dependency.
-Without it they are skipped.
+comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -19,10 +18,10 @@ import jaxgsa
 from jaxgsa import CategoricalSpec, Problem, borgonovo
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "borgonovo")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "borgonovo")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 PROBLEM = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0), "c": (-1.0, 1.0)})
 
@@ -162,6 +161,6 @@ def test_the_engine_argument_is_checked(monkeypatch):
         borgonovo.analyze(PROBLEM, X, Y, engine="rust", verbose=False)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="slice_chunk_size"):
         borgonovo.analyze(PROBLEM, X, Y, engine="blood", slice_chunk_size=1, verbose=False)
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.borgonovo.*jaxgsa-blood"):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+    with pytest.raises(ImportError, match=r"jaxgsa\.borgonovo.*no compiled engine"):
         borgonovo.analyze(PROBLEM, X, Y, engine="blood", verbose=False)

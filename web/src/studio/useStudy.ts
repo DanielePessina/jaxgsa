@@ -1,0 +1,390 @@
+/**
+ * The state of the studio. `View` holds what the user chose. Everything else
+ * follows from it: the columns, the problems, the rows to use, the results.
+ *
+ * Two kinds of table share it: one that already holds inputs and outputs, and
+ * a run table of a study made here (`recipe`), empty or filled in.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
+import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { parseOrder } from "@/site/analysisGuards";
+import { downloadBlob, downloadText } from "@/site/download";
+import { yColumnLabel, type GeneratedDesign, type TimedResult } from "@/site/model";
+import { blankRow, rowToSpec, type ProblemRow } from "@/site/problemRows";
+import { load, save } from "@/site/session";
+import type { RawSheet, RawTable } from "@/tables/cells";
+import { resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe, type OutCell } from "@/tables/exportTable";
+import {
+  findColumn, guessRoles, interpretSheet, matchName, roundOutward, RUN_ID,
+  type DecimalMark, type Interpretation, type Role,
+} from "@/tables/interpret";
+import { openFile, openText } from "@/tables/openFile";
+import { readText } from "@/tables/readText";
+import {
+  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
+} from "@/tables/study";
+import { ENGINES, type EngineKey } from "./engines";
+import { exampleTable, filledRunTable, findExample } from "./examples";
+import { independentRuns, type Sample } from "./plan";
+import { useAnalyses, type Job } from "./useAnalyses";
+import { createWorkerEngine } from "./workerEngine";
+
+/** The distribution fields of a row, without its name. */
+export type InputRange = Omit<ProblemRow, "name">;
+
+interface View {
+  /** Counts the opened tables, so results never move from one to the next. */
+  opened: number;
+  raw: RawTable | null;
+  /** The table came from the studio itself. */
+  example: boolean;
+  recipe: DesignRecipe | null;
+  sheet: number;
+  headerRow: number | null | undefined;
+  decimalMark: DecimalMark | undefined;
+  /** What the user set. Anything else is a guess. */
+  roles: ReadonlyMap<number, Role>;
+  ranges: ReadonlyMap<string, InputRange>;
+  /** What the user agreed to. A change to the data takes it back. */
+  leaveOut: boolean;
+  orderAccepted: boolean;
+}
+
+const FRESH = {
+  headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(),
+  leaveOut: false, orderAccepted: false,
+} satisfies Partial<View>;
+
+/** The visible sheet with the most rows is the likely one. */
+function guessSheet(raw: RawTable): number {
+  const size = raw.sheets.map((s) => (s.hidden ? 0 : interpretSheet(s).dataRows.length));
+
+  return Math.max(0, size.indexOf(Math.max(...size)));
+}
+
+/** True when a table has a run_id column, or a column of the study. */
+function belongsTo(table: Interpretation, { problem, outputs }: DesignRecipe): boolean {
+  return table.columns.some((c) => matchName(c.name) === RUN_ID) || [...problem.names, ...outputs].some((n) => findColumn(table.columns, n));
+}
+
+const columnKey = (t: Interpretation) => JSON.stringify(t.columns.map((c) => [c.index, c.name]));
+
+const open = (raw: RawTable, recipe: DesignRecipe | null, example = false): View => ({
+  ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw),
+});
+
+/** Pick `ids` from row-major inputs and from every output. */
+function pick(x: Float64Array, D: number, ids: number[]): Float64Array {
+  const out = new Float64Array(ids.length * D);
+  ids.forEach((r, i) => out.set(x.subarray(r * D, (r + 1) * D), i * D));
+
+  return out;
+}
+
+export function useStudy(engine: EngineKey) {
+  const [view, setView] = useState<View>(() => open(readText(exampleTable(), "Reactor runs"), null, true));
+
+  const [order, setOrder] = useState(() => {
+    const saved = load("order") ?? "";
+
+    return parseOrder(saved).ok ? saved : "3";
+  });
+
+  const [shown, setShown] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const { raw, recipe } = view;
+  const patch = (next: Partial<View>) => setView((v) => ({ ...v, ...next }));
+
+  // ------------------------------------------------------- reading the table
+
+  const sheet: RawSheet | null = raw?.sheets[view.sheet] ?? null;
+
+  const table = useMemo(
+    () => (sheet ? interpretSheet(sheet, { headerRow: view.headerRow, decimalMark: view.decimalMark }) : null),
+    [sheet, view.headerRow, view.decimalMark],
+  );
+
+  const guesses = useMemo(
+    () => (sheet && table ? guessRoles(sheet, table, recipe ? { inputs: recipe.problem.names, outputs: recipe.outputs } : undefined) : null),
+    [sheet, table, recipe],
+  );
+
+  const roles = useMemo(
+    () => new Map<number, Role>((table?.columns ?? []).map((c) => [c.index, view.roles.get(c.index) ?? guesses?.get(c.index)?.role ?? "ignore"])),
+    [table, view.roles, guesses],
+  );
+
+  const columnProblems = useMemo(() => (table ? findColumnProblems(table, roles, recipe !== null) : []), [table, roles, recipe]);
+
+  const rowProblems = useMemo(
+    () => (sheet && table && !recipe && columnProblems.length === 0 ? findRowProblems(sheet, table, roles) : []),
+    [sheet, table, roles, recipe, columnProblems],
+  );
+
+  // --------------------------------------------------------------- the study
+
+  const making = useQuery({
+    queryKey: ["design", recipe],
+    enabled: recipe !== null,
+    queryFn: async ({ signal }) => {
+      if (!recipe) throw new Error("There is no study to make.");
+      const worker = createWorkerEngine(engine);
+      signal.addEventListener("abort", worker.cancel);
+
+      return worker.generate(recipe);
+    },
+  });
+
+  const design: GeneratedDesign | null = (recipe && making.data) ?? null;
+
+  const match = useMemo(() => (sheet && table && design ? matchRuns(sheet, table, roles, design) : null), [sheet, table, roles, design]);
+
+  const complete = design !== null && match !== null && match.missing.length === 0;
+
+  // ---------------------------------------------------------- rows and ranges
+
+  /** Rows of an ordinary table that can be used. */
+  const data = useMemo(() => {
+    if (!sheet || !table || recipe || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
+    const d = readData(sheet, table, roles, new Set(rowProblems.map((p) => p.row)));
+
+    return d.rows.length > 0 ? d : null;
+  }, [sheet, table, roles, recipe, columnProblems, rowProblems, view.leaveOut]);
+
+  /** Every input column with its range: the user's, or the lowest and highest value seen. */
+  const inputRanges = useMemo(
+    () =>
+      (table?.columns ?? []).flatMap((c) => {
+        if (recipe || roles.get(c.index) !== "input" || c.kind !== "number") return [];
+        const own = view.ranges.get(c.name);
+        const range = own ?? { ...blankRow(), low: String(c.min), high: String(c.max) };
+
+        return [{ name: c.name, index: c.index, seen: { low: c.min, high: c.max }, range, guessed: own === undefined, ...rowToSpec(range) }];
+      }),
+    [table, roles, view.ranges, recipe],
+  );
+
+  const badRange = inputRanges.find((r) => r.error) ?? null;
+
+  const problem = useMemo((): ProblemSpec | null => {
+    if (recipe) return recipe.problem;
+    const marginals = inputRanges.flatMap((r) => (r.spec ? [r.spec] : []));
+
+    return data && marginals.length === data.inputNames.length ? { names: data.inputNames, marginals } : null;
+  }, [recipe, data, inputRanges]);
+
+  const linked = useMemo(() => (data ? findLinkedInputs(data) : []), [data]);
+
+  /** Everything worth knowing that stops nothing. */
+  const notes = useMemo(() => {
+    const count = (rows: number) => `${rows.toLocaleString("en")} row${rows === 1 ? " has" : "s have"}`;
+
+    return [
+      ...(table?.columns ?? []).flatMap((c) => (view.roles.has(c.index) ? [] : (guesses?.get(c.index)?.doubt ?? []))),
+      ...(table && recipe && match ? findMissingColumns(table, recipe.problem.names, recipe.outputs, match.how) : []),
+      ...(data && problem ? problem.marginals : []).flatMap((m, j) => {
+        const rows = data && m.kind !== "categorical" ? countOutside(data, j, m.low ?? -Infinity, m.high ?? Infinity) : 0;
+
+        return rows > 0 ? [`${count(rows)} a value of ${problem?.names[j]} outside the range you gave.`] : [];
+      }),
+      ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
+      ...(table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
+      ...(match?.notes ?? []),
+    ];
+  }, [table, guesses, view.roles, recipe, match, data, problem, linked]);
+
+  // ------------------------------------------------------------- calculation
+
+  const samples = useMemo((): { all: Sample | null; random: Sample } | null => {
+    if (data) return { all: null, random: { x: data.x, columns: data.outputs, ids: data.rows.map((r) => r + 1) } };
+
+    const trusted =
+      match !== null && match.errors.length === 0 && columnProblems.length === 0 &&
+      (match.how !== "order" || view.orderAccepted) && (match.missing.length === 0 || view.leaveOut);
+
+    if (!sheet || !table || !design || !match || !trusted) return null;
+    const gone = new Set(match.missing);
+
+    const sample = (ids: number[]): Sample => ({
+      ids,
+      x: ids.length === design.nRuns ? design.samples : pick(design.samples, design.nParams, ids),
+      columns: readRunOutputs(sheet, table, roles, match, ids),
+    });
+
+    return {
+      all: gone.size === 0 ? sample(Array.from({ length: design.nRuns }, (_, i) => i)) : null,
+      random: sample(independentRuns(design).filter((i) => !gone.has(i))),
+    };
+  }, [data, match, columnProblems, view.orderAccepted, view.leaveOut, sheet, table, design, roles]);
+
+  const parsedOrder = parseOrder(order);
+  const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
+  const changes = [engine, view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
+  const jobKey = hashKey(changes);
+
+  const job = useMemo((): Job | null => {
+    if (!samples || !problem || usedOrder === null) return null;
+
+    return { key: jobKey, problem, design, all: samples.all, sample: samples.random, complete, linked, order: usedOrder };
+  }, [samples, problem, usedOrder, jobKey, design, complete, linked]);
+
+  const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
+  const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
+  const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
+
+  // ------------------------------------------------------------------ opening
+
+  const opening = useMutation({
+    mutationFn: async ({ read }: { name: string; read: () => Promise<RawTable> }) => {
+      const [next, { findRecipe, loadRecipe }] = await Promise.all([read(), import("./recipe")]);
+
+      return { next, found: findRecipe(next), remembered: loadRecipe() };
+    },
+  });
+
+  const startOpening = (name: string, read: () => Promise<RawTable>) =>
+    // Only the last call gets its answer back, so an older file never lands on top of a newer one.
+    opening.mutate(
+      { name, read },
+      {
+        onSuccess: ({ next, found, remembered }) => {
+          const seen = interpretSheet(next.sheets[guessSheet(next)]);
+          const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
+
+          setView((v) => {
+            // A workbook made here names its study. A table with run numbers belongs to the last one.
+            const study =
+              found ??
+              (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
+              (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
+
+            const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
+
+            return {
+              ...open(next, study),
+              opened: v.opened + 1,
+              // A corrected copy of the same table keeps the choices made on it.
+              roles: same ? v.roles : FRESH.roles,
+              ranges: same ? v.ranges : FRESH.ranges,
+            };
+          });
+        },
+      },
+    );
+
+  /** Put something else on the page. A file that is still opening no longer counts. */
+  const show = (next: View) => {
+    opening.reset();
+    setSaveError(null);
+    setView((v) => ({ ...next, opened: v.opened + 1 }));
+  };
+
+  useEffect(() => save("order", order), [order]);
+
+  // -------------------------------------------------------------- downloads
+
+  const example = useMemo(() => (recipe ? findExample(recipe) : null), [recipe]);
+  const results: TimedResult[] = methods.flatMap((m) => m.result ?? []);
+
+  const download = async (work: () => Promise<void> | void) => {
+    setSaveError(null);
+
+    try {
+      await work();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const used = samples?.all ?? samples?.random ?? null;
+  const missing = match?.missing ?? [];
+
+  return {
+    engine: ENGINES[engine].title,
+    view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
+    making: recipe !== null && making.isPending,
+    error: saveError ?? opening.error?.message ?? making.error?.message ?? null,
+    opening: opening.isPending ? opening.variables.name : null,
+    columnProblems, rowProblems, notes, inputRanges, badRange, problem, orderError: parsedOrder.ok ? null : parsedOrder.message,
+
+    openFile: (file: File) => startOpening(file.name, () => openFile(file)),
+    openText: (text: string) => startOpening("Pasted table", () => openText(text, "Pasted table")),
+    openExample: () => show(open(readText(exampleTable(), "Reactor runs"), null, true)),
+    startStudy: (next: DesignRecipe) => show({ ...FRESH, opened: 0, raw: null, example: false, recipe: next, sheet: 0 }),
+    /** Read a returned table without its study. */
+    leaveStudy: () => raw && show(open(raw, null)),
+    /** Back to the empty run table. */
+    emptyRuns: () => recipe && show({ ...FRESH, opened: 0, raw: null, example: false, recipe, sheet: 0 }),
+    fillExample: () => {
+      if (design && example) show(open(readText(filledRunTable(example, design), "Example runs"), recipe, true));
+    },
+    fillableBy: example,
+    /** Exact indices, only when the outputs came from the unchanged benchmark. */
+    reference: view.example && example?.reference ? example : null,
+
+    setSheet: (index: number) => patch({ ...FRESH, sheet: index }),
+    setHeaderRow: (row: number | null) => patch({ ...FRESH, decimalMark: view.decimalMark, headerRow: row }),
+    setDecimalMark: (mark: DecimalMark) => patch({ decimalMark: mark, ranges: FRESH.ranges, leaveOut: false }),
+    setRole: (index: number, role: Role) => patch({ roles: new Map(view.roles).set(index, role), leaveOut: false }),
+    setRange: (name: string, range: InputRange) => patch({ ranges: new Map(view.ranges).set(name, range) }),
+    roundRanges: () =>
+      patch({
+        ranges: new Map([
+          ...view.ranges,
+          ...inputRanges.flatMap((r): [string, InputRange][] => {
+            const wide = roundOutward(r.seen);
+
+            return r.range.dist === "uniform" ? [[r.name, { ...r.range, low: String(wide.low), high: String(wide.high) }]] : [];
+          }),
+        ]),
+      }),
+    setLeaveOut: (leaveOut: boolean) => patch({ leaveOut }),
+    setOrderAccepted: (orderAccepted: boolean) => patch({ orderAccepted }),
+    order, setOrder,
+
+    /** Null while something stands between the table and a result. */
+    ready: job !== null,
+    outputs, output, showOutput: setShown, methods, left,
+    rowsUsed: used?.ids.length ?? 0,
+    /** Rows that the methods for any table use. */
+    independentRows: samples?.random.ids.length ?? 0,
+    rowsLeftOut: recipe ? missing.length : rowProblems.length,
+
+    downloadRuns: (format: "xlsx" | "csv") =>
+      void download(async () => {
+        if (!design || !recipe) return;
+
+        if (format === "csv") downloadText("runs.csv", toCsv(runTable(design, recipe.outputs)), "text/csv");
+        else downloadBlob("runs.xlsx", await toWorkbook(runWorkbook(design, recipe)));
+      }),
+    downloadResults: (format: "xlsx" | "csv") =>
+      void download(async () => {
+        if (!problem || !used || results.length === 0) return;
+
+        if (format === "csv") {
+          downloadText("results.csv", toCsv(resultsTable(results)), "text/csv");
+
+          return;
+        }
+
+        const D = problem.names.length;
+
+        const rows: OutCell[][] = [
+          [recipe ? RUN_ID : "Row in your table", ...problem.names, ...used.columns.map((c) => yColumnLabel(c.output, c.time))],
+          ...used.ids.map((id, i) => [id, ...used.x.subarray(i * D, (i + 1) * D), ...used.columns.map((c) => c.values[i])]),
+        ];
+
+        const source = `${raw?.source ?? ""}${raw && sheet && raw.sheets.length > 1 ? `, sheet ${sheet.name}` : ""}`;
+        const leftOut = recipe ? missing.map((id) => `Run ${id} has no usable output.`) : rowProblems.flatMap((p) => p.problems);
+
+        downloadBlob(
+          "results.xlsx",
+          await toWorkbook(resultsWorkbook(results, { source, problem, rowsUsed: used.ids.length, leftOut, version: __JAXGSA_VERSION__, data: rows })),
+        );
+      }),
+  };
+}
+
+export type Study = ReturnType<typeof useStudy>;

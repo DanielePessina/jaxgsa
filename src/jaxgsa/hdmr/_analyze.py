@@ -652,19 +652,18 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
-            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel
-            from the separate ``jaxgsa-blood`` package. It uses the same draws
-            and gives the same values to within rounding. The point estimates
-            come from JAX either way, so it needs ``n_bootstrap`` above 0. It
-            needs a fit in float64, which is every such fit of float32 or
-            float64 data on the CPU, two or more inputs, ``order=2`` and at
-            least as many rows as pair coefficients. It does not take
-            ``batch_size`` or ``slice_chunk_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel.
+            It uses the same draws and gives the same values to within
+            rounding. The point estimates come from JAX either way, so it needs
+            ``n_bootstrap`` above 0. It needs a fit in float64, which is every
+            such fit of float32 or float64 data on the CPU, two or more inputs,
+            ``order=2`` and at least as many rows as pair coefficients. It does
+            not take ``batch_size`` or ``slice_chunk_size``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``X`` or ``Y`` violates the shared shape contract, or
             ``problem`` has categorical parameters. The B-spline component
             functions need an orderable axis, which an unordered level code
