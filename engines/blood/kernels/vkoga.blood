@@ -1,0 +1,397 @@
+/// Greedy Gaussian-kernel surrogate (jaxgsa's VKOGA): cross-validation of its grid, the final fit, and
+/// evaluation at many points.
+///
+/// Centres are picked one at a time where the power function `1 - sum(V^2)` is largest, `V` being the
+/// Newton basis. The power at a point only falls as centres are added. So a block of picks can be made
+/// among the points with the largest power, until the best of them falls below the largest one outside.
+/// Only then does the basis at the other points matter, and one matrix product brings it up to date.
+/// The centres are those of the one-by-one rule, up to rounding.
+namespace gsablood
+
+/// Relative diagonal shift of the normal matrix: jaxgsa's `_JITTER`.
+const JITTER: f64 = 1e-8
+/// Most centres picked between two updates of the basis.
+const PICKS: u64 = 48
+/// Points among which a block of centres is picked.
+const SHORTLIST: u64 = 256
+/// Points evaluated together, before rounding up to whole groups.
+const EVAL_ROWS: u64 = 256
+
+/// Settings of one greedy sweep.
+@derive(Copy)
+struct Rule { gamma: f64, cap: u64, tol_power: f64, tol_residual: f64 }
+
+/// Training data, one variable per row: `x` is `(d, n)`, `y` `(s, n)`. The first `train` points are
+/// fitted, the others only evaluated.
+struct Data { x: Vec<f64>, y: Vec<f64>, n: u64, d: u64, s: u64, train: u64 }
+
+/// `m` centres, in order, and the Newton basis: row `k` of the `(cap, n)` matrix `v` is function `k`.
+struct Basis { picks: Vec<u64>, m: u64, v: Vec<f64> }
+
+/// `out[j] = exp(-gamma |a - points[:, j]|^2)` for `points` of shape `(d, n)`, columns `from..`.
+@inline
+fn kernel_row(points: [f64], n: u64, from: u64, a: [f64], gamma: f64, mut out: [f64]) {
+    for v in mut out { v = 0.0 }
+    let len = out.len()
+    for k in 0..a.len() {
+        let c = a[k]
+        let row = points[k * n + from..k * n + from + len]
+        for j in 0..len {
+            let e = row[j] - c
+            out[j] += e * e
+        }
+    }
+    // Written so that NaN stays NaN; `min` would return the limit.
+    for v in mut out {
+        let u = gamma * v
+        v = exp_normal(-(if u > EXP_LIMIT { EXP_LIMIT } else { u }))
+    }
+}
+
+/// Whether points `i` and `j` of the `(d, n)` matrix `x` are equal.
+@inline
+fn same_point(x: [f64], n: u64, i: u64, j: u64) -> bool {
+    let k: u64 = 0
+    while k * n < x.len() {
+        if x[k * n + i] != x[k * n + j] { return false }
+        k += 1
+    }
+    true
+}
+
+/// The point `i` of the `(d, n)` matrix `x`.
+fn point_at(x: [f64], n: u64, i: u64) -> Vec<f64> {
+    let p: Vec<f64> = []
+    let k: u64 = 0
+    while k * n < x.len() {
+        p.push(x[k * n + i])
+        k += 1
+    }
+    p
+}
+
+/// The open training points with the largest power, in index order, and the largest power left out.
+fn shortlist(power: [f64], open: [bool]) -> (Vec<u64>, f64) {
+    let sorted: Vec<f64> = []
+    for i in 0..power.len() { if open[i] { sorted.push(power[i]) } }
+    let list: Vec<u64> = []
+    if sorted.len() <= SHORTLIST {
+        for i in 0..power.len() { if open[i] { list.push(i) } }
+        return (list, -1.0)
+    }
+    std.slice.sort_f64(mut sorted.view_of_mut())
+    let least = sorted[sorted.len() - SHORTLIST]
+    let bound: f64 = -1.0
+    // Points above `least` always fit; those equal to it fill the rest in index order.
+    let room = SHORTLIST
+    for v in sorted { if v > least { room -= 1 } }
+    for i in 0..power.len() {
+        if !open[i] { continue }
+        if power[i] > least {
+            list.push(i)
+        } else if power[i] == least && room > 0 {
+            list.push(i)
+            room -= 1
+        } else {
+            bound = std.f64.max(bound, power[i])
+        }
+    }
+    (list, bound)
+}
+
+/// The largest residual norm of a slice over its scale after `m` centres, and that slice, whose
+/// residual replaces `r`.
+fn worst_slice(g: Data, v: [f64], c: [f64], m: u64, scale: [f64], mut r: [f64]) -> (f64, u64) needs { Cblas } {
+    let all: Vec<f64> = Vec.filled(g.s * g.n, 0.0)
+    copy_scaled(g.y, 1.0, mut all.view_of_mut())
+    Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, g.s.to_i32(), g.train.to_i32(), m.to_i32(), -1.0, c, g.s.to_i32(), v, g.n.to_i32(), 1.0, mut all.view_of_mut(), g.n.to_i32())
+    let most: f64 = -1.0
+    let at: u64 = 0
+    for t in 0..g.s {
+        let size = sum_squares(all.view_of()[t * g.n..t * g.n + g.train], 0.0).sqrt() / scale[t]
+        if size > most {
+            most = size
+            at = t
+        }
+    }
+    copy_scaled(all.view_of()[at * g.n..at * g.n + g.train], 1.0, mut r)
+    (most, at)
+}
+
+/// Picks the centres of `g` and builds the basis at all its points.
+fn greedy(g: Data, rule: Rule) -> Basis needs { Cblas } {
+    let (n, nt, s) = (g.n, g.train, g.s)
+    let cap = std.num.min(rule.cap, n)
+    let v: Vec<f64> = Vec.filled(cap * n, 0.0)
+    let picks: Vec<u64> = []
+    let scale: Vec<f64> = []
+    let worst: f64 = 0.0
+    let w: u64 = 0
+    for t in 0..s {
+        let norm = sum_squares(g.y.view_of()[t * n..t * n + nt], 0.0).sqrt()
+        // A residual relative to such a norm means nothing: no centres, as in jaxgsa.
+        if !(norm < std.f64.INFINITY) { return Basis { picks, m: 0, v } }
+        scale.push(if norm > 0.0 { norm } else { 1.0 })
+        if norm > 0.0 && worst == 0.0 {
+            worst = 1.0
+            w = t
+        }
+    }
+    if !(worst > rule.tol_residual) { return Basis { picks, m: 0, v } }
+    let r: Vec<f64> = Vec.filled(nt, 0.0)
+    copy_scaled(g.y.view_of()[w * n..w * n + nt], 1.0, mut r.view_of_mut())
+    // Newton coefficients, (cap, s).
+    let c: Vec<f64> = Vec.filled(cap * s, 0.0)
+    let used: Vec<f64> = Vec.filled(nt, 0.0)
+    let power: Vec<f64> = Vec.filled(nt, 1.0)
+    let open: Vec<bool> = Vec.filled(nt, true)
+    let fresh: Vec<f64> = Vec.filled(PICKS * n, 0.0)
+    let whole: Vec<f64> = Vec.filled(n, 0.0)
+    let m: u64 = 0
+    loop {
+        if m == cap { break }
+        let (list, bound) = shortlist(power, open)
+        let q = list.len()
+        if q == 0 { break }
+        // The shortlist's part of the basis, with room for the new functions.
+        let room = std.num.min(PICKS, cap - m)
+        let u: Vec<f64> = Vec.filled((m + room) * q, 0.0)
+        for k in 0..m { for j in 0..q { u[k * q + j] = v[k * n + list[j]] } }
+        let near: Vec<f64> = Vec.filled(g.d * q, 0.0)
+        for k in 0..g.d { for j in 0..q { near[k * q + j] = g.x[k * n + list[j]] } }
+        let left: Vec<f64> = []
+        let sums: Vec<f64> = []
+        for i in list {
+            left.push(power[i])
+            sums.push(used[i])
+        }
+        let live: Vec<bool> = Vec.filled(q, true)
+        // Per pick, its basis values: row b of `lower` is `(m + PICKS)` long.
+        let wide = m + room
+        let lower: Vec<f64> = Vec.filled(room * wide, 0.0)
+        let column: Vec<f64> = Vec.filled(q, 0.0)
+        let b: u64 = 0
+        let done = false
+        while b < room {
+            let at = q
+            for j in 0..q { if live[j] && (at == q || left[j] > left[at]) { at = j } }
+            if at == q || b > 0 && left[at] <= bound { break }
+            if std.f64.max(left[at], 0.0).sqrt() <= rule.tol_power {
+                done = true
+                break
+            }
+            let root = std.f64.max(left[at], std.f64.EPSILON).sqrt()
+            let have = m + b
+            for k in 0..have { lower[b * wide + k] = u[k * q + at] }
+            kernel_row(near, q, 0, point_at(near, q, at), rule.gamma, mut column.view_of_mut())
+            if have > 0 {
+                Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, q.to_i32(), have.to_i32(), -1.0, lower.view_of()[b * wide..(b + 1) * wide], have.to_i32(), u, q.to_i32(), 1.0, mut column.view_of_mut(), q.to_i32())
+            }
+            for j in 0..q {
+                let e = column[j] / root
+                u[have * q + j] = e
+                sums[j] += e * e
+                // Summed first, like jaxgsa: at many points the power is 1 to within a few roundings.
+                left[j] = 1.0 - sums[j]
+            }
+            u[have * q + at] = root
+            lower[b * wide + have] = root
+            for j in 0..q { if same_point(near, q, at, j) { live[j] = false } }
+            live[at] = false
+            picks.push(list[at])
+            b += 1
+        }
+        if b == 0 { break }
+        // The new functions at all points: L new = K - (old part).
+        for j in 0..b {
+            let i = picks[m + j]
+            kernel_row(g.x, n, 0, point_at(g.x, n, i), rule.gamma, mut whole.view_of_mut())
+            for k in 0..n { fresh[j * n + k] = whole[k] }
+            for k in 0..nt { if open[k] && (k == i || same_point(g.x, n, i, k)) { open[k] = false } }
+        }
+        if m > 0 {
+            Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, b.to_i32(), n.to_i32(), m.to_i32(), -1.0, lower, wide.to_i32(), v, n.to_i32(), 1.0, mut fresh.view_of_mut(), n.to_i32())
+        }
+        let l: Vec<f64> = Vec.filled(b * b, 0.0)
+        for j in 0..b { for k in 0..j + 1 { l[j * b + k] = lower[j * wide + m + k] } }
+        solve(LOWER, NO_TRANS, l, b, mut fresh.view_of_mut(), n)
+        // At its own centres the basis is triangular.
+        for j in 0..b { for k in 0..b { fresh[k * n + picks[m + j]] = l[j * b + k] } }
+        // The coefficients of the new functions, `(b, s)`.
+        let part: Vec<f64> = Vec.filled(b * s, 0.0)
+        for j in 0..b { for t in 0..s { part[j * s + t] = g.y[t * n + picks[m + j]] } }
+        if m > 0 {
+            Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, b.to_i32(), s.to_i32(), m.to_i32(), -1.0, lower, wide.to_i32(), c, s.to_i32(), 1.0, mut part.view_of_mut(), s.to_i32())
+        }
+        solve(LOWER, NO_TRANS, l, b, mut part.view_of_mut(), s)
+        for k in 0..b * s { c[m * s + k] = part[k] }
+        for k in 0..b * n { v[m * n + k] = fresh[k] }
+        // The residual rule may have been met inside the block.
+        let kept = b
+        for j in 0..b {
+            let f = fresh.view_of()[j * n..j * n + nt]
+            take(f, part[j * s + w], mut r.view_of_mut())
+            for i in 0..nt { used[i] += f[i] * f[i] }
+            if sum_squares(r, 0.0).sqrt() / scale[w] > rule.tol_residual { continue }
+            let (most, slice) = worst_slice(g, v, c, m + j + 1, scale, mut r.view_of_mut())
+            w = slice
+            if most <= rule.tol_residual {
+                kept = j + 1
+                done = true
+                break
+            }
+        }
+        m += kept
+        if done { break }
+        for i in 0..nt { power[i] = 1.0 - used[i] }
+    }
+    Basis { picks, m, v }
+}
+
+/// `g = a + shift 1` factored, and the solution of `g beta = rhs`, `(m, s)`. False when it fails.
+fn ridge_solve(a: [f64], rhs: [f64], m: u64, s: u64, ridge: f64, mut g: [f64], mut beta: [f64]) -> bool needs { Cblas } {
+    let trace: f64 = 0.0
+    for k in 0..m { trace += a[k * m + k] + ridge }
+    let shift = ridge + JITTER * trace / m.to_f64()
+    copy_scaled(a, 1.0, mut g)
+    for k in 0..m { g[k * m + k] += shift }
+    copy_scaled(rhs, 1.0, mut beta)
+    if !cholesky(mut g, m) { return false }
+    solve(LOWER, NO_TRANS, g, m, mut beta, s)
+    solve(LOWER, TRANS, g, m, mut beta, s)
+    true
+}
+
+/// `V V'` over the training points, lower triangle, and `V Y'`, `(m, s)`.
+fn normal_matrices(g: Data, basis: Basis) -> (Vec<f64>, Vec<f64>) needs { Cblas } {
+    let m = basis.m
+    let a: Vec<f64> = Vec.filled(m * m, 0.0)
+    let rhs: Vec<f64> = Vec.filled(m * g.s, 0.0)
+    if m == 0 { return (a, rhs) }
+    Cblas.dsyrk(ROW_MAJOR, LOWER, NO_TRANS, m.to_i32(), g.train.to_i32(), 1.0, basis.v, g.n.to_i32(), 0.0, mut a.view_of_mut(), m.to_i32())
+    Cblas.dgemm(ROW_MAJOR, NO_TRANS, TRANS, m.to_i32(), g.s.to_i32(), g.train.to_i32(), 1.0, basis.v, g.n.to_i32(), g.y, g.n.to_i32(), 0.0, mut rhs.view_of_mut(), g.s.to_i32())
+    (a, rhs)
+}
+
+/// The points with `fold[i] != out` first, then the others, each in their order.
+fn split(x: [f64], y: [f64], fold: [i32], hold: i32, n: u64, d: u64, s: u64) -> Data {
+    let order: Vec<u64> = []
+    for i in 0..n { if fold[i] != hold { order.push(i) } }
+    let train = order.len()
+    for i in 0..n { if fold[i] == hold { order.push(i) } }
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    for k in 0..d { for i in order { a.push(x[k * n + i]) } }
+    for t in 0..s { for i in order { b.push(y[t * n + i]) } }
+    Data { x: a, y: b, n, d, s, train }
+}
+
+/// Held-out squared errors of one fold for every ridge and slice: `out` is `(ridges, s)`.
+fn fold_errors(g: Data, rule: Rule, ridges: [f64], mut out: [f64]) needs { Cblas } {
+    let basis = greedy(g, rule)
+    let (m, s) = (basis.m, g.s)
+    let held = g.n - g.train
+    let error: Vec<f64> = Vec.filled(held * s, 0.0)
+    let (a, rhs) = normal_matrices(g, basis)
+    let l: Vec<f64> = Vec.filled(m * m, 0.0)
+    let beta: Vec<f64> = Vec.filled(m * s, 0.0)
+    for e in 0..ridges.len() {
+        for i in 0..held { for t in 0..s { error[i * s + t] = g.y[t * g.n + g.train + i] } }
+        let fine = true
+        if m > 0 {
+            fine = ridge_solve(a, rhs, m, s, ridges[e], mut l.view_of_mut(), mut beta.view_of_mut())
+            if fine { Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, held.to_i32(), s.to_i32(), m.to_i32(), -1.0, basis.v.view_of()[g.train..basis.v.len()], g.n.to_i32(), beta, s.to_i32(), 1.0, mut error.view_of_mut(), s.to_i32()) }
+        }
+        for t in 0..s { out[e * s + t] = if fine { 0.0 } else { std.f64.NAN } }
+        for i in 0..held { for t in 0..s { out[e * s + t] += error[i * s + t] * error[i * s + t] } }
+    }
+}
+
+/// Held-out squared errors, `(gammas, folds, ridges, s)`. `x` is `(d, n)` and `y` `(s, n)`; `fold` is the
+/// fold of each point. At most `workers` folds are in memory at a time. Returns 0, or 1 when a size does not match.
+@export("gsa_vkoga_cv")
+pub fn vkoga_cv(x: [f64], y: [f64], fold: [i32], gammas: [f64], ridges: [f64], folds: u64, cap: u64, workers: u64, tol_power: f64, tol_residual: f64, mut out: [f64]) -> i32 {
+    let n = fold.len()
+    let e = ridges.len()
+    if n < 2 || folds < 2 || cap == 0 || workers == 0 || x.len() % n != 0 || y.len() % n != 0 || x.len() == 0 || y.len() == 0 || e == 0 { return 1 }
+    let (d, s) = (x.len() / n, y.len() / n)
+    if out.len() != gammas.len() * folds * e * s { return 1 }
+    provide { std.tasks.PoolTasks, Cblas } {
+        let jobs = gammas.len() * folds
+        let first: u64 = 0
+        while first < jobs {
+            let batch: Vec<u64> = []
+            for t in first..std.num.min(first + workers, jobs) { batch.push(t) }
+            let parts = std.tasks.par_map_dynamic(batch, 1, |t: u64| -> Vec<f64> {
+                let part: Vec<f64> = Vec.filled(e * s, 0.0)
+                let rule = Rule { gamma: gammas[t / folds], cap, tol_power, tol_residual }
+                fold_errors(split(x, y, fold, (t % folds).to_i32(), n, d, s), rule, ridges, mut part.view_of_mut())
+                part
+            })
+            for t in 0..parts.len() { copy_scaled(parts[t], 1.0, mut out[(first + t) * e * s..(first + t + 1) * e * s]) }
+            first += workers
+        }
+    }
+    0
+}
+
+/// Fits all `n` points: `picks` receives the centres (`cap` long, -1 past the last) and `coef`,
+/// `(cap, s)`, their coefficients. Returns 0, or 1 when a size does not match.
+@export("gsa_vkoga_fit")
+pub fn vkoga_fit(x: [f64], y: [f64], n: u64, gamma: f64, ridge: f64, tol_power: f64, tol_residual: f64, mut picks: [i32], mut coef: [f64]) -> i32 {
+    let cap = picks.len()
+    if n < 2 || cap == 0 || x.len() % n != 0 || y.len() % n != 0 || x.len() == 0 || y.len() == 0 { return 1 }
+    let (d, s) = (x.len() / n, y.len() / n)
+    if coef.len() != cap * s { return 1 }
+    let fold: Vec<i32> = Vec.filled(n, 0)
+    let g = split(x, y, fold, 1, n, d, s)
+    for v in mut picks { v = -1 }
+    for v in mut coef { v = 0.0 }
+    provide { Cblas } {
+        let basis = greedy(g, Rule { gamma, cap, tol_power, tol_residual })
+        let m = basis.m
+        if m > 0 {
+            let (a, rhs) = normal_matrices(g, basis)
+            let l: Vec<f64> = Vec.filled(m * m, 0.0)
+            if ridge_solve(a, rhs, m, s, ridge, mut l.view_of_mut(), mut coef[0..m * s]) {
+                for i in 0..m { for k in 0..m { l[i * m + k] = if k <= i { basis.v[k * n + basis.picks[i]] } else { 0.0 } } }
+                solve(LOWER, TRANS, l, m, mut coef[0..m * s], s)
+            } else {
+                for v in mut coef { v = std.f64.NAN }
+            }
+            for k in 0..m { picks[k] = basis.picks[k].to_i32() }
+        }
+    }
+    0
+}
+
+/// The surrogate at the rows of `u`, `(rows, d)`, or its mean over consecutive groups of `group` rows:
+/// `out` is `(rows / group, s)`. `centres` is `(d, m)`, `coef` `(m, s)`, `mean` `(s)`. Returns 0, or 1
+/// when a size does not match.
+@export("gsa_vkoga_eval")
+pub fn vkoga_eval(u: [f64], centres: [f64], coef: [f64], mean: [f64], d: u64, group: u64, gamma: f64, mut out: [f64]) -> i32 {
+    let s = mean.len()
+    if d == 0 || s == 0 || group == 0 || u.len() % d != 0 || centres.len() % d != 0 { return 1 }
+    let m = centres.len() / d
+    let rows = u.len() / d
+    if m == 0 || rows % group != 0 || coef.len() != m * s || out.len() != rows / group * s { return 1 }
+    if rows == 0 { return 0 }
+    let blocks = std.num.max(EVAL_ROWS / group, 1)
+    provide { std.tasks.PoolTasks, Cblas } {
+        std.tasks.par_for_chunks_mut(mut out, blocks * s, |t: u64, mut part: [f64]| -> () {
+            let have = part.len() / s
+            let k: Vec<f64> = Vec.filled(have * m, 0.0)
+            let one: Vec<f64> = Vec.filled(m, 0.0)
+            for b in 0..have {
+                for i in 0..group {
+                    let at = (t * blocks + b) * group + i
+                    kernel_row(centres, m, 0, u[at * d..(at + 1) * d], gamma, mut one.view_of_mut())
+                    for j in 0..m { k[b * m + j] += one[j] }
+                }
+                copy_scaled(mean, 1.0, mut part[b * s..(b + 1) * s])
+            }
+            Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, have.to_i32(), s.to_i32(), m.to_i32(), 1.0 / group.to_f64(), k, m.to_i32(), coef, s.to_i32(), 1.0, mut part, s.to_i32())
+        })
+    }
+    0
+}

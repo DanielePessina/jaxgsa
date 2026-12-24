@@ -1,0 +1,10 @@
+/// Kernels of the jaxgsa Blood engine, with a C interface.
+Package {
+    name: "gsablood"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["gsa_*", "gsa32_*", "cblas_dgemm", "cblas_sgemm", "cblas_dgemv", "cblas_sgemv", "cblas_dsyrk", "cblas_ssyrk", "cblas_dtrsm", "cblas_strsm", "cblas_dtrmm", "cblas_strmm", "cblas_dsymm", "cblas_ssymm", "dpotrf_", "spotrf_", "dsyev_", "ssyev_"]
+        macos: Link { frameworks: ["Accelerate"] }
+        linux: Link { libs: ["scipy_openblas"], lib_dirs: ["lib"] }
+    }
+}
