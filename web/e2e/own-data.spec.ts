@@ -70,6 +70,8 @@ test("own data: rows that cannot be used are left out only with consent", async 
 
   await studio.button("Leave them out").click();
   await studio.done();
+  await expect(page.getByText("About these results: 3 rows left out")).toBeVisible();
+  await studio.about();
   await expect(page.getByText("3 rows left out. The Excel file lists them.")).toBeVisible();
   await expect(page.getByText("Dots: 297 rows.")).toBeVisible();
 
@@ -236,11 +238,13 @@ test("own data: methods that do not fit are left out, each with its reason", asy
   await studio.open(file("linked.csv", toText([["a", "b", "y"], ...linked])));
   await studio.done();
   expect(await studio.methods()).toEqual(["Borgonovo", "PAWN"]);
+  await studio.about();
   await expect(reasons).toContainText("PCE and Shapley are left out: independent inputs are required, but a and b move together");
 
   await studio.open(file("short.csv", toText(lab.slice(0, 41).map((r) => [r[2], r[3], r[7]]))));
   await studio.done();
   expect(await studio.methods()).toEqual(["PCE", "Shapley"]);
+  await studio.about();
   await expect(reasons).toContainText("at least 100 rows. There are 40");
 
   // An output with a few levels: delta has no meaning for it.

@@ -75,7 +75,7 @@ export function TablePane({ study }: { study: Study }) {
   const count = (r: Role) => [...study.roles.values()].filter((x) => x === r).length;
 
   return (
-    <section aria-label="Table" className="flex h-full flex-col">
+    <section aria-label="Table" data-tour="table" className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b bg-card px-4 text-sm whitespace-nowrap">
         <h2 className="font-medium">{raw ? "Your table" : "Sampling design"}</h2>
         <span className="min-w-0 truncate text-muted-foreground">

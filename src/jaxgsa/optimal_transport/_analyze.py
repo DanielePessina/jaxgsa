@@ -541,7 +541,9 @@ def _ot_1d_kernel(
         # the class sort in _group_stats.
         y_sorted = y_sorted_col[jax.lax.sort(pos2rank_col[r], dimension=-1, is_stable=False)]
         mean_r = y_r.mean()
-        V = 2.0 * jnp.var(y_r, ddof=1)
+        # The variance of equal values can round to a little above 0. An infinite
+        # column stays undefined, because inf - inf is NaN.
+        V = jnp.where(y_sorted[-1] - y_sorted[0] == 0, 0.0, 2.0 * jnp.var(y_r, ddof=1))
         # Same predicate the aggregation zeroes on, so the CI
         # neutralization can never disagree with the reported zeros.
         degenerate = ~(V > 0)
@@ -686,7 +688,9 @@ def _replicate_stats(Z: Array, all_idx: Array) -> tuple[Array, Array]:
 
     def one(rows: Array) -> tuple[Array, Array]:
         Z_r = Z[rows]
-        return Z_r.mean(axis=0), 2.0 * jnp.var(Z_r, axis=0, ddof=1).sum()
+        # As in _ot_1d_kernel: the variance of equal values can round to a little above 0.
+        var = jnp.where(jnp.ptp(Z_r, axis=0) == 0, 0.0, jnp.var(Z_r, axis=0, ddof=1))
+        return Z_r.mean(axis=0), 2.0 * var.sum()
 
     return jax.lax.map(one, all_idx)
 
