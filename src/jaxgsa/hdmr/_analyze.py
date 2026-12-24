@@ -993,8 +993,9 @@ def _hdmr_core(
             :func:`_fit_scalar_checks` for why those bounds.
     """
     N, D = X.shape
-    if Y.dtype == bool:
-        Y = Y.astype(X.dtype)
+    if not jnp.issubdtype(Y.dtype, jnp.floating):
+        # The fit works on Y - Y[0], which wraps around in an integer dtype.
+        Y = Y.astype(jnp.result_type(X, Y, float))
     if order not in (1, 2):
         raise ValueError(f"jaxgsa.hdmr: {_order_message(order)}")
     check_scalars(
