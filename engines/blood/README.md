@@ -1,11 +1,15 @@
 # jaxgsa-blood
 
-Compiled CPU kernels for [jaxgsa](https://github.com/DanielePessina/jaxgsa), written in
-[Blood](https://github.com/anomalyco/blood). This is a beta: numbers are tested against jaxgsa's
-own kernels, but the options and the interface can still change.
+This package is a part of [jaxgsa](https://github.com/DanielePessina/jaxgsa), a library for global
+sensitivity analysis. Do not install it by itself. Install jaxgsa with its compiled engine:
 
-It is not on PyPI yet. Once it is, `uv add "jaxgsa[blood]"` will install it. Until then, build it as
-described under Development.
+```sh
+uv add "jaxgsa[blood]"      # or: pip install "jaxgsa[blood]"
+```
+
+It holds compiled CPU kernels, written in [Blood](https://github.com/anomalyco/blood). This is a
+beta: numbers are tested against jaxgsa's own kernels, but the options and the interface can still
+change.
 
 ```python
 result = jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood")
@@ -85,6 +89,10 @@ together: `JAXGSA_INTERFACE` there, `INTERFACE` in `src/jaxgsa/_core/engines.py`
 part of the version in `pyproject.toml`. Interface 1 is version 0.1.*. A test checks this.
 
 There is no source distribution, because pip would try to compile it on platforms without a wheel.
+
+To publish a version, push the tag `blood-v` plus the version. `publish-blood.yml` builds and tests all
+wheels, waits for an approval and uploads them. If a new jaxgsa needs that version, publish this
+package first.
 
 ## Licences
 

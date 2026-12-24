@@ -1,0 +1,51 @@
+# Publishes jaxgsa-blood, the package in engines/blood, to PyPI when a tag blood-v* is pushed.
+#
+# Setup required once on PyPI: a trusted publisher for project=jaxgsa-blood,
+# owner=DanielePessina, repo=jaxgsa, workflow=publish-blood.yml, environment=pypi.
+# The environment waits for an approval, so a tag alone publishes nothing.
+#
+# publish.yml publishes jaxgsa itself. It starts from a GitHub Release with a tag v*, and a pushed
+# tag does not start it. A pull request that changes this file runs everything but the upload.
+name: Publish the Blood engine to PyPI
+
+on:
+  push:
+    tags: ["blood-v*"]
+  pull_request:
+    paths: [".github/workflows/publish-blood.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag is the version of the package
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("engines/blood/pyproject.toml", "rb"))["project"]["version"])')"
+          echo "Version $version, started by $GITHUB_REF"
+          test "$GITHUB_REF_TYPE" != tag || test "$GITHUB_REF_NAME" = "blood-v$version"
+
+  wheels:
+    needs: tag
+    uses: ./.github/workflows/blood-engine.yml
+
+  publish:
+    needs: wheels
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/jaxgsa-blood
+    permissions:
+      id-token: write # OIDC token for PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
