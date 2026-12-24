@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import os
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import Any, TypeVar
 
@@ -121,9 +121,23 @@ def run_tasks(fn: Callable[[_A], _T], tasks: Sequence[_A], workers: int) -> list
     if local is None or len(tasks) < 2:
         return [ready(task) for task in tasks]
     pool = ThreadPoolExecutor(max_workers=workers)
-    futures = [pool.submit(_in_config, local, partial(ready, task)) for task in tasks]
+    futures: list[Future[_T]] = []
     try:
-        return [future.result() for future in futures]
+        for task in tasks:
+            try:
+                futures.append(pool.submit(_in_config, local, partial(ready, task)))
+            except RuntimeError:
+                # Python starts no thread after the end of the main script, but a
+                # user's own thread can still be in an analysis. The calling thread
+                # does the tasks that no pool thread took.
+                pool.shutdown(wait=True, cancel_futures=True)
+                break
+        rest = tasks[len(futures) :]
+        done = [
+            ready(task) if future.cancelled() else future.result()
+            for task, future in zip(tasks, futures, strict=False)
+        ]
+        return done + [ready(task) for task in rest]
     finally:
         # On an error, drop the queued tasks so it surfaces promptly.
         pool.shutdown(wait=True, cancel_futures=True)
