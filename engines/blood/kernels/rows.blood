@@ -7,7 +7,7 @@ fn fill(mut to: [f64], value: f64) { to.fill(value) }
 
 /// `to = from`, for the common length.
 @inline
-fn copy(from: [f64], mut to: [f64]) { to.copy_from(from) }
+fn copy(from: [f64], mut to: [f64]) { let _ = to.copy_from(from) }
 
 /// `acc += x - c`
 @inline

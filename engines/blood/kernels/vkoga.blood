@@ -152,7 +152,7 @@ fn pick_block(g: Data, rule: Rule, v: [f64], m: u64, room: u64, list: [u64], bou
         for k in 0..have { lower[b * wide + k] = u[k * q + at] }
         kernel_row(near, q, 0, point_at(near, q, at), rule.gamma, mut column.view_of_mut())
         if have > 0 {
-            multiply(NO_TRANS, NO_TRANS, 1, q, have, -1.0, lower.view_of()[b * wide..(b + 1) * wide], have, u, q, 1.0, mut column.view_of_mut(), q)
+            multiply(NO_TRANS, NO_TRANS, 1, q, have, -1.0, lower[b * wide..(b + 1) * wide], have, u, q, 1.0, mut column.view_of_mut(), q)
         }
         for j in 0..q {
             let e = column[j] / root
