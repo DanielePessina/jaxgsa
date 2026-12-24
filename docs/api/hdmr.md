@@ -166,7 +166,7 @@ float64, on the CPU:
 | The same, but the data of each input fill 2% of its bounds | `1e-6` (default) | 0.82 | 0.78 |
 
 These are cases with large errors. In 56 groups of test fits, the largest error
-was below 0.01 in 20 groups and above 0.1 in 19. Fits on other devices were not
+was below 0.01 in 20 groups and above 0.1 in 18. Fits on other devices were not
 measured.
 
 Gradients have the same error, and it can change their sign. With 8 inputs and
