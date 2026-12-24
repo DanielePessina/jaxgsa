@@ -1787,6 +1787,8 @@ def _indices(
     # so the permutation draws do not depend on how the columns are grouped.
     N = X_unit.shape[0]
     total = T * K
+    if not jnp.issubdtype(Y_3d.dtype, jnp.floating):  # counts and yes/no outputs
+        Y_3d = Y_3d.astype(X_unit.dtype)
     Y_cols, zero_var = _scaled_outputs(Y_3d.reshape(N, total))
     keys = jax.vmap(lambda i: jax.random.fold_in(key, i))(jnp.arange(total))
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize

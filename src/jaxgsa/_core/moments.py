@@ -53,7 +53,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-__all__ = ["centre", "power_of_two_scale", "variance"]
+__all__ = ["centre", "power_of_two_scale", "shrink_large", "variance"]
 
 
 @partial(jax.jit, static_argnames=("axis",))
@@ -134,3 +134,20 @@ def power_of_two_scale(x: Array, axis: int = 0) -> Array:
     info = jnp.finfo(x.dtype)
     exponent = jnp.clip(exponent, -(info.maxexp - 1), -info.minexp)
     return jnp.ldexp(jnp.ones_like(spread), -exponent)
+
+
+def shrink_large(x: Array, axis: int = 0) -> Array:
+    """Multiply large slices of ``x`` by a power of 2, so that their squares are finite.
+
+    For a computation that does not depend on the scale of ``x``. A slice with
+    a spread below 1 is not scaled up: one whose variance underflows stays a
+    zero-variance slice, as the warning about it says.
+
+    Args:
+        x: Values, any shape.
+        axis: The sample axis.
+
+    Returns:
+        ``x`` times the smaller of 1 and :func:`power_of_two_scale`.
+    """
+    return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)

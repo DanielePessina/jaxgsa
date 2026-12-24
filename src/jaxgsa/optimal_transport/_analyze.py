@@ -59,6 +59,7 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
@@ -412,7 +413,9 @@ def _ot_1d_kernel(
         indices.
     """
     dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
-    Y_cols = Y_cols.astype(dtype)
+    # The indices do not depend on the scale, and the squares of large outputs
+    # must not overflow.
+    Y_cols = _moments.shrink_large(Y_cols.astype(dtype))
     # Every quantity below is a difference of Y values (the W2^2 gap, the
     # advective mean shift), so a column-wide shift cancels exactly in
     # exact arithmetic. Centering first keeps that cancellation accurate in

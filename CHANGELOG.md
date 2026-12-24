@@ -42,6 +42,10 @@
 - `hdmr` counts significant terms (`result.select`) with the right F threshold in float32. Before, the threshold was off by about 0.2% at N = 32768 and by up to 14% at one million rows (2.3% with the default `n_intervals`), because it came from a float32 bisection. It now comes from SciPy. The indices do not use it.
 - `borgonovo` gives the same `delta` and `S1` for very small and very large outputs. Before, in float32, an output multiplied by 1e20 gave `delta = 0`, and one multiplied by 1e-18 gave `S1 = 0` for the weaker inputs, with no warning. An output whose variance underflows to 0 (a standard deviation below about 1e-19 in float32) still counts as constant, and the zero-variance warning says so.
 - `pawn` gives NaN for every index, interval and bootstrap draw of an output that holds a NaN or an infinity, under `on_invalid="propagate"`. Before, the indices were finite and could depend on the order of the rows: 100 rows with 40 NaN gave 0.71 for one row order and 0.61 for another. With an infinity they did not depend on the row order, but `rank`, `hsic` and `borgonovo` give NaN there, and `pawn` now does the same. Other outputs do not change.
+- `morris` gives the right measures for integer outputs, such as counts. Before, `mu`, `mu_star` and `sigma` were infinite or NaN with no warning, because the step was rounded to an integer. Released versions up to 1.3.1 have this fault.
+- `hsic` accepts integer and boolean outputs. Before, it stopped with an `OverflowError` or a `TypeError`. `hdmr`, and `shapley` with `backend="hdmr"`, accept boolean outputs with `jax_enable_x64` on.
+- `rank`, and `optimal_transport` in the `"univariate"` mode, give indices for very large outputs. Before, every index and interval was NaN with no error for outputs above about 1e19 in float32 or 1e154 in float64, because their squares overflowed.
+- `vkoga.analyze` in a thread of your own no longer fails when the main script ends during the cross-validation.
 
 ### Changed
 

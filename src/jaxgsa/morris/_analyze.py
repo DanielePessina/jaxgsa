@@ -170,6 +170,9 @@ def _measures(
         ``(ee, mu, mu_star, sigma)``: the elementary effects, shape
         ``(r, D, T, K)``, and the three measures, each shape ``(T, K, D)``.
     """
+    if not jnp.issubdtype(Y.dtype, jnp.floating):
+        # The step would be rounded to an integer, which is 0.
+        Y = Y.astype(float)
     if standardize_outputs:
         Y, _, _, _ = _standardize_outputs(Y)
     ee = _elementary_effects(Y, idx_after, idx_before, delta)  # (r, D, T, K)
