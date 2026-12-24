@@ -65,7 +65,7 @@ export function expectedSeconds(method: MethodKey, rows: number, inputs: number,
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
 
-    return 0.1 + (rows * terms ** 2 + terms ** 3) / 1.4e8;
+    return 0.1 + (rows * terms ** 2 + terms ** 3) / 6.5e8;
   }
 
   return 0.02 + (method === "borgonovo" ? 1.3e-6 : 2e-7) * rows * inputs;

@@ -3,7 +3,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { analyzeCloud, generateDesign, initEngine } from "@/site/engine";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
-import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, type PlanInput, type Sample } from "./plan";
+import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 const problem: ProblemSpec = {
   names: ["a", "b", "c"],
@@ -75,6 +75,10 @@ describe("which methods fit a table", () => {
     for (const m of ["pce", "shapley"] as const) {
       expect(whyNot(m, input({ linked }))).toContain("a and b move together (correlation -0.60)");
       expect(whyNot(m, input({ sample: sampleOf(7) }))).toContain("at least 8 rows");
+      const mixture = sampleOf(400);
+
+      for (let i = 0; i < mixture.x.length; i += 3) mixture.x[i + 2] = 1 - mixture.x[i] - mixture.x[i + 1];
+      expect(whyNot(m, input({ sample: mixture }))).toBe("c follows from a and b, so their effects cannot be told apart");
       expect(whyNot(m, input({ sample: sampleOf(8) }))).toBeNull();
       const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
       expect(whyNot(m, input({ problem: { ...problem, marginals } }))).toContain("limits");
@@ -100,6 +104,15 @@ describe("which methods fit a table", () => {
     expect(isDiscrete(Float64Array.from({ length: 100 }, (_, i) => i % 20))).toBe(true);
     expect(isDiscrete(Float64Array.from({ length: 99 }, (_, i) => i % 20))).toBe(false);
     expect(isDiscrete(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(false);
+  });
+
+  it("leaves an output with one value out of PCE and Shapley", () => {
+    const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
+
+    for (const method of ["pce", "shapley"] as const) {
+      expect(whyNotOutput(method, same)).toContain("the same value in every row");
+      expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
+    }
   });
 
   it("knows what PAWN gives an input without effect", () => {

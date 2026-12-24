@@ -14,6 +14,11 @@ export const POORFIT_THRESHOLD = 0.5;
  */
 export const LOO_RATIO_THRESHOLD = Math.sqrt(1 - POORFIT_THRESHOLD);
 
+/** `ILL_CONDITIONED_PIVOT_THRESHOLD` and `RIDGE_SENSITIVITY_THRESHOLD` in `fit_quality.py`. */
+const NEAR_SINGULAR = 1e-9;
+
+const RIDGE_SENSITIVITY = 1e-3;
+
 export type OrderParse =
   | { ok: true; value: number }
   | { ok: false; message: string };
@@ -62,6 +67,8 @@ function fixed(v: number): string {
  * words and with the same thresholds:
  *
  * - order reduced to fit the sample budget,
+ * - a design that is near singular,
+ * - indices that depend on the ridge,
  * - `explained_variance` below 0.5 on the worst slice,
  * - `cv_rmse / std(Y)` above sqrt(0.5) on the worst slice, unless the
  *   in-sample fit already failed (that is underfitting, not overfitting).
@@ -80,6 +87,17 @@ export function pceFitWarnings(
       `The PCE order was lowered from ${order.requested} to ${order.effective} so the number of terms fits ` +
         `the sample budget (fit_ratio ${fitRatio}, ${order.nRows} rows). Add runs to use a higher order.`,
     );
+  }
+
+  // All outputs share the design, so the first fit speaks for it.
+  if (fits.some((f) => f.pivotShare < NEAR_SINGULAR)) {
+    out.push("Your rows hardly separate some terms of the polynomial. The indices can be wrong. Use a lower order, add rows, or ignore inputs that move together.");
+  } else {
+    const moved = Math.max(0, ...fits.map((f) => f.ridgeSensitivity));
+
+    if (moved > RIDGE_SENSITIVITY) {
+      out.push(`The indices depend on a small stabilising term in the fit: ST moves by ${moved.toExponential(1)} when that term doubles. This happens when the values fill a small part of the input ranges. Check the ranges, or use a lower order.`);
+    }
   }
 
   const explained = fits.filter((f) => Number.isFinite(f.explainedVariance));
