@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
+import { MethodHelpButton } from "./Help";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
@@ -347,7 +348,7 @@ function OutputPick({ study }: { study: Study }) {
   const times = outputs.filter((o) => o.output === output.output);
 
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div data-tour="output" className="flex min-w-0 items-center gap-2">
       <h2 className="shrink-0 text-base font-medium">Effects on</h2>
       {names.length > 1 ? (
         <Pick label="Output" className="min-w-0" value={output.output} options={names.map((n) => [n, n])} onChange={(n) => study.showOutput(outputs.find((o) => o.output === n)?.label ?? null)} />
@@ -390,12 +391,29 @@ function GridKey({ study }: { study: Study }) {
   const above = delta?.low?.some((low, i) => low > delta.values[i]);
 
   return (
-    <p className="text-xs text-muted-foreground">
+    <p>
       {study.methods.length > 1 && "Each column has its own scale. "}
       {(has("borgonovo") || has("pawn")) && "delta and PAWN stay a little above 0 for an input without any effect. "}
-      {/* Its place is kept, so the plot does not move when the intervals arrive. */}
-      {borgonovo && <span className={above ? "" : "invisible"}>{`Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}</span>}
+      {above && `Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}
     </p>
+  );
+}
+
+/** What the user can want to know about all methods, behind one line. The line itself counts what is left out. */
+function AboutResults({ study, grid }: { study: Study; grid: boolean }) {
+  const { left, rowsLeftOut, recipe, methods } = study;
+  const missing = [rowsLeftOut > 0 && plural(rowsLeftOut, recipe ? "run" : "row"), left.length > 0 && plural(left.length, "method")].filter((t) => t !== false);
+  const rows = rowsText(study);
+
+  return (
+    <details data-tour="about" className={QUIET}>
+      <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{missing.length > 0 && `: ${listText(missing)} left out`}</summary>
+      <div className="flex flex-col gap-3 pt-3">
+        {grid && methods.length > 0 && <GridKey study={study} />}
+        {rows && <p>{rows}</p>}
+        <LeftOut study={study} />
+      </div>
+    </details>
   );
 }
 
@@ -435,7 +453,7 @@ function Results({ study }: { study: Study }) {
       <PaneHead title={<OutputPick study={study} />}>
         <Settings study={study} />
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
+          <DropdownMenuTrigger data-tour="export" render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
@@ -452,21 +470,21 @@ function Results({ study }: { study: Study }) {
               <div className="flex items-center gap-3">
                 <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
                 {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+                <MethodHelpButton method={open.method} />
               </div>
               {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
             </Tabs>
           ) : (
             <>
               {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
-              {methods.length > 0 && <GridKey study={study} />}
               {input !== null && points && (
-                <>
+                <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                   <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
                     <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
                     <span className="truncate">{output.label} against {input}</span>
                   </h3>
                   <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
-                </>
+                </div>
               )}
             </>
           )}
@@ -477,8 +495,7 @@ function Results({ study }: { study: Study }) {
             <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
           ))}
         </div>
-        {rowsText(study) && <p className={QUIET}>{rowsText(study)}</p>}
-        <LeftOut study={study} />
+        <AboutResults study={study} grid={!open} />
       </div>
     </>
   );
@@ -506,7 +523,7 @@ const Step = ({ n, title, children }: { n: number; title: string; children: Reac
 /** A study without results: take the table away, and bring it back. */
 function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
   return (
-    <ol className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
+    <ol data-tour="next" className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
       <Step n={1} title="Download the sampling design">
         <p className="text-muted-foreground">The Excel file remembers the study, so you can bring it back in any browser.</p>
         <span className="flex gap-2">
@@ -527,18 +544,19 @@ function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void
   );
 }
 
-export function ResultsPane({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
+/** A new `visit` shows the grid again. */
+export function ResultsPane({ study, visit, onOpen, onEdit }: { study: Study; visit: number; onOpen: () => void; onEdit: () => void }) {
   return (
     <section aria-label="Results" className="flex h-full flex-col">
       {study.ready ? (
-        <Results key={study.view.opened} study={study} />
+        <Results key={`${study.view.opened} ${visit}`} study={study} />
       ) : (
         <>
           <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />
           {study.recipe && !study.raw ? (
             study.making ? <div className="px-4"><Waiting>Generating the sampling design</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
           ) : (
-            <Empty>
+            <Empty data-tour="waiting">
               <EmptyHeader>
                 <EmptyTitle>{study.making ? "Generating the sampling design again" : "No results yet"}</EmptyTitle>
                 <EmptyDescription>{study.making ? "It takes a moment." : "The line above the table says what is needed first."}</EmptyDescription>

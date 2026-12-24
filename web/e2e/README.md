@@ -34,6 +34,7 @@ Run one file: `npm run test:e2e -- sampling-design.spec`. Debug: add `--headed` 
 | File | Covers |
 | --- | --- |
 | `own-data.spec.ts` | "Open your file": messy files, problems, ranges, roles, and the same numbers as Python |
+| `help.spec.ts` | The help and the walkthrough |
 | `start.spec.ts` | The page without a table, and the examples |
 | `sampling-design.spec.ts` | "Generate a sampling design": all four designs, returned tables, changed and missing runs |
 | `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows, one method opened from the grid |

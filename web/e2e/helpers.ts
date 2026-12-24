@@ -156,6 +156,11 @@ export class Studio {
     await expect(this.page.getByRole("heading", { level: 1 })).toContainText(name);
   }
 
+  /** Open the notes under the results. A new table closes them. */
+  async about(): Promise<void> {
+    await this.page.getByText(/^About these results/).click();
+  }
+
   /** Open the page again, with the first example. */
   async restart(): Promise<void> {
     await this.page.reload();
