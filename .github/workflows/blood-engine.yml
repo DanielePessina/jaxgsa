@@ -87,6 +87,12 @@ jobs:
         run: |
           uv run --script engines/blood/web/build.py
           git diff --stat --exit-code -- engines/blood/web/wasm
+      - name: Keep the new browser module if it differs, so that it can be committed
+        if: failure() && matrix.platform == 'macos-arm64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-module
+          path: engines/blood/web/wasm/
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.platform }}
