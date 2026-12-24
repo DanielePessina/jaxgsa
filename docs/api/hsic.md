@@ -8,6 +8,7 @@ jaxgsa.hsic.analyze(
     bandwidth=1.0,
     on_invalid="raise",
     verbose=True,
+    engine="jax",
 ) -> HSICResult | IrregularResult
 ```
 
@@ -116,6 +117,7 @@ own.
 | `bandwidth` | `1.0` | Multiplier on the Gaussian bandwidth, applied to every input and to the output. The width itself always comes from the median heuristic per variable: the Gaussian standard deviation is `bandwidth * sqrt(m)`, with `m` the median off-diagonal squared pairwise distance. `0.5` halves every width, `2.0` doubles them. There is no absolute-width setting, because one fixed number cannot be right for both a parameter on `[0, 1]` and an output in megapascals. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. `X` and `Y` are checked together, so a bad input takes its output with it. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 
 Because the bandwidth tracks the data, the indices are unchanged under
 `Y -> a*Y + b` and under any rescaling of an input. Rescaling an output of

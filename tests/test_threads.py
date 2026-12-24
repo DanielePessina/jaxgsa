@@ -87,6 +87,12 @@ def test_blocks_run_under_the_callers_config(on):
     assert out.dtype == (jnp.float64 if on else jnp.float32)
 
 
+def test_numpy_scalars_promote_as_on_the_calling_thread():
+    """NumPy 2.1 starts a thread with its old rules, where this product is a float64."""
+    got = threads.run_tasks(lambda x: (2.0 * x).dtype, [np.float32(1)] * 4, 4)
+    assert got == [np.dtype("float32")] * 4
+
+
 def test_an_error_in_a_block_reaches_the_caller():
     def fn(rows):
         raise ValueError("bad block")

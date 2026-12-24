@@ -287,19 +287,18 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``S_TC``. Pass ``False`` for a silent run.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
             kernels. ``"blood"`` runs the cross-validation, the fit and the
-            surrogate evaluations in compiled CPU kernels from the separate
-            ``jaxgsa-blood`` package. It works in float64 for float32 data too.
-            ``result.predict`` works in the dtype of the data, and ``rmse``
-            measures what it returns. With float32 data and a small ``gamma``,
-            given or chosen by cross-validation, ``result.predict`` can be much
-            worse than with ``"jax"``: in one test at ``gamma=0.05`` its error
-            was 7.1 instead of 0.16. ``rmse`` and the single-precision warning
-            show this. The indices are not affected, and float64 data avoids
-            it. The engine does not take
-            ``batch_size`` or ``greedy_update="incremental"``. The two
-            engines agree to within rounding while the kernel matrix is well
+            surrogate evaluations in compiled CPU kernels. It works in float64
+            for float32 data too. ``result.predict`` works in the dtype of the
+            data, and ``rmse`` measures what it returns. With float32 data and
+            a small ``gamma``, given or chosen by cross-validation,
+            ``result.predict`` can be much worse than with ``"jax"``: in one
+            test at ``gamma=0.05`` its error was 7.1 instead of 0.16. ``rmse``
+            and the single-precision warning show this. The indices are not
+            affected, and float64 data avoids it. The engine does not take
+            ``batch_size`` or ``greedy_update="incremental"``. The two engines
+            agree to within rounding while the kernel matrix is well
             conditioned. For a small ``gamma``, rounding decides the last
             centres in both engines, and the indices then differ far less than
             their Monte-Carlo error.
@@ -309,8 +308,8 @@ def analyze(
         ``S_IU`` shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)`` to mirror ``Y``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``X``/``Y`` violate the output contract, if the problem
             has fewer than two parameters or any categorical parameter, if
             the custom sampler returns rows outside a declared bounded

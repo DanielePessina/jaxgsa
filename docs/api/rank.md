@@ -11,6 +11,7 @@ jaxgsa.rank.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> RankResult | IrregularResult
 ```
 
@@ -85,6 +86,7 @@ standard error is about 0.02 for each index.
 | `slice_chunk_size` | `None` | Flattened `T*K` output slices the kernel reads at once. It bounds the peak memory, and the memory of a gradient, for a large `T * K`, and changes no index. `None` derives it from the memory budget. An explicit value must be an integer of at least 1. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps the per-resample indices on `result.ci.replicates`. These are the rescaled draws that the interval is built from. |
 
 ## Confidence intervals

@@ -36,6 +36,8 @@ export default defineConfig(({ command }) => ({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // jax-js loads parts of itself on demand, which the default worker format cannot do.
+  worker: { format: "es" },
   test: {
     environment: "node",
     include: ["src/**/*.spec.ts"],
