@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -137,10 +137,13 @@ jobs:
   # closed-form references). `addopts = "-m 'not slow'"` in pyproject.toml
   # keeps them out of every ordinary run, because together they cost more than
   # the rest of the suite. Each has a cheap default-tier counterpart. They run
-  # here: nightly, on demand through workflow_dispatch, and before publishing.
+  # here: nightly on master, on every push to dev, on demand through
+  # workflow_dispatch, and before publishing.
   slow-tests:
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      || github.ref == 'refs/heads/dev'
     steps:
       - uses: actions/checkout@v7
 
