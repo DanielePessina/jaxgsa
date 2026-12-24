@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   EFAST_LOW_N,
-  createRunGuard,
   efastLowNWarning,
   parseOrder,
   pceFitWarnings,
@@ -24,56 +23,6 @@ describe("parseOrder", () => {
       if (!parsed.ok) expect(parsed.message).toMatch(/order/i);
     },
   );
-});
-
-describe("createRunGuard", () => {
-  it("keeps the newest token current", () => {
-    const guard = createRunGuard();
-    const token = guard.start();
-
-    expect(guard.isCurrent(token)).toBe(true);
-  });
-
-  it("makes a token stale after cancel", () => {
-    const guard = createRunGuard();
-    const token = guard.start();
-    guard.cancel();
-
-    expect(guard.isCurrent(token)).toBe(false);
-  });
-
-  it("makes an older run stale when a new run starts", () => {
-    const guard = createRunGuard();
-    const first = guard.start();
-    const second = guard.start();
-
-    expect(guard.isCurrent(first)).toBe(false);
-    expect(guard.isCurrent(second)).toBe(true);
-  });
-
-  it("drops results from a loop whose data changed mid-run", async () => {
-    const guard = createRunGuard();
-    const stored: string[] = [];
-
-    const run = async (methods: string[], onWait: (i: number) => void) => {
-      const token = guard.start();
-
-      for (let i = 0; i < methods.length; i++) {
-        await Promise.resolve();
-        onWait(i);
-
-        if (!guard.isCurrent(token)) return;
-        stored.push(methods[i]);
-      }
-    };
-
-    // The user changes Y while the loop waits before its second method.
-    await run(["pce", "pawn", "borgonovo"], (i) => {
-      if (i === 1) guard.cancel();
-    });
-
-    expect(stored).toEqual(["pce"]);
-  });
 });
 
 const fit = (label: string, explainedVariance: number, cvRmse: number, stdY = 1): SliceFit => ({

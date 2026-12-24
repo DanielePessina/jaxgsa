@@ -1620,10 +1620,10 @@ def analyze(
             on to recompute an interval at another level without re-running
             the analysis, which for this method means without re-solving
             every transport problem.
-        engine: Point-cloud modes only. Beta; this keyword can still change.
+        engine: Point-cloud modes only. Experimental; this keyword can still change.
             ``"jax"`` runs the JAX solver. ``"blood"`` runs a compiled CPU
-            solver from the separate ``jaxgsa-blood`` package. It also takes
-            scaling updates and then Newton steps, but not the same ones, so
+            solver. It also takes scaling updates and then Newton steps, but
+            not the same ones, so
             the two solvers need different numbers of iterations. Converged
             indices agree to about ``tol``. It works in float64 for float32
             data too.
@@ -1642,7 +1642,8 @@ def analyze(
         against 0.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, Y is not 1-D/2-D/3-D, X and Y have differing row
             counts, ``mode`` is unknown, ``mode="trajectory"`` is

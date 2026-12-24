@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-
-import jaxgsa_blood as gb
+from jaxgsa._engines import blood as gb
 
 GAMMAS, RIDGES = np.array([0.5, 3.0, 50.0]), np.array([1e-8, 1e-5, 1e-2])
 

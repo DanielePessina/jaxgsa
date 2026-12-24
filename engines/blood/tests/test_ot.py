@@ -2,8 +2,7 @@
 
 import numpy as np
 import pytest
-
-import jaxgsa_blood as gb
+from jaxgsa._engines import blood as gb
 
 
 def lse(a, axis):

@@ -1388,16 +1388,15 @@ def analyze(
             symmetrised, with a NaN diagonal, exactly as the ``S2`` point
             estimate is. Off by default, because the draws are ``n_bootstrap``
             copies of every index array.
-        engine: Beta; the name and the place of this keyword can still change.
+        engine: Experimental; the name and the place of this keyword can still change.
             ``"jax"`` (default) runs the kernels described here. ``"blood"``
-            runs compiled CPU kernels from the separate ``jaxgsa-blood``
-            package. The checks, warnings and result fields are the same. The
-            point estimates agree to rounding. The bootstrap uses another
-            random generator, so the same ``key`` gives different draws, and
-            the intervals agree statistically, not digit by digit. It supports
-            ``estimator="saltelli-jansen"`` and ``ci_method="quantile"``, and
-            not ``keep_replicates`` or ``slice_chunk_size``.
-            :func:`jaxgsa.sobol.indices` always uses JAX.
+            runs compiled CPU kernels. The checks, warnings and result fields
+            are the same. The point estimates agree to rounding. The bootstrap
+            uses another random generator, so the same ``key`` gives different
+            draws, and the intervals agree statistically, not digit by digit.
+            It supports ``estimator="saltelli-jansen"`` and
+            ``ci_method="quantile"``, and not ``keep_replicates`` or
+            ``slice_chunk_size``. :func:`jaxgsa.sobol.indices` always uses JAX.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
@@ -1415,8 +1414,8 @@ def analyze(
 
     Raises:
         TypeError: If ``samples`` is not a ``SobolSamples``.
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``estimator`` is not a known name, or needs the BA
             blocks and the design has none; if ``on_invalid`` is not one of
             the three policies; if
