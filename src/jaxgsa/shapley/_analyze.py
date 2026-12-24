@@ -44,6 +44,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.moments import overflow_scale
 from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
@@ -151,9 +152,12 @@ def _pce_allocation(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(T, K, D)``.
     """
-    partial = coefficients[..., 1:] ** 2
+    # One scale for the outputs and their coefficients keeps the squares of very
+    # large values finite, and cancels in every share.
+    scale = overflow_scale(Y_3d)
+    partial = (coefficients[..., 1:] * scale[..., None]) ** 2
     total = partial.sum(axis=-1)
-    total_var = jnp.var(Y_3d, axis=0)
+    total_var = jnp.var(Y_3d * scale, axis=0)
     # A constant slice's sample variance is almost never bit-exact zero
     # in float32 (the mean itself rounds), so gate on the slice being
     # numerically constant instead of on var == 0.

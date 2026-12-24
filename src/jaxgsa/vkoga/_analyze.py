@@ -33,6 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
@@ -436,6 +437,13 @@ def analyze(
     fit_dtype = jnp.result_type(X.dtype, Y_canonical.dtype)
     Y_flat = Y_canonical.reshape(Y_canonical.shape[0], n_time * n_out).astype(fit_dtype)
 
+    # The squares of very large outputs overflow. Such an output is fitted at
+    # another scale, and the fields with its unit are scaled back at the end.
+    y_scale = np.asarray(_moments.overflow_scale(Y_flat))  # (S,)
+    scaled = bool((y_scale != 1).any())
+    if scaled:
+        Y_flat = Y_flat * y_scale
+
     # The RBF kernel is isotropic, so every column must share a scale; the
     # marginal CDF map is the same transform HDMR uses for its basis.
     U = cdf_to_unit_interval(X, problem).astype(fit_dtype)
@@ -476,7 +484,7 @@ def analyze(
             gamma=gamma,
             ridge=ridge,
             invalid=invalid,
-            y_mean=y_mean,
+            y_mean=y_mean / y_scale,
         )
     fit_cols = np.flatnonzero(fit_slices)
     n_slices = int(fit_slices.shape[0])
@@ -620,6 +628,16 @@ def analyze(
         explained = 1.0 - np.asarray(state.rmse) ** 2 / np.asarray(Y_flat).var(axis=0)
     # A constant slice has no variance to explain; float32 var is ~1e-16, not 0.
     explained = np.where(constant, np.nan, explained)
+    variance = indices.variance
+    if scaled:
+        # A value that does not fit the dtype becomes infinite.
+        with np.errstate(over="ignore"):
+            variance = (variance / y_scale / y_scale).astype(work_dtype)
+            cv_rmse = None if cv_rmse is None else cv_rmse / y_scale
+        y_mean = y_mean / y_scale
+        state = state._replace(
+            coefficients=state.coefficients / y_scale, rmse=state.rmse / y_scale
+        )
     output_shape = ctx.squeeze(jnp.zeros((n_time, n_out)), n_trailing=0).shape
     result = VKOGAResult(
         S_TC=_shape_index(indices.S_TC),
@@ -628,7 +646,7 @@ def analyze(
         S_C=_shape_index(indices.S_C),
         S_IU=_shape_index(indices.S_IU),
         problem=problem,
-        variance=_shape_slice(indices.variance),
+        variance=_shape_slice(variance),
         n_centers=int(state.n_centers),
         gamma=float(gamma_value),
         ridge=float(ridge_value),

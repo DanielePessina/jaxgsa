@@ -39,6 +39,11 @@ computation that is linear or scale-free in the output gives the same digits
 on the scaled values, scaled, and the scaled values stay clear of both
 limits.
 
+:func:`overflow_scale` and :func:`undo_scale` are for a computation whose
+result has the unit of the output. The scale is 1 for ordinary data, so nothing
+changes there. The result is scaled back at the end. It is infinite only if its
+own value does not fit the dtype.
+
 References:
     Chan, Golub & LeVeque (1983). Algorithms for computing the sample
     variance: analysis and recommendations. The American Statistician
@@ -53,7 +58,14 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-__all__ = ["centre", "power_of_two_scale", "shrink_large", "variance"]
+__all__ = [
+    "centre",
+    "overflow_scale",
+    "power_of_two_scale",
+    "shrink_large",
+    "undo_scale",
+    "variance",
+]
 
 
 @partial(jax.jit, static_argnames=("axis",))
@@ -151,3 +163,49 @@ def shrink_large(x: Array, axis: int = 0) -> Array:
         ``x`` times the smaller of 1 and :func:`power_of_two_scale`.
     """
     return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)
+
+
+@partial(jax.jit, static_argnames=("axis",))
+def overflow_scale(x: Array, axis: int = 0) -> Array:
+    """Return 1, or a small power of 2 where the squares of ``x`` could overflow.
+
+    A slice is scaled when its largest finite absolute value is above ``2**48``
+    (about 3e14, float32) or ``2**384`` (about 4e115, float64). The factor is
+    ``2**-80`` or ``2**-640``. The scaled values and their differences are then
+    far from both ends of the float range, and so are sums of their squares. No
+    gradient flows through the result: it is a constant of the data.
+
+    Args:
+        x: Values, any shape. A dtype that is not floating gets 1 everywhere.
+        axis: The sample axis.
+
+    Returns:
+        The scale, with ``axis`` removed. Undo it with :func:`undo_scale`.
+    """
+    x = jax.lax.stop_gradient(x)
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        return jnp.ones_like(jnp.max(x, axis=axis))
+    exponents = int(jnp.finfo(x.dtype).maxexp)
+    largest = jnp.max(jnp.abs(x), axis=axis, initial=0.0, where=jnp.isfinite(x))
+    large = largest > 2.0 ** (3 * exponents // 8)
+    return jnp.where(large, 2.0 ** -(5 * exponents // 8), 1.0).astype(x.dtype)
+
+
+def undo_scale(value: Array, scale: Array, power: int = 1) -> Array:
+    """Return ``value`` divided ``power`` times by ``scale``.
+
+    For a ``value`` with the unit of the output (``power=1``) or its square
+    (``power=2``). The square of ``scale`` can underflow, so each division is
+    its own step, and the barrier stops XLA from merging two of them.
+
+    Args:
+        value: Result computed from data times ``scale``.
+        scale: From :func:`overflow_scale`, broadcastable to ``value``.
+        power: How many times to divide.
+
+    Returns:
+        The result in the unit of the data. Infinite if it does not fit the dtype.
+    """
+    for _ in range(power):
+        value = jax.lax.optimization_barrier(value) / scale
+    return value

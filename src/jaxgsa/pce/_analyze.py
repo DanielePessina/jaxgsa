@@ -13,6 +13,7 @@ import numpy as np
 from jax import Array
 from jax.scipy.linalg import solve_triangular
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
 from jaxgsa._core.bootstrap import bootstrap_draws, interval, report_dropped_draws
@@ -1728,8 +1729,13 @@ def analyze(
         )
 
     t0 = _verbose.tic()
+    # The squares of very large outputs overflow. Such an output is fitted at
+    # another scale, and the fields with its unit are scaled back below.
+    y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
+    scaled = bool(jnp.any(y_scale != 1))
+    Y3 = ctx.Y3 * y_scale if scaled else ctx.Y3
     fit = _fit_pce_core(
-        problem, X, Y, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
+        problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
     )
     T, K = fit.coefficients.shape[:2]
     # Messages name the public entry point the caller used: jaxgsa.shapley
@@ -1757,7 +1763,7 @@ def analyze(
     # below then read their outputs on the host.
     assert fit.loo_flat is not None
     assert fit.rmse_flat is not None
-    Y_p, n_rows = _pad_y(ctx.Y3)
+    Y_p, n_rows = _pad_y(Y3)
     S1, ST, S2 = _sobol_from_fit(
         fit.coefficients,
         Y_p,
@@ -1845,7 +1851,7 @@ def analyze(
         S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = _bootstrap_indices(
             problem,
             X,
-            ctx.Y3,
+            Y3,
             key,
             n_bootstrap=n_bootstrap,
             order=order,
@@ -1892,9 +1898,13 @@ def analyze(
         )
         S1_conf, ST_conf, S2_conf = field_conf["S1"], field_conf["ST"], field_conf["S2"]
 
+    coeffs = fit.coefficients
+    if scaled:
+        coeffs = _moments.undo_scale(coeffs, y_scale[..., None])
+        loo, rmse = (_moments.undo_scale(value, y_scale) for value in (loo, rmse))
     S1 = ctx.squeeze(S1)
     ST = ctx.squeeze(ST)
-    coeffs = ctx.squeeze(fit.coefficients)
+    coeffs = ctx.squeeze(coeffs)
     S2 = ctx.squeeze(S2, n_trailing=2)
     loo = ctx.squeeze(loo, n_trailing=0)
     rmse = ctx.squeeze(rmse, n_trailing=0)

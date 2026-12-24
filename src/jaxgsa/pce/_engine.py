@@ -25,6 +25,7 @@ from jaxgsa._core.batching import get_memory_budget
 
 # Shared recurrence in _core.legendre; the VKOGA component fit uses it too.
 from jaxgsa._core.legendre import legendre_orthonormal as _legendre_1d
+from jaxgsa._core.moments import overflow_scale
 from jaxgsa._core.precision import default_float_dtype, unit_clip_bounds
 
 # Nominal gap the leverage clip keeps between h_i and 1. The value the clip
@@ -494,7 +495,9 @@ def sobol_from_coefficients(
     D = mi.shape[1]
     # Orthonormality ensures each c_alpha^2 equals the partial variance
     # contributed by the basis function Psi_alpha (Parseval's identity).
-    c2 = jnp.asarray(coefficients) ** 2
+    # The scale cancels in every index. It keeps the squares of large values finite.
+    coefficients = jnp.asarray(coefficients)
+    c2 = (coefficients * overflow_scale(coefficients, axis=-1)[..., None]) ** 2
 
     # Total variance = sum of all c_alpha^2 excluding the constant term
     # (alpha=0), per output slice.
