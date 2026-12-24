@@ -98,6 +98,7 @@ from jaxgsa.sobol._sampling import SobolSamples, _saltelli_step
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
 _IRREGULAR_KWARGS = (
+    "engine",
     "estimator",
     "n_bootstrap",
     "conf_level",
@@ -906,6 +907,28 @@ _DROPPED_DRAW_CAUSE = (
 )
 
 
+def _large_draws_sentence(near: np.ndarray, n_bootstrap: int, ci_method: str) -> str | None:
+    """Say how many bootstrap draws are large because of a tiny denominator.
+
+    Args:
+        near: Number of such draws per resample, shape ``(R,)``.
+        n_bootstrap: Number of resamples, ``R``.
+        ci_method: The interval method, named in the sentence.
+
+    Returns:
+        The sentence for :func:`_warn_large`, or ``None`` if there are none.
+    """
+    if not near.any():
+        return None
+    ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
+    return (
+        f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
+        f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
+        f"the variance they divide by is below {ratio} times the output variance. "
+        f"They are kept, and they can widen the {ci_method!r} intervals."
+    )
+
+
 @jax.jit
 def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array, Array]:
     """Find the point estimates above ``LARGE_INDEX`` in absolute value.
@@ -1130,14 +1153,7 @@ def _analyze_bootstrap(
     large_draws = None
     if near_parts:
         near = np.sum(jax.device_get(near_parts), axis=0)
-        if near.any():
-            ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
-            large_draws = (
-                f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
-                f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
-                f"the variance they divide by is below {ratio} times the output variance. "
-                f"They are kept, and they can widen the {ci_method!r} intervals."
-            )
+        large_draws = _large_draws_sentence(near, n_bootstrap, ci_method)
 
     S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
     ST_out = jnp.concatenate(point_st).reshape(T, K, D)
@@ -1260,6 +1276,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> SobolResult | IrregularResult:
     """Compute Sobol sensitivity indices from model outputs using JAX.
 
@@ -1370,6 +1387,16 @@ def analyze(
             symmetrised, with a NaN diagonal, exactly as the ``S2`` point
             estimate is. Off by default, because the draws are ``n_bootstrap``
             copies of every index array.
+        engine: Beta; the name and the place of this keyword can still change.
+            ``"jax"`` (default) runs the kernels described here. ``"blood"``
+            runs compiled CPU kernels from the separate ``jaxgsa-blood``
+            package. Every check, warning and result field is the same. The
+            point estimates agree to rounding. The bootstrap uses another
+            random generator, so the same ``key`` gives different draws, and
+            the intervals agree statistically, not digit by digit. It supports
+            ``estimator="saltelli-jansen"`` and ``ci_method="quantile"``, and
+            not ``keep_replicates`` or ``slice_chunk_size``.
+            :func:`jaxgsa.sobol.indices` always uses JAX.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
@@ -1387,6 +1414,8 @@ def analyze(
 
     Raises:
         TypeError: If ``samples`` is not a ``SobolSamples``.
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
+            does not load.
         ValueError: If ``estimator`` is not a known name, or needs the BA
             blocks and the design has none; if ``on_invalid`` is not one of
             the three policies; if
@@ -1396,7 +1425,9 @@ def analyze(
             non-finite value under ``on_invalid="raise"``; if fewer than 2
             Saltelli groups survive a drop; or if ``n_bootstrap > 0`` and the
             surviving ``base_n`` is above ``2**24`` with float32 outputs, where
-            the bootstrap's resample counts are not exact.
+            the bootstrap's resample counts are not exact. Also if
+            ``engine`` is not a known name, or ``"blood"`` does not support
+            one of the other arguments.
 
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
@@ -1426,6 +1457,23 @@ def analyze(
 
     from jaxgsa.sobol import _SPEC
 
+    # Which of the two kernels a call needs; see _blood for the seam.
+    kernels = (_analyze_no_bootstrap, _analyze_bootstrap)
+    engine_checks = [one_of("engine", engine, ("jax", "blood"))]
+    if engine == "blood":
+        from jaxgsa.sobol import _blood
+
+        kernels = (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap)
+        reason = _blood.unsupported_reason(
+            estimator=estimator,
+            n_bootstrap=n_bootstrap,
+            ci_method=ci_method,
+            keep_replicates=keep_replicates,
+            slice_chunk_size=slice_chunk_size,
+        )
+        engine_checks.append(require(reason is None, f"engine='blood' does not support {reason}"))
+    no_bootstrap_kernel, bootstrap_kernel = kernels
+
     D = samples.n_params
     # step = rows per Saltelli group: D+2 (first-order only) or 2D+2 (with S2)
     step = _saltelli_step(D, samples.calc_second_order)
@@ -1448,6 +1496,7 @@ def analyze(
             *_estimator_checks(estimator, samples.calc_second_order),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            *engine_checks,
         ),
         n_expected=int(samples.samples.shape[0]),
         expand=None if _expansion_is_identity(samples, Y) else samples.expand_outputs,
@@ -1505,7 +1554,7 @@ def analyze(
     large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=
-        result, large_draws = _analyze_bootstrap(
+        result, large_draws = bootstrap_kernel(
             samples,
             Y,
             estimator=estimator,
@@ -1519,7 +1568,7 @@ def analyze(
             check_near_constant=check_near_constant,
         )
     else:
-        result = _analyze_no_bootstrap(
+        result = no_bootstrap_kernel(
             samples,
             Y,
             slice_chunk_size=slice_chunk_size,
@@ -1534,23 +1583,25 @@ def analyze(
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        # The same resolvers the kernels ran, on the same shapes: cheap
-        # arithmetic, reported rather than re-derived by hand.
-        boot_n, itemsize = int(Y.shape[0]) // step, Y.dtype.itemsize
-        second = samples.calc_second_order
-        notes = [f"estimator: {estimator}"]
-        if n_bootstrap > 0:
-            cs, rs = resolve_bootstrap_widths(
-                slice_chunk_size, T * K, n_bootstrap, boot_n, D, second, itemsize, estimator
-            )
-            # Not a keyword: an internal width, always from the memory budget.
-            notes.insert(
-                0, f"bootstrap resamples per call: {rs} (resolved from the memory budget)"
-            )
+        if engine == "blood":
+            notes = ["engine: blood"]
         else:
-            cs = resolve_point_chunk_size(slice_chunk_size, T * K, boot_n, D, second, itemsize)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        notes.insert(0, f"slice_chunk_size: {cs} ({origin})")
+            # The same resolvers the kernels ran, on the same shapes: cheap
+            # arithmetic, reported rather than re-derived by hand.
+            shape = (int(Y.shape[0]) // step, D, samples.calc_second_order, Y.dtype.itemsize)
+            budgeted = "resolved from the memory budget"
+            origin = "user-set" if slice_chunk_size is not None else budgeted
+            if n_bootstrap > 0:
+                cs, rs = resolve_bootstrap_widths(
+                    slice_chunk_size, T * K, n_bootstrap, *shape, estimator
+                )
+                # Not a keyword: an internal width, always from the memory budget.
+                extra = [f"bootstrap resamples per call: {rs} ({budgeted})"]
+            else:
+                cs = resolve_point_chunk_size(slice_chunk_size, T * K, *shape)
+                extra = []
+            notes = [f"slice_chunk_size: {cs} ({origin})", *extra]
+        notes.append(f"estimator: {estimator}")
         _verbose.analysis_summary(
             method="jaxgsa.sobol.analyze",
             problem=samples.problem,

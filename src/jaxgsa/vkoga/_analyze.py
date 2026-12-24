@@ -42,6 +42,7 @@ from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
     bootstrap_checks,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -63,6 +64,7 @@ from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.problem import Problem
+from jaxgsa.vkoga import _blood
 from jaxgsa.vkoga._engine import (
     GreedyUpdate,
     _content_digest,
@@ -93,6 +95,7 @@ _IRREGULAR_KWARGS = (
     "batch_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
@@ -168,6 +171,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> VKOGAResult | IrregularResult:
     """Correlated variance-based sensitivity indices via a VKOGA surrogate.
 
@@ -282,11 +286,23 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``S_TC``. Pass ``False`` for a silent run.
+        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs the cross-validation, the fit and the
+            surrogate evaluations in compiled CPU kernels from the separate
+            ``jaxgsa-blood`` package. It works in float64 for float32 data too,
+            and ``greedy_update`` and ``batch_size`` do not change it. The two
+            engines agree to within rounding while the kernel matrix is well
+            conditioned. For a small ``gamma``, rounding decides the last
+            centres in both engines, and the indices then differ far less than
+            their Monte-Carlo error.
+
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
         ``S_IU`` shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)`` to mirror ``Y``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
+            does not load.
         ValueError: If ``X``/``Y`` violate the output contract, if the problem
             has fewer than two parameters or any categorical parameter, if
             the custom sampler returns rows outside a declared bounded
@@ -340,6 +356,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
+            one_of("engine", engine, ("jax", "blood")),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
@@ -409,7 +426,8 @@ def analyze(
     # The RBF kernel is isotropic, so every column must share a scale; the
     # marginal CDF map is the same transform HDMR uses for its basis.
     U = cdf_to_unit_interval(X, problem).astype(fit_dtype)
-    _warn_single_precision(fit_dtype)
+    if engine == "jax":
+        _warn_single_precision(fit_dtype)
     # The input draws are built once and shared by the point estimate and every
     # bootstrap replicate. The dependence comes from the problem alone, so the
     # result's ``dependence`` always equals ``problem.dependence``.
@@ -473,6 +491,7 @@ def analyze(
         greedy_update=greedy_update,
         n_folds=n_folds,
         seed=seed,
+        engine=engine,
     )
     _warn_poor_surrogate(cv_rmse, Y_centered[:, fit_cols])
     # A constant training slice has no variance to decompose. Its surrogate
@@ -496,6 +515,7 @@ def analyze(
         entropy=seed,
         batch_size=batch_size,
         param_names=problem.names,
+        engine=engine,
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
@@ -557,6 +577,7 @@ def analyze(
             batch_size=batch_size,
             stacklevel=_user_stacklevel(),
             nan_by_design=constant[fit_cols],
+            engine=engine,
         )
         # _shape_index already squeezes to the caller's own rank; interval()
         # reads a shape only to broadcast [lower, upper], so it works the
@@ -656,6 +677,7 @@ def _fit_and_estimate(
     entropy: int,
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
+    engine: Literal["jax", "blood"] = "jax",
 ):
     """Fit one surrogate to one training set and read the indices off it.
 
@@ -683,6 +705,7 @@ def _fit_and_estimate(
         batch_size: Sample rows per device call, or ``None`` for the budget.
         param_names: Parameter names for the clip warning, or ``None`` on a
             bootstrap replicate, where the warning is suppressed anyway.
+        engine: What fits and evaluates the surrogate; see :func:`analyze`.
 
     Returns:
         ``(state, indices)``: the fitted surrogate, sliced down to the centres
@@ -693,41 +716,48 @@ def _fit_and_estimate(
     # be reconstructed by the kernel expansion itself. Centring removes that
     # burden and measurably improves the fit.
     y_mean = Y_flat.mean(axis=0)
-    state = _fit_vkoga(
-        U,
-        Y_flat - y_mean,
-        gamma=gamma,
-        max_centers=max_centers,
-        greedy_update=greedy_update,
-        ridge=ridge,
-    )
-    # The fitted state is padded to the static max_centers size (rows past
-    # n_centers hold zero coefficients). Slice it down so predict and the
-    # index estimators pay only for about the centres the greedy selected.
-    # The width is rounded up to a multiple of _CENTER_BUCKET: the
-    # evaluators compile per width, and the greedy's stopping count varies
-    # from fit to fit (often in float32), so an exact slice would compile
-    # anew for every dataset and bootstrap replicate. The slice runs on the
-    # host for the same reason: an eager device slice compiles per width.
-    # The width is at least one bucket. When the centred output is exactly 0
-    # (a constant 0.0 or 1.0), the greedy selects no centre, and a width of 0
-    # breaks the reshape in _eval_group_means. The extra rows hold zero
-    # coefficients, so the surrogate is then exactly y_mean.
-    width = min(
-        int(state.centers.shape[0]),
-        max(1, -(-int(state.n_centers) // _CENTER_BUCKET)) * _CENTER_BUCKET,
-    )
-    state = state._replace(
-        centers=jnp.asarray(np.asarray(state.centers)[:width]),
-        coefficients=jnp.asarray(np.asarray(state.coefficients)[:width]),
-    )
+    if engine == "blood":
+        state, predict, group_mean = _blood.fit(
+            U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
+        )
+    else:
+        state = _fit_vkoga(
+            U,
+            Y_flat - y_mean,
+            gamma=gamma,
+            max_centers=max_centers,
+            greedy_update=greedy_update,
+            ridge=ridge,
+        )
+        # The fitted state is padded to the static max_centers size (rows past
+        # n_centers hold zero coefficients). Slice it down so predict and the
+        # index estimators pay only for about the centres the greedy selected.
+        # The width is rounded up to a multiple of _CENTER_BUCKET: the
+        # evaluators compile per width, and the greedy's stopping count varies
+        # from fit to fit (often in float32), so an exact slice would compile
+        # anew for every dataset and bootstrap replicate. The slice runs on the
+        # host for the same reason: an eager device slice compiles per width.
+        # The width is at least one bucket. When the centred output is exactly 0
+        # (a constant 0.0 or 1.0), the greedy selects no centre, and a width of 0
+        # breaks the reshape in _eval_group_means. The extra rows hold zero
+        # coefficients, so the surrogate is then exactly y_mean.
+        width = min(
+            int(state.centers.shape[0]),
+            max(1, -(-int(state.n_centers) // _CENTER_BUCKET)) * _CENTER_BUCKET,
+        )
+        state = state._replace(
+            centers=jnp.asarray(np.asarray(state.centers)[:width]),
+            coefficients=jnp.asarray(np.asarray(state.coefficients)[:width]),
+        )
+        predict = _make_unit_predictor(state, y_mean, batch_size)
+        group_mean = _make_group_mean(state, y_mean, batch_size)
     indices = estimate_correlated_indices(
         problem=problem,
         draws=input_draws,
-        predict=_make_unit_predictor(state, y_mean, batch_size),
+        predict=predict,
         n_outer=n_outer,
         n_inner=n_inner,
-        predict_group_mean=_make_group_mean(state, y_mean, batch_size),
+        predict_group_mean=group_mean,
         n_variance=n_variance,
         entropy=entropy,
         batch_size=batch_size,
@@ -755,6 +785,7 @@ def _bootstrap_replicates(
     batch_size: int | None,
     stacklevel: int = 2,
     nan_by_design: np.ndarray | None = None,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> dict[str, np.ndarray]:
     """Refit the surrogate on resampled training rows, once per replicate.
 
@@ -794,6 +825,7 @@ def _bootstrap_replicates(
         nan_by_design: Boolean mask over the slices, ``True`` for a slice
             whose indices are NaN anyway (a constant output). Those slices do
             not count towards the replicate warnings.
+        engine: What fits and evaluates the surrogates; see :func:`analyze`.
 
     Returns:
         Mapping from index name to an ``(n_bootstrap, S, D)`` array.
@@ -837,6 +869,7 @@ def _bootstrap_replicates(
                 n_variance=n_variance,
                 entropy=_seed_from_key(index_key),
                 batch_size=batch_size,
+                engine=engine,
             )
         for name in _INTERVAL_FIELDS:
             draws[name].append(np.asarray(getattr(indices, name)))
@@ -1044,6 +1077,7 @@ def _resolve_hyperparameters(
     greedy_update: GreedyUpdate = "exact",
     n_folds: int,
     seed: int,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[float, float, np.ndarray | None]:
     """Return ``(gamma, ridge, cv_rmse)``, cross-validating what was not given.
 
@@ -1060,6 +1094,7 @@ def _resolve_hyperparameters(
         max_centers: Maximum kernel centres the greedy may select.
         n_folds: Folds for the cross-validation.
         seed: Seed for the fold assignment.
+        engine: What computes the scores; see :func:`analyze`.
 
     Returns:
         The chosen ``gamma`` and ``ridge``, plus the out-of-sample RMSE of the
@@ -1080,16 +1115,27 @@ def _resolve_hyperparameters(
     gammas = np.asarray([gamma]) if gamma is not None else _GAMMA_GRID
     default_ridges = _RIDGE_GRID_F64 if jnp.finfo(U.dtype).bits == 64 else _RIDGE_GRID
     ridges = np.asarray([ridge]) if ridge is not None else default_ridges
-    per_slice_jax, pooled_jax = _cross_validate(
-        U,
-        Y,
-        gammas=gammas,
-        ridges=ridges,
-        max_centers=max_centers,
-        greedy_update=greedy_update,
-        n_folds=n_folds,
-        seed=seed,
-    )
+    if engine == "blood":
+        per_slice_jax, pooled_jax = _blood.cross_validate(
+            U,
+            Y,
+            gammas=gammas,
+            ridges=ridges,
+            max_centers=max_centers,
+            n_folds=n_folds,
+            seed=seed,
+        )
+    else:
+        per_slice_jax, pooled_jax = _cross_validate(
+            U,
+            Y,
+            gammas=gammas,
+            ridges=ridges,
+            max_centers=max_centers,
+            greedy_update=greedy_update,
+            n_folds=n_folds,
+            seed=seed,
+        )
     per_slice = np.asarray(per_slice_jax)
     # The grid choice uses the pooled score computed on device.
     scores = np.asarray(pooled_jax)
