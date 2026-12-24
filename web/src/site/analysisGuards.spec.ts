@@ -30,6 +30,8 @@ const fit = (label: string, explainedVariance: number, cvRmse: number, stdY = 1)
   explainedVariance,
   cvRmse,
   stdY,
+  pivotShare: 1e-3,
+  ridgeSensitivity: 1e-7,
 });
 
 const same = { requested: 3, effective: 3, nRows: 200 };
@@ -45,6 +47,12 @@ describe("pceFitWarnings", () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/Explained variance is 0\.25 on b, below 0\.5/);
     expect(out[0]).toMatch(/more than half of the output variance unexplained/);
+  });
+
+  it("warns about a near-singular design, and otherwise about indices that depend on the ridge", () => {
+    const good = fit("y", 0.99, 0.1);
+    expect(pceFitWarnings([{ ...good, pivotShare: 1e-10, ridgeSensitivity: 0.2 }], same)).toEqual([expect.stringContaining("hardly separate")]);
+    expect(pceFitWarnings([good, { ...good, ridgeSensitivity: 0.05 }], same)).toEqual([expect.stringContaining("ST moves by 5.0e-2")]);
   });
 
   it("does not warn at exactly 0.5", () => {

@@ -4,12 +4,14 @@
  * page shows the reasons and never says which method to prefer.
  */
 
+import { findDependentInput } from "@/jaxgsa/pce/dependence";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { DesignMethod, GeneratedDesign, GivenDataMethod, YColumn } from "@/site/model";
 import type { LinkedPair } from "@/tables/study";
 import { DESIGN_METHODS, METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { listText } from "./text";
 
 /** Rows for a calculation: inputs row by row, one array per output, and where each row came from. */
 export interface Sample {
@@ -129,6 +131,14 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
     const [link] = strongLinks(linked, N);
 
     if (link) return `independent inputs are required, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
+
+    const dependent = findDependentInput(sample.x, problem.names);
+
+    if (dependent) {
+      return dependent.from.length === 0
+        ? `${dependent.name} has the same value in every row`
+        : `${dependent.name} follows from ${listText(dependent.from)}, so their effects cannot be told apart`;
+    }
 
     return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
   }

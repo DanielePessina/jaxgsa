@@ -42,6 +42,18 @@ export interface BorgonovoIndices {
   S1: Float64Array;
 }
 
+/** An output with at most this many values, each repeated five times or more on average, is discrete. */
+const MAX_DISCRETE = 20;
+
+/** The number of different values, or MAX_DISCRETE + 1 when there are more. */
+function countDifferent(values: Float64Array): number {
+  const seen = new Set<number>();
+
+  for (const v of values) if (seen.add(v).size > MAX_DISCRETE) break;
+
+  return seen.size;
+}
+
 /** Silverman rule `(0.75 * counts)**(-0.2) * std` (`_kde_bandwidths`). */
 function kdeBandwidth(counts: number, std: number, factor: number | null): number {
   const f = factor ?? Math.pow(0.75 * counts, -0.2);
@@ -206,6 +218,13 @@ export function analyzeBorgonovo(
 
   if (yf.length !== N) {
     throw new Error(`borgonovo: x has ${N} rows but y has ${yf.length} values`);
+  }
+
+  if (problem.marginals.some((m) => m.kind === "categorical")) throw new Error("borgonovo: categorical inputs are not supported");
+  const different = countDifferent(yf);
+
+  if (different > 1 && different <= MAX_DISCRETE && different * 5 <= N) {
+    throw new Error(`borgonovo: the output takes only ${different} distinct values, and delta needs a continuous output`);
   }
 
   const gridSize = options.gridSize ?? DEFAULT_GRID_SIZE;

@@ -75,6 +75,10 @@ describe("which methods fit a table", () => {
     for (const m of ["pce", "shapley"] as const) {
       expect(whyNot(m, input({ linked }))).toContain("a and b move together (correlation -0.60)");
       expect(whyNot(m, input({ sample: sampleOf(7) }))).toContain("at least 8 rows");
+      const mixture = sampleOf(400);
+
+      for (let i = 0; i < mixture.x.length; i += 3) mixture.x[i + 2] = 1 - mixture.x[i] - mixture.x[i + 1];
+      expect(whyNot(m, input({ sample: mixture }))).toBe("c follows from a and b, so their effects cannot be told apart");
       expect(whyNot(m, input({ sample: sampleOf(8) }))).toBeNull();
       const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
       expect(whyNot(m, input({ problem: { ...problem, marginals } }))).toContain("limits");

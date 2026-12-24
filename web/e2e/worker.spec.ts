@@ -8,7 +8,7 @@ const WORKER = /analysis\.worker/;
 function slowTable(): Grid {
   const random = seededRandom(3);
 
-  const rows = Array.from({ length: 2000 }, () => {
+  const rows = Array.from({ length: 10_000 }, () => {
     const x = Array.from({ length: 15 }, () => Number(random().toFixed(4)));
 
     return [...x, Number((x[0] + x[1] * x[2]).toFixed(5))];

@@ -43,11 +43,17 @@ Time from opening a file to all automatic results, measured on an Apple M1 Pro t
 
 | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
 | ---: | ---: | ---: | ---: | ---: |
-| 400 | 0.4 s | 1.8 s | 0.9 s | 2.2 s |
-| 2,000 | 0.9 s | 1.8 s | 0.5 s* | 1.4 s* |
-| 10,000 | 1.0 s | 3.1 s | 1.2 s* | 3.1 s* |
+| 400 | 0.4 s | 1.8 s | 0.9 s | 1.7 s |
+| 2,000 | 0.9 s | 1.9 s | 2.9 s | 20 s |
+| 10,000 | 1.1 s | 2.8 s | 1.3 s* | 3.6 s* |
 
-\* PCE and Shapley wait for a click. With 2,000 rows they took about 13 s. With 10,000 rows the estimate is 55 s per output.
+\* PCE and Shapley wait for a click. The estimate is 15 s per output.
+
+## The PCE fit
+
+The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. `range.golden.json` pins that case. `scripts/pce_range_golden.py` makes it.
+
+PCE and Shapley are left out when an input is a linear combination of others. The page warns when the design is near singular, and when the indices depend on the ridge.
 
 ## Engines
 

@@ -105,6 +105,10 @@ export interface FitQuality {
   cvRmse: number;
   /** Sample standard deviation of Y. */
   stdY: number;
+  /** Smallest part of a polynomial term that the terms before it do not explain. */
+  pivotShare: number;
+  /** How far an ST moves when the ridge of the fit doubles. */
+  ridgeSensitivity: number;
 }
 
 export interface ResultColumn {
