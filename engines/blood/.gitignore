@@ -1,0 +1,5 @@
+/dist/
+/licenses/
+/src/jaxgsa_blood/*.so
+/src/jaxgsa_blood/*.dylib
+.blood/

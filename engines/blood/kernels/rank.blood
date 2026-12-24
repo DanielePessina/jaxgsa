@@ -1,0 +1,170 @@
+/// The rank kernel: the lag-one autocovariance of each output slice along the order of each input, on
+/// the whole sample and on subsamples of its rows.
+namespace gsablood
+
+/// From this many estimates on, each core takes whole estimates; below it, output slices.
+const SHARED: u64 = 4
+
+/// The rows of the sample in the order of one input, equal inputs in row order.
+struct Order {
+    rows: Vec<u64>
+    /// Dense rank of each row; empty when no two inputs are equal.
+    group: Vec<u64>
+    groups: u64
+}
+
+/// Sorts the sample by the input `x`. NaN comes last, and all NaN are ties, as in JAX.
+fn order_of(x: [f64]) -> Order {
+    let pairs: Vec<(f64, u64)> = []
+    for i in 0..x.len() { pairs.push((x[i], i)) }
+    pairs.sort_by(|a: (f64, u64), b: (f64, u64)| {
+        let (u, i) = a
+        let (v, j) = b
+        let (left, right) = (u != u, v != v)
+        if u < v || (right && !left) { .Less } else if u > v || (left && !right) { .Greater } else if i < j { .Less } else { .Greater }
+    })
+    let rows: Vec<u64> = []
+    let group: Vec<u64> = Vec.filled(x.len(), 0)
+    let last: u64 = 0
+    let before: f64 = 0.0
+    for k in 0..pairs.len() {
+        let (v, i) = pairs[k]
+        rows.push(i)
+        if k > 0 && (v > before || (v != v && before == before)) { last += 1 }
+        group[i] = last
+        before = v
+    }
+    if last + 1 == x.len() { group = [] }
+    Order { rows, group, groups: last + 1 }
+}
+
+/// Orders the different rows `drawn` by the input of `order`, ties as drawn. The order of the sample is
+/// known, so this needs no sort. `kept[i]` is 1 for a drawn row and 0 otherwise. `out` has one place
+/// more than `drawn`, whose value means nothing.
+fn suborder(order: Order, drawn: [i32], kept: [u64], mut next: Vec<u64>, mut out: [u64]) {
+    if order.group.len() == 0 {
+        let at: u64 = 0
+        for i in order.rows {
+            out[at] = i
+            at += kept[i]
+        }
+        return
+    }
+    next.clear()
+    for g in 0..order.groups { next.push(0) }
+    for i in drawn { next[order.group[i.to_u64()]] += 1 }
+    let start: u64 = 0
+    for g in 0..order.groups {
+        let count = next[g]
+        next[g] = start
+        start += count
+    }
+    for i in drawn {
+        let g = order.group[i.to_u64()]
+        out[next[g]] = i.to_u64()
+        next[g] += 1
+    }
+}
+
+/// The orders of all inputs in the rows `drawn`, `(d, m + 1)`; the last column means nothing.
+fn suborders(orders: [Order], drawn: [i32], n: u64) -> Vec<u64> {
+    let wide = drawn.len() + 1
+    let kept: Vec<u64> = Vec.filled(n, 0)
+    for i in drawn { kept[i.to_u64()] = 1 }
+    let next: Vec<u64> = []
+    let all: Vec<u64> = Vec.filled(orders.len() * wide, 0)
+    let own: Vec<u64> = Vec.filled(wide, 0)
+    for d in 0..orders.len() {
+        suborder(orders[d], drawn, kept, mut next, mut own.view_of_mut())
+        for j in 0..wide { all[d * wide + j] = own[j] }
+    }
+    all
+}
+
+/// The sum of `x[j] x[j + 1]`, where the last value pairs with the first.
+fn lag_sum(x: [f64]) -> f64 {
+    let m = x.len()
+    let v = (m - 1) / 4 * 4
+    let t = std.simd.f64x4.splat(0.0)
+    let j: u64 = 0
+    while j < v {
+        t = std.simd.f64x4.load_slice(x, j).fma(std.simd.f64x4.load_slice(x, j + 1), t)
+        j += 4
+    }
+    let total = std.simd.f64x4.reduce_add(t) + x[m - 1] * x[0]
+    while j + 1 < m {
+        total += x[j] * x[j + 1]
+        j += 1
+    }
+    total
+}
+
+/// LagRoom for one slice: the centred output by row of the sample, and in some order.
+struct LagRoom { centred: Vec<f64>, row: Vec<f64> }
+
+/// The index of the output `y` for each input, over the rows `drawn` with their `orders`. NaN for a
+/// variance below `least`.
+fn slice_indices(y: [f64], least: f64, drawn: [i32], orders: [u64], mut w: LagRoom, mut out: [f64]) {
+    let m = drawn.len()
+    let (low, high): (f64, f64) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for j in 0..m {
+        let v = y[drawn[j].to_u64()]
+        w.row[j] = v
+        low = std.f64.min(low, v)
+        high = std.f64.max(high, v)
+    }
+    // The second pass removes the rounding error of the first mean.
+    for pass in 0..2 {
+        let mean = sum_of(w.row) / m.to_f64()
+        for v in mut w.row { v -= mean }
+    }
+    let total = sum_squares(w.row, 0.0)
+    if low == high || total / m.to_f64() < least {
+        for v in mut out { v = std.f64.NAN }
+        return
+    }
+    for j in 0..m { w.centred[drawn[j].to_u64()] = w.row[j] }
+    for d in 0..out.len() {
+        let order = orders[d * (m + 1)..d * (m + 1) + m]
+        for j in 0..m { w.row[j] = w.centred[order[j]] }
+        out[d] = lag_sum(w.row) / total
+    }
+}
+
+/// `x` is `(d, n)`, `y` is `(s, n)`, and `rows`, `(r, m)`, holds different rows for each estimate.
+/// `out`, `(r, s, d)`, receives the rank estimate of the first-order indices, NaN for an
+/// output with a variance below `least`. Returns 0, or 1 when a size does not match.
+@export("gsa_rank")
+pub fn rank(y: [f64], x: [f64], rows: [i32], n: u64, m: u64, least: f64, mut out: [f64]) -> i32 {
+    if n < 2 || m < 2 || m > n || x.len() == 0 || x.len() % n != 0 || y.len() % n != 0 || rows.len() % m != 0 { return 1 }
+    let (d, s, r) = (x.len() / n, y.len() / n, rows.len() / m)
+    if out.len() != r * s * d { return 1 }
+    if out.len() == 0 { return 0 }
+    provide { std.tasks.PoolTasks } {
+        let inputs: Vec<u64> = []
+        for k in 0..d { inputs.push(k) }
+        let orders = std.tasks.par_map_dynamic(inputs, 1, |k: u64| -> Order { order_of(x[k * n..(k + 1) * n]) })
+        if r >= SHARED {
+            std.tasks.par_for_chunks_mut(mut out, s * d, |at: u64, mut part: [f64]| -> () {
+                let drawn = rows[at * m..(at + 1) * m]
+                let own = suborders(orders, drawn, n)
+                let w = LagRoom { centred: Vec.filled(n, 0.0), row: Vec.filled(m, 0.0) }
+                for t in 0..s { slice_indices(y[t * n..(t + 1) * n], least, drawn, own, mut w, mut part[t * d..(t + 1) * d]) }
+            })
+        } else {
+            let block = (s + 31) / 32
+            for at in 0..r {
+                let drawn = rows[at * m..(at + 1) * m]
+                let own = suborders(orders, drawn, n)
+                std.tasks.par_for_chunks_mut(mut out[at * s * d..(at + 1) * s * d], block * d, |b: u64, mut part: [f64]| -> () {
+                    let w = LagRoom { centred: Vec.filled(n, 0.0), row: Vec.filled(m, 0.0) }
+                    for k in 0..part.len() / d {
+                        let t = b * block + k
+                        slice_indices(y[t * n..(t + 1) * n], least, drawn, own, mut w, mut part[k * d..(k + 1) * d])
+                    }
+                })
+            }
+        }
+    }
+    0
+}
