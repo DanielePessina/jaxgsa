@@ -8,11 +8,13 @@ behavior only when you call the helper yourself.
 """
 
 import math as _math
+import os as _os
 import warnings as _warnings
 from pathlib import Path as _Path
 
 import jax as _jax
 import numpy as _np
+from jax.experimental.compilation_cache import compilation_cache as _compilation_cache
 
 from jaxgsa._core import batching as _batching
 from jaxgsa._core.warning_types import JaxgsaWarning as _JaxgsaWarning
@@ -72,7 +74,13 @@ def enable_compilation_cache(
             cache. ``0`` allows a filesystem-specific default. Coerced to ``int``.
 
     Returns:
-        The absolute cache directory path that was configured.
+        The absolute cache directory path that was configured. A cache that JAX
+        already opened in another directory is closed first.
+
+    Warns:
+        JaxgsaWarning: If the directory exists and this process cannot write to
+            it. The cache is then read-only: JAX loads the kernels it finds and
+            stores nothing.
 
     Warning:
         The cache directory is effectively executable: anyone who can write to it
@@ -88,6 +96,18 @@ def enable_compilation_cache(
     # expanduser() handles ``~``; absolute() pins the cache to a fixed location
     # independent of cwd (JAX would otherwise resolve a relative path at each write).
     cache_dir = str(_Path(path).expanduser().absolute())
+    if _os.path.isdir(cache_dir) and not _os.access(cache_dir, _os.W_OK):
+        # JAX would warn once for each kernel it cannot store. No compile takes
+        # this long, so it does not try.
+        min_compile_time_secs = 1e9
+        _warnings.warn(
+            f"jaxgsa.config.enable_compilation_cache: cannot write to {cache_dir}. "
+            "JAX loads the kernels that are in this cache and stores no new ones.",
+            stacklevel=2,
+            category=_JaxgsaWarning,
+        )
+    # JAX opens the cache once and keeps it, whatever the setting says later.
+    _compilation_cache.reset_cache()
     _jax.config.update("jax_compilation_cache_dir", cache_dir)
     _jax.config.update("jax_persistent_cache_min_compile_time_secs", min_compile_time_secs)
     # This flag is strict-int in JAX; coerce so a float like 1e6 does not raise
