@@ -3,7 +3,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, expectClose, file, ISHIGAMI, labTable, test, toText, values } from "./helpers";
 
-test("the page opens with an example and its results", async ({ studio, page }) => {
+test("an example opens with its results", async ({ studio, page }) => {
   await studio.done();
   await expect(studio.counts).toHaveText("400 rows, 4 inputs, 2 outputs");
   expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN"]);
@@ -20,23 +20,25 @@ test("the page opens with an example and its results", async ({ studio, page }) 
   studio.expectClean();
 });
 
-test("the inputs of the example and the chosen output fit in a laptop window", async ({ studio, page }) => {
+test("the inputs fit in a laptop window, and another output comes into view", async ({ studio, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await studio.done();
   const table = await page.getByRole("region", { name: "Table", exact: true }).boundingBox();
 
-  for (const output of ["Yield (%)", "Purity (%)"]) {
-    await studio.choose("Output", output);
-    await expect(studio.header(output).getByRole("button", { name: `Plot ${output}` })).toHaveAttribute("aria-pressed", "true");
-    const shown = await studio.header(output).boundingBox();
-    expect((shown?.x ?? Infinity) + (shown?.width ?? 0), output).toBeLessThanOrEqual((table?.x ?? 0) + (table?.width ?? 0) + 1);
-    const input = await studio.button("Settings of pH").boundingBox();
-    expect((input?.x ?? Infinity) + (input?.width ?? 0), "the last input is not under the output").toBeLessThanOrEqual((shown?.x ?? 0) + 1);
-  }
+  const input = await studio.button("Settings of pH").boundingBox();
+  const right = (table?.x ?? 0) + (table?.width ?? 0) + 1;
+  expect((input?.x ?? Infinity) + (input?.width ?? 0)).toBeLessThanOrEqual(right);
+
+  // Another output brings its column into view.
+  await studio.choose("Output", "Purity (%)");
+  await expect(async () => {
+    const shown = await studio.header("Purity (%)").boundingBox();
+    expect((shown?.x ?? Infinity) + (shown?.width ?? 0)).toBeLessThanOrEqual(right);
+  }).toPass();
 });
 
-test("the boxes of a run table have headings that follow the distribution", async ({ studio, page }) => {
-  await studio.button("Make a run table").click();
+test("the boxes of a sampling design have headings that follow the distribution", async ({ studio, page }) => {
+  await studio.button("Generate a sampling design").click();
   await studio.button("Add an input").click();
   const list = page.getByRole("dialog").getByRole("list").first();
   await expect(list.getByText("Lowest value", { exact: true })).toHaveCount(1);
@@ -46,10 +48,10 @@ test("the boxes of a run table have headings that follow the distribution", asyn
 });
 
 test("a benchmark example shows the exact values next to the result", async ({ studio, page }) => {
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Ishigami");
   await page.getByLabel("Base samples").fill("2048");
-  await studio.button("Make the run table").click();
+  await studio.button("Generate the design").click();
   await studio.button("Fill in the Ishigami example").click();
   await studio.method("Sobol");
   await expect(page.getByText(/Exact values for Ishigami: S1 0\.314, 0\.442, 0\.000/)).toBeVisible();
@@ -58,10 +60,10 @@ test("a benchmark example shows the exact values next to the result", async ({ s
 });
 
 test("a reload keeps the study form, and the user can clear it", async ({ studio, page }) => {
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
   await page.getByLabel("Name of input 1").fill("Flow");
-  await page.reload();
-  await studio.button("Make a run table").click();
+  await studio.restart();
+  await studio.button("Generate a sampling design").click();
   await expect(page.getByLabel("Name of input 1")).toHaveValue("Flow");
   await studio.button("Clear the form").click();
   await expect(page.getByLabel("Name of input 1")).toHaveValue("");
@@ -71,10 +73,10 @@ test("damaged saved settings do not break the page", async ({ studio, page }) =>
   await page.evaluate(() => {
     for (const key of ["form", "study", "order"]) localStorage.setItem(`jaxgsa-studio:v2:${key}`, '{"inputs":[1,null],"method":"x"');
   });
-  await page.reload();
+  await studio.restart();
   await studio.open(file("lab.csv", toText(labTable(60))));
   await studio.done();
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
   await expect(page.getByLabel("Name of input 1")).toHaveValue("");
   expect(studio.problems).toEqual([]);
 });
@@ -104,7 +106,7 @@ test("the table, the settings of a column and the results work with the keyboard
 for (const scheme of ["light", "dark"] as const) {
   test(`every screen passes the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.reload();
+    await studio.restart();
 
     const check = async (screen: string) => {
       // Something that fades in has a lower contrast for a moment. A turning symbol never ends.
@@ -125,14 +127,14 @@ for (const scheme of ["light", "dark"] as const) {
     await studio.open(file("lab.csv", toText(broken)));
     await expect(studio.alerts).toBeVisible();
     await check("problems");
-    await studio.button("Make a run table").click();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate a sampling design").click();
+    await studio.button("Generate the design").click();
     await expect(page.getByText("Give this a name.").first()).toBeVisible();
     await check("form with errors");
     await studio.choose("Fill in an example", "Reactor");
-    await studio.button("Make the run table").click();
+    await studio.button("Generate the design").click();
     await expect(page.getByText("you fill this in").first()).toBeVisible();
-    await check("run table");
+    await check("sampling design");
   });
 }
 
@@ -148,3 +150,25 @@ for (const width of [1920, 1280, 1024]) {
     }
   });
 }
+
+test("the groups of columns fold, and a folded group still shows its problems", async ({ studio, page }) => {
+  const broken = labTable();
+  broken[2][2] = "n/a";
+  await studio.open(file("lab.csv", toText(broken)));
+  await studio.button("Inputs").click();
+  await expect(studio.button("Inputs (4)")).toBeFocused();
+  await expect(studio.button("Inputs (4)")).toHaveAttribute("aria-expanded", "false");
+  await expect(studio.button("Settings of pH")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "1 value here cannot be used: Temperature (°C)" })).toBeVisible();
+
+  // The way to the row opens the group again.
+  await studio.button("Show them").click();
+  await studio.button(/n\/a/).click();
+  await studio.closePopover();
+  await expect(studio.button("Settings of pH")).toBeVisible();
+
+  await studio.button("Outputs").click();
+  await expect(studio.button("Outputs (1)")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(studio.button("Settings of Yield (%)")).toBeVisible();
+});

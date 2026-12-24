@@ -5,7 +5,8 @@ import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartToo
 import type { AnalysisResult, ResultColumn, ResultSlice } from "@/site/model";
 import { factsOf } from "./methodFacts";
 import { CHART_ROWS, rankOrder } from "./ranking";
-import { indexText } from "./text";
+import { Estimate } from "./Numbers";
+import { numberText } from "./numberText";
 
 const LABEL_WIDTH = 160;
 
@@ -50,19 +51,27 @@ export default function EffectChart({ result, slice }: { result: AnalysisResult;
       style={{ height: data.length * (other ? 40 : 32) + (other ? 40 : 8) }}
       config={{ main: { label: main.label, color: "var(--chart-1)" }, other: { label: other?.label, color: "var(--chart-2)" } }}
     >
-      <BarChart data={rows} layout="vertical" margin={{ left: 0, right: 52, top: 0, bottom: 0 }} barGap={2} barCategoryGap="22%" accessibilityLayer>
+      <BarChart data={rows} layout="vertical" margin={{ left: 0, right: 72, top: 0, bottom: 0 }} barGap={2} barCategoryGap="22%" accessibilityLayer>
         <XAxis type="number" hide domain={[lowest, highest]} />
         <YAxis
           type="category" dataKey="name" width={Math.min(LABEL_WIDTH, 12 + widest * 7)} interval={0} tickLine={false} axisLine={false}
           tick={{ fill: "var(--foreground)", width: LABEL_WIDTH }} tickFormatter={(name: string) => (name.length > 22 ? `${name.slice(0, 21)}…` : name)}
         />
-        <ChartTooltip cursor={{ fill: "var(--muted)" }} content={<ChartTooltipContent indicator="line" />} />
+        <ChartTooltip cursor={{ fill: "var(--muted)" }} content={
+          <ChartTooltipContent
+            formatter={(v, name, item) => {
+              const [below, above] = item.payload[name === "main" ? "mainRange" : "otherRange"] ?? [NaN, NaN];
+
+              return <span className="flex w-full justify-between gap-4"><span className="text-muted-foreground">{name === "main" ? main.label : other?.label}</span><span className="tabular-nums"><Estimate value={Number(v)} low={Number(v) - below} high={Number(v) + above} decimals={4} /></span></span>;
+            }}
+          />
+        } />
         {lowest < 0 && <ReferenceLine x={0} stroke="var(--muted-foreground)" />}
         <Bar dataKey="main" stackId="main" fill="var(--color-main)" radius={[0, 4, 4, 0]} isAnimationActive={false}>
           {main.low && <ErrorBar dataKey="mainRange" {...line} />}
         </Bar>
         <Bar dataKey="room" stackId="main" fill="none" isAnimationActive={false} legendType="none" tooltipType="none">
-          <LabelList dataKey="main" position="right" className="fill-foreground tabular-nums" formatter={(v) => indexText(Number(v), 2)} />
+          <LabelList dataKey="main" position="right" className="fill-foreground tabular-nums" formatter={(v) => numberText(Number(v))} />
         </Bar>
         {other && (
           <Bar dataKey="other" fill="var(--color-other)" radius={[0, 4, 4, 0]} isAnimationActive={false}>

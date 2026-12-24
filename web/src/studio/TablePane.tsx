@@ -77,7 +77,7 @@ export function TablePane({ study }: { study: Study }) {
   return (
     <section aria-label="Table" className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b bg-card px-4 text-sm whitespace-nowrap">
-        <h2 className="font-medium">{raw ? "Your table" : "Run table"}</h2>
+        <h2 className="font-medium">{raw ? "Your table" : "Sampling design"}</h2>
         <span className="min-w-0 truncate text-muted-foreground">
           {raw && table && !recipe && `${plural(table.dataRows.length, "row")}, ${plural(count("input"), "input")}, ${plural(count("output"), "output")}`}
           {recipe && `${METHOD_FACTS[recipe.method].title} study, ${plural(recipe.problem.names.length, "input")}${design ? `, ${plural(design.nRuns, "run")}` : ""}`}
@@ -85,7 +85,7 @@ export function TablePane({ study }: { study: Study }) {
         <span className="ml-auto flex items-center gap-1">
           <Notes notes={study.notes} />
           <ReadingOptions study={study} />
-          {raw && recipe && <Button variant="ghost" size="sm" onClick={study.emptyRuns}><Download aria-hidden /> Empty run table</Button>}
+          {raw && recipe && <Button variant="ghost" size="sm" onClick={study.emptyRuns}><Download aria-hidden /> Empty design</Button>}
         </span>
       </div>
       <Problems study={study} onShowRow={(row) => setTarget({ row })} />

@@ -81,10 +81,10 @@ test("worker: an edit starts again, and only the last one counts", async ({ stud
   expect(await studio.results()).toEqual(last);
 });
 
-test("worker: a table opened while a run table is being made wins", async ({ studio, page }) => {
+test("worker: a table opened while a sampling design is being made wins", async ({ studio, page }) => {
   await studio.done();
 
-  // Hold the worker, so the run table is still being made when the file arrives.
+  // Hold the worker, so the sampling design is still being made when the file arrives.
   let release = () => {};
 
   const held = new Promise<void>((r) => (release = r));
@@ -92,10 +92,10 @@ test("worker: a table opened while a run table is being made wins", async ({ stu
     await held;
     await r.continue().catch(() => {});
   });
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Ishigami");
-  await studio.button("Make the run table").click();
-  await expect(page.getByText("Making the run table")).toBeVisible();
+  await studio.button("Generate the design").click();
+  await expect(page.getByText("Generating the sampling design")).toBeVisible();
   await studio.open(file("lab.csv", toText(labTable())));
   release();
   await studio.done();

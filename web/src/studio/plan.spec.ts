@@ -67,7 +67,7 @@ describe("which rows of a design are independent", () => {
 describe("which methods fit a table", () => {
   it("takes every method for any table when the rows are enough and independent", () => {
     for (const m of ["pce", "shapley", "borgonovo", "pawn"] as const) expect(whyNot(m, input())).toBeNull();
-    expect(whyNot("sobol", input())).toContain("run table");
+    expect(whyNot("sobol", input())).toContain("sampling design");
   });
 
   it("leaves PCE and Shapley out for linked inputs, few rows and a cut-off normal distribution", () => {

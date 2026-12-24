@@ -1,6 +1,8 @@
 /** Example studies: a made-up reactor, and the benchmark functions of jaxgsa. */
 
 import { DEMOS } from "@/site/demos";
+import { DEFAULT_DESIGN_FORM } from "@/site/designForm";
+import { recipeOf } from "./recipe";
 import { rowsFromProblem, rowToSpec, type ProblemRow } from "@/site/problemRows";
 import type { GeneratedDesign } from "@/site/model";
 import { runTable, toCsv, type DesignRecipe, type OutCell } from "@/tables/exportTable";
@@ -64,6 +66,10 @@ export function findExample({ problem, outputs }: DesignRecipe): Example | null 
   return EXAMPLES.find((e) => JSON.stringify([e.inputs.map((i) => i.name), e.inputs.map((i) => rowToSpec(i).spec), [e.output]]) === key) ?? null;
 }
 
+/** A Sobol design for an example, large enough for steady results. */
+export const exampleRecipe = (example: Example): DesignRecipe =>
+  recipeOf({ inputs: example.inputs, outputs: [{ name: example.output }], method: "sobol", size: { ...DEFAULT_DESIGN_FORM, baseN: "512" } });
+
 /** A lab export with extra columns. */
 export function exampleTable(): string {
   let seed = 7;
@@ -97,8 +103,8 @@ export function exampleTable(): string {
   ]);
 }
 
-/** The run table of `design`, filled in by the example model. */
-export function filledRunTable(example: Example, design: GeneratedDesign): string {
+/** The table of `design`, filled in by the example model. */
+export function filledDesign(example: Example, design: GeneratedDesign): string {
   const y = example.evaluate(design);
   const [head, ...rows] = runTable(design, [example.output]);
 

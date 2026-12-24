@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { CartesianGrid, Line, LineChart, useXAxisScale, useYAxisScale, XAxis, YAxis } from "recharts";
 import { ChartContainer } from "@/components/ui/chart";
 import { MAX_DOTS, roundTicks, sliceMedians, thinned, type Point } from "./scatter";
-import { short } from "./text";
+import { axisText } from "./numberText";
 
 /** All points as one shape. One element per point would make a large table slow. */
 function Dots({ points, colour }: { points: Point[]; colour: string }) {
@@ -29,7 +29,9 @@ function axis(values: Float64Array, count: number) {
   // A little room beyond the first and last value, and never a whole empty step.
   const room = (high - low || 1) / 40;
 
-  return { domain: [Math.max(ticks[0], low - room), Math.min(ticks[ticks.length - 1], high + room)].map((v, i) => (ticks.length > 1 ? v : v + (i ? 1 : -1) * room)), ticks: ticks.filter((t) => t >= low - room && t <= high + room), allowDataOverflow: true };
+  const shown = ticks.filter((t) => t >= low - room && t <= high + room);
+
+  return { tickFormatter: axisText(shown), domain: [Math.max(ticks[0], low - room), Math.min(ticks[ticks.length - 1], high + room)].map((v, i) => (ticks.length > 1 ? v : v + (i ? 1 : -1) * room)), ticks: shown, allowDataOverflow: true };
 }
 
 export default function DataPlot({ x, y, input, output, colour, unit, total }: { x: Float64Array; y: Float64Array; input: string; output: string; colour: string; unit: string; total: number }) {
@@ -43,8 +45,8 @@ export default function DataPlot({ x, y, input, output, colour, unit, total }: {
       <ChartContainer className="aspect-auto min-h-0 w-full flex-1" config={{}}>
         <LineChart data={middle.points} margin={{ left: 0, right: 12, top: 8, bottom: 0 }} accessibilityLayer={false}>
           <CartesianGrid vertical={false} />
-          <XAxis type="number" dataKey="x" {...across} tickFormatter={short} tickLine={false} tickMargin={6} height={24} />
-          <YAxis type="number" dataKey="y" {...up} tickFormatter={short} tickLine={false} axisLine={false} width={48} />
+          <XAxis type="number" dataKey="x" {...across} tickLine={false} tickMargin={6} height={24} />
+          <YAxis type="number" dataKey="y" {...up} tickLine={false} axisLine={false} width={60} />
           <Dots points={points} colour={colour} />
           <Line dataKey="y" stroke="var(--foreground)" strokeWidth={2} dot={{ r: 3.5, fill: "var(--card)", stroke: "var(--foreground)", strokeWidth: 2 }} isAnimationActive={false} />
         </LineChart>

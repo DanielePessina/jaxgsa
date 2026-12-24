@@ -7,23 +7,13 @@ import { Button } from "@/components/ui/button";
 import type { ResultColumn } from "@/site/model";
 import { METHOD_FACTS } from "./methodFacts";
 import { gridColumnKey, isInOrder, ranks, type RowOrder } from "./ranking";
-import { indexText, timeText } from "./text";
+import { Estimate, NumberView } from "./Numbers";
+import { numberText, shortText, spokenNumber } from "./numberText";
+import { timeText } from "./text";
 import { sliceOf, type MethodState } from "./useAnalyses";
 
 /** With more inputs than this, a row is one line high. */
 const TALL_ROWS = 6;
-
-/**
- * Below this width of the grid, the interval has a line of its own in every cell.
- * The height of a row follows from the number of columns alone. So the rows and
- * the plot below them stay in place while results and intervals arrive.
- */
-const TWO_LINES = [
-  { row: "@max-[27rem]:h-[77px]", text: "@max-[27rem]:flex-col" },
-  { row: "@max-[40rem]:h-[77px]", text: "@max-[40rem]:flex-col" },
-  { row: "@max-[46rem]:h-[77px]", text: "@max-[46rem]:flex-col" },
-  { row: "@max-[56rem]:h-[77px]", text: "@max-[56rem]:flex-col" },
-];
 
 /** Shown when the mouse or the keyboard reaches the column. A touch screen has neither, so there it always shows. */
 const QUIET_ARROW = "opacity-0 group-focus-within:opacity-70 group-hover:opacity-70 [@media(hover:none)]:opacity-70";
@@ -109,7 +99,7 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
   }
 }
 
-function Cell({ column: { shown, places, bottom, top, state }, at, input, colour, tall, wrap }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean; wrap: string }) {
+function Cell({ column: { shown, places, bottom, top, state }, at, input, colour, tall }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean }) {
   if (!shown) return null;
   const value = shown.values[at];
   const [low, high] = [shown.low?.[at] ?? NaN, shown.high?.[at] ?? NaN];
@@ -118,24 +108,26 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
   const part = (v: number) => (top > bottom ? (100 * (v - bottom)) / (top - bottom) : 0);
   const between = (from: number, to: number) => ({ left: `${part(from)}%`, width: `${part(to) - part(from)}%` });
   const size = Math.max(top, -bottom);
-  const digits = size >= 100 ? 1 : size >= 10 ? 2 : 3;
-  const range = known ? `${indexText(low, digits)} to ${indexText(high, digits)}` : "";
-  const number = <span className="text-[0.8125rem] font-semibold tabular-nums">{indexText(value, digits)}</span>;
+  const decimals = size >= 100 ? 1 : size >= 10 ? 2 : 3;
+  // One width for the numbers of a column, so that its bars start in one line.
+  const longest = tall ? 0 : Math.max(...Array.from(shown.values, (v) => numberText(v, decimals).length));
 
   return (
     <Meter.Root
-      value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`} title={range && `95% interval ${range}`}
-      getAriaValueText={() => `${indexText(value)}, rank ${place ?? "none"}${range && `, 95% interval ${range}`}`}
-      className={tall ? "grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1" : "grid grid-cols-[auto_1fr_auto] items-center gap-x-2"}
+      value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`}
+      title={known ? `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}` : undefined}
+      getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}`}
+      className={tall ? "grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1" : "grid items-center gap-x-2"}
+      style={tall ? undefined : { gridTemplateColumns: `${14 + 4.6 * longest}px 1fr auto` }}
     >
-      {!tall && number}
+      {!tall && <span className="text-[0.8125rem] font-semibold whitespace-nowrap tabular-nums"><NumberView value={value} decimals={decimals} /></span>}
       <Meter.Track className="relative h-2 border-b border-foreground/25">
         <Meter.Indicator className="absolute h-full opacity-85" style={{ background: colour, ...between(Math.min(0, value || 0), Math.max(0, value || 0)) }} />
         {bottom < 0 && <span aria-hidden className="absolute -inset-y-0.5 w-px bg-foreground/40" style={{ left: `${part(0)}%` }} />}
         {known && <span aria-hidden className="absolute -inset-y-0.5 border-x border-foreground bg-[linear-gradient(var(--foreground),var(--foreground))] bg-[length:100%_1px] bg-center bg-no-repeat" style={{ ...between(low, high), minWidth: 1 }} />}
       </Meter.Track>
       <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{place ?? "–"}</span>
-      {tall && <span className={`col-span-2 flex items-baseline gap-x-2 leading-5 whitespace-nowrap ${wrap}`}>{number}<span className="h-4 text-[0.6875rem] leading-4 text-muted-foreground tabular-nums">{/* An empty box would sit lower and make the row higher. */}{range || "\u00A0"}</span></span>}
+      {tall && <span className="col-span-2 flex h-5 items-center text-[0.8125rem] tabular-nums"><Estimate value={value} low={low} high={high} decimals={decimals} /></span>}
     </Meter.Root>
   );
 }
@@ -160,9 +152,8 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   const sorted = columns.find((c) => c.key === order?.by && c.shown && isInOrder(rows, c.shown.values));
   const single = methods.length === 1;
   const tall = inputs.length <= TALL_ROWS;
-  const count = single ? (methods[0].method === "morris" ? 3 : 2) : methods.length;
-  const wrap = TWO_LINES[Math.min(TWO_LINES.length, Math.max(1, count - 1)) - 1];
-  const height = tall ? `h-[61px] ${wrap.row}` : "h-[29px]";
+  // One height from the start, so the rows and the plot stay in place while results and intervals arrive.
+  const height = tall ? "h-[61px]" : "h-[29px]";
   const narrow = columns.length > 4;
   const line = "border-l px-2.5 align-top first:border-l-0";
 
@@ -211,7 +202,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
                 </th>
                 {columns.map((c) =>
                   c.shown ? (
-                    <td key={c.key} className={`${line} ${under} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} wrap={wrap.text} /></td>
+                    <td key={c.key} className={`${line} ${under} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} /></td>
                   ) : at === 0 ? (
                     <td key={c.key} rowSpan={rows.length} className={`${line} cursor-default bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))] py-2 text-xs text-muted-foreground`} onClick={(e) => e.stopPropagation()}>
                       <div className="flex flex-col items-start gap-2"><Missing state={c.state} output={output} /></div>

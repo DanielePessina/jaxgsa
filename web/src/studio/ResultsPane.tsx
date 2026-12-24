@@ -18,7 +18,9 @@ import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
-import { durationText, indexText, listText, plural, short, timeText } from "./text";
+import { Estimate } from "./Numbers";
+import { shortText } from "./numberText";
+import { durationText, listText, plural, timeText } from "./text";
 import { sliceOf, type MethodState } from "./useAnalyses";
 import type { Study } from "./useStudy";
 
@@ -85,13 +87,13 @@ function fitText({ fit }: ResultSlice): string {
   // Rounded down, so 99.96% never reads as a perfect fit.
   const explained = `The fitted polynomial explains ${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
 
-  return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${short(ratio)} times the spread of the output (leave-one-out).` : explained;
+  return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${shortText(ratio)} times the spread of the output (leave-one-out).` : explained;
 }
 
 /** Edge-to-edge cells, so that the numbers line up with the text around the table. */
 const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-head]:last:pr-0";
 
-/** An interval stands under its value, small and quiet, so that three indices fit side by side. */
+/** What the small numbers beside a value are. */
 const UNDER = "block text-xs font-normal text-muted-foreground";
 
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
@@ -116,8 +118,7 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
             {slice.columns.map((c) => (
               <TableCell key={c.key} className="text-right tabular-nums">
-                {indexText(c.values[i], digits)}
-                {c.low && c.high && <span className={UNDER}>{indexText(c.low[i], digits)} to {indexText(c.high[i], digits)}</span>}
+                <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />
               </TableCell>
             ))}
           </TableRow>
@@ -506,7 +507,7 @@ const Step = ({ n, title, children }: { n: number; title: string; children: Reac
 function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
   return (
     <ol className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
-      <Step n={1} title="Download the run table">
+      <Step n={1} title="Download the sampling design">
         <p className="text-muted-foreground">The Excel file remembers the study, so you can bring it back in any browser.</p>
         <span className="flex gap-2">
           <Button onClick={() => study.downloadRuns("xlsx")}><Download aria-hidden /> Excel</Button>
@@ -535,11 +536,11 @@ export function ResultsPane({ study, onOpen, onEdit }: { study: Study; onOpen: (
         <>
           <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />
           {study.recipe && !study.raw ? (
-            study.making ? <div className="px-4"><Waiting>Making the run table</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
+            study.making ? <div className="px-4"><Waiting>Generating the sampling design</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
           ) : (
             <Empty>
               <EmptyHeader>
-                <EmptyTitle>{study.making ? "Making the study again" : "No results yet"}</EmptyTitle>
+                <EmptyTitle>{study.making ? "Generating the sampling design again" : "No results yet"}</EmptyTitle>
                 <EmptyDescription>{study.making ? "It takes a moment." : "The line above the table says what is needed first."}</EmptyDescription>
               </EmptyHeader>
             </Empty>

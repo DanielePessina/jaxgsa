@@ -1,5 +1,5 @@
 /**
- * Makes the run tables, and turns the numbers of an engine into results. It
+ * Makes the sampling designs, and turns the numbers of an engine into results. It
  * runs in the analysis worker. The page sees only `model.ts` and
  * `studio/engineApi.ts`.
  */

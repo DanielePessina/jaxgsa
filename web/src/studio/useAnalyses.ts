@@ -230,7 +230,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
       const methods = group.filter((m) => {
         const reason = whyNot(m, job) ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`);
 
-        // Methods that need another run table are no surprise. They are not listed one by one.
+        // Methods that need another design are no surprise. They are not listed one by one.
         if (reason && (!METHOD_FACTS[m].ownRuns || job.design?.method === m)) left.push({ method: m, reason });
 
         return reason === null;

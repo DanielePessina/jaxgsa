@@ -1,14 +1,14 @@
-/** "I have a model to run elsewhere": make a run table, fill it in, bring it back. */
+/** "I have a model to run elsewhere": make a sampling design, fill it in, bring it back. */
 
 import { readXlsx, writeXlsx } from "hucre/xlsx";
 import { expect, expectClose, file, fromText, inputsOf, ISHIGAMI, ishigami, seededRandom, shuffled, Studio, test, toText, values, type Grid } from "./helpers";
 
 type Method = "Sobol" | "Morris" | "Kucherenko" | "eFAST";
 
-/** Describe the Ishigami problem by hand and make a run table. */
+/** Describe the Ishigami problem by hand and make a sampling design. */
 async function makeStudy(studio: Studio, method: Method, size?: [string, string]): Promise<void> {
   const { page } = studio;
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
 
   for (const i of [1, 2, 3]) {
     if (i > 1) await studio.button("Add an input").click();
@@ -21,8 +21,8 @@ async function makeStudy(studio: Studio, method: Method, size?: [string, string]
   await page.getByRole("radio", { name: new RegExp(`^${method}`) }).check();
 
   if (size) await page.getByLabel(size[0]).fill(size[1]);
-  await studio.button("Make the run table").click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${method} run table`);
+  await studio.button("Generate the design").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${method} sampling design`);
 }
 
 const takeCsv = async (studio: Studio): Promise<Grid> =>
@@ -41,7 +41,7 @@ const CASES: [Method, [string, string] | undefined, string, number, string[]][] 
 ];
 
 for (const [method, size, index, tolerance, tabs] of CASES) {
-  test(`run table: ${method}, filled in elsewhere and returned in another order`, async ({ studio }) => {
+  test(`sampling design: ${method}, filled in elsewhere and returned in another order`, async ({ studio }) => {
     await makeStudy(studio, method, size);
     const [head, ...rows] = fill(await takeCsv(studio));
     expect(head).toEqual(["run_id", "x1", "x2", "x3", "Yield (%)"]);
@@ -60,7 +60,7 @@ for (const [method, size, index, tolerance, tabs] of CASES) {
   });
 }
 
-test("run table: the Excel file reopens the study in a new browser", async ({ studio, browser }) => {
+test("sampling design: the Excel file reopens the study in a new browser", async ({ studio, browser }) => {
   await makeStudy(studio, "Sobol");
   const { bytes, name } = await studio.download(() => studio.button("Excel").click());
   expect(name).toBe("runs.xlsx");
@@ -83,10 +83,10 @@ test("run table: the Excel file reopens the study in a new browser", async ({ st
   await context.close();
 });
 
-test("run table: a plain CSV returns to the study this browser remembers", async ({ studio, page }) => {
+test("sampling design: a plain CSV returns to the study this browser remembers", async ({ studio }) => {
   await makeStudy(studio, "Morris");
   const filled = fill(await takeCsv(studio));
-  await page.reload();
+  await studio.restart();
   await studio.open(file("back.csv", toText(filled)));
   await expect(studio.counts).toContainText("Morris study, 3 inputs");
   expect(values(await studio.results(), "morris", "mu*")).toHaveLength(3);
@@ -96,7 +96,7 @@ test("run table: a plain CSV returns to the study this browser remembers", async
   await expect(studio.counts).toContainText("2 inputs, 1 output");
 });
 
-test("run table: changed input values are reported, and the table can be read without the study", async ({ studio }) => {
+test("sampling design: changed input values are reported, and the table can be read without the study", async ({ studio }) => {
   await makeStudy(studio, "Sobol");
   const filled = fill(await takeCsv(studio));
   filled[4][2] = Number(filled[4][2]) + 0.5;
@@ -108,7 +108,7 @@ test("run table: changed input values are reported, and the table can be read wi
   await studio.done();
 });
 
-test("run table: missing runs leave only the methods that accept any random sample", async ({ studio }) => {
+test("sampling design: missing runs leave only the methods that accept any random sample", async ({ studio }) => {
   await makeStudy(studio, "Sobol");
   const filled = fill(await takeCsv(studio));
   filled.splice(10, 3);
@@ -121,7 +121,7 @@ test("run table: missing runs leave only the methods that accept any random samp
   await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
 });
 
-test("run table: without run_id and inputs, the row order needs a promise", async ({ studio }) => {
+test("sampling design: without run_id and inputs, the row order needs a promise", async ({ studio }) => {
   await makeStudy(studio, "Morris");
   const filled = fill(await takeCsv(studio));
   await studio.open(file("y.csv", toText(filled.map((r) => [r[4]]))));
@@ -130,9 +130,9 @@ test("run table: without run_id and inputs, the row order needs a promise", asyn
   await studio.done();
 });
 
-test("run table: the form explains what is missing and takes inputs pasted from Excel", async ({ studio, page }) => {
-  await studio.button("Make a run table").click();
-  await studio.button("Make the run table").click();
+test("sampling design: the form explains what is missing and takes inputs pasted from Excel", async ({ studio, page }) => {
+  await studio.button("Generate a sampling design").click();
+  await studio.button("Generate the design").click();
   await expect(page.getByText("Give this a name.")).toHaveCount(2);
 
   await page.getByLabel("Name of input 1").evaluate((el, text) => {
@@ -146,24 +146,24 @@ test("run table: the form explains what is missing and takes inputs pasted from 
 
   await page.getByLabel("Name of result 1").fill("pressure");
   await page.getByLabel("Base samples").fill("100");
-  await studio.button("Make the run table").click();
+  await studio.button("Generate the design").click();
   await expect(page.getByText('"pressure" is used twice.')).toBeVisible();
   await expect(page.getByText(/must be a power of 2/)).toBeVisible();
   await page.getByLabel("Name of result 1").fill("y");
   await page.getByLabel("Base samples").fill("64");
-  await studio.button("Make the run table").click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sobol run table");
+  await studio.button("Generate the design").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Sobol sampling design");
 });
 
-test("run table: normal inputs with limits, and the methods that cannot use them", async ({ studio, page }) => {
-  await studio.button("Make a run table").click();
+test("sampling design: normal inputs with limits, and the methods that cannot use them", async ({ studio, page }) => {
+  await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Linear");
   await studio.choose("Distribution of x1", "Normal");
   await page.getByLabel("Mean of x1").fill("0.5");
   await page.getByLabel("Variance of x1").fill("0.04");
   await page.getByLabel("Lower limit of x1").fill("0");
   await page.getByLabel("Upper limit of x1").fill("1");
-  await studio.button("Make the run table").click();
+  await studio.button("Generate the design").click();
   const table = await takeCsv(studio);
   await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
   await studio.done();

@@ -149,6 +149,19 @@ export class Studio {
     await expect(this.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
   }
 
+  /** Load an example with its outputs. The menu stands in the header, and on the page without a table. */
+  async example(name = "Reactor"): Promise<void> {
+    await this.button("Load an example").click();
+    await this.page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
+    await expect(this.page.getByRole("heading", { level: 1 })).toContainText(name);
+  }
+
+  /** Open the page again, with the first example. */
+  async restart(): Promise<void> {
+    await this.page.reload();
+    await this.example();
+  }
+
   /** The header of a column, with its range. */
   header(name: string): Locator {
     return this.page.getByRole("columnheader").filter({ has: this.button(`Settings of ${name}`) });
@@ -230,7 +243,8 @@ export const test = base.extend<{ studio: Studio }>({
   studio: async ({ page }, use) => {
     const studio = new Studio(page);
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // The tests start with the first example. `start.spec.ts` covers the page without a table.
+    await studio.example();
     await use(studio);
   },
 });

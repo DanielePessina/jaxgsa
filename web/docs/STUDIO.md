@@ -1,11 +1,16 @@
 # How jaxgsa studio works
 
-jaxgsa studio is one page: the user's table on the left, the results on the right. It opens with an example and its results. There are two ways to use it.
+jaxgsa studio is one page: the user's table on the left, the results on the right. It starts without a table. There are three ways to get one.
 
 - **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
-- **Make a run table.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
+- **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The benchmark functions fill a Sobol design, and the page shows their exact indices.
+- **Generate a sampling design.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
 
-The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
+The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
+
+The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
+
+The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 
 - A bar compares the inputs within one column. Each column has its own scale.
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
@@ -21,7 +26,7 @@ The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as colu
 | `src/tables/` | Files to columns and numbers, checks, run matching, exports. No React. |
 | `src/studio/` | The page, its state (`useStudy.ts`), what runs (`plan.ts`, `useAnalyses.ts`), and the engine interface (`engineApi.ts`). |
 | `src/components/ui/` | Generated shadcn/ui components. Lint skips them. |
-| `src/site/engine.ts` | Run tables, and results from the numbers of an engine. The page does not import it. |
+| `src/site/engine.ts` | Sampling designs, and results from the numbers of an engine. The page does not import it. |
 | `src/site/kernels.ts` | What an engine must compute. `jaxKernels.ts` and `bloodKernels.ts` do it. |
 | `src/site/model.ts` | Plain types that the page and the engine share. |
 | `src/jaxgsa/` | The method ports, checked against `../goldens`. |
@@ -40,7 +45,7 @@ The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as colu
 
 There is no Run button. The studio runs every method that fits the table. `plan.ts` decides, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
 
-- The method of a run table (Sobol, Kucherenko, eFAST, Morris) needs every run.
+- The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
 - PCE, Shapley, Borgonovo and PAWN accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo and PAWN need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
@@ -82,7 +87,7 @@ In the files, `low` and `high` stay empty for an interval that is not computed. 
 
 ## Engines
 
-The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. The build also holds the licence texts of Blood (`vite.config.ts`), and the footer links them when Blood is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The run tables do not depend on the engine.
+The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. The build also holds the licence texts of Blood (`vite.config.ts`), and the footer links them when Blood is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The sampling designs do not depend on the engine.
 
 The colours follow the engine through `data-engine` on the root element (`src/index.css`). With Blood, red is the accent, so problems are orange. Every problem also has an icon or text.
 
@@ -90,6 +95,6 @@ The colours follow the engine through `data-engine` on the root element (`src/in
 
 ## Names in a table
 
-- `run_id` matches the rows of a returned run table. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.
+- `run_id` matches the rows of a returned sampling design. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.
 - `level_t10` is the output `level` at time 10. Any finite number can follow `_t`.
 - `runs.xlsx` holds the study settings on its second sheet, so the file reopens the study in any browser.

@@ -47,10 +47,10 @@ test("engine: the switch keeps the table, the settings and the open method, and 
 
 for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
   test(`engine: ${method} gives the same numbers with both`, async ({ studio, page }) => {
-    await studio.button("Make a run table").click();
+    await studio.button("Generate a sampling design").click();
     await studio.choose("Fill in an example", "Ishigami");
     await page.getByRole("radio", { name: new RegExp(`^${method}`) }).check();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate the design").click();
     await studio.button("Fill in the Ishigami example").click();
     const jax = await studio.results();
     expect(jax.some((r) => r.method === method.toLowerCase())).toBe(true);
@@ -65,7 +65,7 @@ for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
 for (const scheme of ["light", "dark"] as const) {
   test(`engine: the Blood colours pass the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.reload();
+    await studio.restart();
     await page.getByRole("radio", { name: "Blood" }).click();
 
     const check = async (screen: string) => {
@@ -83,8 +83,8 @@ for (const scheme of ["light", "dark"] as const) {
     await studio.open(file("lab.csv", toText(broken)));
     await expect(studio.alerts).toBeVisible();
     await check("problems");
-    await studio.button("Make a run table").click();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate a sampling design").click();
+    await studio.button("Generate the design").click();
     await expect(page.getByText("Give this a name.").first()).toBeVisible();
     await check("form with errors");
   });

@@ -3,7 +3,7 @@
  * follows from it: the columns, the problems, the rows to use, the results.
  *
  * Two kinds of table share it: one that already holds inputs and outputs, and
- * a run table of a study made here (`recipe`), empty or filled in.
+ * a sampling design made here (`recipe`), empty or filled in.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -26,7 +26,7 @@ import {
   countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
-import { exampleTable, filledRunTable, findExample } from "./examples";
+import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample } from "./examples";
 import { inputColour } from "./inputLook";
 import { METHOD_FACTS } from "./methodFacts";
 import { independentRuns, type Sample } from "./plan";
@@ -43,6 +43,8 @@ interface View {
   raw: RawTable | null;
   /** The table came from the studio itself. */
   example: boolean;
+  /** The model of the example fills the design as soon as it is there. */
+  filling: boolean;
   recipe: DesignRecipe | null;
   sheet: number;
   headerRow: number | null | undefined;
@@ -57,8 +59,10 @@ interface View {
 
 const FRESH = {
   headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(),
-  leaveOut: false, orderAccepted: false,
+  leaveOut: false, orderAccepted: false, filling: false,
 } satisfies Partial<View>;
+
+const BLANK: View = { ...FRESH, opened: 0, raw: null, example: false, recipe: null, sheet: 0 };
 
 /** The visible sheet with the most rows is the likely one. */
 function guessSheet(raw: RawTable): number {
@@ -87,7 +91,7 @@ function pick(x: Float64Array, D: number, ids: number[]): Float64Array {
 }
 
 export function useStudy(engine: EngineKey) {
-  const [view, setView] = useState<View>(() => open(readText(exampleTable(), "Reactor runs"), null, true));
+  const [view, setView] = useState<View>(BLANK);
 
   const [order, setOrder] = useState(() => {
     const saved = load("order") ?? "";
@@ -262,7 +266,7 @@ export function useStudy(engine: EngineKey) {
 
   const input = picked !== null && inputs.includes(picked) ? picked : (inputs[kept?.first ?? 0] ?? null);
 
-  /** The rows behind the plot: the independent runs of a run table, or all of them when there are none. */
+  /** The rows behind the plot: the independent runs of a design, or all of them when there are none. */
   const plotted = samples ? (samples.random.ids.length > 0 ? samples.random : samples.all) : null;
 
   const points = useMemo(() => {
@@ -325,6 +329,14 @@ export function useStudy(engine: EngineKey) {
   // -------------------------------------------------------------- downloads
 
   const example = useMemo(() => (recipe ? findExample(recipe) : null), [recipe]);
+
+  // The design of an example is there: fill it in, as the button of that name does.
+  useEffect(() => {
+    if (!view.filling || !design || !recipe || !example) return;
+    const filled = open(readText(filledDesign(example, design), `${example.label} example`), recipe, true);
+    setView((v) => ({ ...filled, opened: v.opened + 1 }));
+  }, [view.filling, design, recipe, example]);
+
   const results: TimedResult[] = methods.flatMap((m) => m.result ?? []);
 
   const download = async (work: () => Promise<void> | void) => {
@@ -343,21 +355,27 @@ export function useStudy(engine: EngineKey) {
   return {
     engine: ENGINES[engine].title,
     view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
-    making: recipe !== null && making.isPending,
+    making: recipe !== null && (making.isPending || (view.filling && !making.isError)),
     error: saveError ?? opening.error?.message ?? making.error?.message ?? null,
     opening: opening.isPending ? opening.variables.name : null,
     columnProblems, rowProblems, notes, inputRanges, badRange, problem, orderError: parsedOrder.ok ? null : parsedOrder.message,
 
     openFile: (file: File) => startOpening(file.name, () => openFile(file)),
     openText: (text: string) => startOpening("Pasted table", () => openText(text, "Pasted table")),
-    openExample: () => show(open(readText(exampleTable(), "Reactor runs"), null, true)),
-    startStudy: (next: DesignRecipe) => show({ ...FRESH, opened: 0, raw: null, example: false, recipe: next, sheet: 0 }),
+    /** An example with its outputs. The reactor is an ordinary table. The others fill a Sobol design. */
+    loadExample: (id: string) => {
+      const found = EXAMPLES.find((e) => e.id === id);
+
+      if (!found?.reference) show(open(readText(exampleTable(), "Reactor runs"), null, true));
+      else show({ ...BLANK, example: true, filling: true, recipe: exampleRecipe(found) });
+    },
+    startStudy: (next: DesignRecipe) => show({ ...BLANK, recipe: next }),
     /** Read a returned table without its study. */
     leaveStudy: () => raw && show(open(raw, null)),
-    /** Back to the empty run table. */
-    emptyRuns: () => recipe && show({ ...FRESH, opened: 0, raw: null, example: false, recipe, sheet: 0 }),
+    /** Back to the empty design. */
+    emptyRuns: () => recipe && show({ ...BLANK, recipe }),
     fillExample: () => {
-      if (design && example) show(open(readText(filledRunTable(example, design), "Example runs"), recipe, true));
+      if (design && example) show(open(readText(filledDesign(example, design), "Example runs"), recipe, true));
     },
     fillableBy: example,
     /** Exact indices, only when the outputs came from the unchanged benchmark. */

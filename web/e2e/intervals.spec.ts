@@ -45,11 +45,11 @@ test("intervals: both engines give an interval for every index, and they agree",
 });
 
 for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
-  test(`intervals: a ${method} run table`, async ({ studio, page }) => {
-    await studio.button("Make a run table").click();
+  test(`intervals: a ${method} sampling design`, async ({ studio, page }) => {
+    await studio.button("Generate a sampling design").click();
     await studio.choose("Fill in an example", "Reactor");
     await page.getByRole("radio", { name: method }).check();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate the design").click();
     await studio.button(/Fill in the/).click();
     await studio.done();
     await studio.method(method);
