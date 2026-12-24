@@ -335,3 +335,38 @@ def test_factor_counts_match_the_full_matrix_counts(bandwidth: float, impl: str)
         *args, (jnp.asarray(counts), jnp.asarray(ok)), n_perms=50, bandwidth=bandwidth, chunk=2
     )[3]
     assert np.all(np.abs(np.asarray(joined) - exact) <= 1)
+
+
+def test_vmap_takes_one_branch_per_member() -> None:
+    """Members with a different factor width, or none, keep their own values under ``vmap``."""
+    n = 600
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.random((n, 2)))
+    problem = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    noise = rng.normal(size=n)
+    # Normal, heavy-tailed, and too rough for any factor (values on a wide scale).
+    Y = jnp.asarray(np.stack([X[:, 0] + noise, rng.standard_cauchy(n), np.exp(8 * noise)]))
+
+    def values(y: jax.Array) -> tuple[jax.Array, ...]:
+        out = hsic.indices(problem, X, y, key=0, n_perms=40)
+        return out.R2, out.T, out.p_values
+
+    single = [values(y) for y in Y]
+    for batched in (jax.jit(jax.vmap(values))(Y), jax.vmap(jax.jit(values))(Y)):
+        for i, want in enumerate(single):
+            for got, w in zip(batched, want, strict=True):
+                np.testing.assert_allclose(got[i], w, atol=1e-5)
+
+    def branches(jaxpr) -> int:
+        """Conditionals that survive batching, in this program and its sub-programs."""
+        count = 0
+        for eqn in jaxpr.eqns:
+            count += eqn.primitive.name == "cond"
+            for value in eqn.params.values():
+                for item in value if isinstance(value, tuple) else (value,):
+                    inner = getattr(item, "jaxpr", item)
+                    count += branches(inner) if hasattr(inner, "eqns") else 0
+        return count
+
+    # One for the factor width and one for the exact pass.
+    assert branches(jax.make_jaxpr(jax.vmap(values))(Y).jaxpr) >= 2
