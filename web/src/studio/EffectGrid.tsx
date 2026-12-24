@@ -5,7 +5,6 @@ import { ArrowDown, ArrowUpDown, LoaderCircle, TriangleAlert, X } from "lucide-r
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ResultColumn } from "@/site/model";
-import { CALM } from "./calm";
 import { MethodHelpButton } from "./Help";
 import { METHOD_FACTS } from "./methodFacts";
 import { gridColumnKey, isInOrder, ranks, type RowOrder } from "./ranking";
@@ -79,7 +78,7 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
       return (
         <>
           <LoaderCircle aria-hidden className="mr-1.5 size-3 shrink-0 animate-spin" />
-          <span className="truncate">Intervals{intervals.share !== null && ` ${Math.floor(100 * intervals.share)}%`}</span>
+          <span className="truncate" title="Computing the 95% intervals">{intervals.share === null ? "Intervals" : <><span className="sr-only">Intervals </span>{Math.floor(100 * intervals.share)}%</>}</span>
           {intervals.canStop && <Button variant="ghost" size="icon-xs" className="ml-auto shrink-0" aria-label={`Stop the intervals of ${title}`} title="Stop" onClick={intervals.stop}><X aria-hidden /></Button>}
         </>
       );
@@ -110,7 +109,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
   const part = (v: number) => (top > bottom ? (100 * (v - bottom)) / (top - bottom) : 0);
   const between = (from: number, to: number) => ({ left: `${part(from)}%`, width: `${part(to) - part(from)}%` });
   const size = Math.max(top, -bottom);
-  const decimals = (size >= 100 ? 1 : size >= 10 ? 2 : 3) - (CALM ? 1 : 0);
+  const decimals = size >= 100 ? 0 : size >= 10 ? 1 : 2;
   // One width for the numbers of a column, so that its bars start in one line.
   const longest = tall ? 0 : Math.max(...Array.from(shown.values, (v) => numberText(v, decimals).length));
 
@@ -128,7 +127,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
         {bottom < 0 && <span aria-hidden className="absolute -inset-y-0.5 w-px bg-foreground/40" style={{ left: `${part(0)}%` }} />}
         {known && <span aria-hidden className="absolute -inset-y-0.5 border-x border-foreground bg-[linear-gradient(var(--foreground),var(--foreground))] bg-[length:100%_1px] bg-center bg-no-repeat" style={{ ...between(low, high), minWidth: 1 }} />}
       </Meter.Track>
-      <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? `${CALM ? "font-semibold text-foreground" : "bg-primary text-primary-foreground"}` : "text-muted-foreground"}`}>{place ?? "–"}</span>
+      <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? "font-semibold text-foreground" : "text-muted-foreground"}`}>{place ?? "–"}</span>
       {tall && <span className="col-span-2 flex h-5 items-center text-[0.8125rem] tabular-nums"><Estimate value={value} low={low} high={high} decimals={decimals} /></span>}
     </Meter.Root>
   );
@@ -157,7 +156,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   // One height from the start, so the rows and the plot stay in place while results and intervals arrive.
   const height = tall ? "h-[61px]" : "h-[29px]";
   const narrow = columns.length > 4;
-  const line = `${CALM ? "" : "border-l first:border-l-0"} ${narrow ? "px-1.5" : CALM ? "px-3" : "px-2.5"} align-top`;
+  const line = `${narrow ? "px-1.5" : "px-3"} align-top`;
 
   const head = (c: GridColumn): ReactNode => (
     <div className="flex h-full flex-col items-start gap-1 py-2 text-xs font-normal text-muted-foreground">
@@ -175,11 +174,10 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
           </Button>
         )}
       </span>
-      {!CALM && tall && c.first && <span className="leading-4">{!single && METHOD_FACTS[c.state.method].symbol !== c.state.title && `${METHOD_FACTS[c.state.method].symbol}. `}{METHOD_FACTS[c.state.method].brief}</span>}
       {c.first && (
         <span className="flex h-6 w-full items-center gap-1">
-          {CALM && !single && METHOD_FACTS[c.state.method].symbol !== c.state.title && <span className="shrink-0">{METHOD_FACTS[c.state.method].symbol}</span>}
-          {c.shown && (!CALM || (c.state.intervals.status !== "done" && c.state.method !== "efast")) && <IntervalNote state={c.state} />}
+          {!single && METHOD_FACTS[c.state.method].symbol !== c.state.title && <span className="shrink-0">{METHOD_FACTS[c.state.method].symbol}</span>}
+          {c.shown && c.state.intervals.status !== "done" && c.state.method !== "efast" && <IntervalNote state={c.state} />}
         </span>
       )}
     </div>
@@ -198,11 +196,10 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
           {rows.map((i, at) => {
             const input = inputs[i];
             const on = input === selected;
-            const under = at < rows.length - 1 && !CALM ? "border-b" : "";
 
             return (
               <tr key={input} onClick={() => onSelect(input)} className={`cursor-pointer ${height} ${on ? "bg-accent" : "bg-card hover:bg-muted"}`}>
-                <th scope="row" className={`sticky left-0 z-[5] bg-inherit px-3 ${under} ${tall ? "py-2" : "py-1"} text-[0.8125rem]`}>
+                <th scope="row" className={`sticky left-0 z-[5] bg-inherit px-3 ${tall ? "py-2" : "py-1"} text-[0.8125rem]`}>
                   <button type="button" aria-pressed={on} title={input} onClick={() => onSelect(input)} className={`flex w-full cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring ${on ? "font-semibold" : "font-medium"}`}>
                     <span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: colourOf(input) }} />
                     <span className="sr-only">Plot </span><span className={tall ? "line-clamp-2" : "truncate"}>{input}</span>
@@ -210,7 +207,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
                 </th>
                 {columns.map((c) =>
                   c.shown ? (
-                    <td key={c.key} className={`${line} ${under} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} /></td>
+                    <td key={c.key} className={`${line} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} /></td>
                   ) : at === 0 ? (
                     <td key={c.key} rowSpan={rows.length} className={`${line} cursor-default bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))] py-2 text-xs text-muted-foreground`} onClick={(e) => e.stopPropagation()}>
                       <div className="flex flex-col items-start gap-2"><Missing state={c.state} output={output} /></div>

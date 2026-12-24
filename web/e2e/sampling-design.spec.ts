@@ -118,6 +118,7 @@ test("sampling design: missing runs leave only the methods that accept any rando
   await studio.button("Leave them out").click();
   const rows = await studio.results();
   expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn"]));
+  await studio.about();
   await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
 });
 
@@ -168,5 +169,6 @@ test("sampling design: normal inputs with limits, and the methods that cannot us
   await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
   await studio.done();
   expect(await studio.methods()).toEqual(["Sobol", "Borgonovo", "PAWN"]);
+  await studio.about();
   await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });

@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { CircleHelp, FileSpreadsheet, FolderOpen, Route, TableProperties, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, Route, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +11,6 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { Separator } from "@/components/ui/separator";
 import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
-import { CALM } from "@/studio/calm";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
@@ -128,8 +127,8 @@ function Page() {
           {!blank && (
             <>
               <ExampleMenu study={study} quiet />
-              <Button variant={CALM ? "ghost" : "outline"} onClick={() => setAsking(true)}>{!CALM && <TableProperties aria-hidden />} Generate a sampling design</Button>
-              <Button variant={CALM ? "outline" : "default"} onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+              <Button variant="ghost" onClick={() => setAsking(true)}>Generate a sampling design</Button>
+              <Button variant="outline" onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
             </>
           )}
           <HelpButtons onTour={startTour} />
@@ -146,7 +145,7 @@ function Page() {
         </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
-        <span className="mr-auto truncate">{CALM ? "Your data stays in this browser." : "Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells."}</span>
+        <span className="mr-auto truncate">Your data stays in this browser.</span>
         {engine === "blood" && (
           <span className="flex gap-3">
             The Blood engine is experimental.

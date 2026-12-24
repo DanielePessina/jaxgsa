@@ -14,7 +14,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
-import { CALM } from "./calm";
 import { MethodHelpButton } from "./Help";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
@@ -392,12 +391,29 @@ function GridKey({ study }: { study: Study }) {
   const above = delta?.low?.some((low, i) => low > delta.values[i]);
 
   return (
-    <p className="text-xs text-muted-foreground">
+    <p>
       {study.methods.length > 1 && "Each column has its own scale. "}
       {(has("borgonovo") || has("pawn")) && "delta and PAWN stay a little above 0 for an input without any effect. "}
-      {/* Its place is kept, so the plot does not move when the intervals arrive. */}
-      {borgonovo && <span className={above ? "" : "invisible"}>{`Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}</span>}
+      {above && `Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}
     </p>
+  );
+}
+
+/** What the user can want to know about all methods, behind one line. The line itself counts what is left out. */
+function AboutResults({ study, grid }: { study: Study; grid: boolean }) {
+  const { left, rowsLeftOut, recipe, methods } = study;
+  const missing = [rowsLeftOut > 0 && plural(rowsLeftOut, recipe ? "run" : "row"), left.length > 0 && plural(left.length, "method")].filter((t) => t !== false);
+  const rows = rowsText(study);
+
+  return (
+    <details data-tour="about" className={QUIET}>
+      <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{missing.length > 0 && `: ${listText(missing)} left out`}</summary>
+      <div className="flex flex-col gap-3 pt-3">
+        {grid && methods.length > 0 && <GridKey study={study} />}
+        {rows && <p>{rows}</p>}
+        <LeftOut study={study} />
+      </div>
+    </details>
   );
 }
 
@@ -461,7 +477,6 @@ function Results({ study }: { study: Study }) {
           ) : (
             <>
               {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
-              {methods.length > 0 && !CALM && <GridKey study={study} />}
               {input !== null && points && (
                 <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                   <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
@@ -480,21 +495,7 @@ function Results({ study }: { study: Study }) {
             <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
           ))}
         </div>
-        {CALM ? (
-          <details className={QUIET}>
-            <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{study.left.length > 0 && `, ${plural(study.left.length, "method")} left out`}</summary>
-            <div className="flex flex-col gap-3 pt-3">
-              <GridKey study={study} />
-              {rowsText(study) && <p>{rowsText(study)}</p>}
-              <LeftOut study={study} />
-            </div>
-          </details>
-        ) : (
-          <>
-            {rowsText(study) && <p className={QUIET}>{rowsText(study)}</p>}
-            <LeftOut study={study} />
-          </>
-        )}
+        <AboutResults study={study} grid={!open} />
       </div>
     </>
   );

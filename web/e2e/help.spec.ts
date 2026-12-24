@@ -29,12 +29,12 @@ test("help: the header opens it, and a question mark opens the method", async ({
 test("tour: it walks over the page with the keyboard, and Esc ends it", async ({ studio, page }) => {
   await studio.button("Show me around").click();
   const stop = page.locator(".studio-tour");
-  await expect(stop).toContainText("1 of 7");
+  await expect(stop).toContainText("1 of 8");
   await expect(stop).toContainText("Your table");
 
-  for (let n = 2; n <= 7; n++) {
+  for (let n = 2; n <= 8; n++) {
     await page.keyboard.press("ArrowRight");
-    await expect(stop).toContainText(`${n} of 7`);
+    await expect(stop).toContainText(`${n} of 8`);
     const [box, size] = [await stop.boundingBox(), page.viewportSize()];
     expect(box && size && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `step ${n} is on the screen`).toBe(true);
   }
@@ -49,7 +49,7 @@ test("tour: it loads an example only when there is no table", async ({ studio, p
   await studio.open(file("mine.csv", toText(labTable())));
   await studio.button(/^Help$/).click();
   await page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Show me around" }).click();
-  await expect(page.locator(".studio-tour")).toContainText("1 of 7");
+  await expect(page.locator(".studio-tour")).toContainText("1 of 8");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("mine.csv");
 
@@ -63,6 +63,6 @@ test("tour: it loads an example only when there is no table", async ({ studio, p
   await page.reload();
   const blank = new Studio(page);
   await blank.button("Show me around").click();
-  await expect(page.locator(".studio-tour")).toContainText("1 of 7");
+  await expect(page.locator(".studio-tour")).toContainText("1 of 8");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Reactor");
 });

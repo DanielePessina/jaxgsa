@@ -50,9 +50,12 @@ async function watch(page: Page, title: string): Promise<void> {
 
 const seen = (page: Page) => page.evaluate(() => window.seen);
 
+/** The cells that show an interval. */
+const withIntervals = (studio: Studio) => studio.grid.locator('[role="meter"][aria-valuetext*="95% interval"]');
+
 async function everythingIsThere(studio: Studio): Promise<void> {
   await studio.done();
-  await expect(studio.grid.getByText("95% intervals", { exact: true })).toHaveCount(4, { timeout: 40_000 });
+  await expect(withIntervals(studio)).toHaveCount(16, { timeout: 40_000 });
 }
 
 for (const width of [1440, 1024]) {
@@ -69,7 +72,7 @@ for (const width of [1440, 1024]) {
     // The other engine computes everything again.
     await watch(page, "lab.csv");
     await page.getByRole("radio", { name: "Blood" }).click();
-    await expect(studio.grid.getByText("95% intervals", { exact: true })).toHaveCount(0);
+    await expect(withIntervals(studio)).toHaveCount(0);
     await everythingIsThere(studio);
     const second = await seen(page);
     expect(second.places).toEqual(first.places);
