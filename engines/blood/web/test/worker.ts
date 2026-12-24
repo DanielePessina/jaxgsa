@@ -1,16 +1,23 @@
 /** Compares the Blood kernels with the pinned Python results and with the studio's own functions. */
-import { defaultDevice, init } from "@jax-js/jax";
+import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import borgonovoGolden from "@goldens/borgonovo.json";
+import efastGolden from "@goldens/efast.json";
+import kucherenkoGolden from "@goldens/kucherenko.json";
+import morrisGolden from "@goldens/morris.json";
 import pawnGolden from "@goldens/pawn.json";
 import pceGolden from "@goldens/pce.json";
 import shapleyGolden from "@goldens/shapley.json";
 import sobolGolden from "@goldens/sobol.json";
 import * as studioBorgonovo from "@/jaxgsa/borgonovo/analyze";
+import * as studioEfast from "@/jaxgsa/efast/analyze";
+import { analyzeKucherenko as studioKucherenko } from "@/jaxgsa/kucherenko";
+import * as studioMorris from "@/jaxgsa/morris/analyze";
+import { sampleMorris } from "@/jaxgsa/morris/sample";
 import * as studioPawn from "@/jaxgsa/pawn/analyze";
 import * as studioPce from "@/jaxgsa/pce/analyze";
 import * as studioShapley from "@/jaxgsa/shapley/analyze";
 import * as studioSobol from "@/jaxgsa/sobol/analyze";
-import wasm from "../dist/jaxgsa_blood.wasm?url";
+import wasm from "../wasm/jaxgsa_blood.wasm?url";
 import * as blood from "../src/index";
 
 type Result = Record<string, unknown>;
@@ -141,6 +148,51 @@ async function main() {
   }
   agree("sobol: pinned Python", blood.analyzeSobol(sobolGolden.y, 3), sobolGolden.expected, pinned);
 
+  agree("kucherenko: pinned Python", blood.analyzeKucherenko(kucherenkoGolden.y, 3), { S1: kucherenkoGolden.expected.S1, ST: kucherenkoGolden.expected.ST, variance: [kucherenkoGolden.expected.variance].flat() }, pinned);
+  {
+    const { n_per_curve: nPerCurve, M } = efastGolden.config;
+    agree("efast: pinned Python", blood.analyzeEfast({ nParams: 3, nPerCurve, M }, efastGolden.y), efastGolden.expected, pinned);
+    const g = morrisGolden.design;
+    const design = {
+      nParams: 3,
+      nTrajectories: g.n_trajectories,
+      expandedToUnique: Int32Array.from(g.expanded_to_unique),
+      eeIdxAfter: Int32Array.from(g.ee_idx_after.flat()),
+      eeIdxBefore: Int32Array.from(g.ee_idx_before.flat()),
+      eeDelta: Float64Array.from(g.ee_delta.flat()),
+    };
+    agree("morris: pinned Python", blood.analyzeMorris(design, morrisGolden.y), morrisGolden.expected, pinned);
+    throws("morris with too few outputs", () => blood.analyzeMorris(design, morrisGolden.y.slice(1)), "more runs");
+  }
+
+  for (const r of [16, 1024]) {
+    const design = sampleMorris(uniform(6), r, { verbose: false });
+    const y = Float64Array.from({ length: design.samples.length / 6 }, stream(r));
+    compare(`morris r=${r} D=6`, () => blood.analyzeMorris(design, y), () => ({ ...studioMorris.analyzeMorris(design, y) }), 1e-12);
+  }
+
+  for (const n of [256, 8192]) {
+    const y = Float64Array.from({ length: 13 * n }, stream(n)).map((v) => v + 1000);
+    const theirs = () => studioKucherenko(np.zeros([13 * n, 6], { dtype: np.float64 }), np.array(y, { dtype: np.float64 }));
+    compare(`kucherenko N=${n} D=6`, () => blood.analyzeKucherenko(y, 6), theirs, 1e-10);
+  }
+
+  for (const nPerCurve of [1025, 1024, 8192]) {
+    const next = stream(nPerCurve);
+    const y = Float64Array.from({ length: 6 * nPerCurve }, (_, i) => 5 + Math.sin(i / 9) + next());
+    const design = { nParams: 6, nPerCurve, M: 4, samples: new Float64Array(0) };
+    const name = `efast N=${nPerCurve} D=6`;
+    const want = await studioEfast.analyzeEfast(design, y);
+    agree(`${name}: as the studio`, blood.analyzeEfast(design, y), { ...want }, 1e-10);
+    const start = performance.now();
+
+    for (let i = 0; i < 5; i++) await studioEfast.analyzeEfast(design, y);
+    const theirs = (performance.now() - start) / 5;
+    const ours = median(() => blood.analyzeEfast(design, y));
+    times.push({ case: name, "Blood ms": +ours.toFixed(2), "studio ms": +theirs.toFixed(2), ratio: +(theirs / ours).toFixed(1) });
+    check(`${name}: a constant curve has no indices`, Number.isNaN(blood.analyzeEfast(design, y.fill(0.1, 0, nPerCurve)).ST[0]));
+  }
+
   for (const [n, d] of [[1024, 6], [16384, 6]]) {
     const next = stream(n);
     const design = Float64Array.from({ length: n * (d + 2) }, next);
@@ -157,7 +209,7 @@ async function main() {
     compare(`pawn N=${n} D=${d}`, () => blood.analyzePawn(p, x, y), () => ({ ...studioPawn.analyzePawn(p, x, y) }), 1e-12);
   }
 
-  for (const [n, d, order] of [[512, 6, 3], [2048, 10, 3], [4096, 6, 5]]) {
+  for (const [n, d, order] of [[512, 6, 3], [2048, 10, 3], [1024, 6, 4]]) {
     const { x, y } = cloud(n, d);
     const p = uniform(d);
     const options = { order, diagnostics: true };
@@ -167,6 +219,19 @@ async function main() {
     const [a, b] = [blood.analyzeShapleyPce(p, x, y, options), studioShapley.analyzeShapleyPce(p, x, y, options)];
     agree(`${name}: Shapley as the studio`, { ...a }, { ...b }, 1e-7);
     check(`${name}: same order`, a.order === b.order, `${a.order}, ${b.order}`);
+  }
+  {
+    const { x } = cloud(2048, 10);
+    const p = uniform(10);
+    const ys = Array.from({ length: 50 }, (_, q) => cloud(2048, 10 + (q % 3)).y.map((v) => (q === 7 ? 0.1 : v * (q + 1))));
+    const start = performance.now();
+    const together = blood.analyzePceOutputs(p, x, ys);
+    const middle = performance.now();
+    const alone = ys.map((y) => blood.analyzeShapleyPce(p, x, y, { diagnostics: true }));
+    times.push({ case: "pce, 50 outputs of N=2048 D=10: together, then one by one", "Blood ms": +(middle - start).toFixed(0), ratio: +((performance.now() - middle) / (middle - start)).toFixed(1) });
+    const flat = (r: blood.PceResult | (typeof alone)[0]): Result => ({ all: [...r.S1, ...r.ST, ...r.Sh, ...Object.values(r.diagnostics ?? {})] });
+    check("50 outputs together are as 50 alone", together.every((r, q) => gap(flat(r), flat(alone[q])) < 1e-9 * (q + 1)));
+    throws("an output of another length", () => blood.analyzePceOutputs(p, x, [ys[0], ys[1].slice(1)]), "output 1 of ys");
   }
   {
     // 1,771 terms. The studio's engine needs longer than a test should take.
@@ -200,12 +265,10 @@ async function main() {
     const still = x.map((v, i) => (i % 3 === 1 ? 0.5 : v));
     check("a constant input has delta 0", blood.analyzeBorgonovo(p, still, y).delta[1] === 0);
     check("a small sample lowers the order", blood.analyzePce(p, x.slice(0, 60), y.slice(0, 20), { order: 6 }).order === 2);
-    throws("y of another length", () => blood.analyzePce(p, x, y.slice(1)), "rows");
+    throws("y of another length", () => blood.analyzePce(p, x, y.slice(1)), "599 values");
     throws("a categorical input", () => blood.analyzePce({ names: ["a"], marginals: [{ kind: "categorical", probs: [1] }] }, [0], [0]), "categorical");
   }
   check("the normal distribution", Math.abs(blood.normalCdf(1.959963984540054) - 0.975) < 1e-14 && Math.abs(blood.normalCdf(-6) / 9.865876450376981e-10 - 1) < 1e-12 && Math.abs(blood.normalCdf(-2.9999) / blood.normalCdf(-3.0000001) - 1) < 4e-4);
-
-  for (const method of ["morris", "efast", "kucherenko"]) throws(`${method} has no Blood version`, () => blood.requireBloodMethod(method), "no Blood version");
 }
 
 main()

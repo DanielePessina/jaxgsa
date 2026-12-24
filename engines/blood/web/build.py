@@ -2,7 +2,10 @@
 # requires-python = ">=3.12"
 # dependencies = ["ziglang==0.17.1"]
 # ///
-"""Build ``dist/jaxgsa_blood.wasm``, the kernels for a browser, with the licences next to it.
+"""Build ``wasm/jaxgsa_blood.wasm``, the kernels for a browser, with the licences next to it.
+
+The result is committed, so that the studio can be deployed without Blood. CI builds it again and
+compares.
 
 Usage: ``uv run --script web/build.py``. It needs Blood, see README.md. Zig brings the linker.
 
@@ -64,7 +67,7 @@ def main() -> None:
     blood = shutil.which("blood")
     if blood is None:
         sys.exit("Blood is missing; see README.md")
-    out = HERE / "dist"
+    out = HERE / "wasm"
     out.mkdir(exist_ok=True)
     for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         shutil.copy(toolchain_folder(Path(blood)) / notice, out / f"Blood-{notice}")

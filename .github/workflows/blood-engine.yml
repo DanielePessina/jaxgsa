@@ -82,6 +82,11 @@ jobs:
           dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)" >> "$GITHUB_PATH"
       - name: Build the wheel
         run: uv run --script engines/blood/build.py ${{ matrix.platform }}
+      - name: Compare the committed browser module with a new build
+        if: matrix.platform == 'macos-arm64' && inputs.ref == ''
+        run: |
+          uv run --script engines/blood/web/build.py
+          git diff --stat --exit-code -- engines/blood/web/wasm
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.platform }}
@@ -192,3 +197,21 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
             /opt/python/cp312-cp312/bin/pip install -q /repo/$wheel &&
             /opt/python/cp312-cp312/bin/python /repo/scripts/release_smoke.py engine"
+
+  # The studio uses this module. It is not a part of the Python package, so a release skips it.
+  browser:
+    if: inputs.ref == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24  # @jax-js/jax needs Float16Array (Node >= 24)
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: web
+      - run: node engines/blood/web/test/run.mjs chromium

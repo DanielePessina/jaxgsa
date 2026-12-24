@@ -82,24 +82,28 @@ contains a library. `scripts/check_dist.py` checks the files of a release.
 
 ## In a browser
 
-`web` holds the first methods for a browser: Sobol, Borgonovo, PCE, Shapley effects from the PCE fit,
-and PAWN, in float64 on one thread. The functions in `web/src/index.ts` have the names, arguments and
-results of the jaxgsa studio's own functions. Morris, eFAST and Kucherenko have no Blood version, and
-asking for one raises an error.
+`web` holds the eight methods of the jaxgsa studio for a browser: Sobol, Borgonovo, PCE, Shapley
+effects from the PCE fit, PAWN, Morris, eFAST and Kucherenko. They run in float64 on one thread. The
+functions in `web/src/index.ts` have the names, arguments and results of the studio's own functions.
+Only `analyzeKucherenko(y, nParams)` differs: it takes plain arrays. `analyzePceOutputs` fits many
+outputs of one design together, which costs little more than one output.
 
 ```ts
 await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
-const { S1, ST } = analyzePce(problem, x, y, { order: 3 });
+const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
 ```
 
+`web/wasm/jaxgsa_blood.wasm` is committed, so the studio needs no Blood. After a change in `kernels` or
+`web/kernels`, build it again. CI does the same and fails if the file differs.
+
 ```sh
-uv run --script web/build.py    # web/dist/jaxgsa_blood.wasm and its licences, 139 kB (51 kB zipped)
+uv run --script web/build.py
 (cd ../../web && npm ci)        # once: the test borrows Vite, Playwright and the studio's functions
-node web/test/run.mjs           # compares both, and the pinned Python results, in Chrome
+node web/test/run.mjs           # compares with the studio and with pinned Python results, in Chrome
 ```
 
 `web/kernels` holds what only the browser needs: small replacements for the BLAS and LAPACK routines,
-and the PCE fit. `web/build.py` takes the other kernels from `kernels`.
+the PCE fit and the three design methods. `web/build.py` takes the other kernels from `kernels`.
 
 ## Licences
 

@@ -1,4 +1,4 @@
-/// The polynomial chaos fit of one output, and the Sobol indices, Shapley effects and fit quality it
+/// The polynomial chaos fit of the outputs of one design, and the Sobol indices, Shapley effects and fit quality it
 /// gives. The studio fits `(Phi' Phi + ridge I) c = Phi' y`, and so does this kernel.
 ///
 /// `Phi` is not stored. Two passes build it in blocks of rows, one for the Gram matrix and one for the
@@ -74,20 +74,23 @@ fn shares(c: [f64], g: Basis, constant: bool, mut out: [f64]) {
     for v in mut out { v = if usable { v / total } else { std.f64.NAN } }
 }
 
-/// `x`, `(n, d)`, holds the inputs on the reference domain and `hermite` is 1 for a normal input, else 0
+/// `y`, `(m, n)`, holds the outputs, which share one factorization. `x`, `(n, d)`, holds the inputs on the reference domain and `hermite` is 1 for a normal input, else 0
 /// for a uniform one. `index`, `(terms, d)`, holds the degree of each input in each term; term 0 is the
-/// constant. `out` receives S1, ST and the Shapley effects, each of length `d`, then the explained
+/// constant. `out`, `(m, 3 d + 3)`, receives S1, ST and the Shapley effects, each of length `d`, then the explained
 /// variance, the leave-one-out error and the standard deviation of `y`. Returns 0, 1 when a size does
 /// not match, or 2 when the Gram matrix is singular.
 @export("gsa_surrogate")
 pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, mut out: [f64]) -> i32 {
-    let (n, d) = (y.len(), hermite.len())
-    if n == 0 || d == 0 || x.len() != n * d || index.len() == 0 || index.len() % d != 0 || out.len() != 3 * d + 3 { return 1 }
+    let d = hermite.len()
+    if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
+    let n = x.len() / d
+    let (m, width) = (y.len() / n, 3 * d + 3)
+    if m == 0 || y.len() != m * n || index.len() == 0 || index.len() % d != 0 || out.len() != m * width { return 1 }
     for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
     let g = Basis { d, degree, terms: index.len() / d, hermite, index }
     let p = g.terms
     let gram: Vec<f64> = Vec.filled(p * p, 0.0)
-    let c: Vec<f64> = Vec.filled(p, 0.0)
+    let c: Vec<f64> = Vec.filled(m * p, 0.0)
     let table: Vec<f64> = Vec.filled(d * (degree + 1) * ROWS, 0.0)
     let phi: Vec<f64> = Vec.filled(p * ROWS, 0.0)
 
@@ -96,41 +99,45 @@ pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, 
         let k = std.num.min(ROWS, n - from)
         design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
         add_gram(phi.view_of()[0..p * k], p, k, 1.0, mut gram.view_of_mut(), 0, p)
-        for t in 0..p {
-            let sum: f64 = 0.0
-            for s in 0..k { sum += phi[t * k + s] * y[from + s] }
-            c[t] += sum
-        }
+        for q in 0..m { for t in 0..p { c[q * p + t] += dot(phi.view_of()[t * k..(t + 1) * k], y[q * n + from..q * n + from + k]) } }
         from += k
     }
     for t in 0..p { gram[t * p + t] += ridge }
     if !cholesky(mut gram.view_of_mut(), p) { return 2 }
-    solve_lower(gram, p, mut c.view_of_mut(), 1)
-    solve_upper(gram, mut c.view_of_mut())
+    for q in 0..m {
+        solve_lower(gram, p, mut c[q * p..(q + 1) * p], 1)
+        solve_upper(gram, mut c[q * p..(q + 1) * p])
+    }
 
-    let fitted: Vec<f64> = Vec.filled(n, 0.0)
-    let error: f64 = 0.0
+    let fitted: Vec<f64> = Vec.filled(m * n, 0.0)
+    let error: Vec<f64> = Vec.filled(m, 0.0)
     from = 0
     while from < n {
         let k = std.num.min(ROWS, n - from)
         design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
-        for t in 0..p { for s in 0..k { fitted[from + s] += c[t] * phi[t * k + s] } }
+        for q in 0..m { for t in 0..p { add_scaled(c[q * p + t], phi.view_of()[t * k..(t + 1) * k], mut fitted[q * n + from..q * n + from + k]) } }
         solve_lower(gram, p, mut phi[0..p * k], k)
         let leverage: Vec<f64> = Vec.filled(k, 0.0)
         for t in 0..p { for s in 0..k { leverage[s] += phi[t * k + s] * phi[t * k + s] } }
-        for s in 0..k {
-            let left = (y[from + s] - fitted[from + s]) / (1.0 - std.f64.min(leverage[s], 1.0 - LEVERAGE_CLIP))
-            error += left * left
+        for q in 0..m {
+            for s in 0..k {
+                let at = q * n + from + s
+                let left = (y[at] - fitted[at]) / (1.0 - std.f64.min(leverage[s], 1.0 - LEVERAGE_CLIP))
+                error[q] += left * left
+            }
         }
         from += k
     }
-    let constant = true
-    for v in y { if v != y[0] { constant = false } }
     let count = n.to_f64()
-    let var = sum_squares(y, sum_of(y) / count) / count
-    shares(c, g, constant, mut out[0..3 * d])
-    out[3 * d] = if constant { std.f64.NAN } else { sum_squares(fitted, sum_of(fitted) / count) / count / var }
-    out[3 * d + 1] = (error / count).sqrt()
-    out[3 * d + 2] = var.sqrt()
+    for q in 0..m {
+        let (own, fit) = (y[q * n..(q + 1) * n], fitted.view_of()[q * n..(q + 1) * n])
+        let constant = all_equal(own)
+        let var = sum_squares(own, sum_of(own) / count) / count
+        let at = q * width
+        shares(c.view_of()[q * p..(q + 1) * p], g, constant, mut out[at..at + 3 * d])
+        out[at + 3 * d] = if constant { std.f64.NAN } else { sum_squares(fit, sum_of(fit) / count) / count / var }
+        out[at + 3 * d + 1] = (error[q] / count).sqrt()
+        out[at + 3 * d + 2] = var.sqrt()
+    }
     0
 }

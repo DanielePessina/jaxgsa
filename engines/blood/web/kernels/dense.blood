@@ -33,6 +33,28 @@ fn dots(a: [f64], b: [f64], c: [f64], d: [f64]) -> (f64, f64, f64, f64) {
     (w, x, y, z)
 }
 
+fn dot(x: [f64], y: [f64]) -> f64 {
+    let v = x.len() / 4 * 4
+    let total = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        total = total + std.simd.f64x4.load_slice(x, s) * std.simd.f64x4.load_slice(y, s)
+        s += 4
+    }
+    let sum = std.simd.f64x4.reduce_add(total)
+    while s < x.len() {
+        sum += x[s] * y[s]
+        s += 1
+    }
+    sum
+}
+
+/// `to += scale * from`
+@inline
+fn add_scaled(scale: f64, from: [f64], mut to: [f64]) {
+    for i in 0..to.len() { to[i] += scale * from[i] }
+}
+
 /// `C += scale X X'` on and below the diagonal. `x` has `m` rows of length `k`, and row `i` of `C`
 /// starts at `c[at + i * gap]`. The entry right of an odd diagonal is overwritten too.
 fn add_gram(x: [f64], m: u64, k: u64, scale: f64, mut c: [f64], at: u64, gap: u64) {

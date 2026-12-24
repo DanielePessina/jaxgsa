@@ -2,8 +2,8 @@
  * The Blood kernels for a browser, behind the analyze functions of the jaxgsa studio.
  *
  * `initBlood` loads the module once. The analyze functions are then synchronous and take and return
- * what the studio's functions of the same name do, in float64. `BLOOD_METHODS` lists what exists here.
- * Every other method throws; nothing falls back to another engine.
+ * what the studio's functions of the same name do, in float64. Only `analyzeKucherenko` differs: it
+ * takes plain arrays. Nothing falls back to another engine.
  */
 
 export type MarginalSpec =
@@ -32,8 +32,6 @@ interface Exports {
   __wasm_call_ctors?(): void;
   [kernel: `gsa_${string}`]: (...args: (number | bigint)[]) => number;
 }
-
-export const BLOOD_METHODS = ["sobol", "borgonovo", "pce", "shapley", "pawn"] as const;
 
 let started: Promise<void> | null = null;
 let kernels: Exports | null = null;
@@ -65,13 +63,6 @@ async function load(source: string | URL | BufferSource): Promise<void> {
   const loaded = instance.exports as unknown as Exports;
   loaded.__wasm_call_ctors?.();
   kernels = loaded;
-}
-
-/** Throw for a method without a Blood kernel. */
-export function requireBloodMethod(method: string): void {
-  if (!(BLOOD_METHODS as readonly string[]).includes(method)) {
-    throw new Error(`blood: ${method} has no Blood version. Use the other engine for it.`);
-  }
 }
 
 // Plain loops: the `from` methods of typed arrays are about ten times slower on large inputs.
@@ -411,38 +402,142 @@ function reference(problem: ProblemSpec, x: Float64Array) {
   return { out, hermite };
 }
 
-function fit(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions) {
-  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
-  const n = countRows("pce", d, xs, ys);
+/** S1, ST and Shapley effects of one output, from one fit. */
+export interface PceResult {
+  S1: Float64Array;
+  ST: Float64Array;
+  Sh: Float64Array;
+  /** The degree that was fitted. A small sample lowers the one asked for. */
+  order: number;
+  diagnostics: PceDiagnostics;
+}
+
+/**
+ * Fit every output of one design. `ys` holds one array per output. The outputs share the costly part of
+ * the fit, and the result serves both the PCE and the Shapley method.
+ */
+export function analyzePceOutputs(
+  problem: ProblemSpec,
+  x: Values,
+  ys: Values[],
+  options: Omit<PceFitOptions, "diagnostics"> = {},
+): PceResult[] {
+  const [xs, d] = [floats(x), problem.names.length];
+
+  if (ys.length === 0) return [];
+  const n = xs.length / d;
+
+  if (!Number.isInteger(n) || n === 0) throw new Error(`pce: x length ${xs.length} is not a multiple of D=${d}`);
+  const outputs = new Float64Array(ys.length * n);
+
+  for (const [q, y] of ys.entries()) {
+    if (y.length !== n) throw new Error(`pce: x has ${n} rows but output ${q} of ys has ${y.length} values`);
+    outputs.set(y, q * n);
+  }
+
   const most = Math.max(1, Math.floor((options.fitRatio ?? 0.5) * n));
   let order = options.order ?? 3;
 
+  if (!Number.isInteger(order) || order < 1) throw new Error(`pce: order must be a whole number >= 1, got ${order}`);
+
   while (order > 1 && termCount(d, order) > most) order -= 1;
   const { out: inputs, hermite } = reference(problem, xs);
-  const out = new Float64Array(3 * d + 3);
-  const args = [inputs, ys, hermite, multiIndex(d, order), BigInt(order), options.ridge ?? 1e-8];
+  const width = 3 * d + 3;
+  const out = new Float64Array(ys.length * width);
+  const args = [inputs, outputs, hermite, multiIndex(d, order), BigInt(order), options.ridge ?? 1e-8];
   const code = call("gsa_surrogate", args, out);
 
   if (code === 2) throw new Error("pce: the inputs do not determine the polynomial terms. Add runs or lower the order.");
   check("pce", code);
-  const [explainedVariance, cvRmse, stdY] = out.subarray(3 * d);
 
-  return {
-    S1: out.slice(0, d),
-    ST: out.slice(d, 2 * d),
-    Sh: out.slice(2 * d, 3 * d),
-    order,
-    diagnostics: options.diagnostics ? { explainedVariance, cvRmse, stdY } : undefined,
-  };
-}
+  return ys.map((_, q) => {
+    const own = out.subarray(q * width, (q + 1) * width);
+    const [explainedVariance, cvRmse, stdY] = own.subarray(3 * d);
 
-export function analyzePce(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions = {}) {
-  const { S1, ST, order, diagnostics } = fit(problem, x, y, options);
-
-  return { S1, ST, order, diagnostics };
+    return {
+      S1: own.slice(0, d),
+      ST: own.slice(d, 2 * d),
+      Sh: own.slice(2 * d, 3 * d),
+      order,
+      diagnostics: { explainedVariance, cvRmse, stdY },
+    };
+  });
 }
 
 /** Shapley effects of the same fit as {@link analyzePce}, with its S1 and ST. */
 export function analyzeShapleyPce(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions = {}) {
-  return fit(problem, x, y, options);
+  const [{ diagnostics, ...result }] = analyzePceOutputs(problem, x, [y], options);
+
+  return { ...result, diagnostics: options.diagnostics ? diagnostics : undefined };
+}
+
+export function analyzePce(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions = {}) {
+  const { S1, ST, order, diagnostics } = analyzeShapleyPce(problem, x, y, options);
+
+  return { S1, ST, order, diagnostics };
+}
+
+// ---------------------------------------------------------------------------
+// Morris, Kucherenko and eFAST
+// ---------------------------------------------------------------------------
+
+/** What {@link analyzeMorris} reads of the studio's Morris design. */
+export interface MorrisDesign {
+  expandedToUnique: Int32Array;
+  nTrajectories: number;
+  eeIdxAfter: Int32Array;
+  eeIdxBefore: Int32Array;
+  eeDelta: Float64Array;
+  nParams: number;
+}
+
+export function analyzeMorris(design: MorrisDesign, y: Values) {
+  const d = design.nParams;
+  const ys = floats(y);
+
+  if (design.expandedToUnique.some((at) => at >= ys.length)) {
+    throw new Error(`morris: the design has more runs than y has values (${ys.length})`);
+  }
+
+  const out = new Float64Array(3 * d);
+  const { expandedToUnique, eeIdxAfter, eeIdxBefore, eeDelta } = design;
+  check("morris", call("gsa_morris", [ys, expandedToUnique, eeIdxAfter, eeIdxBefore, eeDelta, BigInt(d)], out));
+
+  return { mu: out.slice(0, d), mu_star: out.slice(d, 2 * d), sigma: out.slice(2 * d) };
+}
+
+/** S1, ST and the variance from the `2 D + 1` blocks of a Kucherenko design. */
+export function analyzeKucherenko(y: Values, nParams: number) {
+  const ys = floats(y);
+
+  if (ys.length === 0 || ys.length % (2 * nParams + 1) !== 0) {
+    throw new Error(`n_runs ${ys.length} must be divisible by 2*D+1 = ${2 * nParams + 1}`);
+  }
+
+  const out = new Float64Array(2 * nParams + 1);
+  check("kucherenko", call("gsa_kucherenko", [ys, BigInt(nParams)], out));
+
+  return { S1: out.slice(0, nParams), ST: out.slice(nParams, 2 * nParams), variance: out.slice(2 * nParams) };
+}
+
+/** What {@link analyzeEfast} reads of the studio's eFAST design. */
+export interface EfastDesign {
+  nParams: number;
+  nPerCurve: number;
+  M: number;
+}
+
+export function analyzeEfast({ nParams, nPerCurve, M }: EfastDesign, y: Values) {
+  const ys = floats(y);
+
+  if (ys.length !== nPerCurve * nParams) {
+    throw new Error(`efast: design has ${nPerCurve * nParams} runs but y has ${ys.length} values`);
+  }
+
+  const omega = Math.floor((nPerCurve - 1) / (2 * M));
+  const out = new Float64Array(2 * nParams);
+  const sizes = [nPerCurve, omega, M, Math.floor(omega / 2)].map(BigInt);
+  check("efast", call("gsa_efast", [ys, ...sizes], out));
+
+  return { S1: out.slice(0, nParams), ST: out.slice(nParams) };
 }
