@@ -313,7 +313,7 @@ def indices(
     slice_chunk_size: int | None = None,
     **backend_kwargs: Any,
 ) -> ShapleyIndices:
-    """Compute Shapley effects as plain arrays, with no diagnostics.
+    """Compute Shapley effects as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     surrogate on the same data and allocates the same variance, and it
@@ -332,6 +332,11 @@ def indices(
     one that matters most for Shapley effects: an allocation of a surrogate's
     variance is only as good as the surrogate, and nothing here tells you the
     fit was poor.
+
+    There is one warning, because it needs no array value: with
+    ``backend="hdmr"``, an ``order=2`` fit that runs in float32 can give
+    clearly wrong effects. It appears once per trace. See
+    :func:`jaxgsa.hdmr._analyze.warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -393,15 +398,21 @@ def indices(
         _raise_correlated_pce_backend(problem, "jaxgsa.shapley.indices")
     else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.indices")
+    X = jnp.asarray(X)
     Y_3d, layout = _prepare_Y(Y)
     Sh, S1, ST = _indices_3d(
         problem,
-        jnp.asarray(X),
+        X,
         Y_3d,
         backend=backend,
         include_correlative=include_correlative,
         backend_kwargs=backend_kwargs,
     )
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import warn_float32_pairs
+
+        # The default order is that of _hdmr_core.
+        warn_float32_pairs("jaxgsa.shapley.indices", X, Y_3d, backend_kwargs.get("order", 2))
     return ShapleyIndices(Sh=layout.squeeze(Sh), S1=layout.squeeze(S1), ST=layout.squeeze(ST))
 
 

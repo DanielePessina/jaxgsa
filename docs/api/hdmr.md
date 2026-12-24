@@ -103,7 +103,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. A fit that runs in float32 gives other values. See [Precision](#precision). |
+| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. With a `ridge` above the default, `analyze` estimates how much of `Var(Y)` it takes from each term. It warns when the estimate is 3% or more for a term, and names the terms. The estimate is on the low side, and it leaves out correlation between inputs, so no warning does not prove that the ridge is harmless. `jaxgsa.hdmr.indices` does not make this check. A fit that runs in float32 gives other values. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -134,21 +134,59 @@ transform, such as `jax.jit`, `jax.vmap`, `jax.jacfwd` or `jax.lax.map`, when
 `jax_enable_x64` is off. The same holds for `jaxgsa.shapley.indices` with
 `backend="hdmr"`. While that setting is off, JAX cannot compile a float64
 computation that it has transformed. With `jax_enable_x64` on, the fit runs in
-float64 everywhere, and a call inside a transform gives the same result as a
-plain call.
+float64 on the CPU, and a call inside a transform gives the same result as a
+plain call. On another device, float32 arrays stay float32, also with that
+setting on.
 
-With `jax_enable_x64` off, a float32 call inside a transform differs from the
-same plain call by the float32 error of the fit:
+### Order 2 in float32
 
-| Data | `ridge` | Largest difference in `S` | Largest difference in `ST` |
+::: warning
+An `order=2` fit that runs in float32 can give clearly wrong indices, because
+of rounding errors. When the data fill a small part of the bounds, the indices
+can be useless, even infinite. jaxgsa warns when an `order=2` fit runs in float32.
+:::
+
+It happens in two cases:
+
+- The call is inside a JAX transform, and `jax_enable_x64` is off. Turn on
+  `jax_enable_x64`, or call the function outside the transform.
+- The arrays are float32 and are on a device that is not a CPU. Pass float64
+  arrays, which needs `jax_enable_x64`, or run the fit on the CPU.
+
+The warning appears once per call, and under `jax.jit` once per trace. A second
+call of the same compiled function does not repeat it. A plain call on the CPU
+does not give it. When the outputs have different time points, each output has
+its own fit and its own warnings.
+
+This table compares a float32 call inside `jax.jit` with the same data fitted in
+float64, on the CPU. Each row gives the largest error of four samples:
+
+| Data | `ridge` | Largest error in `S` | Largest error in `ST` |
 |---|---|---|---|
 | Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.03 | 0.03 |
-| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.14 | 0.18 |
-| Ishigami, 3 inputs, `N = 2000` | `0.01` | 0.14 | 0.32 |
+| The same | `0.001` | 0.09 | 0.23 |
+| The same | `0.01` | 0.14 | 0.32 |
+| Ishigami plus `x4 * x5` and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.13 | 0.13 |
+| `x1 * x2`, 15 inputs, `N = 300` | `1e-6` (default) | 0.07 | 0.06 |
+| The same, but the data of each input fill 2% of the bounds | `1e-6` (default) | 2e37 | 4e37 |
+
+::: details The data of the table
+The samples are `U = numpy.random.default_rng(seed).random((N, D))` for `seed` 0
+to 3. Ishigami uses `X = -pi + 2 * pi * U`, with the bounds `(-pi, pi)`. The
+noise is standard normal, from `default_rng(100 + seed)`. The product uses the
+bounds `(0, 1)`, with `X = U` and `X = 0.5 + 0.02 * (U - 0.5)`.
+:::
+
+The error depends on the data in a way that is hard to predict. In the last row,
+two of the four samples had errors of 0.2 and 0.002 in `ST`. Fits on other
+devices were not measured.
 
 Gradients have the same error, and it can change their sign. An output with a
 standard deviation below about 1e-19 gives NaN there, because its variance
-underflows in float32. Turn on `jax_enable_x64` to avoid all three.
+underflows in float32. A float64 fit avoids all of this.
+
+An `order=1` fit does not have this problem. In 126 fits with 3 to 25 inputs, the
+largest difference in `S` was 0.002.
 
 ## The two fit paths
 
