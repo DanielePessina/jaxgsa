@@ -7,6 +7,7 @@ import pytest
 from jax.scipy.special import logsumexp
 
 import jaxgsa
+from jaxgsa.optimal_transport import _solver as solver
 from jaxgsa.optimal_transport._solver import _loop_potential
 from jaxgsa.optimal_transport._solver import _newton_potential as _newton_parts
 
@@ -161,3 +162,21 @@ def test_float32_keeps_the_last_steps_next_to_an_outlier():
             )
             values.append(np.asarray(result.ot, np.float64))
     np.testing.assert_allclose(values[0], values[1], atol=1e-5)
+
+
+def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
+    """Above the width limit the loop runs first. Its result stays if it converged."""
+    monkeypatch.setattr(solver, "_NEWTON_MAX_WIDTH", 4)
+    with jax.enable_x64(True):
+        for epsilon, loop_converges in ((0.1, True), (3e-4, False)):
+            log_K, log_b, log_a, tol = _problem("float64", epsilon=epsilon)
+            args = (log_K, log_b, log_a, jnp.asarray(1000), jnp.asarray(tol))
+            loop, loop_err = _loop_potential(*args)
+            got, err = _newton_potential(*args)
+            assert (float(loop_err) <= tol) is loop_converges
+            assert float(err) <= tol
+            if loop_converges:
+                np.testing.assert_allclose(got, loop, atol=1e-12)
+        monkeypatch.setattr(solver, "_NEWTON_MAX_SIZE", 100)
+        _, err = _newton_potential(*args)
+        np.testing.assert_allclose(err, loop_err, rtol=1e-6)
