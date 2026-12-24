@@ -68,10 +68,12 @@ from jaxgsa.hdmr._engine import (
     _compute_f_crits,
 )
 from jaxgsa.hdmr._fit import (
+    DEFAULT_RIDGE,
     _fit_bytes_per_row,
     _fit_hdmr,
     _resolve_fit_widths,
     pair_solve_warning,
+    ridge_loss_warning,
 )
 from jaxgsa.hdmr._resample import build_basis, can_resample, refit
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
@@ -331,6 +333,43 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
     if dtype != np.float32 or min(order, X.shape[1]) < 2 or not runs_on_cpu(X, Y):
         return dtype
     return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
+
+
+def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
+    """Warn when the order-2 terms of a fit are solved in float32.
+
+    The public entry points call this, not the fit, so a bootstrap gives one
+    warning and not one per draw. Irregular outputs give one per output,
+    because each has its own fit. Under a JAX transform it runs once per
+    trace. It reads dtypes and shapes only, so tracers are fine.
+
+    Args:
+        method: Dotted public name of the caller, used in the message.
+        X: Input samples, shape ``(N, D)``.
+        Y: Model outputs.
+        order: Requested expansion order.
+    """
+    if min(order, X.shape[1]) < 2 or _fit_dtype(X, Y, order) != np.float32:
+        return
+    if runs_on_cpu(X, Y):
+        where = "inside a JAX transform (jit, vmap, jacfwd, ...) with jax_enable_x64 off"
+        remedy = "Turn on jax_enable_x64, or call it outside the transform"
+    else:
+        where = "on a device that is not a CPU"
+        remedy = (
+            "Pass float64 arrays"
+            if x64_enabled()
+            else "Turn on jax_enable_x64 and pass float64 arrays"
+        )
+        remedy += ", or run it on the CPU"
+    warnings.warn(
+        f"{method}: this order=2 fit runs in float32, because it runs {where}. Rounding "
+        "errors in the pair terms can make the indices and their gradients clearly wrong. When "
+        "the data fill a small part of the bounds, the indices can be useless, even infinite. "
+        f"{remedy}, to fit in float64. order=1 does not have this problem.",
+        stacklevel=_user_stacklevel() - 1,  # it counts for a helper of this function
+        category=JaxgsaWarning,
+    )
 
 
 def _resolved_widths(
@@ -638,6 +677,13 @@ def analyze(
             within rounding error: the fit cannot separate them and would
             split their effect in any proportion. :func:`_analyze_hdmr_core`
             raises for the remaining argument checks.
+
+    Warns:
+        JaxgsaWarning: If an ``order=2`` fit runs in float32, which happens on
+            a device that is not a CPU. See :func:`warn_float32_pairs`. Other
+            warnings report too few rows, a zero-variance output, a pair
+            solve that did not converge, a large ``ridge`` and correlated
+            inputs.
     """
     key = as_key(key, "hdmr")
     if _is_irregular_y(Y):
@@ -731,6 +777,7 @@ def analyze(
                 "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
                 "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
             )
+    warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
@@ -866,6 +913,8 @@ class _HDMRCore(NamedTuple):
         c3: Parameter index triples, in term order.
         layout: Which rank the caller's ``Y`` had, for the squeeze back.
         pair_rel: Worst relative residual of the joint pair CG, or ``None``.
+        ridge_loss: Share of ``Var(Y)`` the ridge takes from each term, at
+            least, shape ``(T*K, n_terms)``, or ``None`` when not asked for.
     """
 
     Sa: Array
@@ -885,6 +934,7 @@ class _HDMRCore(NamedTuple):
     c3: tuple[tuple[int, int, int], ...]
     layout: YLayout
     pair_rel: Array | None = None
+    ridge_loss: Array | None = None
 
 
 def _hdmr_core(
@@ -899,6 +949,7 @@ def _hdmr_core(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
     zero_var: Array | None = None,
+    check_ridge: bool = False,
 ) -> _HDMRCore:
     """Fit RS-HDMR and return the arrays, with no result and no diagnostics.
 
@@ -929,6 +980,7 @@ def _hdmr_core(
         batch_size: Rows per fit batch, or ``None``.
         zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if the
             caller has it, or ``None`` to compute it in the fit.
+        check_ridge: Also compute ``ridge_loss``.
 
     Returns:
         The :class:`_HDMRCore` bundle.
@@ -971,6 +1023,7 @@ def _hdmr_core(
             slice_chunk_size=slice_chunk_size,
             batch_size=batch_size,
             zero_var=zero_var,
+            check_ridge=check_ridge,
         )
         return in_float64(fit_f64, X, Y)
     check_scalars(
@@ -1035,6 +1088,7 @@ def _hdmr_core(
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
         zero_var=zero_var,
+        check_ridge=check_ridge,
     )
     Sa_out, Sb_out, S_out, ST_out, select_sum = _assemble_indices(
         fit.Sa, fit.Sb, fit.S, fit.select, c2_idx, c3_idx, T=T, K=K_out, n=n, n1=n1
@@ -1058,6 +1112,7 @@ def _hdmr_core(
         c3=tuple(c3),
         layout=layout,
         pair_rel=fit.pair_rel,
+        ridge_loss=fit.ridge_loss,
     )
 
 
@@ -1077,7 +1132,7 @@ def indices(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
 ) -> HDMRIndices:
-    """Compute HDMR indices as plain arrays, with no diagnostics.
+    """Compute HDMR indices as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     B-spline expansion on the same data and returns the same numbers, but it
@@ -1094,6 +1149,10 @@ def indices(
     NaN without a word, and nothing here says that ``ST`` and ``Sa[:D]``
     change meaning under a declared correlation. That reading is in
     :func:`analyze`'s warning and in :class:`jaxgsa.hdmr.HDMRResult`.
+
+    There is one warning, because it needs no array value: an ``order=2`` fit
+    that runs in float32 can give clearly wrong indices. It appears once per
+    trace. See :func:`warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -1154,6 +1213,7 @@ def indices(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
     )
+    warn_float32_pairs("jaxgsa.hdmr.indices", X, Y, order)
     return HDMRIndices(*(core.layout.squeeze(getattr(core, name)) for name in _INDEX_FIELDS))
 
 
@@ -1583,6 +1643,7 @@ def _analyze_hdmr_core(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
         zero_var=zero_var,
+        check_ridge=ridge > DEFAULT_RIDGE,
     )
     if core.order < order:
         # This runs inside _analyze_hdmr_core, one call below the public
@@ -1599,6 +1660,9 @@ def _analyze_hdmr_core(
     layout = core.layout
     T, K_out = core.Sa.shape[:2]
     term_labels = _build_term_labels(problem, tuple(range(problem.n_params)), core.c2, core.c3)
+    if (msg := ridge_loss_warning(core.ridge_loss, ridge, term_labels)) is not None:
+        # Shapley and irregular outputs also come through here, so count the frames.
+        warnings.warn(msg, stacklevel=_user_stacklevel() - 1, category=JaxgsaWarning)
 
     # Bundle all fitted state needed to reconstruct predictions at new points.
     fit_state: _HDMRFit = {

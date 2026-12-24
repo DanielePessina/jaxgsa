@@ -40,7 +40,7 @@ reassociation that adding a zero to a float32 reduction can cause.
 
 import functools
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -309,6 +309,106 @@ def _eigen_cut(G: Array) -> tuple[Array, Array, Array]:
     return w, V, keep
 
 
+@jax.jit
+def _ridge_loss(gram: Array, moments: Array, ridge: float, floor: Array, noise: Array) -> Array:
+    """Return the sum of squares that the ridge takes from each term.
+
+    In an eigenvector of a term's Gram matrix with eigenvalue ``w``, the
+    ridge ``lam`` multiplies the coefficient by ``w / (w + lam)``. Without a
+    ridge that direction explains ``a**2 / w``, with ``a`` the moment along
+    it. So the ridge takes ``a**2 / w * (1 - (w / (w + lam))**2)``. Noise
+    gives a part of ``a**2 / w`` with mean ``noise`` and standard deviation
+    ``sqrt(2) noise``. The mean and three standard deviations are taken off,
+    so a term with no effect gives a value below 0.
+
+    Args:
+        gram: Gram block per term, shape ``(t, m, m)``.
+        moments: ``B_j^T`` of the partial residual, shape ``(L, t, m)``.
+        ridge: Relative ridge, as in :func:`_ridge_eye`.
+        floor: Eigenvalue per term below which a direction is round-off,
+            shape ``(t,)``.
+        noise: Residual variance per lane, shape ``(L,)``.
+
+    Returns:
+        The lower limit of the loss, shape ``(L, t)``.
+    """
+    w, V = jnp.linalg.eigh(gram)
+    keep = w > floor[:, None]
+    w = jnp.where(keep, w, 1.0)
+    share = jnp.where(keep, 1.0 - (w / (w + ridge * _ridge_scale(gram)[:, None])) ** 2, 0.0)
+    explained = jnp.einsum("tmi,ltm->lti", V, moments) ** 2 / w
+    limit = jnp.sum(share, axis=1) + 3.0 * jnp.sqrt(2.0 * jnp.sum(share**2, axis=1))
+    return jnp.einsum("lti,ti->lt", explained, share) - noise[:, None] * limit
+
+
+@jax.jit
+def _first_order_loss(
+    G1_flat: Array, G1_diag: Array, b1res: Array, C1: Array, ridge: float, V_Y: Array, N: int
+) -> tuple[Array, Array]:
+    """Return :func:`_ridge_loss` of the first-order terms and the residual variance.
+
+    Args:
+        G1_flat: First-order Gram, shape ``(P, P)``.
+        G1_diag: Its diagonal blocks, shape ``(n1, m1, m1)``.
+        b1res: First-order moments, shape ``(cs, n1, m1)``.
+        C1: First-order coefficients, shape ``(cs, m1, n1)``.
+        ridge: Relative ridge.
+        V_Y: Output variance per lane, shape ``(cs,)``.
+        N: Number of rows.
+
+    Returns:
+        The loss, shape ``(cs, n1)``, and the residual variance of the
+        first-order fit, shape ``(cs,)``.
+    """
+    cs, m1, n1 = C1.shape
+    c, b = C1.reshape(cs, -1), b1res.transpose(0, 2, 1).reshape(cs, -1)
+    fitted = c @ G1_flat
+    rss = jnp.maximum(N * V_Y - jnp.sum(c * (2.0 * b - fitted), axis=1), 0.0)
+    noise = rss / jnp.maximum(N - n1 * (m1 - 1), 1)
+    partial_residual = (b - fitted).reshape(cs, m1, n1).transpose(0, 2, 1) + jnp.einsum(
+        "tmn,lnt->ltm", G1_diag, C1
+    )
+    floor = 100 * jnp.finfo(C1.dtype).eps * _ridge_scale(G1_diag)
+    return _ridge_loss(G1_diag, partial_residual, ridge, floor, noise), noise
+
+
+@jax.jit
+def _append_pair_loss(
+    losses: list[Array],
+    BtB: Array,
+    rhs: Sequence[Array],
+    ridge: float,
+    raw_scale: Array,
+    noise: list[Array],
+) -> list[Array]:
+    """Append :func:`_ridge_loss` of the pair terms to the first-order losses.
+
+    Args:
+        losses: First-order loss per lane chunk, shape ``(cs, n1)`` each.
+        BtB: Projected pair Gram blocks, shape ``(n2, m2, m2)``.
+        rhs: Projected pair moments per lane chunk, shape ``(cs, n2, m2)`` each.
+        ridge: Relative ridge.
+        raw_scale: Scale of the pair blocks before the projection, shape ``(n2,)``.
+        noise: Residual variance per lane chunk, shape ``(cs,)`` each.
+
+    Returns:
+        The losses with shape ``(cs, n1 + n2)`` each.
+    """
+    floor = jnp.sqrt(jnp.finfo(BtB.dtype).eps) * raw_scale
+    return [
+        jnp.concatenate([lost, _ridge_loss(BtB, r, ridge, floor, left)], axis=1)
+        for lost, r, left in zip(losses, rhs, noise, strict=True)
+    ]
+
+
+@functools.partial(jax.jit, static_argnums=3)
+def _loss_share(losses: list[Array], variances: list[Array], N: int, L: int) -> Array:
+    """Return the losses of the first ``L`` lanes as shares of the output variance."""
+    return jnp.concatenate(
+        [lost / (N * V[:, None]) for lost, V in zip(losses, variances, strict=True)]
+    )[:L]
+
+
 @lru_cache(maxsize=32)
 def _get_gram_backfit(m1: int, n1: int, max_iter: int, ridge: float):
     """Build and cache the vmapped Gram-space first-order backfit.
@@ -534,6 +634,22 @@ def _pair_bases(
     return jnp.concatenate([b[0] for b in blocks]), jnp.concatenate([b[1] for b in blocks])
 
 
+DEFAULT_RIDGE = 1e-6
+"""Default relative ridge. The ridge check runs only above it."""
+
+RIDGE_LOSS_THRESHOLD = 0.03
+"""Share of ``Var(Y)`` a ridge may take from one term before ``analyze`` warns.
+
+Measured on 9 functions with 3 to 15 inputs, N = 200 to 2000 and 30% noise. On
+linear and smooth functions ``ridge=1e-2`` takes at most 0.022, which is the
+smoothing a caller asks for. On Ishigami it takes 0.33 from x2 (``S`` falls by
+0.33), and ``ridge=1e-4`` takes 0.04. On pure noise the value is below 0.01.
+It is a low estimate: the effects of a fit that misses a part of ``Y`` count as
+noise, a loss spread over many terms stays below the threshold in each, and
+correlation between inputs is left out.
+Doubling the ridge, as pce does, misses the worst case: at ``ridge=1e-2``
+the effect of x2 is nearly gone already, and ``S`` moves by 0.009 only."""
+
 _PAIR_ITER_FACTOR = 10
 _PAIR_STALL = 25
 _PAIR_WARN_REL = 1e-2
@@ -697,6 +813,36 @@ def _joint_pair_solve(
     *_, x_best, lane_best = jax.lax.while_loop(cond, body, init)
     worst = jnp.max(jnp.stack([jnp.max(lb) for lb in lane_best]))
     return [xx.transpose(0, 2, 1) for xx in x_best], worst, tol
+
+
+def ridge_loss_warning(loss: Array | None, ridge: float, terms: Sequence[str]) -> str | None:
+    """Return the warning text for a ridge that removes a clear effect.
+
+    Args:
+        loss: Share of ``Var(Y)`` the ridge takes from each term, at least,
+            shape ``(L, t)``. ``None`` when the fit did not compute it.
+        ridge: The caller's ridge.
+        terms: Label of every term.
+
+    Returns:
+        The message, or ``None`` when there is nothing to warn about.
+    """
+    if loss is None:
+        return None
+    # A constant slice gives NaN, and it has a warning of its own.
+    worst = np.nan_to_num(np.asarray(loss), nan=0.0).max(axis=0)
+    if worst.max() < RIDGE_LOSS_THRESHOLD:
+        return None
+    order = [j for j in np.argsort(-worst) if worst[j] >= RIDGE_LOSS_THRESHOLD]
+    named = ", ".join(f"{terms[j]} ({worst[j]:.2f})" for j in order[:3])
+    more = f" and {len(order) - 3} more" if len(order) > 3 else ""
+    return (
+        f"jaxgsa.hdmr: ridge={ridge:g} removes a clear part of the effect of "
+        f"{named}{more}. The numbers estimate the lost share of Var(Y). A large "
+        "ridge flattens effects that change direction over the range of an input, "
+        "so S and ST are usually too low. With correlated inputs, a part can move "
+        f"to other terms instead. Lower ridge. The default is {DEFAULT_RIDGE:g}."
+    )
 
 
 def pair_solve_warning(rel: Array | None, max_iter: int) -> str | None:
@@ -1789,6 +1935,8 @@ class _FitHDMR(NamedTuple):
             batches.
         pair_rel: Worst relative residual of the joint pair CG, or ``None``
             when a direct solve ran. A tracer under jit or vmap.
+        ridge_loss: Share of ``Var(Y)`` the ridge takes from each term, at
+            least, shape ``(L, n)``, or ``None`` when it was not asked for.
     """
 
     Sa: Array
@@ -1803,6 +1951,7 @@ class _FitHDMR(NamedTuple):
     f0: Array
     streamed: bool
     pair_rel: Array | None = None
+    ridge_loss: Array | None = None
 
 
 # The steps between the passes. Run one operation at a time, a first fit
@@ -1963,6 +2112,7 @@ def _fit_hdmr(
     batch_size: int | None,
     slice_chunk_size: int | None,
     zero_var: Array | None = None,
+    check_ridge: bool = False,
 ) -> _FitHDMR:
     """Fit RS-HDMR over row batches and output-slice chunks.
 
@@ -2009,6 +2159,7 @@ def _fit_hdmr(
             has it (the test of
             :func:`jaxgsa._core.validation._centred_zero_variance_stats_of`
             on ``Y_nl``). ``None`` computes it here.
+        check_ridge: Also return ``ridge_loss``.
 
     Returns:
         A :class:`_FitHDMR` with lane-leading shapes: (L, n) indices and
@@ -2081,6 +2232,13 @@ def _fit_hdmr(
     backfit = _get_gram_backfit(m1, n1, max_iter, ridge)
     C1_chunks = [backfit(G1, G1_diag, b1res) for b1res in b1res_chunks]  # each (cs, m1, n1)
     P = m1 * n1
+    V_chunks = [V_Y[s:e] for s, e in lanes]
+    losses, noise = [], []
+    if check_ridge:
+        for C1, b1res, V in zip(C1_chunks, b1res_chunks, V_chunks, strict=True):
+            lost, left = _first_order_loss(G1_flat, G1_diag, b1res, C1, ridge, V, N)
+            losses.append(lost)
+            noise.append(left)
 
     # ---- Passes 2/3: higher orders on the exact sequential residual -------
     colsums = [colsum1]
@@ -2162,6 +2320,8 @@ def _fit_hdmr(
             BtB, raw_scale, rhs = _projected_pair_system(
                 G1_flat, G12, A, BtB, BtY, b1res_chunks, C1_chunks
             )
+            if check_ridge and ridge >= term_ridge:
+                losses = _append_pair_loss(losses, BtB, rhs, ridge, raw_scale, noise)
             C2_stack: Array | None = None
             if dense:
                 C2_stack = _dense_pair_solve(
@@ -2293,4 +2453,5 @@ def _fit_hdmr(
         f0=f0,
         streamed=b < N,
         pair_rel=pair_rel,
+        ridge_loss=_loss_share(losses, V_chunks, N, L) if check_ridge else None,
     )
