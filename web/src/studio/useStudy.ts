@@ -30,7 +30,7 @@ import { exampleTable, filledRunTable, findExample } from "./examples";
 import { inputColour } from "./inputLook";
 import { METHOD_FACTS } from "./methodFacts";
 import { independentRuns, type Sample } from "./plan";
-import { rankOrder } from "./ranking";
+import { gridColumnKey, keepOrder, rankOrder, type RowOrder } from "./ranking";
 import { sliceOf, useAnalyses, type Job } from "./useAnalyses";
 import { createWorkerEngine } from "./workerEngine";
 
@@ -105,6 +105,7 @@ export function useStudy(engine: EngineKey) {
 
   const [shown, setShown] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [rowOrder, setRowOrder] = useState<RowOrder | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const { raw, recipe } = view;
   const patch = (next: Partial<View>) => setView((v) => ({ ...v, ...next }));
@@ -233,8 +234,8 @@ export function useStudy(engine: EngineKey) {
 
   const parsedOrder = parseOrder(order);
   const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
-  const changes = [engine, view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
-  const jobKey = hashKey(changes);
+  const changes = [view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
+  const jobKey = hashKey([engine, ...changes]);
   const parsedResamples = parseResamples(resamples.text);
 
   const job = useMemo((): Job | null => {
@@ -247,10 +248,19 @@ export function useStudy(engine: EngineKey) {
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
   const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
   const inputs = problem?.names ?? [];
-  // Until the user picks an input: the first place of the first method that has a result. One that still runs is waited for, so the choice does not jump.
-  const lead = methods.find((m) => m.status === "computing" || sliceOf(m, output?.label));
+  // The first method with a result sorts the rows. One that still runs is waited for, unless it is late.
+  const lead = methods.find((m) => (m.status === "computing" && !m.late) || sliceOf(m, output?.label));
   const leader = lead && sliceOf(lead, output?.label)?.columns.find((c) => c.key === METHOD_FACTS[lead.method].main);
-  const input = picked !== null && inputs.includes(picked) ? picked : (inputs[leader ? rankOrder(leader.values)[0] : 0] ?? null);
+  const inputsKey = hashKey([view.opened, view.sheet, inputs]);
+  const kept = keepOrder(rowOrder, inputsKey, hashKey([changes, output?.label]), lead && leader ? { by: gridColumnKey(lead.method, leader.key), values: leader.values } : null);
+
+  // The order of the last render decides about this one, so it is state that follows the results.
+  if (kept !== rowOrder) setRowOrder(kept);
+
+  const sortBy = (by: string, values: ArrayLike<number>) =>
+    setRowOrder({ inputs: inputsKey, from: "", by, rows: rankOrder(values), first: kept?.first ?? 0, chosen: true });
+
+  const input = picked !== null && inputs.includes(picked) ? picked : (inputs[kept?.first ?? 0] ?? null);
 
   /** The rows behind the plot: the independent runs of a run table, or all of them when there are none. */
   const plotted = samples ? (samples.random.ids.length > 0 ? samples.random : samples.all) : null;
@@ -383,7 +393,7 @@ export function useStudy(engine: EngineKey) {
     ready: job !== null,
     outputs, output, showOutput: setShown, methods, left,
     /** The input that the table, the grid and the plot mark. */
-    input, pickInput: setPicked, points,
+    input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(engine, inputs.length, inputs.indexOf(name), name === input),
     rowsUsed: used?.ids.length ?? 0,
     /** Rows that the methods for any table use. */

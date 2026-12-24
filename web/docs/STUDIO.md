@@ -9,6 +9,8 @@ The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as colu
 
 - A bar compares the inputs within one column. Each column has its own scale.
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
+- The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
+- The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
 - With JAX and up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
 - The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
 

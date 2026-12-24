@@ -347,7 +347,7 @@ function OutputPick({ study }: { study: Study }) {
 
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <h2 className="shrink-0 text-base font-medium">What moves</h2>
+      <h2 className="shrink-0 text-base font-medium">Effects on</h2>
       {names.length > 1 ? (
         <Pick label="Output" className="min-w-0" value={output.output} options={names.map((n) => [n, n])} onChange={(n) => study.showOutput(outputs.find((o) => o.output === n)?.label ?? null)} />
       ) : (
@@ -390,10 +390,10 @@ function GridKey({ study }: { study: Study }) {
 
   return (
     <p className="text-xs text-muted-foreground">
-      Bar: value. Thin line: 95% interval. Number in the circle: rank.
-      {study.methods.length > 1 && " The methods measure different things, so their values are not on one scale."}
-      {(has("borgonovo") || has("pawn")) && " delta and PAWN stay a little above 0 for an input without any effect."}
-      {above && ` For Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}
+      {study.methods.length > 1 && "Each column has its own scale. "}
+      {(has("borgonovo") || has("pawn")) && "delta and PAWN stay a little above 0 for an input without any effect. "}
+      {/* Its place is kept, so the plot does not move when the intervals arrive. */}
+      {borgonovo && <span className={above ? "" : "invisible"}>{`Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}</span>}
     </p>
   );
 }
@@ -456,7 +456,7 @@ function Results({ study }: { study: Study }) {
             </Tabs>
           ) : (
             <>
-              {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+              {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
               {methods.length > 0 && <GridKey study={study} />}
               {input !== null && points && (
                 <>
@@ -464,13 +464,13 @@ function Results({ study }: { study: Study }) {
                     <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
                     <span className="truncate">{output.label} against {input}</span>
                   </h3>
-                  <Suspense fallback={<Waiting>Drawing the plot</Waiting>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
+                  <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
                 </>
               )}
             </>
           )}
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
           <Progress study={study} />
           {methods.filter((m) => m.status === "computing").length > 0 && methods.map((m) => m.canStop && (
             <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>

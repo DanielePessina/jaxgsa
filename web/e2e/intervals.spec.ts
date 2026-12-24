@@ -103,8 +103,8 @@ test("intervals: slow ones wait for a click, count, and stop", async ({ studio, 
 
   // The grid offers the same.
   await studio.allMethods();
-  await studio.grid.getByRole("button", { name: /^PCE: Add intervals/ }).click();
+  await studio.grid.getByRole("button", { name: /^PCE: add the 95% intervals, about/ }).click();
   await expect(studio.grid).toContainText(/Intervals [1-9]\d*%/, { timeout: 30_000 });
-  await studio.grid.getByRole("button", { name: "Stop" }).first().click();
-  await expect(studio.grid.getByRole("button", { name: "PCE: Add intervals" })).toBeVisible();
+  await studio.grid.getByRole("button", { name: "Stop the intervals of PCE" }).click();
+  await expect(studio.grid.getByRole("button", { name: "PCE: add the 95% intervals" })).toBeVisible();
 });

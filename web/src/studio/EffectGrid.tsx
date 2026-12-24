@@ -1,17 +1,32 @@
 /** The opening view: every input in every method, for one output. A bar compares the inputs within one column only. */
 
 import { Meter } from "@base-ui/react/meter";
-import { ArrowDown, ArrowUpDown, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUpDown, LoaderCircle, TriangleAlert, X } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ResultColumn } from "@/site/model";
 import { METHOD_FACTS } from "./methodFacts";
-import { rankOrder, ranks } from "./ranking";
+import { gridColumnKey, isInOrder, ranks, type RowOrder } from "./ranking";
 import { indexText, timeText } from "./text";
 import { sliceOf, type MethodState } from "./useAnalyses";
 
 /** With more inputs than this, a row is one line high. */
 const TALL_ROWS = 6;
+
+/**
+ * Below this width of the grid, the interval has a line of its own in every cell.
+ * The height of a row follows from the number of columns alone. So the rows and
+ * the plot below them stay in place while results and intervals arrive.
+ */
+const TWO_LINES = [
+  { row: "@max-[27rem]:h-[77px]", text: "@max-[27rem]:flex-col" },
+  { row: "@max-[40rem]:h-[77px]", text: "@max-[40rem]:flex-col" },
+  { row: "@max-[46rem]:h-[77px]", text: "@max-[46rem]:flex-col" },
+  { row: "@max-[56rem]:h-[77px]", text: "@max-[56rem]:flex-col" },
+];
+
+/** Shown when the mouse or the keyboard reaches the column. A touch screen has neither, so there it always shows. */
+const QUIET_ARROW = "opacity-0 group-focus-within:opacity-70 group-hover:opacity-70 [@media(hover:none)]:opacity-70";
 
 interface GridColumn {
   key: string;
@@ -37,7 +52,7 @@ function columnsOf(methods: MethodState[], output: string): GridColumn[] {
       const ends = [...(shown?.values ?? []), ...(shown?.low ?? []), ...(shown?.high ?? [])].filter(Number.isFinite);
 
       return {
-        key: `${state.method} ${shown?.key ?? ""}`, state, first: i === 0, shown,
+        key: gridColumnKey(state.method, shown?.key ?? ""), state, first: i === 0, shown,
         places: shown ? ranks(shown.values) : [],
         bottom: Math.min(0, ...ends), top: Math.max(0, ...ends),
       };
@@ -61,30 +76,40 @@ function Missing({ state, output }: { state: MethodState; output: string }) {
   return <><span className="flex items-center gap-1.5"><LoaderCircle aria-hidden className="size-3.5 animate-spin" /> Computing</span>{state.late && "It takes longer than expected."}{state.canStop && <Button variant="outline" size="xs" onClick={state.stop}>Stop</Button>}</>;
 }
 
-/** The intervals follow the numbers, so their state has a line of its own. */
+/** The intervals follow the numbers, so their state has a line of its own. The line is there from the start. */
 function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
-  const start = (text: string) => <Button variant="outline" size="xs" className="max-w-full" onClick={intervals.start}><span className="sr-only">{title}: </span>{text}</Button>;
+  const start = (text: string, long: string) => (
+    <Button variant="outline" size="xs" className="max-w-full @max-[42rem]:px-1.5" aria-label={`${title}: ${long}`} title={long} onClick={intervals.start}><span className="truncate">{text}</span></Button>
+  );
 
   switch (intervals.status) {
     case "computing":
       return (
-        <span className="flex min-h-6 flex-wrap items-center gap-x-1.5 gap-y-1 whitespace-nowrap">
-          <LoaderCircle aria-hidden className="size-3 shrink-0 animate-spin" /> Intervals{intervals.share !== null && ` ${Math.floor(100 * intervals.share)}%`}
-          {intervals.canStop && <Button variant="outline" size="xs" onClick={intervals.stop}>Stop</Button>}
-        </span>
+        <>
+          <LoaderCircle aria-hidden className="mr-1.5 size-3 shrink-0 animate-spin" />
+          <span className="truncate">Intervals{intervals.share !== null && ` ${Math.floor(100 * intervals.share)}%`}</span>
+          {intervals.canStop && <Button variant="ghost" size="icon-xs" className="ml-auto shrink-0" aria-label={`Stop the intervals of ${title}`} title="Stop" onClick={intervals.stop}><X aria-hidden /></Button>}
+        </>
       );
-    case "offered":
-      return start(`Add intervals (${timeText(intervals.seconds).replace(" seconds", " s").replace(/ minutes?/, " min")})`);
+
+    case "offered": {
+      const time = timeText(intervals.seconds);
+
+      return start(`Intervals (${time.replace(" seconds", " s").replace(/ minutes?/, " min")})`, `add the 95% intervals, about ${time}`);
+    }
+
     case "stopped":
-      return start("Add intervals");
+      return start("Add intervals", "add the 95% intervals");
     case "failed":
-      return start("Intervals failed, try again");
+      return start("Failed, try again", "the intervals failed, try again");
+    case "done":
+      return "95% intervals";
     default:
-      return null;
+      return "No intervals";
   }
 }
 
-function Cell({ column: { shown, places, bottom, top, state }, at, input, colour, tall }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean }) {
+function Cell({ column: { shown, places, bottom, top, state }, at, input, colour, tall, wrap }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean; wrap: string }) {
   if (!shown) return null;
   const value = shown.values[at];
   const [low, high] = [shown.low?.[at] ?? NaN, shown.high?.[at] ?? NaN];
@@ -109,8 +134,8 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
         {bottom < 0 && <span aria-hidden className="absolute -inset-y-0.5 w-px bg-foreground/40" style={{ left: `${part(0)}%` }} />}
         {known && <span aria-hidden className="absolute -inset-y-0.5 border-x border-foreground bg-[linear-gradient(var(--foreground),var(--foreground))] bg-[length:100%_1px] bg-center bg-no-repeat" style={{ ...between(low, high), minWidth: 1 }} />}
       </Meter.Track>
-      <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? "bg-primary text-primary-foreground" : "border border-foreground/25"}`}>{place ?? "–"}</span>
-      {tall && <span className="col-span-2 flex flex-wrap items-baseline gap-x-2 whitespace-nowrap">{number}<span className="text-[0.6875rem] text-muted-foreground tabular-nums">{range}</span></span>}
+      <span className={`flex items-center justify-center rounded-full text-[0.6875rem] font-medium tabular-nums ${tall ? "size-5" : "size-4.5"} ${place === 1 ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>{place ?? "–"}</span>
+      {tall && <span className={`col-span-2 flex items-baseline gap-x-2 leading-5 whitespace-nowrap ${wrap}`}>{number}<span className="h-4 text-[0.6875rem] leading-4 text-muted-foreground tabular-nums">{range}</span></span>}
     </Meter.Root>
   );
 }
@@ -120,18 +145,24 @@ interface EffectGridProps {
   output: string;
   inputs: string[];
   selected: string | null;
+  /** Null before the first result: the order of the table. */
+  order: RowOrder | null;
+  onSort: (column: string, values: ArrayLike<number>) => void;
   colourOf: (input: string) => string;
   onSelect: (input: string) => void;
   onOpen: (method: string) => void;
 }
 
-export function EffectGrid({ methods, output, inputs, selected, colourOf, onSelect, onOpen }: EffectGridProps) {
-  const [by, setBy] = useState<string | null>(null);
+export function EffectGrid({ methods, output, inputs, selected, order, onSort, colourOf, onSelect, onOpen }: EffectGridProps) {
   const columns = columnsOf(methods, output);
-  const sorted = columns.find((c) => c.key === by && c.shown) ?? columns.find((c) => c.shown);
-  const rows = sorted?.shown ? rankOrder(sorted.shown.values) : inputs.map((_, i) => i);
+  const rows = order?.rows ?? inputs.map((_, i) => i);
+  // After a change of the output, the order that the user chose can stand without a column that explains it.
+  const sorted = columns.find((c) => c.key === order?.by && c.shown && isInOrder(rows, c.shown.values));
   const single = methods.length === 1;
   const tall = inputs.length <= TALL_ROWS;
+  const count = single ? (methods[0].method === "morris" ? 3 : 2) : methods.length;
+  const wrap = TWO_LINES[Math.min(TWO_LINES.length, Math.max(1, count - 1)) - 1];
+  const height = tall ? `h-[61px] ${wrap.row}` : "h-[29px]";
   const narrow = columns.length > 4;
   const line = "border-l px-2.5 align-top first:border-l-0";
 
@@ -145,13 +176,13 @@ export function EffectGrid({ methods, output, inputs, selected, colourOf, onSele
         )}
         {(c.state.result?.warnings ?? []).length > 0 && c.first && <span title="Check this result: open the details" className="text-output-text"><TriangleAlert aria-hidden className="size-3.5" /><span className="sr-only">Check this result</span></span>}
         {c.shown && (
-          <Button variant="ghost" size="xs" aria-pressed={c === sorted} className={`h-5 gap-0.5 text-muted-foreground @max-[42rem]:px-0 ${narrow ? "px-0" : "px-1"} ${single ? "" : "ml-auto"} ${c.first ? "" : "text-sm font-semibold text-foreground"}`} onClick={() => setBy(c.key)}>
-            <span className="sr-only">Sort by {c.state.title} </span>{single ? c.shown.label : <span className="sr-only">{c.shown.label}</span>}{c === sorted ? <ArrowDown aria-hidden /> : !single && <ArrowUpDown aria-hidden className="opacity-60" />}
+          <Button variant="ghost" size="xs" aria-pressed={c === sorted} className={`h-5 gap-0.5 text-muted-foreground @max-[42rem]:px-0 ${narrow ? "px-0" : "px-1"} ${single ? "" : "ml-auto"} ${c.first ? "" : "text-sm font-semibold text-foreground"}`} onClick={() => c.shown && onSort(c.key, c.shown.values)}>
+            <span className="sr-only">Sort by {c.state.title} </span>{single ? c.shown.label : <span className="sr-only">{c.shown.label}</span>}{c === sorted ? <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden className={QUIET_ARROW} />}
           </Button>
         )}
       </span>
-      {tall && c.first && <span className="leading-4">{!single && c.shown && c.shown.label !== c.state.title && `${c.shown.label}. `}{METHOD_FACTS[c.state.method].brief}</span>}
-      {c.first && c.shown && <IntervalNote state={c.state} />}
+      {tall && c.first && <span className="leading-4">{!single && METHOD_FACTS[c.state.method].symbol !== c.state.title && `${METHOD_FACTS[c.state.method].symbol}. `}{METHOD_FACTS[c.state.method].brief}</span>}
+      {c.first && <span className="flex h-6 w-full items-center">{c.shown && <IntervalNote state={c.state} />}</span>}
     </div>
   );
 
@@ -161,7 +192,7 @@ export function EffectGrid({ methods, output, inputs, selected, colourOf, onSele
         <thead className="sticky top-0 z-10 bg-card">
           <tr>
             <th className={`${narrow ? "w-32" : "w-36"} sticky left-0 border-b bg-card px-3 align-bottom text-xs font-normal text-muted-foreground`}><span className="block pb-2">Input</span></th>
-            {columns.map((c) => <th key={c.key} className={`${line} border-b ${c.shown ? "" : "bg-muted/40"}`} aria-sort={c === sorted ? "descending" : undefined}>{head(c)}</th>)}
+            {columns.map((c) => <th key={c.key} className={`group ${line} border-b ${c.shown ? "" : "bg-muted/40"}`} aria-sort={c === sorted ? "descending" : undefined}>{head(c)}</th>)}
           </tr>
         </thead>
         <tbody>
@@ -171,8 +202,8 @@ export function EffectGrid({ methods, output, inputs, selected, colourOf, onSele
             const under = at < rows.length - 1 ? "border-b" : "";
 
             return (
-              <tr key={input} onClick={() => onSelect(input)} className={`cursor-pointer ${on ? "bg-accent" : "bg-card hover:bg-muted"}`}>
-                <th scope="row" className={`sticky left-0 z-[5] bg-inherit px-3 ${under} ${tall ? "py-2" : "py-1"} text-[0.8125rem]`} style={on ? { boxShadow: `inset 3px 0 ${colourOf(input)}` } : undefined}>
+              <tr key={input} onClick={() => onSelect(input)} className={`cursor-pointer ${height} ${on ? "bg-accent" : "bg-card hover:bg-muted"}`}>
+                <th scope="row" className={`sticky left-0 z-[5] bg-inherit px-3 ${under} ${tall ? "py-2" : "py-1"} text-[0.8125rem]`}>
                   <button type="button" aria-pressed={on} title={input} onClick={() => onSelect(input)} className={`flex w-full cursor-pointer items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring ${on ? "font-semibold" : "font-medium"}`}>
                     <span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: colourOf(input) }} />
                     <span className="sr-only">Plot </span><span className={tall ? "line-clamp-2" : "truncate"}>{input}</span>
@@ -180,7 +211,7 @@ export function EffectGrid({ methods, output, inputs, selected, colourOf, onSele
                 </th>
                 {columns.map((c) =>
                   c.shown ? (
-                    <td key={c.key} className={`${line} ${under} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} /></td>
+                    <td key={c.key} className={`${line} ${under} ${tall ? "py-2" : "py-1"} align-middle!`}><Cell column={c} at={i} input={input} colour={colourOf(input)} tall={tall} wrap={wrap.text} /></td>
                   ) : at === 0 ? (
                     <td key={c.key} rowSpan={rows.length} className={`${line} cursor-default bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))] py-2 text-xs text-muted-foreground`} onClick={(e) => e.stopPropagation()}>
                       <div className="flex flex-col items-start gap-2"><Missing state={c.state} output={output} /></div>

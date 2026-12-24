@@ -22,7 +22,7 @@ test("worker: a slow method waits for a click, the page stays usable, and Stop e
   await studio.done();
   // The first method with numbers sorts the grid.
   await expect(studio.grid.locator('th[aria-sort="descending"]')).toContainText("Borgonovo");
-  await expect(page.getByText("The dots are 5,000 of your 10,000 rows")).toBeVisible();
+  await expect(page.getByText("Dots: 5,000 of 10,000 rows")).toBeVisible();
   await studio.method("PCE");
   await studio.button("Compute PCE").click();
   await expect(studio.button("Stop PCE")).toBeVisible();

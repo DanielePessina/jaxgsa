@@ -50,10 +50,10 @@ export default function DataPlot({ x, y, input, output, colour, unit, total }: {
         </LineChart>
       </ChartContainer>
       <figcaption className="text-xs text-muted-foreground">
-        {x.length > MAX_DOTS ? `The dots are ${MAX_DOTS.toLocaleString("en")} of your ${rows} ${unit}s, picked evenly over the table. ` : `Each dot is one of ${rows} ${unit}s. `}
-        {middle.levels ? `The line joins the median output at each level of ${input}` : `The line joins the median output in ${middle.points.length} slices with equal numbers of ${unit}s`}
+        {x.length > MAX_DOTS ? `Dots: ${MAX_DOTS.toLocaleString("en")} of ${rows} ${unit}s, picked evenly over the table. ` : `Dots: ${rows} ${unit}s. `}
+        Line: median output {middle.levels ? `at each level of ${input}` : `in ${middle.points.length} slices with equal numbers of ${unit}s`}
         {x.length > MAX_DOTS && `, from all ${rows}`}.
-        {total > x.length && ` The other ${(total - x.length).toLocaleString("en")} ${unit}s of the table repeat values of these, so they are not drawn.`}
+        {total > x.length && ` The other ${(total - x.length).toLocaleString("en")} ${unit}s repeat values of these.`}
       </figcaption>
     </figure>
   );

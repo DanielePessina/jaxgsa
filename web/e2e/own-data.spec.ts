@@ -71,7 +71,7 @@ test("own data: rows that cannot be used are left out only with consent", async 
   await studio.button("Leave them out").click();
   await studio.done();
   await expect(page.getByText("3 rows left out. The Excel file lists them.")).toBeVisible();
-  await expect(page.getByText("Each dot is one of 297 rows.")).toBeVisible();
+  await expect(page.getByText("Dots: 297 rows.")).toBeVisible();
 
   // Another use of a column can change which rows are bad, so the consent is gone.
   await studio.column("Catalyst (g/L)");
