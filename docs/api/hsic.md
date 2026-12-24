@@ -79,20 +79,29 @@ significant and none of them is more significant than the others.
 `verbose=True` is the default and produced the block above. Pass
 `verbose=False` for a silent run.
 
-## Memory is quadratic in N, and the budget bounds it
+## Memory and time
 
-The estimator works on dense `N x N` kernels. It holds only as many input
-kernels at once as `jaxgsa.config.set_memory_budget` allows, and builds the
-rest again when it needs them. A smaller budget costs time, not accuracy. The
-estimator always needs about six `N x N` matrices, so at a large `N` a small
-budget is exceeded by that floor. At `N = 20000` in float64 one such matrix
-is 3.2 GB.
+The estimator sums over `N x N` kernel matrices. The time grows with `N * N`.
 
-**`analyze` takes no `batch_size`, on purpose.** A row-blocked kernel build was
-tried and removed: it bounded a transient of the build while the resident
-stacks stayed exactly as large, so it bought nothing. If the sample does not
-fit, cut `N` (HSIC converges quickly in `N`) or cut `D` by screening with a
-cheaper method first. Do not go looking for a batching keyword.
+On the CPU, from `N = 512` on, `analyze` never stores such a matrix. It computes
+the sums from bands of rows, and it counts the permutations from thin factors
+of the kernels. With 4 inputs, `N = 16384` and 50 permutations, the process
+used 0.7 GB in float32. One `N x N` matrix would take 1.1 GB.
+
+In these cases the estimator still stores whole matrices:
+
+- `jaxgsa.hsic.indices` inside a JAX transform (`jit`, `vmap`, `jacrev`)
+- a GPU
+- `N` below 512
+- an input or output kernel that a thin factor cannot hold, for example with a
+  very narrow `bandwidth`
+
+It then needs at least about six `N x N` matrices. It holds as many more input
+kernels as `jaxgsa.config.set_memory_budget` allows, and builds the rest again
+when it needs them. A smaller budget costs time, not accuracy. At `N = 20000` in
+float64 one matrix is 3.2 GB. If they do not fit, cut `N`.
+
+`analyze` has no `batch_size`: it chooses the bands itself.
 
 ## No bootstrap either
 

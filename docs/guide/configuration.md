@@ -224,7 +224,8 @@ Most of the library, as of 1.0:
   transport, Kucherenko, Morris and rank,
 - the Sobol bootstrap and the Morris resample chunking,
 - the DGSM Jacobian batching,
-- HSIC, which holds as many input kernels at once as the budget allows,
+- HSIC: the bands of kernel rows that run at the same time, or, inside a JAX
+  transform, the input kernels it holds at once,
 - the PCE S2 pair-mask chunking,
 - the PCE and HDMR streaming fits, which engage on their own when the
   single-pass design matrix would not fit.
@@ -268,15 +269,15 @@ keeps the budget it started with.
 ## CPU threads
 
 On a CPU, JAX runs a program of many small steps on one core. jaxgsa therefore
-runs the bootstrap resamples of `pawn`, `rank`, `pce`, `shapley` and `hdmr`, and
-the solves of `optimal_transport`, in several threads. The results do not depend
-on the number of threads.
+runs the bootstrap resamples of `pawn`, `rank`, `pce`, `shapley` and `hdmr`, the
+solves of `optimal_transport`, and the kernel sums and permutations of `hsic`, in
+several threads. The results do not depend on the number of threads.
 
 The number of threads is the smallest of these:
 
 - the CPUs that the process may use (on Linux, `taskset` and similar tools
   limit this number)
-- the number of blocks of resamples or solves
+- the number of blocks of resamples, solves, permutations or kernel rows
 - the number of blocks that fit in the memory budget
 
 Lower the memory budget to use fewer threads. A call inside a JAX transform,
@@ -299,13 +300,11 @@ everywhere.
 selects a different algorithm, so the indices do not depend on it. Only the
 peak memory and the wall clock do.
 
-**`hsic.analyze` has no `batch_size` at all.** Its estimator works on
-`N x N` kernel matrices, and no row block bounds those. The budget sets how
-many input kernels it holds at once, but it always needs about six. At
-`N = 20000` each is 400 million float32 entries, about 1.6 GB, and no keyword
-makes it smaller. Passing one gets you `TypeError:
-analyze() got an unexpected keyword argument 'batch_size'`, which is the honest
-answer. HSIC's memory is set by `N`, so lower `N`.
+**`hsic.analyze` has no `batch_size` at all.** On the CPU it works through bands
+of kernel rows from `N = 512` on, and chooses the bands itself. In the other
+cases, such as a call inside `jax.jit`, it needs at least about six `N x N`
+matrices, and no keyword makes them smaller. See
+[`jaxgsa.hsic`](/api/hsic#memory-and-time).
 
 ### Which keyword each method takes
 

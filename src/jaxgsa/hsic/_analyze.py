@@ -70,10 +70,12 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.precision import x64_enabled
+from jaxgsa._core.precision import is_traced, runs_on_cpu, x64_enabled
+from jaxgsa._core.threads import BLOCKS_PER_WORKER, map_blocks, usable_cpus
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.hsic._bands import hsic_sums
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
 
@@ -640,11 +642,16 @@ def _scaled_outputs(Y_cols: Array) -> tuple[Array, Array]:
 
 
 @jax.jit
+def _column_medians(V: Array) -> Array:
+    """Return the median-heuristic squared bandwidth of each row of ``V``."""
+    return jax.vmap(_median_bandwidth_sq)(V)
+
+
 def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     """Return the median-heuristic squared bandwidths of every input and output.
 
-    One vmapped selection instead of one inlined copy per variable halves the
-    compile time.
+    The variables are independent, and XLA runs the selection on one core, so
+    each variable is a task of its own.
 
     Args:
         X_unit: Inputs mapped to the unit interval, shape ``(N, D)``.
@@ -653,8 +660,9 @@ def _medians(X_unit: Array, Y_cols: Array) -> tuple[Array, Array]:
     Returns:
         ``(x_med, y_med)``, shapes ``(D,)`` and ``(total,)``.
     """
-    pick = jax.vmap(_median_bandwidth_sq, in_axes=1)
-    return pick(X_unit), pick(Y_cols)
+    # One variable holds a few vectors of N values, each at most 8 bytes wide.
+    pick = partial(map_blocks, _column_medians, (), bytes_per_task=100 * X_unit.shape[0], size=1)
+    return pick(X_unit.T), pick(Y_cols.T)
 
 
 def _tie_tolerance(n: int, x_dtype: DTypeLike, y_dtype: DTypeLike) -> float:
@@ -696,8 +704,12 @@ _OUTPUT_RANKS = (32, 64, 128)
 that holds the kernel. In float64 a normal output needs about 23, a lognormal
 one 49 and a Cauchy one 107."""
 
-_MIN_DRAW_BLOCK = 32
-"""Fewest permutations held at once, for a generator that draws one at a time."""
+_MIN_PERM_BLOCK = 16
+"""Fewest permutations in one block. Each block computes its output factor again,
+which takes about as long as 3 permutations."""
+
+_MAX_PERM_BLOCK = 256
+"""Most permutations in one block. All draws of a block are held at once."""
 
 _FACTOR_MIN_N = 512
 """Fewest samples for the factors. Below it they save less than 20 ms a call and
@@ -752,7 +764,112 @@ def _kernel_factor(
     return G, rank, rms, ~(jnp.max(left) > 64 * eps * rms)
 
 
-@partial(jax.jit, static_argnames=("n_perms", "bandwidth", "chunk", "width"))
+@partial(jax.jit, static_argnames=("bandwidth",))
+def _input_factors(X_cols: Array, x_med: Array, *, bandwidth: float) -> tuple[Array, Array, Array]:
+    """Return the factors of every input side by side, their rms and ``ok``.
+
+    ``X_cols`` holds one input per row, shape ``(d, N)``. The factors have shape
+    ``(N, d * _INPUT_RANK)``. See :func:`_kernel_factor`.
+    """
+
+    def one(args: tuple[Array, Array]) -> tuple[Array, Array, Array]:
+        G, _, rms, ok = _kernel_factor(*args, bandwidth, _INPUT_RANK)
+        return G, rms, ok
+
+    A, rms, ok = jax.lax.map(one, (X_cols, x_med))
+    return jnp.moveaxis(A, 0, 1).reshape(X_cols.shape[1], -1), rms, ok
+
+
+@partial(jax.jit, static_argnames=("bandwidth", "width"))
+def _count_blocks(
+    A: Array,
+    rms_x: Array,
+    ok_x: Array,
+    Y_cols: Array,
+    y_med: Array,
+    blocks: tuple[Array, Array, Array],
+    *,
+    bandwidth: float,
+    width: int,
+) -> tuple[Array, Array]:
+    """Count, for each block of permutations, those that reach the unpermuted HSIC.
+
+    Args:
+        A: Input factors, from :func:`_input_factors`.
+        rms_x: Root mean square of each input kernel, shape ``(d,)``.
+        ok_x: Whether each input factor holds its kernel, shape ``(d,)``.
+        Y_cols: Output columns, one per row, shape ``(total, N)``.
+        y_med: Output median-heuristic squared bandwidths, shape ``(total,)``.
+        blocks: ``(slices, keys, real)``: the output slice of each block, its
+            permutation keys, and a mask that is false on the padding.
+        bandwidth: Multiplier on the median-heuristic bandwidth (static).
+        width: Permutations drawn together (static).
+
+    Returns:
+        ``(counts, ok)``, both of shape ``(blocks, d)``.
+    """
+    d, n = rms_x.shape[0], Y_cols.shape[1]
+    tie = _tie_tolerance(n, A.dtype, Y_cols.dtype)
+
+    def score(B: Array) -> Array:
+        """HSIC of every input against one output factor."""
+        cross = (A.T @ B).reshape(d, -1)
+        return jnp.sum(cross * cross, axis=1) / jnp.asarray(n, cross.dtype) ** 2
+
+    def one_block(block: tuple[Array, Array, Array]) -> tuple[Array, Array]:
+        t, keys, real = block
+        B, rank, rms_y, ok_y = _kernel_factor(Y_cols[t], y_med[t], bandwidth, _OUTPUT_RANKS[-1])
+
+        def count(rank: int) -> Array:
+            """Counts from the first ``rank`` columns of the output factor."""
+            Bw = B[:, :rank]
+            reached = score(Bw) - tie * rms_x * rms_y
+
+            def body(counts: Array, args: tuple[Array, Array]) -> tuple[Array, None]:
+                perm, real = args
+                hit = (score(jnp.take(Bw, perm, axis=0)) >= reached) & real
+                return counts + hit.astype(counts.dtype), None
+
+            draws = map_draws(lambda k: jax.random.permutation(k, n), keys, width)
+            return jax.lax.scan(body, jnp.zeros((d,), dtype=jnp.int32), (draws, real))[0]
+
+        ok = ok_x & ok_y
+        # The last branch leaves the slice to the exact pass.
+        leave = partial(jnp.zeros, (d,), jnp.int32)
+        branches = [*(partial(count, r) for r in _OUTPUT_RANKS), leave]
+        which = jnp.sum(rank > jnp.asarray(_OUTPUT_RANKS))
+        counts = jax.lax.switch(jnp.where(jnp.any(ok), which, len(_OUTPUT_RANKS)), branches)
+        return counts, ok
+
+    return jax.lax.map(one_block, blocks)
+
+
+def _permutation_blocks(keys: Array, n_perms: int) -> tuple[Array, Array, Array]:
+    """Split the permutations of every slice into blocks of one size.
+
+    A slice splits its key into ``n_perms`` permutation keys, as
+    :func:`_first_order_pass` does, so the draws do not depend on the blocks.
+
+    Args:
+        keys: One PRNG key per output slice, shape ``(total,)``.
+        n_perms: Number of permutations per slice.
+
+    Returns:
+        ``(slices, keys, real)`` for :func:`_count_blocks`, one entry per block.
+        The blocks of one slice follow each other.
+    """
+    total = keys.shape[0]
+    wanted = -(-BLOCKS_PER_WORKER * usable_cpus() // total)
+    size = min(n_perms, max(_MIN_PERM_BLOCK, min(_MAX_PERM_BLOCK, -(-n_perms // wanted))))
+    per_slice = -(-n_perms // size)
+    padded = np.arange(per_slice * size)
+    perm_keys = jax.vmap(lambda k: jax.random.split(k, n_perms))(keys)
+    perm_keys = perm_keys[:, np.minimum(padded, n_perms - 1)]
+    perm_keys = perm_keys.reshape(total * per_slice, size, *perm_keys.shape[2:])
+    real = np.tile((padded < n_perms).reshape(per_slice, size), (total, 1))
+    return jnp.asarray(np.repeat(np.arange(total), per_slice)), perm_keys, jnp.asarray(real)
+
+
 def _count_with_factors(
     X_unit: Array,
     Y_cols: Array,
@@ -771,7 +888,8 @@ def _count_with_factors(
     Frobenius norm of ``A^T B``. A permutation only reorders the rows of
     ``B``. So one permutation costs a product of two thin matrices instead of
     a pass over an ``(N, N)`` matrix per input. The draws are those of
-    :func:`_first_order_pass`.
+    :func:`_first_order_pass`. XLA runs the loop over the permutations on one
+    core, so blocks of them run in several threads.
 
     Args:
         X_unit: Inputs mapped to the unit interval, shape ``(N, D)``.
@@ -779,10 +897,10 @@ def _count_with_factors(
         x_med: Input median-heuristic squared bandwidths, shape ``(D,)``.
         y_med: Output median-heuristic squared bandwidths, shape ``(total,)``.
         keys: One PRNG key per output slice, shape ``(total,)``.
-        n_perms: Number of permutations (static).
-        bandwidth: Multiplier on the median-heuristic bandwidth (static).
-        chunk: Input factors held at once (static).
-        width: Permutations drawn together (static), from
+        n_perms: Number of permutations.
+        bandwidth: Multiplier on the median-heuristic bandwidth.
+        chunk: Input factors held at once.
+        width: Permutations drawn together, from
             :func:`jaxgsa._core.bootstrap.draw_width`.
 
     Returns:
@@ -791,61 +909,30 @@ def _count_with_factors(
     """
     n, d = X_unit.shape
     total = Y_cols.shape[1]
-    tie = _tie_tolerance(n, X_unit.dtype, Y_cols.dtype)
     Xr, mr, n_chunks = _pad_columns(X_unit, x_med, chunk)
-    perm_keys = jax.vmap(lambda k: jax.random.split(k, n_perms))(keys)
-
-    def one_chunk(start: Array) -> tuple[Array, Array]:
-        def in_factor(j: Array) -> tuple[Array, Array, Array, Array]:
-            return _kernel_factor(Xr[:, j], mr[j], bandwidth, _INPUT_RANK)
-
-        A, _, rms_x, ok_x = jax.lax.map(in_factor, start + jnp.arange(chunk))
-        A = jnp.moveaxis(A, 0, 1).reshape(n, chunk * _INPUT_RANK)
-
-        def score(B: Array) -> Array:
-            """HSIC of every input of the chunk against one output factor."""
-            cross = (A.T @ B).reshape(chunk, -1)
-            return jnp.sum(cross * cross, axis=1) / jnp.asarray(n, cross.dtype) ** 2
-
-        def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
-            t, pkeys = args
-            B, rank, rms_y, ok_y = _kernel_factor(
-                Y_cols[:, t], y_med[t], bandwidth, _OUTPUT_RANKS[-1]
+    blocks = _permutation_blocks(keys, n_perms)
+    n_blocks, size = blocks[2].shape
+    # The output factor twice, and the permutations as 32-bit integers.
+    itemsize = Y_cols.dtype.itemsize
+    task_bytes = 2 * n * _OUTPUT_RANKS[-1] * itemsize + 4 * n * size
+    parts = []
+    for start in range(0, n_chunks * chunk, chunk):
+        inputs = slice(start, start + chunk)
+        factors = _input_factors(Xr[:, inputs].T, mr[inputs], bandwidth=bandwidth)
+        counts, ok = map_blocks(
+            partial(_count_blocks, bandwidth=bandwidth, width=width),
+            (*factors, Y_cols.T, y_med),
+            blocks,
+            bytes_per_task=task_bytes,
+            size=max(1, n_blocks // (BLOCKS_PER_WORKER * usable_cpus())),
+        )
+        parts.append(
+            (
+                counts.reshape(total, -1, chunk).sum(axis=1, dtype=counts.dtype),
+                ok.reshape(total, -1, chunk)[:, 0],
             )
-
-            def count(rank: int) -> Array:
-                """Counts from the first ``rank`` columns of the output factor."""
-                Bw = B[:, :rank]
-                reached = score(Bw) - tie * rms_x * rms_y
-
-                def body(counts: Array, perm: Array) -> tuple[Array, None]:
-                    Bp = jnp.take(Bw, perm, axis=0)
-                    return counts + (score(Bp) >= reached).astype(counts.dtype), None
-
-                def block(counts: Array, block_keys: Array) -> tuple[Array, None]:
-                    # XLA sorts a batch of draws on several threads.
-                    draws = map_draws(lambda k: jax.random.permutation(k, n), block_keys, width)
-                    return jax.lax.scan(body, counts, draws)[0], None
-
-                # The permutations of one block are held at once.
-                size = min(n_perms, max(width, _MIN_DRAW_BLOCK))
-                full = n_perms // size * size
-                blocks = pkeys[:full].reshape(-1, size, *pkeys.shape[1:])
-                counts, _ = jax.lax.scan(block, jnp.zeros((chunk,), dtype=jnp.int32), blocks)
-                return counts if full == n_perms else block(counts, pkeys[full:])[0]
-
-            ok = ok_x & ok_y
-            # The last branch leaves the slice to the exact pass.
-            leave = partial(jnp.zeros, (chunk,), jnp.int32)
-            branches = [*(partial(count, r) for r in _OUTPUT_RANKS), leave]
-            which = jnp.sum(rank > jnp.asarray(_OUTPUT_RANKS))
-            counts = jax.lax.switch(jnp.where(jnp.any(ok), which, len(_OUTPUT_RANKS)), branches)
-            return counts, ok
-
-        return jax.lax.map(one_slice, (jnp.arange(total), perm_keys))
-
-    counts, ok = jax.lax.map(one_chunk, jnp.arange(n_chunks) * chunk)
-    counts, ok = (jnp.moveaxis(a, 0, 1).reshape(total, -1)[:, :d] for a in (counts, ok))
+        )
+    counts, ok = (jnp.concatenate(part, axis=1)[:, :d] for part in zip(*parts, strict=True))
     return counts, ok
 
 
@@ -1246,9 +1333,14 @@ def _run_kernel(
     bandwidth: float,
     plan: _Plan,
 ) -> tuple[Array, Array, Array, Array]:
-    """Run both passes for every output slice.
+    """Compute the indices and p-values of every output slice.
 
-    The passes are separate compiled calls on purpose. In one program XLA
+    A plain call on the CPU with ``N >= _FACTOR_MIN_N`` counts the
+    permutations from thin factors and takes every HSIC value from bands of
+    rows (:func:`jaxgsa.hsic._bands.hsic_sums`). Other calls run the two
+    matrix passes. So does the count of a slice whose kernels no factor holds.
+
+    The matrix passes are separate compiled calls on purpose. In one program XLA
     keeps both working sets live at once (measured: 19 ``(N, N)`` matrices
     where each pass alone needs 10 or 13), because buffers inside different
     loops are not shared. Under an outer ``jit`` they are inlined into one
@@ -1269,6 +1361,8 @@ def _run_kernel(
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
     x_med, y_med = _medians(X_unit, Y_cols)
+    data = (X_unit, Y_cols, x_med, y_med)
+    plain = runs_on_cpu(*data) and not is_traced(*data, keys)
     n, d = X_unit.shape
     known = None
     if n >= _FACTOR_MIN_N:
@@ -1281,25 +1375,23 @@ def _run_kernel(
             chunk=max(1, min(d, get_memory_budget() // factor_bytes)),
             width=draw_width(keys, n_perms, n),
         )
-        # Under vmap, a switch runs all its branches. One member at a time, it
-        # runs one.
-        known = jax.custom_batching.sequential_vmap(count)(
-            *jax.lax.stop_gradient((X_unit, Y_cols, x_med, y_med)), keys
+        if not plain:
+            # Under vmap, a switch runs all its branches. One member at a time,
+            # it runs one.
+            count = jax.custom_batching.sequential_vmap(count)
+        known = count(*jax.lax.stop_gradient(data), keys)
+    in_bands = plain and known is not None
+    if in_bands:
+        hsic_yy, hsic_xx, hsic_xy, hsic_compls, hsic_full = hsic_sums(*data, bandwidth=bandwidth)
+    else:
+        hsic_compls, hsic_full = _total_pass(*data, bandwidth=bandwidth, chunk=plan.total_chunk)
+    if in_bands and bool(jnp.all(known[1])):
+        counts = known[0]
+    else:
+        # The counts of some slices need the whole kernels.
+        hsic_yy, hsic_xx, hsic_xy, counts = _first_order_pass(
+            *data, keys, known, n_perms=n_perms, bandwidth=bandwidth, chunk=plan.input_chunk
         )
-    hsic_yy, hsic_xx, hsic_xy, counts = _first_order_pass(
-        X_unit,
-        Y_cols,
-        x_med,
-        y_med,
-        keys,
-        known,
-        n_perms=n_perms,
-        bandwidth=bandwidth,
-        chunk=plan.input_chunk,
-    )
-    hsic_compls, hsic_full = _total_pass(
-        X_unit, Y_cols, x_med, y_med, bandwidth=bandwidth, chunk=plan.total_chunk
-    )
     return _combine(
         hsic_yy,
         hsic_xx,
@@ -1594,9 +1686,10 @@ def indices(
     shapes and the memory budget (:func:`_plan`), and is part of the same
     cache key.
 
-    Peak memory follows ``jaxgsa.config.set_memory_budget``, as described
-    under :func:`analyze`. Under an outer ``jit`` the two passes are compiled
-    into one program, and XLA may then hold both working sets at once.
+    Inside a JAX transform the estimator stores whole ``(N, N)`` matrices, at
+    least about six. A plain call on the CPU does not, see :func:`analyze`.
+    Under an outer ``jit`` the two passes are compiled into one program, and
+    XLA may then hold both working sets at once.
 
     No bootstrap and no confidence interval, here or on :func:`analyze`. The
     permutation ``p_values`` are the uncertainty statement, and the module
@@ -1739,14 +1832,13 @@ def analyze(
     as bare arrays, with none of the checks, so it composes with ``jit``,
     ``vmap`` and ``jacrev``.
 
-    **Memory is quadratic in N and follows the global memory budget.** The
-    estimator works on dense ``(N, N)`` kernels, and it holds only as many
-    input kernels at once as ``jaxgsa.config.set_memory_budget`` allows,
-    building the rest again when they are needed. A smaller budget costs
-    time, not accuracy. The estimator always needs about six ``(N, N)``
-    matrices, so at a large ``N`` a small budget is exceeded by that
-    floor; then thin ``N`` (HSIC converges quickly in N). There is no
-    per-call batching keyword.
+    **Time grows with N squared, memory does not.** On the CPU, from 512
+    samples on, the estimator works through bands of kernel rows and stores
+    no ``(N, N)`` matrix (:mod:`jaxgsa.hsic._bands`). On other devices, below
+    512 samples, and for a kernel that no thin factor can hold, it needs at
+    least about six ``(N, N)`` matrices. It then holds as many more input
+    kernels as ``jaxgsa.config.set_memory_budget`` allows, and builds the
+    rest again when it needs them. There is no per-call batching keyword.
 
     Correlated parameters are supported. HSIC is a dependence measure and
     assumes no input independence, so a declared ``problem.correlation`` does
