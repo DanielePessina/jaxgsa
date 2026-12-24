@@ -38,6 +38,7 @@ Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--
 | `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows |
 | `worker.spec.ts` | Slow methods and Stop, a crash, an edit during a calculation |
 | `engine.spec.ts` | The switch between JAX and Blood: equal numbers for every method, colours |
+| `intervals.spec.ts` | The 95% intervals: both engines agree, files, resamples setting, slow ones start on a click and stop |
 | `helpers.ts` | `Studio` page object, tables, Ishigami |
 | `fixtures/campaign.xlsx` | A workbook written by openpyxl, not by the studio |
 

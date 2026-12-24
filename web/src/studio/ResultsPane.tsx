@@ -1,6 +1,6 @@
 /** The right side: the results of every method that fits, or the next step of a study. */
 
-import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -12,7 +12,7 @@ import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
-import type { AnalysisResult, ResultSlice } from "@/site/model";
+import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { Compare, sliceOf } from "./Compare";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
@@ -43,6 +43,15 @@ function Settings({ study }: { study: Study }) {
               <FieldError className="text-destructive-text">{study.orderError}</FieldError>
             ) : (
               <FieldDescription>Used by PCE and Shapley. The fit lowers it when there are too few rows, and says so.</FieldDescription>
+            )}
+          </Field>
+          <Field data-invalid={study.resamplesError !== null}>
+            <FieldLabel htmlFor="resamples">Resamples for the intervals</FieldLabel>
+            <Input id="resamples" inputMode="numeric" value={study.resamples} aria-invalid={study.resamplesError !== null} onChange={(e) => study.setResamples(e.target.value)} />
+            {study.resamplesError ? (
+              <FieldError className="text-destructive-text">{study.resamplesError}</FieldError>
+            ) : (
+              <FieldDescription>Each 95% interval comes from this many tables, drawn at random from your rows. More take longer.</FieldDescription>
             )}
           </Field>
           {canRound && (
@@ -80,22 +89,40 @@ function fitText({ fit }: ResultSlice): string {
 /** Edge-to-edge cells, so that the numbers line up with the text around the table. */
 const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-head]:last:pr-0";
 
+/** The ends of an interval stand close to their value, and quieter. */
+const BOUND = "pl-0 text-right font-normal text-muted-foreground tabular-nums";
+
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
   const main = slice.columns.find((c) => c.key === factsOf(result.method)?.main) ?? slice.columns[0];
 
+  const largest = Math.max(...slice.columns.flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
+  const digits = largest < 1 ? 4 : largest < 10 ? 3 : 2;
+
   return (
-    <Table className={FLUSH}>
+    <Table className={FLUSH} scrollLabel={`Values of ${factsOf(result.method)?.title ?? result.method}`}>
       <TableHeader>
         <TableRow>
           <TableHead>Input</TableHead>
-          {slice.columns.map((c) => <TableHead key={c.key} className="text-right">{c.label}</TableHead>)}
+          {slice.columns.map((c) => (
+            <Fragment key={c.key}>
+              <TableHead className="text-right">{c.label}</TableHead>
+              {c.low && <TableHead className={BOUND}><span className="sr-only">{c.label} </span>low</TableHead>}
+              {c.high && <TableHead className={BOUND}><span className="sr-only">{c.label} </span>high</TableHead>}
+            </Fragment>
+          ))}
         </TableRow>
       </TableHeader>
       <TableBody>
         {rankOrder(main.values).map((i) => (
           <TableRow key={result.parameters[i]}>
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
-            {slice.columns.map((c) => <TableCell key={c.key} className="text-right tabular-nums">{indexText(c.values[i])}</TableCell>)}
+            {slice.columns.map((c) => (
+              <Fragment key={c.key}>
+                <TableCell className="text-right tabular-nums">{indexText(c.values[i], digits)}</TableCell>
+                {c.low && <TableCell className={BOUND}>{indexText(c.low[i], digits)}</TableCell>}
+                {c.high && <TableCell className={BOUND}>{indexText(c.high[i], digits)}</TableCell>}
+              </Fragment>
+            ))}
           </TableRow>
         ))}
       </TableBody>
@@ -140,6 +167,46 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
   return <Waiting>Computing {state.title}</Waiting>;
 }
 
+/** The line under the chart about the intervals. They come after the result. */
+function IntervalLine({ study, state, result }: { study: Study; state: MethodState; result: TimedResult }) {
+  const { intervals } = state;
+  const stopButton = intervals.canStop && <Button variant="outline" size="sm" onClick={intervals.stop}>Stop</Button>;
+
+  switch (intervals.status) {
+    case "none":
+      return null;
+    case "computing":
+      return (
+        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+          <LoaderCircle aria-hidden className="size-4 animate-spin" />
+          Computing the 95% intervals{intervals.share !== null && `, ${Math.floor(100 * intervals.share)}%`}
+          {stopButton}
+        </p>
+      );
+    case "offered":
+      return (
+        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+          The 95% intervals take about {timeText(intervals.seconds)} on this table.
+          <Button variant="outline" size="sm" onClick={intervals.start}>Compute the intervals</Button>
+        </p>
+      );
+    case "failed":
+      return (
+        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+          {intervals.error}
+          <Button variant="outline" size="sm" onClick={intervals.start}>Try again</Button>
+        </p>
+      );
+    case "done":
+      return result.intervals ? (
+        <p className={QUIET}>
+          The thin lines are 95% intervals from {plural(result.intervals.resamples, "resample")}. {study.engine} computed them in {durationText(result.intervals.milliseconds)}.
+          {result.intervals.droppedDraws > 0 && ` ${plural(result.intervals.droppedDraws, "draw")} gave no number and ${result.intervals.droppedDraws === 1 ? "is" : "are"} left out.`}
+        </p>
+      ) : null;
+  }
+}
+
 const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
 
 function MethodResult({ study, state, output }: { study: Study; state: MethodState; output: string }) {
@@ -163,6 +230,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
       )}
       <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
       {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
+      <IntervalLine study={study} state={state} result={result} />
       {slice.fit && <p className={QUIET}>{fitText(slice)}</p>}
       {usesRanges && guessed > 0 && (
         <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
@@ -188,6 +256,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           <div className="flex flex-col gap-2 pt-2">
             <p>{facts.measures}</p>
             <p>{facts.reading}</p>
+            {"interval" in facts && <p>{facts.interval}</p>}
             {state.method === "pawn" && <p>With this number of rows, an input without any effect still gets about {pawnFloor(study.independentRows).toFixed(2)}.</p>}
             <p>
               Settings: {settingsText(result)}.{" "}
@@ -305,6 +374,7 @@ function Results({ study }: { study: Study }) {
             <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => void saveImage()}>This view, image (.png)</DropdownMenuItem>
+            {methods.some((m) => m.intervals.status === "computing") && <p className="px-2 py-1.5 text-xs text-muted-foreground">Some intervals are not ready. They stay empty in the files.</p>}
           </DropdownMenuContent>
         </DropdownMenu>
       </PaneHead>

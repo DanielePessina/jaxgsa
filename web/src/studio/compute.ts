@@ -2,7 +2,10 @@
 
 import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
 import type { Kernels } from "@/site/kernels";
-import type { AnalysisResult, GeneratedDesign, TimedResult } from "@/site/model";
+import type { AnalysisResult, GeneratedDesign, TimedIntervals, TimedResult } from "@/site/model";
+import type { Intervals } from "@/jaxgsa/bootstrap";
+import type { MorrisDesign } from "@/jaxgsa/morris/sample";
+import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { DesignRecipe } from "@/tables/exportTable";
 import { METHOD_FACTS } from "./methodFacts";
 import type { AnalysisJob, Progress } from "./engineApi";
@@ -51,6 +54,72 @@ export async function computeJob(
     } catch (err) {
       throw new Error(`${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+}
+
+const LEVEL = 0.95;
+
+/** Fixed, so that the same table always gives the same intervals. */
+const SEED = 0;
+
+/** The intervals of one method, for every output of the job. `onShare` gets the part that is done, 0 to 1. */
+export async function computeIntervals(engine: EngineKey, job: AnalysisJob, resamples: number, onShare: (share: number) => void): Promise<TimedIntervals> {
+  const { intervals: kernels } = await LOAD[engine]();
+  const { problem, x, y, order, design, methods: [method] } = job;
+  const ys = y.columns.map((c) => c.values);
+  const together = method === "pce" || method === "shapley";
+  const began = performance.now();
+
+  const options = (output: number) => ({
+    resamples, seed: SEED, level: LEVEL,
+    onDraws: (done: number) => onShare((output + done / resamples) / (together ? 1 : ys.length)),
+  });
+
+  const each = (of: (values: Float64Array, output: number) => Intervals<string>) => ys.map(of);
+
+  const run = (): Intervals<string>[] => {
+    switch (method) {
+      case "pce":
+      case "shapley":
+        return kernels.surrogate(problem, x, ys, order, options(0));
+      case "borgonovo":
+        return each((v, k) => kernels.borgonovo(problem, x, v, options(k)));
+      case "pawn":
+        return each((v, k) => kernels.pawn(problem, x, v, options(k)));
+      case "efast":
+        throw new Error("there is nothing to resample");
+    }
+
+    if (design?.method !== method) throw new Error("this method needs its own run table");
+
+    if (method === "sobol") {
+      // SAFETY: the method of the design names its port object.
+      const port = design.port as SobolDesign;
+
+      return each((v, k) => kernels.sobol(port, v, options(k)));
+    }
+
+    if (method === "morris") {
+      // SAFETY: the method of the design names its port object.
+      const port = design.port as MorrisDesign;
+
+      return each((v, k) => kernels.morris(port, v, options(k)));
+    }
+
+    return each((v, k) => kernels.kucherenko(v, design.nParams, options(k)));
+  };
+
+  try {
+    const found = run();
+
+    return {
+      level: LEVEL, resamples, seed: SEED,
+      milliseconds: performance.now() - began,
+      droppedDraws: found.reduce((sum, f) => sum + f.droppedDraws, 0),
+      slices: found.map(({ conf }, k) => ({ output: y.columns[k].output, time: y.columns[k].time, conf })),
+    };
+  } catch (err) {
+    throw new Error(`The intervals of ${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

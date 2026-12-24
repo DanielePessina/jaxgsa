@@ -18,6 +18,8 @@ interface MethodFacts {
   needs: string;
   /** How to read the numbers. */
   reading: string;
+  /** What the interval does not tell, for the methods where that is easy to miss. */
+  interval?: string;
   docs: string;
 }
 
@@ -69,6 +71,7 @@ export const METHOD_FACTS = {
     measures: "Shares of output variation (S1, ST) from a polynomial fitted to your rows.",
     needs: "Any set of rows. Uses your ranges. Assumes independent inputs.",
     reading: `${SHARES} The numbers describe the fitted polynomial, so read them together with the fit.`,
+    interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}pce`,
   },
   shapley: {
@@ -78,6 +81,7 @@ export const METHOD_FACTS = {
     measures: "Output variation split between the inputs, so that the shares add up to 1.",
     needs: "Any set of rows. Uses your ranges and the same fit as PCE. Assumes independent inputs.",
     reading: "Sh is the share of each input. Interactions are split evenly between the inputs that take part. The numbers describe the fitted polynomial.",
+    interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}shapley`,
   },
   borgonovo: {
@@ -87,6 +91,7 @@ export const METHOD_FACTS = {
     measures: "How much the whole output distribution moves when an input is fixed (delta).",
     needs: "Any set of rows. Does not use your ranges.",
     reading: "delta is 0 when fixing the input changes nothing, and grows as the output distribution moves further. S1 is the share of output variation from the input alone.",
+    interval: "Repeated rows push delta up in the resamples, so an interval can lie above its value.",
     docs: `${DOCS}borgonovo`,
   },
   pawn: {
@@ -96,6 +101,7 @@ export const METHOD_FACTS = {
     measures: "Largest gap between the output distributions with an input fixed and not fixed.",
     needs: "Any set of rows. Uses your ranges.",
     reading: "PAWN is between 0 and 1. 0 means that fixing the input changes nothing.",
+    interval: "The interval covers the noise only. It does not correct PAWN, which is too high when there are few rows.",
     docs: `${DOCS}pawn`,
   },
 } satisfies Record<MethodKey, MethodFacts>;

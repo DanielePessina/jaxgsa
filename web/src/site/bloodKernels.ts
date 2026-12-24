@@ -6,14 +6,29 @@ import {
 import url from "../../../engines/blood/web/wasm/jaxgsa_blood.wasm?url";
 import type { Kernels } from "./kernels";
 
+/** Only the intervals of a call that asked for them. */
+function drawn<Conf>({ conf, droppedDraws = 0 }: { conf?: Conf; droppedDraws?: number }) {
+  if (!conf) throw new Error("the engine gave no intervals");
+
+  return { conf, droppedDraws };
+}
+
 export const bloodKernels: Kernels = {
   sobol: (design, y) => analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique }),
-  morris: analyzeMorris,
+  morris: (design, y) => analyzeMorris(design, y),
   efast: analyzeEfast,
   kucherenko: (_, y, nParams) => analyzeKucherenko(y, nParams),
   surrogate: (problem, x, ys, order) => analyzePceOutputs(problem, x, ys, { order }),
   borgonovo: analyzeBorgonovo,
   pawn: analyzePawn,
+  intervals: {
+    sobol: (design, y, bootstrap) => drawn(analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique, bootstrap })),
+    morris: (design, y, bootstrap) => drawn(analyzeMorris(design, y, { bootstrap })),
+    kucherenko: (y, nParams, bootstrap) => drawn(analyzeKucherenko(y, nParams, { bootstrap })),
+    surrogate: (problem, x, ys, order, bootstrap) => analyzePceOutputs(problem, x, ys, { order, bootstrap }).map(drawn),
+    borgonovo: (problem, x, y, bootstrap) => drawn(analyzeBorgonovo(problem, x, y, { bootstrap })),
+    pawn: (problem, x, y, bootstrap) => drawn(analyzePawn(problem, x, y, { bootstrap })),
+  },
 };
 
 export async function loadBlood(): Promise<Kernels> {

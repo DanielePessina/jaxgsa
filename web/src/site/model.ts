@@ -115,6 +115,9 @@ export interface ResultColumn {
   key: string;
   label: string;
   values: Float64Array;
+  /** The confidence interval, when it is computed. NaN where an input has none. */
+  low?: Float64Array;
+  high?: Float64Array;
 }
 
 /** One (output, time) slice of a result — the indices for that output column. */
@@ -141,6 +144,22 @@ export interface AnalysisResult {
 export interface TimedResult extends AnalysisResult {
   engine: string;
   milliseconds: number;
+  /** How the intervals were made, and for how many outputs. */
+  intervals?: IntervalRun & { outputs: number };
+}
+
+export interface IntervalRun {
+  level: number;
+  resamples: number;
+  seed: number;
+  milliseconds: number;
+  /** Draws that gave no number and were left out. */
+  droppedDraws: number;
+}
+
+/** The intervals of some outputs, by the key of the index. They come after the result itself. */
+export interface TimedIntervals extends IntervalRun {
+  slices: { output: string; time: number; conf: Partial<Record<string, { low: Float64Array; high: Float64Array }>> }[];
 }
 
 export type AnalysisSettings = Record<string, string | number | boolean | null>;

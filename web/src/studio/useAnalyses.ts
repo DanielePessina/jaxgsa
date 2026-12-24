@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { hashKey, useQueries } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type TimedResult, type GeneratedDesign } from "@/site/model";
+import { yColumnLabel, type GeneratedDesign, type TimedIntervals, type TimedResult } from "@/site/model";
 import { ENGINES, type EngineKey } from "./engines";
 import { METHOD_FACTS, type MethodKey } from "./methodFacts";
 import { createWorkerEngine } from "./workerEngine";
@@ -22,6 +22,22 @@ export interface Job extends PlanInput {
   /** All runs of a complete design, for its own method. */
   all: Sample | null;
   order: number;
+  /** Resamples behind every interval. */
+  resamples: number;
+}
+
+/** The intervals of a method for the output on screen. They follow the result and never hold it up. */
+export interface IntervalState {
+  /** "none": the method has no interval. "offered": slow, so it waits for a click. */
+  status: "none" | "computing" | "done" | "failed" | "offered";
+  /** Expected time for one output, in seconds. */
+  seconds: number;
+  /** The part that is done, 0 to 1. Null when the engine has not said. */
+  share: number | null;
+  error: string | null;
+  start: () => void;
+  canStop: boolean;
+  stop: () => void;
 }
 
 export interface MethodState {
@@ -35,6 +51,7 @@ export interface MethodState {
   done: number;
   total: number;
   result: TimedResult | null;
+  intervals: IntervalState;
   error: string | null;
   /** Outputs this method cannot take, with the reason. */
   skipped: ReadonlyMap<string, string>;
@@ -71,6 +88,20 @@ export function expectedSeconds(method: MethodKey, rows: number, inputs: number,
   return 0.02 + (method === "borgonovo" ? 1.3e-6 : 2e-7) * rows * inputs;
 }
 
+/** Rough time of the intervals of one method on one output, in seconds. */
+export function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey, resamples: number): number {
+  const { refitSpeed, drawCost } = ENGINES[engine];
+
+  if (method === "pce" || method === "shapley") {
+    const terms = polynomialTerms(rows, inputs, order);
+
+    // Every resample adds up the products of the terms over the rows, then solves for them.
+    return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 3 + terms ** 3 / 6) / refitSpeed);
+  }
+
+  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" ? drawCost[method] : drawCost.design);
+}
+
 /** Terms of the polynomial that is really fitted: at most one per two rows, as in the fit itself. */
 function polynomialTerms(rows: number, inputs: number, order: number): number {
   let terms = 1 + inputs;
@@ -102,15 +133,28 @@ const chunks = <T,>(list: T[]): T[][] => {
 
 const unique = (list: string[]) => [...new Set(list)];
 
-/** One result from the parts that are ready, in the order of the outputs. */
-function merge(parts: TimedResult[], rows: number, given: boolean): TimedResult | null {
+/** One result from the parts that are ready, in the order of the outputs, with the intervals that are ready. */
+function merge(parts: TimedResult[], drawn: TimedIntervals[], rows: number, given: boolean): TimedResult | null {
   const [first] = parts;
 
   if (!first) return null;
+  const found = new Map(drawn.flatMap((d) => d.slices.map((s) => [yColumnLabel(s.output, s.time), s.conf])));
+
+  const slices = parts.flatMap((p) => p.slices).map((s) => {
+    const conf = found.get(yColumnLabel(s.output, s.time));
+
+    return conf ? { ...s, columns: s.columns.map((c) => ({ ...c, ...conf[c.key] })) } : s;
+  });
 
   return {
     ...first,
-    slices: parts.flatMap((p) => p.slices),
+    slices,
+    intervals: drawn[0] && {
+      level: drawn[0].level, resamples: drawn[0].resamples, seed: drawn[0].seed,
+      milliseconds: drawn.reduce((sum, d) => sum + d.milliseconds, 0),
+      droppedDraws: drawn.reduce((sum, d) => sum + d.droppedDraws, 0),
+      outputs: slices.filter((s) => found.has(yColumnLabel(s.output, s.time))).length,
+    },
     milliseconds: parts.reduce((sum, p) => sum + p.milliseconds, 0),
     notes: unique(parts.flatMap((p) => p.notes)),
     warnings: unique(parts.flatMap((p) => p.warnings ?? [])),
@@ -120,8 +164,13 @@ function merge(parts: TimedResult[], rows: number, given: boolean): TimedResult 
 
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
-  /** Slow methods the user started, for the current key only. */
-  const [started, setStarted] = useState<{ key: string; methods: MethodKey[] }>({ key: "", methods: [] });
+  /** Slow work the user started, for the current key only: a method, or the intervals of one. */
+  const [started, setStarted] = useState<{ key: string; work: string[] }>({ key: "", work: [] });
+  /** How far the intervals are, by the key of their task. */
+  const [shares, setShares] = useState<ReadonlyMap<string, number>>(new Map());
+  const isStarted = (work: string) => started.key === job?.key && started.work.includes(work);
+  const start = (work: string) => setStarted((s) => ({ key: job?.key ?? "", work: [...(s.key === job?.key ? s.work : []), work] }));
+  const stop = (work: string) => setStarted((s) => ({ ...s, work: s.work.filter((w) => w !== work) }));
 
   const plan = useMemo(() => {
     if (!job) return { tasks: [], left: [] };
@@ -154,14 +203,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
       const seconds = expectedSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine);
       const together = ENGINES[engine].sharesFit && (methods[0] === "pce" || methods[0] === "shapley");
 
-      return [{ methods, own, sample, skipped, columns, seconds, together }];
+      const drawSeconds = expectedIntervalSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine, job.resamples);
+
+      return [{ methods, own, sample, skipped, columns, seconds, together, drawSeconds }];
     });
 
     return { tasks, left };
   }, [job, engine]);
 
   const parts = plan.tasks.flatMap((task, t) => {
-    const asked = started.key === job?.key && started.methods.includes(task.methods[0]);
+    const asked = isStarted(task.methods[0]);
 
     if (!job || (task.seconds > MAX_AUTO_SECONDS && !asked)) return [];
     const auto = task.seconds * (task.together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
@@ -169,7 +220,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     return (task.together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
       const onScreen = columns.some((c) => yColumnLabel(c.output, c.time) === shown);
 
-      return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, queryKey: ["analysis", job.key, task.methods, i] }] : [];
+      return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, asked, queryKey: ["analysis", job.key, task.methods, i] }] : [];
     });
   });
 
@@ -202,6 +253,60 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
             return results;
           },
+          { signal, id: hashKey(queryKey), priority: onScreen ? 3 : 2 },
+        );
+      },
+    })),
+  });
+
+  // The intervals start when the results that start by themselves are there.
+  const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending);
+
+  const drawParts = plan.tasks.flatMap((task, t) => {
+    const [method] = task.methods;
+    const asked = isStarted(`${method} intervals`);
+
+    if (!job || method === "efast" || (task.drawSeconds > MAX_AUTO_SECONDS && !asked)) return [];
+    const together = method === "pce" || method === "shapley";
+    const auto = task.drawSeconds * (together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
+
+    return (together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
+      const onScreen = columns.some((c) => yColumnLabel(c.output, c.time) === shown);
+
+      return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, queryKey: ["intervals", job.key, job.resamples, task.methods, i] }] : [];
+    });
+  });
+
+  const draws = useQueries({
+    queries: drawParts.map(({ t, queryKey, columns, task, job: work, onScreen }) => ({
+      queryKey,
+      enabled: !resultsWait && queries.some((q, i) => parts[i].t === t && q.data !== undefined),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        await pause(EDIT_DELAY_MS, signal);
+
+        return queue.add(
+          async () => {
+            const worker = createWorkerEngine(engine);
+            const id = hashKey(queryKey);
+            signal.addEventListener("abort", worker.cancel);
+
+            const found = await worker.intervals(
+              {
+                problem: work.problem,
+                design: task.own ? work.design : null,
+                x: task.sample.x,
+                y: { columns, rowCount: task.sample.ids.length, label: "" },
+                methods: [...task.methods],
+                order: work.order,
+              },
+              work.resamples,
+              (share) => setShares((s) => new Map(s).set(id, share)),
+            );
+
+            if (!found) throw new Error("Stopped.");
+
+            return found;
+          },
           { signal, id: hashKey(queryKey), priority: onScreen ? 1 : 0 },
         );
       },
@@ -214,14 +319,39 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   useEffect(() => {
     for (const id of front.split("\n")) {
       try {
-        queue.setPriority(id, 1);
+        queue.setPriority(id, 3);
       } catch {
         // It is running or done, so it has no place in the queue.
       }
     }
   }, [front]);
 
+  /** The intervals of a task for the output on screen. */
+  const intervalState = (task: (typeof plan.tasks)[number], t: number): IntervalState => {
+    const [method] = task.methods;
+    const work = `${method} intervals`;
+    const mine = draws.filter((_, i) => drawParts[i].t === t);
+    const at = drawParts.findIndex((p) => p.t === t && p.columns.some((c) => yColumnLabel(c.output, c.time) === shown));
+    const query = at < 0 ? null : draws[at];
+    const failed = mine.filter((q) => q.isError);
+
+    return {
+      status: method === "efast" ? "none" : !query ? "offered" : query.data ? "done" : query.isError ? "failed" : "computing",
+      seconds: task.drawSeconds,
+      share: at < 0 ? null : (shares.get(hashKey(drawParts[at].queryKey)) ?? null),
+      error: query?.error?.message ?? null,
+      start: () => {
+        if (failed.length > 0) for (const q of failed) void q.refetch();
+        else start(work);
+      },
+      canStop: isStarted(work) && mine.some((q) => q.isPending),
+      stop: () => stop(work),
+    };
+  };
+
   const methods = plan.tasks.flatMap((task, t) => {
+    const drawn = draws.flatMap((q, i) => (drawParts[i].t === t && q.data ? [q.data] : []));
+    const intervals = intervalState(task, t);
     const mine = queries.filter((_, i) => parts[i].t === t);
     const failure = mine.find((q) => q.isError)?.error;
 
@@ -235,15 +365,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
         title: METHOD_FACTS[method].title,
         seconds: task.seconds,
         status: finished ? "done" : failure ? "failed" : mine.length === 0 ? "offered" : mine.some((q) => q.isPending) ? "computing" : "partly",
-        result: merge(ready, task.sample.ids.length, !task.own),
+        result: merge(ready, drawn, task.sample.ids.length, !task.own),
+        intervals,
         error: finished ? null : (failure?.message ?? null),
         skipped: task.skipped,
         start: () => {
           if (failure) for (const q of mine) void q.refetch();
-          else setStarted((s) => ({ key: job?.key ?? "", methods: [...(s.key === job?.key ? s.methods : []), task.methods[0]] }));
+          else start(task.methods[0]);
         },
-        canStop: started.key === job?.key && started.methods.includes(task.methods[0]) && !finished && !failure,
-        stop: () => setStarted((s) => ({ ...s, methods: s.methods.filter((m) => m !== task.methods[0]) })),
+        canStop: isStarted(task.methods[0]) && !finished && !failure,
+        stop: () => stop(task.methods[0]),
       };
     });
   });

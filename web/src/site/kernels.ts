@@ -4,6 +4,7 @@
  * host arrays and leaves them as they are.
  */
 
+import type { BootstrapOptions, Intervals } from "@/jaxgsa/bootstrap";
 import type { EfastDesign } from "@/jaxgsa/efast/sample";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
@@ -31,4 +32,16 @@ export interface Kernels {
   surrogate: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], order: number) => SurrogateFit[];
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { delta: Float64Array; S1: Float64Array };
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { pawn: Float64Array };
+  intervals: IntervalKernels;
+}
+
+/** Bootstrap intervals of the same indices. eFAST has none: there is nothing to resample. */
+export interface IntervalKernels {
+  sobol: (design: SobolDesign, y: Float64Array, options: BootstrapOptions) => Intervals<"S1" | "ST">;
+  morris: (design: MorrisDesign, y: Float64Array, options: BootstrapOptions) => Intervals<"mu" | "mu_star" | "sigma">;
+  kucherenko: (y: Float64Array, nParams: number, options: BootstrapOptions) => Intervals<"S1" | "ST">;
+  /** All outputs share the resamples and most of the work. */
+  surrogate: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], order: number, options: BootstrapOptions) => Intervals<"S1" | "ST" | "Sh">[];
+  borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"delta" | "S1">;
+  pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"pawn">;
 }

@@ -339,6 +339,32 @@ describe("the run table comes back", () => {
     expect(sheets[2].rows).toContainEqual([null, "B3 is blank."]);
     expect(sheets[2].rows).toContainEqual(["engine", "jax"]);
     expect(resultsTable(results)).toHaveLength(1 + 2 * 2 + 2);
+    expect(sheets[2].rows).toContainEqual(["intervals", "not computed"]);
+  });
+
+  it("exports the ends of the intervals, and leaves them empty until they are there", () => {
+    const column = { key: "S1", label: "S1", values: Float64Array.of(0.4, 0.1) };
+    const run = { level: 0.95, resamples: 1000, seed: 0, milliseconds: 5, droppedDraws: 0, outputs: 1 };
+
+    const results = [{
+      method: "pce", parameters: ["a", "b"], notes: [], settings: {}, engine: "jax", milliseconds: 1, intervals: run,
+      slices: [
+        { output: "y", time: 0, columns: [{ ...column, low: Float64Array.of(0.3, NaN), high: Float64Array.of(0.5, NaN) }] },
+        { output: "z", time: 0, columns: [column] },
+      ],
+    }];
+
+    expect(resultsTable(results).map((r) => r.slice(4))).toEqual([
+      ["index", "value", "low", "high", "engine"],
+      ["S1", 0.4, 0.3, 0.5, "jax"],
+      ["S1", 0.1, "not available", "not available", "jax"],
+      ["S1", 0.4, null, null, "jax"],
+      ["S1", 0.1, null, null, "jax"],
+    ]);
+
+    const [sheet, about] = resultsWorkbook(results, { source: "", problem, rowsUsed: 2, leftOut: [], version: "1", data: [] });
+    expect(sheet.rows[0]).toEqual(["method", "output", "time", "input", "S1", "S1 low", "S1 high"]);
+    expect(about.rows).toContainEqual(["intervals", "low and high are 95% bootstrap intervals from 1000 resamples (seed 0), for 1 of 2 outputs"]);
   });
 });
 

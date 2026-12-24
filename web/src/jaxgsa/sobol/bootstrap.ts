@@ -1,0 +1,73 @@
+/** Intervals of the Sobol indices. A resample draws base points, with all their runs. */
+
+import { bootstrap, countRows, type BootstrapOptions, type Intervals } from "../bootstrap";
+
+export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUnique: Int32Array | undefined, options: BootstrapOptions): Intervals<"S1" | "ST"> {
+  const D = nParams;
+  const step = D + 2;
+  const expanded = expandedToUnique ? Float64Array.from(expandedToUnique, (at) => y[at]) : y;
+  const n = expanded.length / step;
+
+  // `_standardize_outputs`: over the full sample, once for all resamples.
+  let mean = 0;
+
+  for (const v of expanded) mean += v / expanded.length;
+  let variance = 0;
+
+  for (const v of expanded) variance += (v - mean) ** 2 / expanded.length;
+  const scale = variance > 0 ? Math.sqrt(variance) : 1;
+
+  const a = new Float64Array(n);
+  const b = new Float64Array(n);
+  // The two products of the Saltelli and Jansen estimators, per base point and input.
+  const first = new Float64Array(n * D);
+  const total = new Float64Array(n * D);
+
+  for (let i = 0; i < n; i++) {
+    a[i] = (expanded[i * step] - mean) / scale;
+    b[i] = (expanded[i * step + D + 1] - mean) / scale;
+
+    for (let d = 0; d < D; d++) {
+      const ab = (expanded[i * step + 1 + d] - mean) / scale;
+      first[i * D + d] = b[i] * (ab - a[i]);
+      total[i * D + d] = 0.5 * (a[i] - ab) ** 2;
+    }
+  }
+
+  return bootstrap(["S1", "ST"], n, D, options, (rows) => {
+    const counts = countRows(rows, n);
+    const S1 = new Float64Array(D);
+    const ST = new Float64Array(D);
+    let center = 0;
+    let least = Infinity;
+    let most = -Infinity;
+
+    for (let i = 0; i < n; i++) {
+      const c = counts[i];
+
+      if (c === 0) continue;
+      center += (c * (a[i] + b[i])) / (2 * n);
+      least = Math.min(least, a[i], b[i]);
+      most = Math.max(most, a[i], b[i]);
+
+      for (let d = 0; d < D; d++) {
+        S1[d] += c * first[i * D + d];
+        ST[d] += c * total[i * D + d];
+      }
+    }
+
+    let pooled = 0;
+
+    for (let i = 0; i < n; i++) pooled += counts[i] * ((a[i] - center) ** 2 + (b[i] - center) ** 2);
+
+    // Equal outputs have no variance to share out. A tiny rounding error must not hide that.
+    const perPoint = least === most ? NaN : 2 / pooled;
+
+    for (let d = 0; d < D; d++) {
+      S1[d] *= perPoint;
+      ST[d] *= perPoint;
+    }
+
+    return { S1, ST };
+  });
+}

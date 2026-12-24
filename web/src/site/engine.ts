@@ -127,8 +127,7 @@ export function generateDesign(
         ["n_runs", String(nRuns)],
       ],
       notes: [
-        "eFAST has no bootstrap by design: a search curve is an ordered sweep, " +
-          "so dropping a point changes what the Fourier transform computes.",
+        "eFAST has no interval, because each input has one search curve and there is nothing to resample.",
       ],
     };
   }

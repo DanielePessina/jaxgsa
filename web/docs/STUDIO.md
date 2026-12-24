@@ -59,6 +59,16 @@ The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSqu
 
 PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
 
+## Intervals
+
+Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
+
+The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/interval_goldens.py` makes the Python numbers.
+
+The intervals never hold up the results. They start when the results that start by themselves are there, and the output on screen goes first. The same limits apply: more than 5 s for one output waits for a click, and more than 60 s for all outputs together computes only the output on screen. `expectedIntervalSeconds` in `useAnalyses.ts` makes the estimate. The number of resamples is a setting (1,000 at the start, 100 to 10,000). The studio never lowers it by itself.
+
+In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
+
 ## Engines
 
 The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The run tables do not depend on the engine.

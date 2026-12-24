@@ -154,6 +154,9 @@ const MAX_DATA_CELLS = 500_000;
 
 const RESULTS_HEADER = ["method", "output", "time", "input"];
 
+/** Empty until the interval is computed. */
+const bound = (values: Float64Array | undefined, i: number): OutCell => (values === undefined ? null : Number.isFinite(values[i]) ? values[i] : "not available");
+
 function resultRows(result: AnalysisResult): OutCell[][] {
   return result.slices.flatMap((s) =>
     result.parameters.map((p, i) => [
@@ -161,7 +164,7 @@ function resultRows(result: AnalysisResult): OutCell[][] {
       s.output,
       s.time,
       p,
-      ...s.columns.map((c) => (Number.isFinite(c.values[i]) ? c.values[i] : "not available")),
+      ...s.columns.flatMap((c) => [Number.isFinite(c.values[i]) ? c.values[i] : "not available", bound(c.low, i), bound(c.high, i)]),
     ]),
   );
 }
@@ -169,7 +172,7 @@ function resultRows(result: AnalysisResult): OutCell[][] {
 /** One tidy table: one row per method, output, input and index. */
 export function resultsTable(results: TimedResult[]): OutCell[][] {
   return [
-    [...RESULTS_HEADER, "index", "value", "engine"],
+    [...RESULTS_HEADER, "index", "value", "low", "high", "engine"],
     ...results.flatMap((r) =>
       r.slices.flatMap((s) =>
         r.parameters.flatMap((p, i) =>
@@ -180,11 +183,24 @@ export function resultsTable(results: TimedResult[]): OutCell[][] {
             p,
             c.label,
             Number.isFinite(c.values[i]) ? c.values[i] : "not available",
+            bound(c.low, i),
+            bound(c.high, i),
             r.engine,
           ]),
         ),
       ),
     ),
+  ];
+}
+
+function intervalRows({ intervals, slices }: TimedResult): OutCell[][] {
+  if (!intervals) return [["intervals", "not computed"]];
+  const { level, resamples, seed, outputs, milliseconds, droppedDraws } = intervals;
+
+  return [
+    ["intervals", `low and high are ${100 * level}% bootstrap intervals from ${resamples} resamples (seed ${seed}), for ${outputs} of ${slices.length} outputs`],
+    ["time of the intervals in seconds", milliseconds / 1000],
+    ...(droppedDraws > 0 ? [["draws left out, because they gave no number", droppedDraws]] : []),
   ];
 }
 
@@ -200,7 +216,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
   return [
     ...results.map((r) => ({
       name: r.method,
-      rows: [[...RESULTS_HEADER, ...(r.slices[0]?.columns.map((c) => c.label) ?? [])], ...resultRows(r)],
+      rows: [[...RESULTS_HEADER, ...(r.slices[0]?.columns.flatMap((c) => [c.label, `${c.label} low`, `${c.label} high`]) ?? [])], ...resultRows(r)],
     })),
     {
       name: "About",
@@ -219,6 +235,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
           [r.method, settings(r) || "default settings"],
           ["engine", r.engine],
           ["calculation time in seconds", r.milliseconds / 1000],
+          ...intervalRows(r),
           ...(r.warnings ?? []).map((w): OutCell[] => ["warning", w]),
           ...r.slices.flatMap((s): OutCell[][] =>
             s.fit
