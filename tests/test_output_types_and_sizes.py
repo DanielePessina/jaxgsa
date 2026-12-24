@@ -137,6 +137,11 @@ LARGE = {
     ),
     "pce-batches": _given_data(jaxgsa.pce, ("ST", 0), ("cv_rmse", 1), batch_size=100),
     "shapley": _given_data(jaxgsa.shapley, ("Sh", 0), ("Sh_conf", 0), **BOOT),
+    "ot-raw": _given_data(
+        jaxgsa.optimal_transport,
+        *(("ot", 0), ("S1", 0), ("ot_conf", 0)),
+        **{"mode": "multivariate", "standardize_outputs": False, **BOOT},
+    ),
     "vkoga": _given_data(
         jaxgsa.vkoga,
         *(("S_TC", 0), ("explained_variance", 0), ("rmse", 1), ("variance", 2)),
