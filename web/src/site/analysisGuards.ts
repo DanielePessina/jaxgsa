@@ -1,11 +1,9 @@
 /**
- * Pure checks the Analyze step runs before and after a fit: the PCE order
- * field, the run token that drops stale results, and the fit-quality and
- * low-N messages shown on result cards. They have no React or wasm
- * dependencies, so they are cheap to test.
+ * Pure checks around a fit: the PCE order field, and the messages about fit
+ * quality and short eFAST curves.
  */
 
-import type { PceDiagnostics } from "@/jaxgsa/pce/analyze";
+import type { FitQuality } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
 export const POORFIT_THRESHOLD = 0.5;
@@ -44,31 +42,8 @@ export function parseOrder(text: string): OrderParse {
   return { ok: true, value };
 }
 
-/**
- * A run token. `start()` begins a run and returns its token. `cancel()`
- * makes every earlier token stale. A loop that awaits between methods checks
- * `isCurrent(token)` after each await and drops its result when it is stale.
- */
-export interface RunGuard {
-  start: () => number;
-  cancel: () => void;
-  isCurrent: (token: number) => boolean;
-}
-
-export function createRunGuard(): RunGuard {
-  let current = 0;
-
-  return {
-    start: () => ++current,
-    cancel: () => {
-      current += 1;
-    },
-    isCurrent: (token) => token === current,
-  };
-}
-
 /** Fit quality of one output slice, labelled for messages. */
-export interface SliceFit extends PceDiagnostics {
+export interface SliceFit extends FitQuality {
   label: string;
 }
 

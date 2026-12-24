@@ -11,7 +11,9 @@ import { ishigami } from "@/jaxgsa/benchmarks";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { loadKucherenkoGolden } from "@/goldens";
 import { kucherenkoBaseN, kucherenkoRuns, sampleKucherenkoDesign } from "./sample";
-import { ISHIGAMI_PROBLEM } from "@/site/engine";
+import { demoById } from "@/site/demos";
+
+const ISHIGAMI_PROBLEM = demoById("ishigami").problem;
 
 /**
  * Verify the intended sharing structure of a block-major design:
