@@ -1383,3 +1383,34 @@ def test_a_constant_resample_counts_as_the_point_estimate(mode, standardize, x64
     assert result.ci is not None and result.ci.replicates is not None
     draws, point = np.asarray(result.ci.replicates["ot"])[constant], np.asarray(result.ot)
     np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
+
+
+@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
+@pytest.mark.parametrize("x64", [False, True])
+def test_the_coding_of_a_rare_event_does_not_change_the_intervals(mode, x64):
+    """0/1 and 5/6 are the same event, and the indices ignore an offset."""
+    n = 203
+    X = np.random.default_rng(0).random((n, 3))
+    Y = np.zeros((n, 1, 2))
+    Y[:3, :, 0] = 1
+    Y[-3:, :, 1] = 1
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+        a, b = (
+            analyze(
+                problem,
+                jnp.asarray(X),
+                jnp.asarray(Y + offset),
+                mode=mode,
+                n_classes=7,
+                n_bootstrap=60,
+                key=jax.random.key(2),
+                verbose=False,
+            )
+            for offset in (0, 5)
+        )
+    for name in ("ot", "ot_conf", "S1", "S1_conf"):
+        np.testing.assert_allclose(
+            getattr(a, name), getattr(b, name), atol=1e-10 if x64 else 1e-4, err_msg=name
+        )

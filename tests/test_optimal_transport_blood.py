@@ -189,6 +189,11 @@ def test_a_resample_of_equal_points_counts_as_the_point_estimate(mode, dtype):
     rows = draw_row_matrix(jax.random.split(jax.random.key(2))[0], 60, 203)
     constant = np.asarray((rows >= 3).all(axis=1))
     assert constant.any() and not constant.all()
+    by_jax, _ = _run(X, Y, "jax", mode=mode, **options)
+    # A few solves of the JAX engine stop at max_iter in float32, and it warns about them.
+    atol = 2e-3 if dtype == "float32" else 1e-8
+    for name in ("ot_conf", "S1_conf"):
+        np.testing.assert_allclose(getattr(result, name), getattr(by_jax, name), atol=atol)
     draws, point = np.asarray(result.ci.replicates["ot"])[constant], np.asarray(result.ot)
     np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
 
