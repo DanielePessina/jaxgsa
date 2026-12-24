@@ -54,24 +54,91 @@ def _indices(X, Y):
 
 
 def test_indices_match_float64_and_return_float32(x64):
-    """T4: eager, ``jit`` and ``vmap`` all give the float64 answer as float32."""
+    """T4: the float64 answer comes back as float32."""
     X, Y = (jnp.asarray(a) for a in _data())
+    _close(_indices(X, Y), _wide(_indices))
+
+
+def test_transforms_match_float64_when_x64_is_on():
+    """T4: with x64 on, ``jit`` and ``vmap`` run the float64 fit too."""
     want = _wide(_indices)
-    _close(_indices(X, Y), want)
-    _close(jax.jit(_indices)(X, Y), want)
-    by_output = jax.vmap(lambda y: _indices(X, y), in_axes=1)(Y)
-    _close(by_output, want)
+    with jax.enable_x64(True):
+        X, Y = (jnp.asarray(a) for a in _data())
+        _close(jax.jit(_indices)(X, Y), want)
+        _close(jax.vmap(lambda y: _indices(X, y), in_axes=1)(Y), want)
+
+
+# With x64 off, JAX cannot transform a float64 trace, so these keep float32.
+# Each takes a function of a vector and returns the function to call on it.
+TRANSFORMS = {
+    "jit": jax.jit,
+    "jit-of-closed-over-data": lambda f: lambda c: jax.jit(lambda s: s * f(c))(1.0),
+    "vmap": lambda f: lambda c: jax.vmap(f)(jnp.stack([c, c + 0.1])),
+    "jit-vmap": lambda f: lambda c: jax.jit(jax.vmap(f))(jnp.stack([c, c + 0.1])),
+    "vmap-jit": lambda f: lambda c: jax.vmap(jax.jit(f))(jnp.stack([c, c + 0.1])),
+    "jacfwd": jax.jacfwd,
+    "jit-jacfwd": lambda f: jax.jit(jax.jacfwd(f)),
+    "jacfwd-jit": lambda f: jax.jacfwd(jax.jit(f)),
+    "jit-jvp": lambda f: jax.jit(lambda c: jax.jvp(f, (c,), (c + 1.0,))[1]),
+    "jit-vmap-jacfwd": lambda f: lambda c: jax.jit(jax.vmap(jax.jacfwd(f)))(jnp.stack([c, c])),
+    "jit-jacfwd-jacfwd": lambda f: jax.jit(jax.jacfwd(jax.jacfwd(f))),
+    "map": lambda f: lambda c: jax.lax.map(f, jnp.stack([c, c + 0.1])),
+    "scan": lambda f: lambda c: jax.lax.scan(lambda s, _: (s, f(s)), c, length=2)[1],
+    "checkpoint": lambda f: jax.jit(jax.jacfwd(jax.checkpoint(f))),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "widths"),
+    [(name, {}) for name in TRANSFORMS]
+    + [
+        (name, widths)
+        for name in ("jit-vmap", "vmap-jit", "jit-jacfwd", "jacfwd-jit")
+        for widths in ({"batch_size": 60}, {"slice_chunk_size": 1})
+    ],
+)
+def test_transforms_run_when_x64_is_off(name, widths, monkeypatch):
+    """T4: every transform gives what it gives on the plain float32 fit."""
+    X, Y = (jnp.asarray(a[:150]) for a in _data())
+    directions = jnp.asarray(np.random.default_rng(1).random((2, *X.shape)), jnp.float32) / 100
+
+    def f(c):
+        moved = X + jnp.tensordot(c, directions, 1)
+        return hdmr.indices(PROBLEM, moved, Y, order=2, max_iter=5, n_intervals=1, **widths).ST
+
+    c = jnp.zeros(2, jnp.float32)
+    with jax.enable_x64(False):
+        got = TRANSFORMS[name](f)(c)
+        monkeypatch.setattr(hdmr_impl, "runs_on_cpu", lambda *arrays: False)
+        want = TRANSFORMS[name](f)(c)
+    assert got.dtype == np.float32 and np.isfinite(got).all()
+    np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-6)
+
+
+def test_shapley_indices_run_under_transforms():
+    """T4: the HDMR backend of Shapley effects goes through the same fit."""
+    X, Y = (jnp.asarray(a[:150]) for a in _data())
+
+    def total(s):
+        out = shapley.indices(PROBLEM, X * s, Y, backend="hdmr", order=2, n_intervals=1)
+        return jax.tree.leaves(out)[0]
+
+    s = jnp.float32(0.99)
+    with jax.enable_x64(False):
+        assert np.isfinite(jax.jit(jax.jacfwd(total))(s)).all()
+        np.testing.assert_allclose(jax.jit(total)(s), total(s), atol=5e-2)
 
 
 def test_forward_gradient_matches_float64(x64):
-    """T4: ``jacfwd`` goes through the casts."""
+    """T4: ``jacfwd`` of the fit, in either precision."""
 
     def jac(X, Y):
         return jax.jacfwd(lambda s: _indices(X, jnp.sin(s * Y)).ST)(jnp.ones((), Y.dtype))
 
     X, Y = (jnp.asarray(a) for a in _data())
     # The primal is rounded to float32 before the fit, so the tolerance is wider.
-    _close(jac(X, Y), _wide(jac), atol=1e-4)
+    # With x64 off the fit itself is float32.
+    _close(jac(X, Y), _wide(jac), atol=1e-4 if x64 else 2e-2)
 
 
 @pytest.mark.parametrize("batch_size", [None, 150])

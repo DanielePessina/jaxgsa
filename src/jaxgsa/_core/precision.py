@@ -34,6 +34,7 @@ __all__ = [
     "default_float_dtype",
     "float_eps",
     "in_float64",
+    "is_traced",
     "runs_on_cpu",
     "unit_clip_bounds",
     "warn_on_float64_downcast",
@@ -65,6 +66,20 @@ def runs_on_cpu(*arrays: Any) -> bool:
     return platforms == {"cpu"}
 
 
+def is_traced(*arrays: Any) -> bool:
+    """Report whether a computation on ``arrays`` is traced by a JAX transform.
+
+    Args:
+        *arrays: The operands.
+
+    Returns:
+        True when an operand is a tracer, and inside ``jit`` and the control
+        flow of ``jax.lax`` also when every operand is concrete.
+    """
+    # JAX stages every operation there, so a fresh constant is a tracer too.
+    return any(isinstance(a, jax.core.Tracer) for a in (*arrays, jnp.zeros(())))
+
+
 @jax.jit
 def _narrow(leaves: list[Array]) -> list[Array]:
     """Cast float64 arrays to float32 and int64 arrays to int32."""
@@ -76,9 +91,13 @@ def in_float64(fn: Callable[..., _T], *arrays: Array) -> _T:
     """Run ``fn`` on float32 arrays in float64 and return float32 results.
 
     The x64 flag is set for this call only, on this thread, and the caller's
-    own setting is back when the call returns. It works under ``jit``,
-    ``vmap`` and ``jacfwd``, because the cast back to float32 is part of the
-    computation.
+    own setting is back when the call returns.
+
+    With x64 off, call this on concrete arrays only (see :func:`is_traced`).
+    JAX transforms and lowers a trace after the function has returned, when
+    x64 is off again, and it then mixes float32 and int32 constants into the
+    float64 trace: ``jit(jacfwd(...))`` and ``jacfwd(jit(...))`` raise a dtype
+    error. With x64 on, a trace is safe.
 
     Args:
         fn: Takes ``arrays`` and returns a pytree.

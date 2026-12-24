@@ -477,8 +477,11 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
         ("batch_size", 100),
     )
     key = jax.random.key(3)
-    host = bootstrap_draws_host(key, 3, _hdmr_replicate, (X, Y), static=static)
-    mapped = bootstrap_draws(key, 3, _hdmr_replicate, (X, Y), static=static)
+    # analyze runs both loops in float64 (see _fit_dtype).
+    with jax.enable_x64(True):
+        wide = (jnp.asarray(X, jnp.float64), jnp.asarray(Y, jnp.float64))
+        host = bootstrap_draws_host(key, 3, _hdmr_replicate, wide, static=static)
+        mapped = bootstrap_draws(key, 3, _hdmr_replicate, wide, static=static)
     for name in ("Sa", "Sb", "S", "ST"):
         assert host[name].shape == mapped[name].shape
         np.testing.assert_allclose(

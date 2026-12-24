@@ -129,9 +129,8 @@ def test_indices_clamps_order_without_warning():
 def test_jit_then_eager_shares_the_f_crit_cache(case):
     """Tier T4: ``jit`` traces ``indices``, and must not poison the eager path.
 
-    The jitted values match ``analyze`` to float32 reassociation. The
-    backfitting solve is a long chain of matmuls, and XLA fuses it differently
-    under ``jit``; the measured gap is around 1e-5 on an index in [0, 1].
+    With x64 off, the jitted fit runs in float32 and ``analyze`` in float64
+    (on the CPU), so the values agree to the error of the float32 fit.
 
     H1 regression.
 
@@ -159,7 +158,7 @@ def test_jit_then_eager_shares_the_f_crit_cache(case):
 
     result = hdmr.analyze(problem, X, Y, order=2, max_iter=50)
 
-    np.testing.assert_allclose(np.asarray(ST_jit), np.asarray(result.ST), rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(np.asarray(ST_jit), np.asarray(result.ST), atol=5e-3)
 
 
 def test_indices_is_vmappable(case):

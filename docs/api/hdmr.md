@@ -102,7 +102,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `0.01` | Tikhonov regularization strength. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. On a GPU or TPU, float32 pair indices can come out a few hundredths below float64 (Ishigami, `N = 2000`: `ST` up to 0.018 lower), because a float32 fit uses a larger ridge floor. See [Precision](#precision). |
+| `ridge` | `0.01` | Tikhonov regularization strength. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. Where the fit runs in float32, the pair indices can come out a few hundredths below float64 (Ishigami, `N = 2000`: `ST` up to 0.018 lower), because a float32 fit uses a larger ridge floor. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -126,6 +126,13 @@ data differ from a full float64 run by less than 1e-6 in our tests. The fit
 uses about twice the memory of a float32 fit.
 
 On other backends, and at `order=1`, the fit runs in the precision of the data.
+
+`jaxgsa.hdmr.indices` also keeps the precision of the data inside a JAX
+transform, such as `jax.jit`, `jax.vmap`, `jax.jacfwd` or `jax.lax.map`, when
+`jax_enable_x64` is off. JAX cannot transform a float64 computation while that
+setting is off. A float32 call inside `jax.jit` can therefore differ from the
+same call outside it by the float32 error of the fit, which can reach a few
+hundredths in `S`. With `jax_enable_x64` on, both run in float64.
 
 ## The two fit paths
 

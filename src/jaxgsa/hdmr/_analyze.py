@@ -47,7 +47,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.precision import in_float64, runs_on_cpu
+from jaxgsa._core.precision import in_float64, is_traced, runs_on_cpu, x64_enabled
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import cdf_to_unit_interval
@@ -313,7 +313,8 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
     (:mod:`jaxgsa.hdmr._resample`). Without a bootstrap, one output takes 1.5
     times as long and ten outputs take less time than in float32. Other
     backends keep float32: nobody has measured them, and many GPUs are slow in
-    float64.
+    float64. A fit inside a JAX transform keeps float32 too, unless the caller
+    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`.
 
     Args:
         X: Input samples, shape ``(N, D)``.
@@ -324,9 +325,9 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
         ``float64`` for the case above, else the promoted dtype of the data.
     """
     dtype = np.dtype(jnp.result_type(X, Y))
-    if dtype == np.float32 and min(order, X.shape[1]) >= 2 and runs_on_cpu(X, Y):
-        return np.dtype(np.float64)
-    return dtype
+    if dtype != np.float32 or min(order, X.shape[1]) < 2 or not runs_on_cpu(X, Y):
+        return dtype
+    return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
 
 
 def _resolved_widths(
