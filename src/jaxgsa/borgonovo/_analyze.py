@@ -1058,10 +1058,12 @@ def analyze(
             ``ValueError`` is raised. S1 is never bias-corrected, matching
             SALib.
 
-            The plain delta is positively biased: a KDE separation is
-            a distance, so sampling noise can only push it up. Use
-            ``bias_correct=True`` with ``n_bootstrap >= 100`` when the value
-            matters, not only the ranking.
+            Noise biases the plain delta upward: a KDE separation is a
+            distance, so sampling noise can only push it up. The smoothing
+            of the KDE makes delta too low for an input with a strong
+            effect. The correction does not remove that part, and lowers
+            such a delta further. Pair ``bias_correct=True`` with
+            ``n_bootstrap >= 100``.
         key: A ``jax.random`` key for the bootstrap resampling. Required
             when ``n_bootstrap > 0``. Pass ``jax.random.key(0)`` if you have
             an integer seed.
