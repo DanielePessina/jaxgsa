@@ -1,7 +1,7 @@
 """Check public workflows against an installed wheel, outside the checkout.
 
-``release_smoke.py engine`` also needs the compiled engine. ``release_smoke.py pure`` needs the clear
-error of an installation without it.
+With the argument ``engine``, the compiled engine must also work. With ``pure``, it must be absent
+and ``engine="blood"`` must give the clear error.
 """
 
 import sys
