@@ -847,23 +847,25 @@ def _pawn_bootstrap(
     return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
 
 
-def _nan_where_output_is_nan(pawn: Array, Y_3d: Array) -> Array:
-    """Set every index of an output that holds a NaN to NaN.
+def _nan_where_output_is_not_finite(pawn: Array, Y_3d: Array) -> Array:
+    """Set every index of an output that holds a NaN or an infinity to NaN.
 
     The KS kernel reads only the order of the outputs, and a NaN has no place
     in that order. The sort puts the NaN rows last, in an order that depends
     on the row order of the sample, so the kernel returns a finite number that
-    is not an index of anything.
+    is not an index of anything. An infinity does have a place in the order.
+    It gives NaN too, so that ``"propagate"`` marks a failed run in PAWN as it
+    does in rank, HSIC and Borgonovo.
 
     Args:
         pawn: Indices or bootstrap draws, shape ``(..., T, K, D)``.
         Y_3d: Output array, shape ``(N, T, K)``.
 
     Returns:
-        ``pawn`` with NaN for the outputs that hold a NaN.
+        ``pawn`` with NaN for the outputs that hold a NaN or an infinity.
     """
-    has_nan = jnp.isnan(Y_3d).any(axis=0)
-    return jnp.where(has_nan[..., None], jnp.nan, pawn)
+    finite = jnp.isfinite(Y_3d).all(axis=0)
+    return jnp.where(finite[..., None], pawn, jnp.nan)
 
 
 def _warn_all_empty(n_valid: np.ndarray) -> None:
@@ -1097,7 +1099,7 @@ def analyze(
             non-finite value. ``"raise"`` (default) refuses the sample,
             ``"drop"`` removes those rows and analyzes the rest, and
             ``"propagate"`` warns and computes anyway. Every index of an
-            output that holds a NaN is then NaN. ``X`` and ``Y`` are
+            output that holds a NaN or an infinity is then NaN. ``X`` and ``Y`` are
             checked together, so a bad input takes its own output with it.
             See :mod:`jaxgsa._core.invalid`.
         verbose: If ``True`` (default), print a short summary to stdout: the
@@ -1194,7 +1196,7 @@ def analyze(
     # "skip" checks nothing, so its report never names "Y".
     bad_output = "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
-        pawn_3d = _nan_where_output_is_nan(pawn_3d, Y_3d)
+        pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
 
     pawn_conf: Array | None = None
@@ -1205,7 +1207,7 @@ def analyze(
             bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
         )
         if bad_output:
-            boot_stack = _nan_where_output_is_nan(boot_stack, Y_3d)
+            boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
 
         # Squeeze the point estimate and the draws to the caller's own
         # layout first; interval() returns conf/ci already at that layout.
