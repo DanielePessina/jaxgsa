@@ -1297,8 +1297,10 @@ class TestJointMemoryWarning:
     def test_estimate_scales_as_blocks(self):
         from jaxgsa.optimal_transport._analyze import _joint_peak_bytes
 
-        assert _joint_peak_bytes(16384, 656, jnp.float32) == 4 * 16384 * 656 * 4
-        assert _joint_peak_bytes(100, 10, jnp.float64) == 4 * 100 * 10 * 8
+        assert _joint_peak_bytes(16384, 656, jnp.float32) == 10 * 16384 * 656 * 4
+        assert _joint_peak_bytes(100, 10, jnp.float64) == 10 * 100 * 10 * 8
+        # Too wide for Newton steps: only the scaling updates run.
+        assert _joint_peak_bytes(8192, 4096, jnp.float64) == 4 * 8192 * 4096 * 8
 
     def test_warns_when_budget_is_tiny(self):
         from jaxgsa._core import batching
