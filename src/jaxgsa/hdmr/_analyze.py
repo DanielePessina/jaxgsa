@@ -11,7 +11,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from functools import lru_cache, partial
 from types import MappingProxyType
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -26,6 +26,7 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     ScalarCheck,
@@ -34,6 +35,7 @@ from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
     gates,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -79,6 +81,7 @@ from jaxgsa.problem import Problem
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
 _IRREGULAR_KWARGS = (
+    "engine",
     "order",
     "max_iter",
     "n_intervals",
@@ -556,6 +559,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> HDMRResult | IrregularResult:
     """Compute sensitivity indices via RS-HDMR (public entry point).
 
@@ -609,8 +613,19 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
+        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
+            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel
+            from the separate ``jaxgsa-blood`` package. It uses the same draws
+            and gives the same values to within rounding. The point estimates
+            come from JAX either way, so it needs ``n_bootstrap`` above 0. It
+            needs a fit in float64, which is every such fit of float32 or
+            float64 data on the CPU, two or more inputs, ``order=2`` and at
+            least as many rows as pair coefficients. It does not take
+            ``batch_size`` or ``slice_chunk_size``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
+            does not load.
         ValueError: If ``X`` or ``Y`` violates the shared shape contract, or
             ``problem`` has categorical parameters. The B-spline component
             functions need an orderable axis, which an unordered level code
@@ -656,12 +671,26 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
             positive_int("batch_size", batch_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax"
+                or (
+                    n_bootstrap > 0
+                    and order == 2
+                    and batch_size is None
+                    and slice_chunk_size is None
+                ),
+                "engine='blood' only runs the order-2 bootstrap: it needs n_bootstrap above 0 "
+                "and order=2, and does not support batch_size or slice_chunk_size",
+            ),
         ),
         # An invalid order is refused by the checks above; do not size its floor.
         min_kept=_min_rows(problem.n_params, order, n_intervals) if order in (1, 2) else 0,
         # hdmr warns below, with the variance its fit divides by.
         warn_zero_variance=False,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.hdmr.analyze")  # before any work, in case it is missing
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (a variance below the
@@ -685,6 +714,24 @@ def analyze(
         )
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    if engine == "blood":
+        # The bootstrap kernel reads one dtype. The JAX fit promotes to the same one.
+        X, Y = (a.astype(jnp.result_type(X, Y, float)) for a in (X, Y))
+        N, D = X.shape
+        if not can_resample(
+            N,
+            D,
+            math.prod(Y.shape[1:]),
+            order=min(order, D),
+            n_intervals=n_intervals,
+            dtype=_fit_dtype(X, Y, order),
+        ):
+            raise ValueError(
+                "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. It needs a fit in "
+                "float64, two or more inputs, at least as many rows as pair coefficients "
+                "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
+                "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
+            )
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
@@ -731,6 +778,7 @@ def analyze(
         key=key,
         keep_replicates=keep_replicates,
         zero_var=None if zero_stats is None else zero_stats[0],
+        engine=engine,
     )
     # Li et al. (2010) attach a precondition to every index this fit reports:
     # the per-term S values must sum to about 1 (their Eq. 24). The shortfall
@@ -780,7 +828,12 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("fit + estimator (includes compile on the first call)", elapsed)],
-            notes=[f"order: {order}", slice_note, batch_note],
+            notes=[
+                f"order: {order}",
+                slice_note,
+                batch_note,
+                *(["bootstrap engine: blood"] if engine == "blood" else []),
+            ],
             index_name="ST",
             values=result.ST,
             conf=result.ST_conf,
@@ -1138,6 +1191,12 @@ def _bootstrap_basis(
     return (build_basis(X_n, c2, beta2, n_intervals=n_intervals),)
 
 
+def _pair_totals(S: Array, D: int, n_intervals: int) -> Array:
+    """Return ``ST`` from the order-2 ``S``, over any leading axes."""
+    c2 = jnp.asarray(_get_hdmr_static_data(D, 2, n_intervals).c2, dtype=int)
+    return _compute_ST(S, c2, jnp.zeros((0, 3), dtype=int), D)
+
+
 def _hdmr_replicate(
     rows: Array,
     X: Array,
@@ -1172,9 +1231,7 @@ def _hdmr_replicate(
                 ridge=float(ridge),
             )
         )
-        c2 = jnp.asarray(_get_hdmr_static_data(D, 2, n_intervals).c2, dtype=int)
-        no_triples = jnp.zeros((0, 3), dtype=int)
-        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _compute_ST(S, c2, no_triples, D)}
+        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _pair_totals(S, D, n_intervals)}
     core = _hdmr_core(
         problem,
         X[rows],
@@ -1261,6 +1318,7 @@ def _bootstrap_indices(
     ridge: float,
     slice_chunk_size: int | None,
     batch_size: int | None,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> dict[str, Array]:
     """Refit the expansion on ``n_bootstrap`` row resamples.
 
@@ -1295,6 +1353,8 @@ def _bootstrap_indices(
         ridge: Tikhonov regularization strength.
         slice_chunk_size: Output slices per vmap batch, or ``None``.
         batch_size: Rows per fit batch, or ``None``.
+        engine: As in :func:`analyze`, which refuses a fit that
+            :mod:`jaxgsa.hdmr._resample` does not serve.
 
     Returns:
         One stacked draw array per index field, each with a leading axis of
@@ -1313,6 +1373,7 @@ def _bootstrap_indices(
             ridge=ridge,
             slice_chunk_size=slice_chunk_size,
             batch_size=batch_size,
+            engine=engine,
         )
         return in_float64(draws_f64, X, Y)
     N, D = X.shape
@@ -1337,21 +1398,35 @@ def _bootstrap_indices(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
     )
-    return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
+    static: dict[str, Any] = {
+        "problem": problem,
+        "order": order,
+        "max_iter": max_iter,
+        "n_intervals": n_intervals,
+        "ridge": ridge,
+        "slice_chunk_size": slice_chunk_size,
+        "batch_size": batch_size,
+    }
+    if engine == "jax":
+        return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
+            key, n_bootstrap, _hdmr_replicate, (X, Y, *basis), static=tuple(static.items())
+        )
+    from jaxgsa.hdmr import _blood
+
+    Sa, S = _blood.bootstrap_indices(
         key,
         n_bootstrap,
-        _hdmr_replicate,
-        (X, Y, *basis),
-        static=(
-            ("problem", problem),
-            ("order", order),
-            ("max_iter", max_iter),
-            ("n_intervals", n_intervals),
-            ("ridge", ridge),
-            ("slice_chunk_size", slice_chunk_size),
-            ("batch_size", batch_size),
-        ),
+        _prepare_Y(Y)[0],
+        *basis,
+        D=D,
+        n_intervals=n_intervals,
+        max_iter=max_iter,
+        ridge=float(ridge),
+        by_jax=partial(_hdmr_replicate, X=X, Y=Y, B=basis[0], **static),
     )
+    # The field order of the JAX engine, whose lax.map sorts the keys. The
+    # warning about NaN draws lists the fields in this order.
+    return {"S": S, "ST": _pair_totals(S, D, n_intervals), "Sa": Sa, "Sb": S - Sa}
 
 
 def _analyze_hdmr_core(
@@ -1372,6 +1447,7 @@ def _analyze_hdmr_core(
     key: Array | None = None,
     keep_replicates: bool = False,
     zero_var: Array | None = None,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> HDMRResult:
     """Fit RS-HDMR on an already-canonical Y (no re-validation, no warn).
 
@@ -1453,6 +1529,7 @@ def _analyze_hdmr_core(
             :func:`analyze` has already computed it for its warning. The fit
             on all rows reuses it; ``None`` makes the fit compute it. The
             bootstrap refits compute their own.
+        engine: Engine of the bootstrap refits; see :func:`analyze`.
 
     Returns:
         HDMRResult with per-term indices Sa, Sb, S, per-parameter ST,
@@ -1550,6 +1627,7 @@ def _analyze_hdmr_core(
             ridge=ridge,
             slice_chunk_size=slice_chunk_size,
             batch_size=batch_size,
+            engine=engine,
         )
         # Squeeze before calling interval(): it reads no shape of its own,
         # so points and draws must already be at the layout the result

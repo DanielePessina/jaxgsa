@@ -21,6 +21,8 @@ permissions:
 
 jobs:
   resolve:
+    # Engines have their own tags, such as blood-v0.1.0, and their own workflow.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.release.outputs.sha }}

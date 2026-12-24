@@ -1,0 +1,151 @@
+"""The ``engine="blood"`` of ``pce.analyze`` against JAX.
+
+Both engines get the same bootstrap draws, so every draw must agree. The
+comparison tests need the ``jaxgsa-blood`` package, which is not a dependency.
+Without it they are skipped.
+"""
+
+import importlib
+import sys
+import warnings
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import jaxgsa
+from jaxgsa import pce
+
+try:
+    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "pce")
+except (ImportError, OSError):
+    _MISSING = True
+needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+
+PROBLEM = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
+
+
+def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 300):
+    X = np.random.default_rng(0).random((n, 3))
+    c = np.arange(1, 1 + int(np.prod(shape)))
+    Y = np.sin(3 * X[:, :1]) * c + X[:, 1:2] * X[:, 2:] + 5
+    return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
+
+
+def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[str]]:
+    """Assert equal results, draws and warnings; return the result and the warnings."""
+    kwargs = {"n_bootstrap": 20, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
+    results, messages = [], []
+    for engine in ("jax", "blood"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            # Not from the engines: two test processes share one compile cache.
+            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+            results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
+        messages.append([str(w.message) for w in caught])
+    ref, got = results
+    assert messages[0] == messages[1]
+    pairs = {f: (getattr(ref, f), getattr(got, f)) for f in ("S1", "ST", "S1_conf", "S2_conf")}
+    pairs |= {f"{f} draws": (a, got.ci.replicates[f]) for f, a in ref.ci.replicates.items()}
+    for name, (a, b) in pairs.items():
+        assert (a.shape, a.dtype) == (b.shape, b.dtype), name
+        limit = tol or (1e-4 if Y.dtype == jnp.float32 else 1e-10)
+        np.testing.assert_allclose(b, a, atol=limit, rtol=0, err_msg=name)
+    return got, messages[0]
+
+
+@needs_blood
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
+def test_same_result(dtype, shape):
+    with jax.enable_x64(dtype == "float64"):
+        assert not _compare(*_data(shape, dtype))[1]
+
+
+@needs_blood
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"order": 1},
+        {"order": 6},
+        {"ridge": 0.0},
+        {"ridge": 1e-3},
+        {"ci_method": "gaussian", "conf_level": 0.8},
+    ],
+    ids=str,
+)
+def test_same_result_with_options(options):
+    with jax.enable_x64(True):
+        _compare(*_data((2,)), **options)
+
+
+@needs_blood
+def test_inputs_that_do_not_fill_their_bounds():
+    with jax.enable_x64(True):
+        X, Y = _data((2,), n=600)
+        _compare(0.3 * X, Y, tol=1e-7, order=5)
+
+
+@needs_blood
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_resamples_that_the_kernel_cannot_fit_are_fitted_by_qr(dtype):
+    """20 terms on 24 rows: most resamples hold fewer distinct rows than terms."""
+    with jax.enable_x64(dtype == "float64"):
+        X, Y = _data((), dtype, n=24)
+        got, _ = _compare(X, Y, tol=1e-2 if dtype == "float32" else 1e-6, fit_ratio=1.0)
+        assert np.isfinite(got.ci.replicates["ST"]).all()
+
+
+@needs_blood
+def test_a_singular_design():
+    """A two-level input at order 3: the ridge decides some directions."""
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        _compare(X.at[:, 0].set(jnp.round(X[:, 0])), Y, tol=1e-6)
+
+
+@needs_blood
+def test_a_constant_resample_is_nan():
+    with jax.enable_x64(True):
+        X, Y = _data((2,), n=60)
+        Y = Y.at[:, 1].set(0.1).at[7, 1].set(0.3)
+        got, messages = _compare(X, Y, order=2)
+        nan = np.isnan(got.ci.replicates["ST"])
+        assert nan[:, 1].any() and not nan[:, 0].any()
+        assert any("NaN" in m for m in messages)
+
+
+@needs_blood
+@pytest.mark.parametrize("policy", ["drop", "propagate", "skip"])
+def test_same_handling_of_invalid_outputs(policy):
+    with jax.enable_x64(True):
+        X, Y = _data((3,))
+        _compare(X, Y.at[5, 1].set(jnp.nan), on_invalid=policy)
+
+
+@needs_blood
+def test_a_fit_over_the_memory_budget_is_refused():
+    X, Y = _data((), "float32", n=2000)
+    old = jaxgsa.config.get_memory_budget()
+    jaxgsa.config.set_memory_budget(200_000, unit="b")
+    try:
+        with pytest.raises(ValueError, match="row batches"):
+            pce.analyze(PROBLEM, X, Y, engine="blood", n_bootstrap=3, key=0, verbose=False)
+    finally:
+        jaxgsa.config.set_memory_budget(old)
+
+
+def test_the_engine_argument_is_checked(monkeypatch):
+    X, Y = _data((), "float32")
+    boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
+    with pytest.raises(ValueError, match="engine"):
+        pce.analyze(PROBLEM, X, Y, engine="rust", **boot)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="batch_size"):
+        pce.analyze(PROBLEM, X, Y, engine="blood", batch_size=50, **boot)
+    with pytest.raises(ValueError, match="n_bootstrap"):
+        pce.analyze(PROBLEM, X, Y, engine="blood", verbose=False)
+    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
+    with pytest.raises(ImportError, match=r"jaxgsa\.pce.*jaxgsa-blood"):
+        pce.analyze(PROBLEM, X, Y, engine="blood", **boot)

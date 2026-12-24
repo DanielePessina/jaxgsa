@@ -49,7 +49,7 @@ from __future__ import annotations
 import math
 import warnings
 from functools import partial
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -61,7 +61,8 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
-from jaxgsa._core.entry import _user_stacklevel, at_least, prepare, require
+from jaxgsa._core.engines import load_engine
+from jaxgsa._core.entry import _user_stacklevel, at_least, one_of, prepare, require
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -76,13 +77,14 @@ from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._bands import hsic_sums
+from jaxgsa.hsic._blood import hsic_values
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
-_IRREGULAR_KWARGS = ("n_perms", "key", "bandwidth", "on_invalid")
+_IRREGULAR_KWARGS = ("n_perms", "key", "bandwidth", "on_invalid", "engine")
 
 _MIN_SAMPLES = 4
 
@@ -1332,6 +1334,7 @@ def _run_kernel(
     n_perms: int,
     bandwidth: float,
     plan: _Plan,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array, Array, Array]:
     """Compute the indices and p-values of every output slice.
 
@@ -1356,10 +1359,14 @@ def _run_kernel(
         n_perms: Number of permutations.
         bandwidth: Multiplier on the median-heuristic bandwidth.
         plan: Chunk widths from :func:`_plan`.
+        engine: What computes the HSIC values; see :func:`analyze`.
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
+    if engine == "blood":
+        values = hsic_values(X_unit, Y_cols, keys, n_perms=n_perms, bandwidth=bandwidth)
+        return _combine(*values, zero_var, constant_input, n_perms=n_perms)
     x_med, y_med = _medians(X_unit, Y_cols)
     data = (X_unit, Y_cols, x_med, y_med)
     plain = runs_on_cpu(*data) and not is_traced(*data, keys)
@@ -1752,6 +1759,20 @@ def indices(
         TypeError: If the float width of ``X`` or ``Y`` has no unsigned
             integer counterpart for the median-heuristic selection.
     """
+    return _indices(problem, X, Y, n_perms=n_perms, key=key, bandwidth=bandwidth, engine="jax")
+
+
+def _indices(
+    problem: Problem,
+    X: Array,
+    Y: Array,
+    *,
+    n_perms: int,
+    key: Array | int,
+    bandwidth: float,
+    engine: Literal["jax", "blood"],
+) -> HSICIndices:
+    """:func:`indices` with a choice of ``engine``; only ``"jax"`` can be traced."""
     key = as_key(key, "hsic")
     _check_sample_size(X.shape[0])
     D = problem.n_params
@@ -1770,7 +1791,7 @@ def indices(
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize
     plan = _plan(D, N, itemsize)
     r2_all, t_all, p_all, raw_all = _run_kernel(
-        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan
+        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan, engine
     )
     return HSICIndices(
         R2=layout.squeeze(r2_all.reshape(T, K, D)),
@@ -1790,6 +1811,7 @@ def analyze(
     bandwidth: float = 1.0,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> HSICResult | IrregularResult:
     """Compute HSIC (Hilbert-Schmidt Independence Criterion) sensitivity indices.
 
@@ -1900,6 +1922,13 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``T``. Pass ``False`` for a silent run.
+        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs them in a compiled CPU kernel from the
+            separate ``jaxgsa-blood`` package. It uses the same permutations
+            and gives the same indices to within rounding. It works in float64
+            for float32 data too. A permutation that ties with the data in
+            exact arithmetic always counts.
+
     Returns:
         An :class:`HSICResult` with ``R2``, ``T``, ``p_values``, and
         ``hsic_raw``, each shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)``, the
@@ -1909,6 +1938,8 @@ def analyze(
         without it.
 
     Raises:
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
+            does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``n_perms < 1``,
             ``N < 4``, ``bandwidth`` is non-positive or non-finite,
@@ -1956,9 +1987,12 @@ def analyze(
                 bandwidth > 0 and math.isfinite(bandwidth),
                 f"bandwidth must be positive and finite, got {bandwidth}",
             ),
+            one_of("engine", engine, ("jax", "blood")),
         ),
         min_kept=_MIN_SAMPLES,
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.hsic.analyze")  # before any work, in case it is missing
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
     # A sample count, not a scalar argument: it is checked once the shape
@@ -1975,13 +2009,14 @@ def analyze(
     _warn_collapsed_median(problem, X, ctx.Y3, _user_stacklevel())
 
     t0 = _verbose.tic()
-    r2_all, t_all, p_all, raw_all = indices(
+    r2_all, t_all, p_all, raw_all = _indices(
         problem,
         X,
         ctx.Y3,
         n_perms=n_perms,
         key=key,
         bandwidth=bandwidth,
+        engine=engine,
     )
 
     if on_invalid != "skip":
