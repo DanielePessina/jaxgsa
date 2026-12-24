@@ -19,7 +19,7 @@ export function Estimate({ value, low, high, decimals }: { value: number; low: n
   const parts = estimateParts(value, low, high, decimals);
 
   if (!parts) return <span className="font-semibold"><NumberView value={value} decimals={decimals} /></span>;
-  const { centre, same, up, down, exponent } = parts;
+  const { centre, same, range, up, down, exponent } = parts;
   const quiet = "font-normal text-muted-foreground";
 
   return (
@@ -27,7 +27,9 @@ export function Estimate({ value, low, high, decimals }: { value: number; low: n
       <span aria-hidden className="inline-flex items-center whitespace-nowrap">
         {exponent !== null && <span className={quiet}>(</span>}
         <span className="font-semibold">{centre}</span>
-        {same === null ? (
+        {range !== null ? (
+          <span className={`text-[0.6875rem] tracking-tight ${quiet}`}>&nbsp;({range})</span>
+        ) : same === null ? (
           <span className={`ml-0.5 inline-flex flex-col text-[0.6875em] leading-[1.05] ${quiet}`}><span>{up}</span><span>{down}</span></span>
         ) : (
           <span className={quiet}>&thinsp;±&thinsp;{same}</span>

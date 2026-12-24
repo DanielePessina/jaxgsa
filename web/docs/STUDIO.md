@@ -8,7 +8,7 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 
 The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
 
-The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
+The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. When the estimate lies outside its interval, the two ends stand in brackets. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
 
 The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 

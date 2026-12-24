@@ -73,7 +73,7 @@ export const METHOD_HELP = {
   borgonovo: {
     question: "How much does the whole distribution of the output move when one input is known?",
     how: "The rows are cut into slices of one input. In each slice, a smooth curve shows how the output values are spread. delta is half the area between this curve and the curve of all rows, averaged over the slices.",
-    read: "From 0 to 1. 0 means that knowing the input does not change the distribution of the output. For an input without effect, noise still pushes the curves apart, so with few rows its delta is above 0.",
+    read: "From 0 to 1. 0 means that knowing the input does not change the distribution of the output. For an input without effect, noise still pushes the curves apart, so with few rows its delta is above 0. For a strong input, delta comes out too low, so its interval can miss the true value.",
     data: "Any set of rows, with an output that takes continuous values. It does not use the ranges of the inputs.",
     sobol: "Sobol indices look at the variance only. delta looks at the whole distribution, so it also sees an input that changes the shape. The S1 next to it is the Sobol S1, estimated from the same slices.",
     references: [
