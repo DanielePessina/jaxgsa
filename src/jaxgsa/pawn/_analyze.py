@@ -69,6 +69,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from jax.typing import DTypeLike
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
@@ -93,6 +94,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _validate_output, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
@@ -627,6 +629,53 @@ def _ks_from_counts(draws: Array, by_class: _ClassOrder, n_classes: int) -> Arra
     return jnp.where(cnt >= 2, num.astype(dtype) / den.astype(dtype), jnp.nan)
 
 
+def _counts_fit(N: int) -> bool:
+    """Report whether the exact integer gaps of ``N`` rows fit their type."""
+    return bool(jax.config.jax_enable_x64) or N <= _MAX_UINT32_N
+
+
+def _draw_rows(subkey: Array, N: int) -> Array:
+    """Draw the rows of one resample. int32 gives the same draw with x64 on and off."""
+    return jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
+
+
+@partial(jax.jit, static_argnames=("n_classes",))
+def _column_orders(bin_idx: Array, Y_cols: Array, n_classes: int) -> tuple[Array, _ClassOrder]:
+    """Return :func:`_class_orders` of every column of ``Y_cols``, stacked first."""
+    return jax.vmap(lambda y: _class_orders(bin_idx, y, n_classes), in_axes=1)(Y_cols)
+
+
+@partial(jax.jit, static_argnames=("n_classes", "statistic", "dtype"))
+def _boot_from_orders(
+    orders: tuple[Array, _ClassOrder],
+    subkeys: Array,
+    n_classes: int,
+    statistic: Literal["median", "max", "mean"],
+    dtype: DTypeLike,
+) -> Array:
+    """PAWN indices of every resample from the columns that are already sorted.
+
+    Args:
+        orders: From :func:`_column_orders`.
+        subkeys: One PRNG key per replicate, shape ``(R,)``.
+        n_classes: Number of bins (static).
+        statistic: Aggregation across bins (static).
+        dtype: Dtype of the KS values (static).
+
+    Returns:
+        PAWN indices, shape ``(R, M, D)``.
+    """
+    N = orders[0].shape[1]
+
+    def one(subkey: Array) -> Array:
+        draws = jnp.zeros(N, dtype=jnp.int32).at[_draw_rows(subkey, N)].add(1)
+        one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
+        ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(*orders)
+        return _aggregate_ks(ks.astype(dtype), statistic)
+
+    return jax.lax.map(one, subkeys)
+
+
 def _boot_columns(
     bin_idx: Array,
     Y_cols: Array,
@@ -657,22 +706,10 @@ def _boot_columns(
     """
     N, M = Y_cols.shape
 
-    def _draw(subkey: Array) -> Array:
-        # int32 keeps the draw identical with x64 on and off.
-        return jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
-
-    if jax.config.jax_enable_x64 or N <= _MAX_UINT32_N:
-        orders, by_class = jax.vmap(lambda y: _class_orders(bin_idx, y, n_classes), in_axes=1)(
-            Y_cols
-        )
-
-        def _from_counts(subkey: Array) -> Array:
-            draws = jnp.zeros(N, dtype=jnp.int32).at[_draw(subkey)].add(1)
-            one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
-            ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(orders, by_class)
-            return _aggregate_ks(ks.astype(jnp.result_type(Y_cols.dtype, jnp.float32)), statistic)
-
-        return jax.lax.map(_from_counts, subkeys)
+    if _counts_fit(N):
+        orders = _column_orders(bin_idx, Y_cols, n_classes)
+        dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
+        return _boot_from_orders(orders, subkeys, n_classes, statistic, dtype)
 
     order = jnp.argsort(Y_cols, axis=0, stable=False)
     y_full = jnp.take_along_axis(Y_cols, order, axis=0)
@@ -683,7 +720,7 @@ def _boot_columns(
     )
 
     def _from_ranks(subkey: Array) -> Array:
-        rows = _draw(subkey)
+        rows = _draw_rows(subkey, N)
         bins_rep = bin_idx[rows]
 
         def _ks_one_col(rank_c: Array, y_c: Array) -> Array:
@@ -844,7 +881,16 @@ def _pawn_bootstrap(
     itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
     cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
     subkeys = _bootstrap_subkeys(key, n_bootstrap)
-    return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
+    if cs < total or not _counts_fit(N):
+        return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
+    dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
+    boot = map_blocks(
+        lambda orders, keys: _boot_from_orders(orders, keys, n_eff, statistic, dtype),
+        (_column_orders(bin_idx, Y_3d.reshape(N, total), n_eff),),
+        subkeys,
+        bytes_per_task=16 * total * D * N * itemsize,
+    )  # (R, T*K, D)
+    return boot.reshape(n_bootstrap, T, K, D)
 
 
 def _nan_where_output_is_not_finite(pawn: Array, Y_3d: Array) -> Array:

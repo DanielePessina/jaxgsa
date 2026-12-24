@@ -45,6 +45,7 @@ from scipy.special import ndtri
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 _T = TypeVar("_T")
@@ -94,6 +95,9 @@ def draw_rows(key: Array, n: int) -> Array:
 # Compiled temporary bytes per index while a block of rows is drawn together:
 # measured 12 for a full block (65 MB of indices use 197 MB), rounded up.
 _DRAW_BYTES_PER_INDEX = 16
+
+# Copies of its operands that one replicate of bootstrap_draws may hold.
+_REPLICATE_COPIES = 3
 
 
 def draw_width(key: Array, n_bootstrap: int, n: int) -> int:
@@ -164,25 +168,23 @@ def _draw_row_matrix(key: Array, n_bootstrap: int, n: int, width: int) -> Array:
     return map_draws(lambda k: draw_rows(k, n), keys, width)
 
 
-@partial(jax.jit, static_argnames=("replicate_fn", "static", "n_bootstrap", "budget"))
+@partial(jax.jit, static_argnames=("replicate_fn", "static", "budget"))
 def _mapped_draws(
-    key: Array,
     operands: tuple[Array, ...],
+    subkeys: Array,
     *,
     replicate_fn: Callable[..., _T],
     static: tuple[tuple[str, Any], ...],
-    n_bootstrap: int,
     budget: int | float,
 ) -> _T:
     """Run the replicates under one cached ``jit`` with a sequential ``lax.map``.
 
     Args:
-        key: PRNG key the split chain starts from.
         operands: Arrays passed to ``replicate_fn``. The first one sets the
             row count.
+        subkeys: One key per replicate, from :func:`_split_chain`.
         replicate_fn: Module-level per-replicate fit.
         static: Hashable keyword arguments for ``replicate_fn``.
-        n_bootstrap: Number of replicates.
         budget: Memory budget in bytes at call time. The fits read it while
             tracing (streamed-versus-single-pass, batch widths), so it is part
             of the cache key and a budget change rebuilds the program. The
@@ -194,7 +196,6 @@ def _mapped_draws(
     del budget
     N = operands[0].shape[0]
     kwargs = dict(static)
-    subkeys = _split_chain(key, n_bootstrap)
 
     def _one(sub: Array) -> _T:
         return replicate_fn(_replicate_rows(sub, N), *operands, **kwargs)
@@ -254,7 +255,8 @@ def bootstrap_draws(
     sequential ``lax.map`` over the replicates, so the program compiles once
     and a repeat call compiles nothing. Each replicate draws ``N`` row
     indices with replacement from its own key, split from ``key`` in order.
-    Only one replicate runs at a time. Peak memory is still higher than in a
+    On the CPU, blocks of replicates run in several threads (see
+    :func:`~jaxgsa._core.threads.map_blocks`). Peak memory is still higher than in a
     Python loop, because the streamed fit's row batches unroll under one jit.
     :func:`bootstrap_draws_host` runs the same draws as a host loop.
 
@@ -274,13 +276,17 @@ def bootstrap_draws(
         The pytree ``replicate_fn`` returns, with every leaf array gaining a
         new leading axis of length ``n_bootstrap``.
     """
-    return _mapped_draws(
-        key,
-        tuple(operands),
+    draws = partial(
+        _mapped_draws,
         replicate_fn=replicate_fn,
         static=_hashable_static(static),
-        n_bootstrap=n_bootstrap,
         budget=get_memory_budget(),
+    )
+    return map_blocks(
+        draws,
+        (tuple(operands),),
+        _split_chain_jit(key, n_bootstrap=n_bootstrap),
+        bytes_per_task=_REPLICATE_COPIES * sum(a.nbytes for a in operands),
     )
 
 
