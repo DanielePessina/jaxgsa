@@ -154,7 +154,8 @@ the cloud, and returns `(K, D)`. It requires a 3-D `Y`. Use it when each
 output is a curve and you want one number for the whole curve.
 
 The last two transport point clouds, which has no closed form, so they run a
-pure-JAX log-domain Sinkhorn solver. They are considerably slower. That is
+iterative solver in pure JAX: Sinkhorn updates, then Newton steps. They are
+considerably slower. That is
 the price of a joint answer.
 
 Here is a small pharmacokinetic model where the choice matters. Two outputs,

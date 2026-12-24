@@ -1,9 +1,11 @@
-"""Log-domain Sinkhorn solver for entropic optimal transport.
+"""Sinkhorn and Newton solver for entropic optimal transport.
 
 This module implements the standard entropic-regularization scheme for
 discrete optimal transport (Cuturi 2013; Peyre & Cuturi 2019,
 "Computational Optimal Transport"). The scaling updates run in the log
-domain for numerical stability.
+domain for numerical stability. After a few updates the solve goes on with
+damped Newton steps on the dual problem, which need far fewer iterations for a
+small epsilon. Both have the same solution.
 
 The ``"multivariate"`` and ``"trajectory"`` modes of
 :func:`jaxgsa.optimal_transport.analyze` use this solver to transport the
@@ -42,6 +44,7 @@ References:
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -57,6 +60,36 @@ _CHECK_EVERY = 10
 # Krylov vectors GMRES keeps before it restarts, in the implicit-derivative
 # solve.
 _GMRES_RESTART = 30
+
+# Scaling updates before the first Newton step. They cost little and bring the
+# potential near enough that most Newton steps need no damping.
+_WARM_UP = 10
+
+# Damping of the Newton steps: the smallest value above 0, the factor between
+# two values, and the value at which a solve gives up.
+_DAMPING_MIN = 1e-3
+_DAMPING_STEP = 8.0
+_DAMPING_MAX = 1e8
+
+# Newton steps at the target epsilon before the solve restarts from
+# 4**_LEVELS times that epsilon.
+_DIRECT_STEPS = 30
+_LEVELS = 6
+
+# Steps and tolerance of the solves at a larger epsilon, and steps of the last
+# solve at the target epsilon.
+_STAGE_STEPS = 30
+_STAGE_TOL = 1e-3
+_LAST_STEPS = 100
+
+# Widest class that starts with Newton steps after the warm-up. One step costs
+# about N P^2 / 2 for the Hessian, against 2 N P for a scaling update. So a wider
+# class runs its scaling updates first, and Newton steps only if they fail.
+_NEWTON_MAX_WIDTH = 1024
+
+# Most entries of the (N, P) kernel of such a wide class. Newton steps hold
+# several more blocks of that size. Above the limit only scaling updates run.
+_NEWTON_MAX_SIZE = 2**24
 
 
 def _log_kernel(C: Array, epsilon: Array, scale: Array) -> tuple[Array, Array]:
@@ -84,8 +117,42 @@ def _log_source(C: Array) -> Array:
     return jnp.full((N,), -jnp.log(N), dtype=C.dtype)
 
 
+class _Potential(NamedTuple):
+    """The target potential of one solve, in two parts.
+
+    The potential is ``base + shift``, with 0 on the padded entries. Next to an
+    outlier ``base`` can be near 1e4, and its spacing in float32 is then about
+    1e-3. Adding the shift to it would lose the shift, which holds the last
+    Newton steps. So the shift is added after ``log_K + base``, whose entries
+    that matter are small.
+
+    Attributes:
+        base: Potential of the held plan, shape ``(P,)``.
+        shift: Log factors on that plan's columns, shape ``(P,)``.
+        err: L1 target-marginal violation at exit (scalar).
+    """
+
+    base: Array
+    shift: Array
+    err: Array
+
+
+def _factor_limit(dtype: jnp.dtype) -> Array:
+    """Largest |log factor| allowed on the rows and columns of a held plan.
+
+    Plan entries below the smallest normal float count as 0. A factor below
+    its fourth root in size keeps what they would have added below rounding.
+    """
+    return -0.25 * jnp.log(jnp.finfo(dtype).tiny)
+
+
 def _loop_potential(
-    log_K: Array, log_b: Array, log_a: Array, max_iter: Array, tol: Array
+    log_K: Array,
+    log_b: Array,
+    log_a: Array,
+    max_iter: Array,
+    tol: Array,
+    log_f: Array | None = None,
 ) -> tuple[Array, Array]:
     """Run the Sinkhorn loop to its stopping rule.
 
@@ -102,6 +169,8 @@ def _loop_potential(
         log_a: Log source weights, shape ``(N,)``.
         max_iter: Iteration cap (scalar).
         tol: Stopping tolerance on the L1 target-marginal violation.
+        log_f: Source potential to start from, shape ``(N,)``. ``None``
+            starts from 0.
 
     Returns:
         ``(g_safe, err)``: the target potential with the padded entries
@@ -109,12 +178,10 @@ def _loop_potential(
     """
     dtype = log_K.dtype
     N = log_K.shape[0]
+    log_f = jnp.zeros(N, dtype=dtype) if log_f is None else log_f
     a, b = jnp.exp(log_a), jnp.exp(log_b)
     valid = jnp.isfinite(log_b)
-    # Largest |log factor| of a block of matrix-vector steps. Plan entries
-    # below the smallest normal float count as 0; a factor below its fourth
-    # root in size keeps what they would have added below rounding.
-    limit = -0.25 * jnp.log(jnp.finfo(dtype).tiny)
+    limit = _factor_limit(dtype)
 
     def _log_step(log_f: Array) -> tuple[Array, Array]:
         """One iteration in the log domain: the target update, then the source update."""
@@ -165,7 +232,7 @@ def _loop_potential(
     # The first iteration starts from the raw kernel, which can underflow in
     # a whole column, so it runs in the log domain. Its residual counts only
     # if it is also the last.
-    log_f, log_g = _log_step(jnp.zeros(N, dtype=dtype))
+    log_f, log_g = _log_step(log_f)
     plan, err = _plan(log_f, log_g)
     one = jnp.asarray(1, dtype=jnp.int32)
     err = jnp.where(one >= max_iter, err, jnp.inf)
@@ -173,9 +240,202 @@ def _loop_potential(
     return jnp.where(valid, log_g, 0.0), err
 
 
+def _newton_steps(
+    log_K: Array, log_b: Array, log_a: Array, g: Array, max_iter: Array, tol: Array
+) -> tuple[_Potential, Array]:
+    """Raise the dual with damped Newton steps on the target potential.
+
+    With the source potential eliminated, the dual is a smooth concave function
+    of the ``P`` target potentials ``g`` only (Peyre & Cuturi 2019, section
+    4.4). Its gradient is ``b - r``, with ``r`` the target marginal of the plan
+    ``Q`` that has the exact source marginal ``a``. Its negative Hessian is
+    ``diag(r) - Q^T diag(1/a) Q``. ``damping * diag(b)`` is added to it. With no
+    damping a step near the solution squares the error. With a large damping
+    the step is a short move up the gradient, which always raises the dual. A
+    step that fails raises the damping, and a step that works lowers it.
+
+    Args:
+        log_K: Log-kernel, shape ``(N, P)``.
+        log_b: Log target weights, shape ``(P,)``, ``-inf`` on padding.
+        log_a: Log source weights, shape ``(N,)``.
+        g: Target potential to start from, shape ``(P,)``, 0 on padding.
+        max_iter: Largest number of steps, failed ones included (scalar).
+        tol: Stopping tolerance on the L1 target-marginal violation.
+
+    Returns:
+        ``(potential, used)``: the new potential, and the number of steps.
+    """
+    dtype = log_K.dtype
+    a, b = jnp.exp(log_a), jnp.exp(log_b)
+    valid = jnp.isfinite(log_b)
+    limit = _factor_limit(dtype)
+
+    def _base(g: Array) -> tuple[Array, Array, Array]:
+        """The plan of ``g`` with an exact source marginal, and its log row sums."""
+        log_w = log_K + jnp.where(valid, g, -jnp.inf)[None, :]
+        top = log_w.max(axis=1)
+        w = jnp.exp(log_w - top[:, None])
+        total = w.sum(axis=1)
+        return g, w * (a / total)[:, None], top + jnp.log(total)
+
+    def _held(base: tuple[Array, Array, Array], shift: Array) -> tuple[Array, Array, Array]:
+        """Plan, dual rise and residual at ``g + shift``, as factors on the held plan.
+
+        No ``exp`` of the ``(N, P)`` kernel, and no new rounding of
+        ``log_K + g``: in float32 that rounding alone keeps the residual
+        above ``tol``.
+        """
+        w = base[1] * jnp.exp(shift)
+        total = w.sum(axis=1) / a
+        plan = w / total[:, None]
+        return plan, b @ shift - a @ jnp.log(total), jnp.abs(plan.sum(axis=0) - b).sum()
+
+    def _moved(base: tuple[Array, Array, Array], shift: Array):
+        """The same three values from the log domain, with the new held plan."""
+        new = _base(base[0] + shift)
+        rise = b @ shift - a @ (new[2] - base[2])
+        return new, new[1], rise, jnp.abs(new[1].sum(axis=0) - b).sum()
+
+    def _hessian(plan: Array) -> Array:
+        half = plan / jnp.sqrt(a)[:, None]
+        # b b^T removes the null direction, the constant shift of g.
+        return jnp.diag(plan.sum(axis=0)) - half.T @ half + jnp.outer(b, b)
+
+    def _body(state: tuple) -> tuple:
+        base, shift, plan, rise, err, hessian, damping, it = state
+        slope = jnp.where(valid, b - plan.sum(axis=0), 0.0)
+        # A pad has a zero row and column. A 1 on its diagonal keeps its step 0.
+        damped = hessian + jnp.diag(jnp.where(valid, damping * b, 1.0))
+        factor = jax.scipy.linalg.cho_factor(damped, lower=True)
+        step = jax.scipy.linalg.cho_solve(factor, slope)
+        far = ~(jnp.abs(shift + step).max() < limit)
+        base_new, plan_new, rise_new, err_new = jax.lax.cond(
+            far, lambda: _moved(base, shift + step), lambda: (base, *_held(base, shift + step))
+        )
+        # The dual cannot show the last steps, which change it by less than its
+        # rounding. The residual can. Both tests are False for a NaN, which a
+        # failed Cholesky factor gives.
+        good = (rise_new > rise + 1e-4 * (step @ slope)) | (err_new < 0.5 * err)
+        # On a new held plan the shift and the dual rise count from 0 again.
+        zero = jnp.zeros((), dtype)
+        new = (
+            base_new,
+            jnp.where(far, zero, shift + step),
+            plan_new,
+            jnp.where(far, zero, rise_new),
+            err_new,
+        )
+        old = (base, shift, plan, rise, err)
+        base, shift, plan, rise, err = jax.tree.map(lambda x, y: jnp.where(good, x, y), new, old)
+        damping = jnp.where(
+            good,
+            jnp.where(damping > _DAMPING_MIN, damping / _DAMPING_STEP, 0.0),
+            jnp.maximum(damping * _DAMPING_STEP, _DAMPING_MIN),
+        )
+        hessian = jax.lax.cond(good, lambda: _hessian(plan), lambda: hessian)
+        return base, shift, plan, rise, err, hessian, damping, it + 1
+
+    base = _base(g)
+    plan = base[1]
+    zero = jnp.zeros((), dtype)
+    err = jnp.abs(plan.sum(axis=0) - b).sum()
+    base, shift, _, _, err, _, _, used = jax.lax.while_loop(
+        lambda s: ~(s[4] <= tol) & (s[7] < max_iter) & (s[6] < _DAMPING_MAX),
+        _body,
+        (base, jnp.zeros_like(g), plan, zero, err, _hessian(plan), zero, jnp.zeros((), jnp.int32)),
+    )
+    return _Potential(base[0], shift, err), used
+
+
+def _newton_potential(
+    log_K: Array, log_b: Array, log_a: Array, max_iter: Array, tol: Array
+) -> _Potential:
+    """Solve for the target potential: scaling updates, then Newton steps.
+
+    A scaling update gains a fixed factor per iteration, and that factor is
+    near 1 for a small epsilon. So the solve starts with ``_WARM_UP`` updates
+    and goes on with :func:`_newton_steps`. If those do not converge within
+    ``_DIRECT_STEPS``, the solve starts again from a larger epsilon, where the
+    dual is smoother, and divides it by 4 until it reaches the target. Each
+    result, multiplied by 4, starts the next solve. If that fails too, scaling
+    updates use up the iterations that are left.
+
+    A class wider than ``_NEWTON_MAX_WIDTH`` starts with up to ``max_iter``
+    scaling updates. If they do not converge, up to ``max_iter`` Newton steps
+    follow. Above ``_NEWTON_MAX_SIZE`` kernel entries there are no Newton steps.
+
+    Args:
+        log_K: Log-kernel, shape ``(N, P)``.
+        log_b: Log target weights, shape ``(P,)``, ``-inf`` on padding.
+        log_a: Log source weights, shape ``(N,)``.
+        max_iter: Iteration cap (scalar). A Newton step, also a failed one,
+            counts as one iteration.
+        tol: Stopping tolerance on the L1 target-marginal violation.
+
+    Returns:
+        The potential and its residual.
+    """
+
+    def _whole(g: Array, err: Array) -> _Potential:
+        """A potential from the loop, which has no separate shift."""
+        return _Potential(g, jnp.zeros_like(g), err)
+
+    wide = log_K.shape[1] > _NEWTON_MAX_WIDTH
+    if wide and log_K.size > _NEWTON_MAX_SIZE:
+        return _whole(*_loop_potential(log_K, log_b, log_a, max_iter, tol))
+    dtype = log_K.dtype
+    valid = jnp.isfinite(log_b)
+
+    def _better(new: _Potential, old: _Potential) -> _Potential:
+        """The one with the smaller residual. ``old`` if the new one is NaN."""
+        return jax.tree.map(lambda x, y: jnp.where(new.err < old.err, x, y), new, old)
+
+    def _stage(state: tuple) -> tuple:
+        """Solve at ``4**level`` times the target epsilon, from the last result."""
+        g, best, level, it = state
+        last = level == 0
+        shrink = jnp.asarray(0.25, dtype) ** level
+        cap = jnp.minimum(jnp.where(last, _LAST_STEPS, _STAGE_STEPS), max_iter - it)
+        # The larger epsilons only give a start, so they stop early.
+        goal = jnp.where(last, tol, jnp.maximum(tol, _STAGE_TOL))
+        new, used = _newton_steps(log_K * shrink, log_b, log_a, g, cap, goal)
+        # Only a result at the target epsilon counts.
+        candidate = new._replace(err=jnp.where(last, new.err, jnp.inf))
+        return 4.0 * (new.base + new.shift), _better(candidate, best), level - 1, it + used
+
+    warm = max_iter if wide else jnp.minimum(jnp.asarray(_WARM_UP, dtype=jnp.int32), max_iter)
+    start = _whole(*_loop_potential(log_K, log_b, log_a, warm, tol))
+    # The iterations that count against max_iter: a wide class counts its Newton
+    # steps apart from its scaling updates.
+    spent = jnp.zeros_like(warm) if wide else warm
+    # The direct attempt, with no steps if the warm-up converged.
+    left = jnp.where(start.err <= tol, 0, jnp.minimum(_DIRECT_STEPS, max_iter - spent))
+    new, used = _newton_steps(log_K, log_b, log_a, start.base, left, tol)
+    best = _better(new, start)
+    # The restart. The loop is not entered if the direct attempt converged.
+    _, best, _, it = jax.lax.while_loop(
+        lambda s: ~(s[1].err <= tol) & (s[2] >= 0) & (s[3] < max_iter),
+        _stage,
+        (jnp.zeros_like(start.base), best, jnp.asarray(_LEVELS, jnp.int32), spent + used),
+    )
+
+    if wide:  # The scaling updates have had their turn.
+        return best
+
+    def _finish() -> _Potential:
+        """Go on with scaling updates from the best potential."""
+        log_g = jnp.where(valid, best.base + best.shift, -jnp.inf)
+        log_f = log_a - logsumexp(log_K + log_g[None, :], axis=1)
+        return _better(
+            _whole(*_loop_potential(log_K, log_b, log_a, max_iter - it, tol, log_f)), best
+        )
+
+    return jax.lax.cond((best.err <= tol) | (it >= max_iter), lambda: best, _finish)
+
+
 def _sinkhorn_potential(
     C: Array, log_b: Array, epsilon: Array, max_iter: Array, tol: Array, scale: Array
-) -> tuple[Array, Array]:
+) -> _Potential:
     """Run only the Sinkhorn loop of :func:`_sinkhorn_w2`, with no derivative.
 
     Pass the result to :func:`_sinkhorn_w2` as ``potential``. The arguments
@@ -192,10 +452,10 @@ def _sinkhorn_potential(
         scale: The cost normalizer (scalar).
 
     Returns:
-        ``(g_safe, err)``, as :func:`_loop_potential` returns them.
+        The potential and its residual.
     """
     _, log_K = _log_kernel(C, epsilon, scale)
-    return _loop_potential(log_K, log_b, _log_source(C), max_iter, tol)
+    return _newton_potential(log_K, log_b, _log_source(C), max_iter, tol)
 
 
 def _sinkhorn_w2(
@@ -205,7 +465,7 @@ def _sinkhorn_w2(
     max_iter: Array,
     tol: Array,
     scale: Array,
-    potential: tuple[Array, Array] | None = None,
+    potential: _Potential | None = None,
 ) -> tuple[Array, Array]:
     """Entropic OT cost from a uniform source onto one masked target class.
 
@@ -240,12 +500,11 @@ def _sinkhorn_w2(
         scale: The cost normalizer (scalar), the same one the caller
             divides the index by. Must be positive; the caller guards the
             degenerate (zero-variance) case before calling.
-        potential: The ``(g_safe, err)`` that :func:`_sinkhorn_potential`
-            returned for the same arguments, or ``None`` to run the loop
-            here. Passing it skips the loop and gives the same value and
-            the same derivative. A ``jax.checkpoint`` around this call then
-            rebuilds the cost blocks in the backward pass without solving
-            again.
+        potential: What :func:`_sinkhorn_potential` returned for the same
+            arguments, or ``None`` to run the solve here. Passing it skips the
+            solve and gives the same value and the same derivative. A
+            ``jax.checkpoint`` around this call then rebuilds the cost blocks
+            in the backward pass without solving again.
 
     Returns:
         A tuple ``(cost, err)``. ``cost`` is the transport cost ``<P, C>``
@@ -253,31 +512,31 @@ def _sinkhorn_w2(
         violation at exit, refreshed on the final iteration, and
         ``err <= tol`` means the solve converged.
     """
-    dtype = C.dtype
     scale, log_K = _log_kernel(C, epsilon, scale)
     log_a = _log_source(C)
 
-    def _solve(_residual_fn, _guess: Array) -> tuple[Array, Array]:
-        """Run the stopping-rule loop, or return the caller's converged one."""
-        if potential is not None:
-            return potential
-        return _loop_potential(log_K, log_b, log_a, max_iter, tol)
+    if potential is None:
+        # On stopped values: the implicit derivative below replaces the solve's.
+        fixed = jax.lax.stop_gradient((log_K, log_b, log_a, tol))
+        potential = _newton_potential(*fixed[:3], max_iter, fixed[3])
+    base, shift, err = jax.lax.stop_gradient(potential)
 
-    # Padded target columns hold log_g = -inf. The implicit derivative below
-    # needs a finite root variable, so it works on log_g with the pads set
-    # to 0 and restores -inf before every use.
+    # The root variable of the implicit derivative is the shift, with log_g =
+    # base + shift and a constant base (see _Potential). It is 0 on the padded
+    # target columns. Their log_g = -inf comes from the base.
     valid = jnp.isfinite(log_b)
-    neg_inf = jnp.asarray(-jnp.inf, dtype=dtype)
+    log_based = log_K + jnp.where(valid, base, -jnp.inf)[None, :]
 
-    def _f_from_g(g_safe: Array) -> Array:
-        """Source half-update: the exact source marginal for a given log_g."""
-        log_g = jnp.where(valid, g_safe, neg_inf)
-        return log_a - logsumexp(log_K + log_g[None, :], axis=1)
-
-    def _residual(g_safe: Array) -> Array:
+    def _residual(shift: Array) -> Array:
         """One full scaling update of log_g minus log_g. Zero at the fixed point."""
-        g_next = log_b - logsumexp(log_K + _f_from_g(g_safe)[:, None], axis=0)
-        return jnp.where(valid, g_next, 0.0) - g_safe
+        log_w = log_based + shift[None, :]
+        # The source half-update: the exact source marginal for a given log_g.
+        log_f = log_a - logsumexp(log_w, axis=1)
+        # Pads read the plain kernel, which is finite, so that no NaN reaches
+        # a derivative through the branch that is not taken.
+        inner = jnp.where(valid[None, :], log_based, log_K)
+        g_next = log_b - logsumexp(inner + log_f[:, None], axis=0)
+        return jnp.where(valid, g_next, 0.0) - shift
 
     n_valid = jnp.maximum(valid.sum(), 1)
 
@@ -326,22 +585,21 @@ def _sinkhorn_w2(
         """
         return jax.lax.custom_linear_solve(linear, rhs, solve=_krylov, transpose_solve=_krylov)
 
-    # custom_root keeps the loop's values and differentiates the fixed point
+    # custom_root keeps the solve's values and differentiates the fixed point
     # by the implicit function theorem, in forward and reverse mode. Only the
     # residual's inputs (C, scale, epsilon, log_b) carry derivatives; a
     # derivative in log_b is meaningful only for changes that keep its total
     # mass. The loop itself is never differentiated.
-    g_safe, err = jax.lax.custom_root(
-        _residual, jnp.zeros(log_b.shape, dtype=dtype), _solve, _tangent_solve, has_aux=True
+    root = jax.lax.custom_root(
+        _residual, jnp.zeros_like(shift), lambda _residual_fn, _guess: shift, _tangent_solve
     )
-    log_g = jnp.where(valid, g_safe, neg_inf)
 
     # The source half-update makes each row of the plan its source weight
     # times a softmax. The softmax sums to 1 after rounding too. Written as
     # exp(log_f + log_K + log_g), the three terms cancel. With |log_K| near
     # 1e5 (an outlier, a small epsilon) that moved float32 indices by up to
     # 5e-3.
-    rows = jax.nn.softmax(log_K + log_g[None, :], axis=1)
+    rows = jax.nn.softmax(log_based + root[None, :], axis=1)
     # <P, C> on the scaled cost, mapped back to the original scale. Since
     # log_K = -(C / scale) / epsilon, C / scale = -epsilon * log_K, so the
     # cost reads off log_K and C need not stay live. The softmax of -inf

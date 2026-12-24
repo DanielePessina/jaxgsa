@@ -103,7 +103,7 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport._result import OTResult
-from jaxgsa.optimal_transport._solver import _sinkhorn_potential, _sinkhorn_w2
+from jaxgsa.optimal_transport._solver import _Potential, _sinkhorn_potential, _sinkhorn_w2
 from jaxgsa.problem import Problem, _categorical_dims
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -716,7 +716,7 @@ def _joint_kernel(
         # for the forward pass). Only the class index and the converged
         # potential are saved per class.
         @jax.checkpoint
-        def _class_cost(dm: Array, potential: tuple[Array, Array]):
+        def _class_cost(dm: Array, potential: _Potential):
             """Transport cost of the full cloud onto one class, from its solved potential."""
             C, log_b, safe_V, Z_c, mask_dm, count_dm, empty = _class_problem(dm)
             cost, err = _sinkhorn_w2(C, log_b, epsilon, max_iter, tol, safe_V, potential)
@@ -1410,7 +1410,9 @@ def analyze(
             uniform across parameters, because one ``V`` scales every
             cost, so it shifts the indices together and leaves their
             ranking and the ``above_dummy`` comparison alone.
-        max_iter: Joint modes only. Sinkhorn iteration cap per solve.
+        max_iter: Joint modes only. Iteration cap per solve. Sinkhorn updates
+            and Newton steps both count. In a class of more than 1024
+            samples each kind has its own count, up to ``max_iter``.
         tol: Joint modes only. Stopping tolerance on the L1 target-
             marginal violation. ``None`` selects ``1e-9`` in float64 and
             ``1e-6`` in float32, where a tighter value is unresolvable.
@@ -1421,8 +1423,8 @@ def analyze(
             ``max_iter`` does not clear the warning. Raise ``tol`` or
             enable float64 if you need it silent.
 
-            Cost: the time is spent in Sinkhorn iterations. One solve
-            costs about 1 to 3 ns times ``N * P`` per iteration, where
+            Cost: the time is spent in the solves. A Sinkhorn update
+            costs about 1 to 3 ns times ``N * P``, where
             ``P`` is the size of one conditioning class (about
             ``N / n_classes``, or, for a categorical input, the sample
             count of the largest level, about ``N`` times its
@@ -1430,8 +1432,9 @@ def analyze(
             analysis runs about ``R * D * M`` solves: ``R`` replicates,
             ``D`` parameters and ``M`` classes per parameter, plus the
             synthetic parameters when ``dummy=True``. A default solve
-            needs a few hundred iterations in float32 and up to
-            about 1000 in float64. ``"trajectory"`` mode runs one cloud
+            usually needs 10 updates and fewer than 20 Newton steps. A
+            Newton step also forms a ``P * P`` matrix, at a cost of about
+            ``N * P**2 / 2`` multiplications. ``"trajectory"`` mode runs one cloud
             per output, so its cost is ``K`` times the cost of one cloud.
             The loop over ``K`` adds no overhead, and a ``vmap`` over it
             is slower. The float64 default ``1e-9`` is about twice as
@@ -1952,10 +1955,11 @@ def indices(
     products (``grad`` of ``grad``, ``jacfwd`` of ``grad``) match finite
     differences to about 1e-8 for converged solves.
 
-    A small ``epsilon`` (about 1e-3 or less) at the default ``max_iter`` can
-    stop the solve early. Then the value and the gradient are both
+    With a small ``epsilon`` (about 1e-3 or less), the solve can stop early on
+    data with far outliers. Then the value and the gradient are both
     unreliable. Raise ``max_iter``, use a larger ``epsilon``, or enable
-    x64.
+    x64. In float32 the solve can also stop early on smooth data. In the
+    tested cases the indices still agreed with float64 to 1e-5.
 
     Index values are bitwise stable for :func:`analyze` and for an eager call
     of this function. Under your own outer ``jax.jit`` they can differ in the
@@ -1992,7 +1996,9 @@ def indices(
             policy, so it stays traceable.
         epsilon: Joint modes only. Entropic regularization strength,
             relative to ``V``, as in :func:`analyze`.
-        max_iter: Joint modes only. Sinkhorn iteration cap per solve.
+        max_iter: Joint modes only. Iteration cap per solve. Sinkhorn updates
+            and Newton steps both count. In a class of more than 1024
+            samples each kind has its own count, up to ``max_iter``.
         tol: Joint modes only. Marginal stopping tolerance. ``None``
             selects ``1e-9`` in float64 and ``1e-6`` in float32. In
             float32 the residual can floor a little above ``1e-6`` for a

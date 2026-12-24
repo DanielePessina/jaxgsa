@@ -1,4 +1,4 @@
-"""The Sinkhorn loop against the same iteration written in the log domain."""
+"""The Sinkhorn loop against the log-domain iteration, and the Newton solve against the loop."""
 
 import jax
 import jax.numpy as jnp
@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 from jax.scipy.special import logsumexp
 
+import jaxgsa
+from jaxgsa.optimal_transport import _solver as solver
 from jaxgsa.optimal_transport._solver import _loop_potential
+from jaxgsa.optimal_transport._solver import _newton_potential as _newton_parts
 
 
 def _reference(log_K, log_b, log_a, max_iter, tol):
@@ -60,3 +63,120 @@ def test_loop_falls_back_to_the_log_domain():
     want, want_err = _reference(log_K, log_b, log_a, 30, 1e-6)
     np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-2)
     np.testing.assert_allclose(err, want_err, atol=1e-2)
+
+
+def _problem(dtype, *, n=300, p=12, epsilon=0.003, offset=0.0):
+    """A smooth cloud, one of its classes with two padded columns, and the tolerance."""
+    rng = np.random.default_rng(0)
+    u = rng.random(n)
+    z = np.stack([np.sin(3 * u) + 0.3 * rng.random(n), u**2 + 0.3 * rng.random(n)], axis=1)
+    z[0] += offset
+    z = (z - z.mean(axis=0)) / z.std(axis=0)
+    cost = ((z[:, None] - z[np.argsort(u)[:p]][None]) ** 2).sum(axis=-1)
+    cost = np.pad(cost, ((0, 0), (0, 2)))
+    log_K = jnp.asarray(-cost / (4.0 * epsilon), dtype)
+    log_b = jnp.asarray(np.r_[np.full(p, -np.log(p)), [-np.inf, -np.inf]], dtype)
+    log_a = jnp.full(n, -np.log(n), dtype)
+    return log_K, log_b, log_a, 1e-9 if dtype == "float64" else 1e-6
+
+
+def _newton_potential(*args):
+    """The potential as one array, and the residual."""
+    base, shift, err = _newton_parts(*args)
+    return base + shift, err
+
+
+def _centered(g):
+    """The potential on the real columns, without its free constant."""
+    return np.asarray(g[:-2]) - np.asarray(g[:-2]).mean()
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_newton_gives_the_potential_of_the_converged_loop(dtype):
+    with jax.enable_x64(dtype == "float64"):
+        log_K, log_b, log_a, tol = _problem(dtype, epsilon=0.03)
+        want, want_err = _loop_potential(log_K, log_b, log_a, jnp.asarray(20000), jnp.asarray(tol))
+        got, err = _newton_potential(log_K, log_b, log_a, jnp.asarray(60), jnp.asarray(tol))
+        assert float(want_err) <= tol
+        assert float(err) <= tol
+        assert np.all(np.asarray(got[-2:]) == 0)
+        atol = 1e-7 if dtype == "float64" else 2e-4
+        np.testing.assert_allclose(_centered(got), _centered(want), atol=atol)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("offset", [0.0, 50.0])
+def test_newton_converges_where_the_loop_does_not(dtype, offset):
+    """A small epsilon: the loop uses all its iterations, also with a far outlier."""
+    with jax.enable_x64(dtype == "float64"):
+        log_K, log_b, log_a, tol = _problem(dtype, epsilon=1e-5 if offset else 3e-4, offset=offset)
+        args = (log_K, log_b, log_a, jnp.asarray(2000), jnp.asarray(tol))
+        _, loop_err = _loop_potential(*args)
+        got, err = _newton_potential(*args)
+        assert float(loop_err) > tol
+        assert float(err) <= tol
+        assert np.isfinite(got).all()
+
+
+@pytest.mark.parametrize("max_iter", [1, 10, 11, 35])
+def test_newton_with_few_iterations_stays_finite(max_iter):
+    """The cap holds in every stage, and more iterations never give a larger residual."""
+    log_K, log_b, log_a, tol = _problem("float32", epsilon=3e-4)
+    args = (log_K, log_b, log_a)
+    got, err = _newton_potential(*args, jnp.asarray(max_iter), jnp.asarray(tol))
+    _, warm = _loop_potential(*args, jnp.asarray(min(max_iter, 10)), jnp.asarray(tol))
+    assert np.isfinite(got).all()
+    assert float(err) <= float(warm) * (1 + 1e-3)
+
+
+def test_newton_under_vmap():
+    log_K, log_b, log_a, tol = _problem("float32", epsilon=0.03)
+
+    def solve(K):
+        return _newton_potential(K, log_b, log_a, jnp.asarray(500), jnp.asarray(tol))
+
+    batch = jnp.stack([log_K, 3.0 * log_K])
+    got, err = jax.vmap(solve)(batch)
+    assert np.all(np.asarray(err) <= tol)
+    for k in range(2):
+        np.testing.assert_allclose(_centered(got[k]), _centered(solve(batch[k])[0]), atol=1e-3)
+
+
+def test_float32_keeps_the_last_steps_next_to_an_outlier():
+    """The potential is near 1e4 there, so its float32 spacing would hide those steps."""
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 2))
+    Y = np.stack([np.sin(6 * X[:, 0]) + X[:, 1], X[:, 1] ** 2 + X[:, 0]], axis=1)
+    Y[0] *= 1000.0
+    problem = jaxgsa.Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0)})
+    values = []
+    with jax.enable_x64(True):
+        for dtype in (jnp.float32, jnp.float64):
+            result = jaxgsa.optimal_transport.analyze(
+                problem,
+                jnp.asarray(X, dtype),
+                jnp.asarray(Y, dtype),
+                mode="multivariate",
+                n_classes=10,
+                verbose=False,
+            )
+            values.append(np.asarray(result.ot, np.float64))
+    np.testing.assert_allclose(values[0], values[1], atol=1e-5)
+
+
+def test_a_wide_class_gets_newton_steps_only_after_the_loop_fails(monkeypatch):
+    """Above the width limit the loop runs first. Its result stays if it converged."""
+    monkeypatch.setattr(solver, "_NEWTON_MAX_WIDTH", 4)
+    with jax.enable_x64(True):
+        for epsilon, loop_converges in ((0.1, True), (3e-4, False)):
+            log_K, log_b, log_a, tol = _problem("float64", epsilon=epsilon)
+            args = (log_K, log_b, log_a, jnp.asarray(1000), jnp.asarray(tol))
+            loop, loop_err = _loop_potential(*args)
+            got, err = _newton_potential(*args)
+            assert (float(loop_err) <= tol) is loop_converges
+            assert float(err) <= tol
+            if loop_converges:
+                np.testing.assert_allclose(got, loop, atol=1e-12)
+        monkeypatch.setattr(solver, "_NEWTON_MAX_SIZE", 100)
+        _, err = _newton_potential(*args)
+        np.testing.assert_allclose(err, loop_err, rtol=1e-6)
