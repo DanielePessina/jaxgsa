@@ -141,3 +141,83 @@ pub fn surrogate(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, 
     }
     0
 }
+
+/// Refits every output on resamples of the rows, with the arguments of [[surrogate]]. `counts`, `(r, n)`,
+/// holds how often each resample drew each row. `out`, `(r, m, 3 d)`, receives S1, ST and the Shapley
+/// effects. They are NaN for an output that is constant on the rows drawn, and for a resample whose Gram
+/// matrix is singular. Returns 0, or 1 when a size does not match.
+///
+/// Each block of rows builds its polynomials once for all resamples. The memory is `r terms^2` numbers,
+/// so the caller passes few resamples at a time.
+@export("gsa_surrogate_draws")
+pub fn surrogate_draws(x: [f64], y: [f64], hermite: [i32], index: [i32], degree: u64, ridge: f64, counts: [f64], mut out: [f64]) -> i32 {
+    let d = hermite.len()
+    if d == 0 || x.len() == 0 || x.len() % d != 0 { return 1 }
+    let n = x.len() / d
+    let (m, r) = (y.len() / n, counts.len() / n)
+    if m == 0 || r == 0 || y.len() != m * n || counts.len() != r * n || index.len() == 0 || index.len() % d != 0 || out.len() != r * m * 3 * d { return 1 }
+    for v in index { if v < 0 || v.to_u64() > degree { return 1 } }
+    let g = Basis { d, degree, terms: index.len() / d, hermite, index }
+    let p = g.terms
+    let gram: Vec<f64> = Vec.filled(r * p * p, 0.0)
+    let c: Vec<f64> = Vec.filled(r * m * p, 0.0)
+    let table: Vec<f64> = Vec.filled(d * (degree + 1) * ROWS, 0.0)
+    let phi: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    // The rows that a resample drew, each times the square root of its count.
+    let drawn: Vec<f64> = Vec.filled(p * ROWS, 0.0)
+    let part: Vec<f64> = Vec.filled(ROWS, 0.0)
+    let (at, root): (Vec<u64>, Vec<f64>) = (Vec.filled(ROWS, 0), Vec.filled(ROWS, 0.0))
+
+    let from: u64 = 0
+    while from < n {
+        let k = std.num.min(ROWS, n - from)
+        design(x, g, from, k, mut table.view_of_mut(), mut phi.view_of_mut())
+        for i in 0..r {
+            let held: u64 = 0
+            for s in 0..k {
+                let count = counts[i * n + from + s]
+                if count > 0.0 {
+                    at[held] = s
+                    root[held] = count.sqrt()
+                    held += 1
+                }
+            }
+            if held == 0 { continue }
+            for t in 0..p { for s in 0..held { drawn[t * held + s] = root[s] * phi[t * k + at[s]] } }
+            add_gram(drawn.view_of()[0..p * held], p, held, 1.0, mut gram[i * p * p..(i + 1) * p * p], 0, p)
+            for q in 0..m {
+                for s in 0..held { part[s] = root[s] * y[q * n + from + at[s]] }
+                for t in 0..p { c[(i * m + q) * p + t] += dot(drawn.view_of()[t * held..(t + 1) * held], part.view_of()[0..held]) }
+            }
+        }
+        from += k
+    }
+    for i in 0..r {
+        for t in 0..p { gram[(i * p + t) * p + t] += ridge }
+        let regular = cholesky(mut gram[i * p * p..(i + 1) * p * p], p)
+        let l = gram.view_of()[i * p * p..(i + 1) * p * p]
+        for q in 0..m {
+            let own = (i * m + q) * p
+            if regular {
+                solve_lower(l, p, mut c[own..own + p], 1)
+                solve_upper(l, mut c[own..own + p])
+            }
+            let constant = !regular || is_constant_on(y[q * n..(q + 1) * n], counts[i * n..(i + 1) * n])
+            shares(c.view_of()[own..own + p], g, constant, mut out[(i * m + q) * 3 * d..(i * m + q + 1) * 3 * d])
+        }
+    }
+    0
+}
+
+/// Whether `y` has one value on the rows with a count.
+fn is_constant_on(y: [f64], counts: [f64]) -> bool {
+    let first: Option<f64> = .None
+    for i in 0..y.len() {
+        if counts[i] > 0.0 {
+            let v = first ?? y[i]
+            first = .Some(v)
+            if y[i] != v { return false }
+        }
+    }
+    true
+}

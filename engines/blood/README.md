@@ -93,6 +93,12 @@ await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
 const [first, second] = analyzePceOutputs(problem, x, [y1, y2], { order: 3 });
 ```
 
+With the option `bootstrap: { resamples, seed, level }`, every function but `analyzeEfast` also returns
+`conf`, a low and a high value per input for each index, and `droppedDraws`, the number of NaN draws
+left out. The estimates stay the same. The rules are those of jaxgsa's percentile intervals: it draws
+rows, base points (Sobol, Kucherenko) or trajectories (Morris), and PAWN's draws move to the estimate.
+The random numbers are not those of jaxgsa, so the intervals agree statistically.
+
 `web/wasm/jaxgsa_blood.wasm` is committed, so the studio needs no Blood. After a change in `kernels` or
 `web/kernels`, build it again. CI does the same and fails if the file differs.
 
