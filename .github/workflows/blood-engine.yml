@@ -1,12 +1,21 @@
 # Builds and tests jaxgsa-blood, the package in engines/blood. It publishes nothing.
 #
-# It runs only when the engine or its interface to jaxgsa changes, and weekly.
+# It runs on a push that changes jaxgsa or the engine, on a pull request that
+# changes the engine or its interface to jaxgsa, and weekly.
 name: Blood engine
 
 on:
   push:
     branches: [master, dev]
-    paths: &paths
+    # The ordinary CI skips the engine tests, so any change in jaxgsa counts.
+    paths:
+      - ".github/workflows/blood-engine.yml"
+      - "engines/blood/**"
+      - "src/jaxgsa/**"
+      - "tests/test_engines.py"
+      - "tests/test_*_blood.py"
+  pull_request:
+    paths:
       - ".github/workflows/blood-engine.yml"
       - "engines/blood/**"
       - "src/jaxgsa/_core/engines.py"
@@ -14,8 +23,6 @@ on:
       - "src/jaxgsa/*/_blood.py"
       - "tests/test_engines.py"
       - "tests/test_*_blood.py"
-  pull_request:
-    paths: *paths
   workflow_dispatch:
   schedule:
     # Mondays, 04:17 UTC. The ordinary CI skips the engine tests, so this finds
