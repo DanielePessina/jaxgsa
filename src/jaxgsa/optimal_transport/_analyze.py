@@ -669,6 +669,8 @@ def _make_cloud(
         Z = jax.lax.dynamic_index_in_dim(Y_3d, k, axis=2, keepdims=False)
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
+    # One factor for the whole cloud cancels in the indices.
+    Z = Z * _moments.overflow_scale(Z.reshape(-1))
     Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
     # See the matching comment in _ot_1d_kernel: the cost and the advective
     # mean shift are both differences of Z values, so centering each output
@@ -869,6 +871,7 @@ def _blood_cloud(
     Z = Y_3d.reshape(Y_3d.shape[0], -1) if mode == "multivariate" else Y_3d[:, :, k]
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
+    Z = Z * _moments.overflow_scale(Z.reshape(-1))  # as in _make_cloud
     parts = _blood.class_costs(
         Z, all_idx, groups, epsilon=float(epsilon), max_iter=int(max_iter), tol=float(tol)
     )
