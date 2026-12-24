@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Beta: `engine="blood"` in the `analyze` of `sobol`, `borgonovo`, `pce`, `hdmr`, `hsic`, `vkoga`, `optimal_transport`, `rank` and `pawn`. It runs compiled CPU kernels from a separate package, `jaxgsa-blood` (folder `engines/blood`, not on PyPI yet), for macOS on Apple silicon and for Linux. The default stays `engine="jax"`, and its results do not change. If the package is missing or has no version for the computer, `analyze` raises an error and does not change to JAX. The name and the place of the keyword can still change. Known limit: for `vkoga` with float32 data and a small `gamma`, `result.predict` can be much worse than with `engine="jax"` (error 7.1 instead of 0.16 in one test at `gamma=0.05`). `rmse` and a warning show it, the indices are not affected, and float64 data avoids it.
+
 ### Fixed
 
 - `sobol` point estimates are NaN wherever the estimator's denominator is zero in exact arithmetic. Before, a 0/1 output whose A and B values were all equal, with some AB values different, gave finite nonsense with no warning. At 16 base points, Jansen and Saltelli-Jansen gave `ST = 8.2e32` (float64) and `1.1e16` (float32), Mauntz-Kucherenko `2.1e31`, Martinez `ST = 1`, and Janon-Monod `S1 = 1, ST = 0` on inputs whose own columns were constant. The pooled variance was centred on a rounded mean, so it came out tiny and positive, and only `var == 0` was tested. Every denominator is now tested with equality comparisons on the outputs it is computed from, on every route: `analyze`, `on_invalid="skip"`, `indices`, `jit`, `vmap` and chunked slices. A check against an exact copy of the rule found 306 wrong NaN positions in float64 and 968 in float32 before, and 0 after. Point estimates on outputs without such ties do not change. Their bootstrap draws do not change for Jansen, Saltelli-Jansen and Mauntz-Kucherenko, and move by at most 2.4e-7 (float32) for the other three estimators. On nearly constant outputs they can move more: by 1.1e-3 in one float32 Martinez case. The NaN rule is stated and proved in a Lean 4 formalization, to be published separately.

@@ -1,0 +1,102 @@
+/// Vector loops over one row of output slices. Every slice argument has the same length.
+namespace gsablood
+
+/// `acc += x - c`
+@inline
+fn add_centred(mut acc: [f64], x: [f64], c: [f64]) {
+    let w = acc.len()
+    let v = w / 4 * 4
+    let s: u64 = 0
+    while s < v {
+        let t = std.simd.f64x4.load_slice(x, s) - std.simd.f64x4.load_slice(c, s)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(acc, s) + t, mut acc, s)
+        s += 4
+    }
+    while s < w {
+        acc[s] += x[s] - c[s]
+        s += 1
+    }
+}
+
+/// `acc += (x - c) * (y - c) + (p - c) * (q - c)`
+@inline
+fn add_products(mut acc: [f64], x: [f64], y: [f64], p: [f64], q: [f64], c: [f64]) {
+    let w = acc.len()
+    let v = w / 4 * 4
+    let s: u64 = 0
+    while s < v {
+        let vc = std.simd.f64x4.load_slice(c, s)
+        let t = (std.simd.f64x4.load_slice(x, s) - vc).fma(std.simd.f64x4.load_slice(y, s) - vc, std.simd.f64x4.load_slice(acc, s))
+        t = (std.simd.f64x4.load_slice(p, s) - vc).fma(std.simd.f64x4.load_slice(q, s) - vc, t)
+        std.simd.f64x4.store_slice(t, mut acc, s)
+        s += 4
+    }
+    while s < w {
+        acc[s] += (x[s] - c[s]) * (y[s] - c[s]) + (p[s] - c[s]) * (q[s] - c[s])
+        s += 1
+    }
+}
+
+/// With `e = ab - a`, over three rows of `acc` that start at `at` and lie `gap` apart:
+/// `row0 += e`, `row1 += (b - c) * e`, `row2 += e * e`
+@inline
+fn add_difference(mut acc: [f64], at: u64, gap: u64, a: [f64], b: [f64], ab: [f64], c: [f64]) {
+    let w = a.len()
+    let v = w / 4 * 4
+    let s: u64 = 0
+    while s < v {
+        let e = std.simd.f64x4.load_slice(ab, s) - std.simd.f64x4.load_slice(a, s)
+        let vb = std.simd.f64x4.load_slice(b, s) - std.simd.f64x4.load_slice(c, s)
+        let o = at + s
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(acc, o) + e, mut acc, o)
+        std.simd.f64x4.store_slice(vb.fma(e, std.simd.f64x4.load_slice(acc, o + gap)), mut acc, o + gap)
+        std.simd.f64x4.store_slice(e.fma(e, std.simd.f64x4.load_slice(acc, o + 2 * gap)), mut acc, o + 2 * gap)
+        s += 4
+    }
+    while s < w {
+        let e = ab[s] - a[s]
+        acc[at + s] += e
+        acc[at + gap + s] += (b[s] - c[s]) * e
+        acc[at + 2 * gap + s] += e * e
+        s += 1
+    }
+}
+
+/// `out = (b - c) * (ab - a)`
+@inline
+fn set_cross(mut out: [f64], a: [f64], b: [f64], ab: [f64], c: [f64]) {
+    for s in 0..out.len() { out[s] = (b[s] - c[s]) * (ab[s] - a[s]) }
+}
+
+/// `out = (ab - a) ^ 2`
+@inline
+fn set_square(mut out: [f64], a: [f64], ab: [f64]) {
+    for s in 0..out.len() {
+        let e = ab[s] - a[s]
+        out[s] = e * e
+    }
+}
+
+/// [[add_difference]] for one output, where the vector runs over the inputs.
+@inline
+fn add_difference_one(mut sum: [f64], mut cross: [f64], mut square: [f64], a: f64, bc: f64, ab: [f64]) {
+    let d = ab.len()
+    let v = d / 4 * 4
+    let va = std.simd.f64x4.splat(a)
+    let vb = std.simd.f64x4.splat(bc)
+    let j: u64 = 0
+    while j < v {
+        let e = std.simd.f64x4.load_slice(ab, j) - va
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(sum, j) + e, mut sum, j)
+        std.simd.f64x4.store_slice(vb.fma(e, std.simd.f64x4.load_slice(cross, j)), mut cross, j)
+        std.simd.f64x4.store_slice(e.fma(e, std.simd.f64x4.load_slice(square, j)), mut square, j)
+        j += 4
+    }
+    while j < d {
+        let e = ab[j] - a
+        sum[j] += e
+        cross[j] += bc * e
+        square[j] += e * e
+        j += 1
+    }
+}

@@ -75,10 +75,12 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -98,6 +100,7 @@ from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _validate_output, as_key
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -114,6 +117,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Fewest samples that still define both an unconditional and a conditional
@@ -515,6 +519,12 @@ def _bootstrap_subkeys(key: Array, n_bootstrap: int) -> Array:
     return subkeys
 
 
+def _resample_rows(key: Array, n: int) -> Array:
+    """Draw the rows of one replicate, shape ``(n,)``."""
+    # int32 keeps the draw identical with x64 on and off.
+    return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
+
+
 class _ClassOrder(NamedTuple):
     """One output column sorted by class, then by value, for one input.
 
@@ -634,11 +644,6 @@ def _counts_fit(N: int) -> bool:
     return bool(jax.config.jax_enable_x64) or N <= _MAX_UINT32_N
 
 
-def _draw_rows(subkey: Array, N: int) -> Array:
-    """Draw the rows of one resample. int32 gives the same draw with x64 on and off."""
-    return jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
-
-
 @partial(jax.jit, static_argnames=("n_classes",))
 def _column_orders(bin_idx: Array, Y_cols: Array, n_classes: int) -> tuple[Array, _ClassOrder]:
     """Return :func:`_class_orders` of every column of ``Y_cols``, stacked first."""
@@ -668,7 +673,7 @@ def _boot_from_orders(
     N = orders[0].shape[1]
 
     def one(subkey: Array) -> Array:
-        draws = jnp.zeros(N, dtype=jnp.int32).at[_draw_rows(subkey, N)].add(1)
+        draws = jnp.zeros(N, dtype=jnp.int32).at[_resample_rows(subkey, N)].add(1)
         one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
         ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(*orders)
         return _aggregate_ks(ks.astype(dtype), statistic)
@@ -720,7 +725,7 @@ def _boot_columns(
     )
 
     def _from_ranks(subkey: Array) -> Array:
-        rows = _draw_rows(subkey, N)
+        rows = _resample_rows(subkey, N)
         bins_rep = bin_idx[rows]
 
         def _ks_one_col(rank_c: Array, y_c: Array) -> Array:
@@ -1055,6 +1060,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> PAWNResult | IrregularResult:
     """Compute PAWN sensitivity indices.
 
@@ -1156,6 +1162,11 @@ def analyze(
             large: ``n_bootstrap`` copies of the index array. Turn it on to
             recompute an interval at another level without re-running the
             analysis.
+        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs a compiled CPU kernel from the separate
+            ``jaxgsa-blood`` package, on the same classes and resamples. It has
+            no slice batches, so it refuses ``slice_chunk_size``. It works in
+            float64 for float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -1165,6 +1176,8 @@ def analyze(
         ``invalid``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
+            does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``statistic`` is
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,
@@ -1215,6 +1228,11 @@ def analyze(
             at_least("n_classes", n_classes, 2),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or slice_chunk_size is None,
+                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+            ),
         ),
         min_kept=_MIN_KEPT,
         # A constant slice leaves every conditional distribution equal to
@@ -1222,6 +1240,8 @@ def analyze(
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.pawn.analyze")  # before any work, in case it is missing
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
@@ -1237,7 +1257,10 @@ def analyze(
     n_valid_classes_per_param = _count_valid_bins(bin_idx, n_eff)
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
-    pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
+    if engine == "blood":
+        pawn_3d = _blood.point_estimates(bin_idx, Y_3d, n_eff, statistic)
+    else:
+        pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
     bad_output = "Y" in invalid.sources and invalid.policy == "propagate"
@@ -1249,9 +1272,15 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        boot_stack = _pawn_bootstrap(
-            bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
-        )
+        if engine == "blood":
+            keys = _bootstrap_subkeys(key, n_bootstrap)
+            boot_stack = _blood.bootstrap_estimates(
+                _resample_rows, keys, bin_idx, Y_3d, n_eff, statistic
+            )
+        else:
+            boot_stack = _pawn_bootstrap(
+                bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
+            )
         if bad_output:
             boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
 
@@ -1309,7 +1338,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
-                f"slice_chunk_size: {cs} ({origin})",
+                "engine: blood" if engine == "blood" else f"slice_chunk_size: {cs} ({origin})",
                 f"statistic: {statistic}",
                 f"n_classes: {n_classes}",
             ],
