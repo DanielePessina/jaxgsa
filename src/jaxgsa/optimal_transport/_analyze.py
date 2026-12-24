@@ -63,11 +63,13 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
     bootstrap_checks,
     check_scalars,
+    one_of,
     positive_int,
     prepare,
     require,
@@ -102,6 +104,7 @@ from jaxgsa._core.validation import (
     as_key,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.optimal_transport import _blood
 from jaxgsa.optimal_transport._result import OTResult
 from jaxgsa.optimal_transport._solver import (
     _NEWTON_MAX_SIZE,
@@ -130,6 +133,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Live copies of the per-column conditional-quantile tensor to budget for.
@@ -851,6 +855,37 @@ def _joint_cloud_kernel(
     return _joint_kernel(Z, all_idx, groups, dm_grids, epsilon, max_iter, tol)
 
 
+def _blood_cloud(
+    Y_3d: Array,
+    k: int,
+    mode: str,
+    standardize_outputs: bool,
+    all_idx: Array,
+    groups: tuple[tuple[Array, Array], ...],
+    epsilon: Array,
+    max_iter: Array,
+    tol: Array,
+) -> tuple[Array, Array, Array, Array, Array]:
+    """:func:`_joint_cloud_kernel` with the class costs from the Blood kernel."""
+    Z = Y_3d.reshape(Y_3d.shape[0], -1) if mode == "multivariate" else Y_3d[:, :, k]
+    if standardize_outputs:
+        Z = _standardize_outputs(Z)[0]
+    parts = _blood.class_costs(
+        Z, all_idx, groups, epsilon=float(epsilon), max_iter=int(max_iter), tol=float(tol)
+    )
+    V = parts[0][4][:, None]
+    per_group = [
+        [
+            _aggregate_normalized(costs, weights, V)
+            for costs in (w2, adv, jnp.maximum(w2 - adv, 0.0))
+        ]
+        for w2, adv, weights, _, _ in parts
+    ]
+    ot, adv, diff = (jnp.concatenate(arrays, axis=-1) for arrays in zip(*per_group))
+    n_bad = jnp.asarray(sum(part[3] for part in parts))
+    return ot, adv, diff, n_bad, ~(V[:, 0] > 0)
+
+
 def _static_dm_grid(group: tuple[Array, Array], levels: list[int] | None) -> Array:
     """Flat ``d * Mg + m`` class slots the joint kernel must solve.
 
@@ -977,6 +1012,7 @@ def _run_joint(
     eps_s: Array,
     max_iter_s: Array,
     tol_s: Array,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array, Array, Array, Array, int]:
     """Run :func:`_joint_kernel` over every point cloud.
 
@@ -1004,6 +1040,7 @@ def _run_joint(
         eps_s: Entropic regularization strength.
         max_iter_s: Sinkhorn iteration cap.
         tol_s: Sinkhorn marginal stopping tolerance.
+        engine: What solves the transport problems; see :func:`analyze`.
 
     Returns:
         ``(ot, advective, diffusive, degenerate, n_bad, n_solves)``. The
@@ -1017,18 +1054,31 @@ def _run_joint(
     n_solves = n_clouds * all_idx.shape[0] * sum(grid.shape[0] for grid in dm_grids)
 
     def _one_cloud(k: int) -> tuple[Array, Array, Array, Array, Array]:
-        ot, adv, diff, n_bad, degen = _joint_cloud_kernel(
-            Y_3d,
-            jnp.asarray(k, jnp.int32),
-            mode,
-            standardize_outputs,
-            all_idx,
-            tuple(groups),
-            dm_grids,
-            eps_s,
-            max_iter_s,
-            tol_s,
-        )
+        if engine == "blood":
+            ot, adv, diff, n_bad, degen = _blood_cloud(
+                Y_3d,
+                k,
+                mode,
+                standardize_outputs,
+                all_idx,
+                tuple(groups),
+                eps_s,
+                max_iter_s,
+                tol_s,
+            )
+        else:
+            ot, adv, diff, n_bad, degen = _joint_cloud_kernel(
+                Y_3d,
+                jnp.asarray(k, jnp.int32),
+                mode,
+                standardize_outputs,
+                all_idx,
+                tuple(groups),
+                dm_grids,
+                eps_s,
+                max_iter_s,
+                tol_s,
+            )
         merged = [ot, adv, diff]
         if col_order is not None:
             merged = [arr[..., col_order] for arr in merged]
@@ -1343,6 +1393,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> OTResult | IrregularResult:
     """Compute optimal-transport sensitivity indices from given data.
 
@@ -1505,6 +1556,13 @@ def analyze(
             on to recompute an interval at another level without re-running
             the analysis, which for this method means without re-solving
             every transport problem.
+        engine: Point-cloud modes only. Beta; this keyword can still change.
+            ``"jax"`` runs the JAX solver. ``"blood"`` runs a compiled CPU
+            solver from the separate ``jaxgsa-blood`` package. It also takes
+            scaling updates and then Newton steps, but not the same ones, so
+            the two solvers need different numbers of iterations. Converged
+            indices agree to about ``tol``. It works in float64 for float32
+            data too.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1520,6 +1578,7 @@ def analyze(
         against 0.
 
     Raises:
+        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, Y is not 1-D/2-D/3-D, X and Y have differing row
             counts, ``mode`` is unknown, ``mode="trajectory"`` is
@@ -1568,6 +1627,11 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             require(mode in _MODES, f"mode must be one of {_MODES}, got {mode!r}"),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or mode != "univariate",
+                f"engine='blood' needs mode 'multivariate' or 'trajectory', got {mode!r}",
+            ),
             # Written as a positive comparison so NaN is rejected too:
             # ``epsilon > 0`` is False for NaN, while ``not epsilon <= 0``
             # was True for NaN and let it flow into log_K, where the
@@ -1592,6 +1656,10 @@ def analyze(
         warn_zero_variance=mode not in _POINT_CLOUD_MODES,
         zero_variance_outcome="zero",
     )
+    if engine != "jax":
+        load_engine(
+            engine, "jaxgsa.optimal_transport.analyze"
+        )  # before any work, in case it is missing
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":
@@ -1761,6 +1829,7 @@ def analyze(
             eps_s,
             max_iter_s,
             tol_s,
+            engine,
         )
 
     def _restore(arr: Array) -> Array:

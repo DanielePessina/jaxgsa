@@ -108,6 +108,8 @@ dev = []
 extra-paths = ["scripts", "tests"]
 
 [tool.pytest.ini_options]
+# engines/blood has its own pytest.ini and needs the engine installed.
+testpaths = ["tests"]
 # Surface deprecations early: promote every DeprecationWarning/FutureWarning to
 # a test failure so upcoming API removals (JAX especially) are caught in CI
 # instead of passing silently. Module-scoping does NOT work for this — JAX emits

@@ -240,6 +240,21 @@ _split_chain_jit = jax.jit(_split_chain, static_argnames=("n_bootstrap",))
 _replicate_rows_jit = jax.jit(_replicate_rows, static_argnames=("n",))
 
 
+@partial(jax.jit, static_argnames=("n_bootstrap", "n"))
+def replicate_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
+    """The row indices :func:`bootstrap_draws` gives its replicates, as one array.
+
+    Args:
+        key: PRNG key the split chain starts from.
+        n_bootstrap: Number of replicates, ``R``.
+        n: Number of rows to draw from, which is also the resample size.
+
+    Returns:
+        An ``int32`` array of shape ``(R, n)``.
+    """
+    return jax.lax.map(lambda sub: _replicate_rows(sub, n), _split_chain(key, n_bootstrap))
+
+
 def bootstrap_draws(
     key: Array,
     n_bootstrap: int,
