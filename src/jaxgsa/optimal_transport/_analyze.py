@@ -1628,13 +1628,14 @@ def analyze(
             on to recompute an interval at another level without re-running
             the analysis, which for this method means without re-solving
             every transport problem.
-        engine: Point-cloud modes only. Experimental; this keyword can still change.
-            ``"jax"`` runs the JAX solver. ``"blood"`` runs a compiled CPU
-            solver. It also takes scaling updates and then Newton steps, but
-            not the same ones, so
-            the two solvers need different numbers of iterations. Converged
-            indices agree to about ``tol``. It works in float64 for float32
-            data too.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs
+            the JAX code. ``"blood"`` runs compiled CPU code, in float64 for
+            float32 data too. In the ``"univariate"`` mode both compute the
+            same closed form on the same draws, so they agree to rounding. In
+            the point-cloud modes the Blood solver also takes scaling updates
+            and then Newton steps, but not the same ones, so the two need
+            different numbers of iterations. Converged indices agree to about
+            ``tol``.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1701,10 +1702,6 @@ def analyze(
         checks=(
             require(mode in _MODES, f"mode must be one of {_MODES}, got {mode!r}"),
             one_of("engine", engine, ("jax", "blood")),
-            require(
-                engine == "jax" or mode != "univariate",
-                f"engine='blood' needs mode 'multivariate' or 'trajectory', got {mode!r}",
-            ),
             # Written as a positive comparison so NaN is rejected too:
             # ``epsilon > 0`` is False for NaN, while ``not epsilon <= 0``
             # was True for NaN and let it flow into log_K, where the
@@ -1881,6 +1878,9 @@ def analyze(
         run_groups: list[tuple[Array, Array]],
         run_levels: list[list[int] | None],
     ) -> tuple[Array, Array, Array, Array, Array, int]:
+        if mode == "univariate" and engine == "blood":
+            ot, adv, diff, degen = _blood.univariate(Y_3d, idx, run_groups, slice_chunk_size)
+            return ot, adv, diff, degen, jnp.zeros((), jnp.int32), 0
         if mode == "univariate":
             if verbose and not slice_widths:
                 # The width the first (real) run resolves, for the summary.

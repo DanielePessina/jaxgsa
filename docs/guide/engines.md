@@ -48,7 +48,7 @@ engine only when you use it.
 | `hdmr` | The bootstrap for `order=2`. The first fit stays in JAX | Other orders, calls without a bootstrap, `batch_size`, `slice_chunk_size` |
 | `hsic` | Indices and permutation test | |
 | `vkoga` | Cross-validation, fit and surrogate evaluations | `batch_size`, `greedy_update="incremental"` |
-| `optimal_transport` | The transport problems of the modes `"multivariate"` and `"trajectory"` | `mode="univariate"` |
+| `optimal_transport` | The transport costs in all three modes | |
 | `rank` | Estimates and subsamples | `slice_chunk_size` |
 | `pawn` | Statistics and resamples | `slice_chunk_size` |
 
@@ -64,8 +64,8 @@ rounding. There are two exceptions:
 
 - `sobol` with a bootstrap: the engine has its own random generator. The point
   estimates agree to rounding. The intervals agree statistically.
-- `optimal_transport`: both solvers stop at `tol`, so converged indices agree to
-  about `tol`. The engine can converge where the JAX solver reaches `max_iter`.
+- `optimal_transport` in the modes `"multivariate"` and `"trajectory"`: both
+  solvers stop at `tol`, so converged indices agree to about `tol`. The engine can converge where the JAX solver reaches `max_iter`.
 
 `sobol`, `borgonovo` and `pce` calculate in the precision of your outputs. The
 other methods calculate in float64 in the engine, also for float32 data.

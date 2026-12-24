@@ -1,8 +1,9 @@
-"""Adapter: the joint-mode transport solves in Blood, a systems language.
+"""Adapter: the transport costs in Blood, a systems language.
 
 For ``engine="blood"`` this replaces the Sinkhorn solves of one point cloud,
-and nothing else. The checks, the partition, the bootstrap rows, the
-standardization, the intervals and the warnings are the code both engines share.
+or the closed-form costs of the univariate mode, and nothing else. The checks,
+the partition, the bootstrap rows, the standardization, the intervals and the
+warnings are the code both engines share.
 """
 
 from __future__ import annotations
@@ -11,13 +12,69 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.engines import host_outputs, load_engine
+from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
+from jaxgsa._core.engines import host_outputs, load_engine, scaled_outputs
+from jaxgsa._core.validation import _zero_variance_mask
 
 _METHOD = "jaxgsa.optimal_transport.analyze"
 
 # Live float64 ``(N, P)`` blocks of one solve.
 _BLOCKS = 4
+
+
+def _whole(group: tuple[Array, Array], n_replicates: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return the class members and sizes of a group for every replicate and parameter."""
+    members, sizes = (np.asarray(a) for a in group)
+    shape = (n_replicates, *members.shape[1:])
+    return np.broadcast_to(members, shape), np.broadcast_to(sizes, shape[:-1])
+
+
+def univariate(
+    Y_3d: Array,
+    all_idx: Array,
+    groups: list[tuple[Array, Array]],
+    slice_chunk_size: int | None,
+) -> tuple[Array, Array, Array, Array]:
+    """Do the work of ``_run_univariate``, with the parameters in group order.
+
+    Args:
+        Y_3d: Output promoted to ``(N, T, K)``.
+        all_idx: Replicate row indices, shape ``(R, N)``.
+        groups: Canonical ``(cls_idx, counts)`` partition groups.
+        slice_chunk_size: Output columns per kernel call, or ``None`` for a
+            memory-aware default.
+
+    Returns:
+        ``(ot, advective, diffusive, degenerate)`` of shapes ``(R, T, K, D)``
+        three times and ``(R, T, K)``.
+    """
+    solve = load_engine("blood", _METHOD).ot1d
+    n, T, K = Y_3d.shape
+    columns = Y_3d.reshape(n, -1)
+    values, rows = scaled_outputs(columns, _METHOD), np.asarray(all_idx)
+    layouts = [_whole(group, len(rows)) for group in groups]
+    # The kernel holds each output twice, and its rows in order.
+    width = resolve_batch_size(24 * n, T * K, slice_chunk_size)
+    dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
+    # The columns that the zero-variance warning names get 0, as in the JAX kernel.
+    named = np.asarray(_zero_variance_mask(columns))
+    parts = []
+    for members, sizes in layouts:
+        blocks = [
+            solve(values[:, at : at + width], rows, members, sizes)
+            for at in range(0, T * K, width)
+        ]
+        parts.append([np.concatenate(arrays, axis=1) for arrays in zip(*blocks)])
+    ot, adv, diff = (
+        jnp.asarray(
+            np.where(named[:, None], 0.0, np.concatenate(arrays, axis=-1)).reshape(
+                len(rows), T, K, -1
+            ),
+            dtype,
+        )
+        for arrays in list(zip(*parts))[:3]
+    )
+    return ot, adv, diff, jnp.asarray((parts[0][3] | named).reshape(len(rows), T, K))
 
 
 def class_costs(
@@ -49,10 +106,8 @@ def class_costs(
     cloud, rows = host_outputs(Z, _METHOD), np.asarray(all_idx)
     n = cloud.shape[0]
     parts = []
-    for cls_idx, counts in groups:
-        members, sizes = np.asarray(cls_idx), np.asarray(counts)
-        shape = (len(rows), *members.shape[1:])
-        members, sizes = np.broadcast_to(members, shape), np.broadcast_to(sizes, shape[:-1])
+    for group in groups:
+        members, sizes = _whole(group, len(rows))
         cost, advective, error, V = solve(
             cloud,
             rows,
@@ -61,7 +116,7 @@ def class_costs(
             epsilon=epsilon,
             max_iter=max_iter,
             tol=tol,
-            workers=max(1, get_memory_budget() // (8 * _BLOCKS * n * shape[-1])),
+            workers=max(1, get_memory_budget() // (8 * _BLOCKS * n * members.shape[-1])),
         )
         parts.append(
             (

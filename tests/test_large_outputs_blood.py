@@ -47,6 +47,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
         {"S_TC": 0, "S_TU_conf": 0, "explained_variance": 0, "rmse": 1, "variance": 2},
     ),
     "ot": ("optimal_transport", BOOT | {"mode": "multivariate"}, {"ot": 0, "ot_conf": 0}),
+    "ot-univariate": ("optimal_transport", BOOT, {"ot": 0, "S1": 0, "ot_conf": 0}),
     "ot-raw": (
         "optimal_transport",
         BOOT | {"mode": "multivariate", "standardize_outputs": False},
