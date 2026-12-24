@@ -14,7 +14,7 @@ interface EngineFacts {
 
 export const ENGINES = {
   jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false },
-  blood: { title: "Blood", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 5e9, sharesFit: true },
+  blood: { title: "Blood", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 3.5e9, sharesFit: true },
 } satisfies Record<string, EngineFacts>;
 
 export type EngineKey = keyof typeof ENGINES;

@@ -81,6 +81,7 @@ test("the table, the settings of a column and the results work with the keyboard
   await expect(page.getByRole("tab", { name: "Shapley" })).toHaveAttribute("aria-selected", "true");
   await studio.button("Export").focus();
   await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem").first()).toBeFocused();
   const { name } = await studio.download(() => page.keyboard.press("Enter"));
   expect(name).toBe("results.xlsx");
 });
