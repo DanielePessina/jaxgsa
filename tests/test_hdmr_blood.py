@@ -83,6 +83,61 @@ def test_same_result_with_options(options):
         _compare(*_data((2,), n=700), **options)
 
 
+def _first_order_case(case: str, y: np.ndarray) -> np.ndarray:
+    """Change ``y``, ``(N, 4)``, into a difficult case."""
+    y = y.copy()
+    if case == "integers":
+        return np.round(3 * y).astype(np.int32)
+    if case == "constant":
+        y[:, 1] = 0.1
+    elif case == "rare":
+        y[:, 1] = 0
+        y[:3, 1] = 1
+    elif case == "nan":
+        y[5, 1], y[7, 2] = np.nan, np.inf
+    elif case == "sizes":
+        y *= np.array([1e-12, 1.0, 1e12, 1e17])
+    elif case == "tiny":
+        y[:, 1] *= 1e-30
+    return y
+
+
+@needs_blood
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "case", ["plain", "integers", "constant", "rare", "nan", "sizes", "tiny", "repeats"]
+)
+def test_order_one_agrees(case, dtype):
+    with jax.enable_x64(dtype == "float64"):
+        X, Y = _data((4,), "float64" if dtype == "float64" else "float32", d=4)
+        if case == "repeats":
+            X, Y = X.at[200:].set(X[:200]), Y.at[200:].set(Y[:200])
+        y = _first_order_case(case, np.asarray(Y))
+        Y = jnp.asarray(y, None if case == "integers" else dtype)
+        options: dict[str, Any] = {"order": 1, "n_bootstrap": 40, "on_invalid": "propagate"}
+        _compare(X, Y, tol=1e-9 if dtype == "float64" else 2e-4, **options)
+
+
+@needs_blood
+@pytest.mark.parametrize(
+    "options",
+    [{"n_intervals": 1}, {"n_intervals": 6}, {"ridge": 0.0}, {"ridge": 1e-2}, {"max_iter": 1}],
+    ids=str,
+)
+@pytest.mark.parametrize("d", [1, 7])
+def test_order_one_agrees_with_options(options, d):
+    with jax.enable_x64(True):
+        X, Y = _data((2, 3), d=max(d, 3))
+        _compare(X[:, :d], Y, tol=1e-9, order=1, **options)
+
+
+@needs_blood
+def test_one_input_makes_order_two_an_order_one_fit():
+    with jax.enable_x64(True):
+        X, Y = _data((2,))
+        _compare(X[:, :1], Y, tol=1e-9, order=2)
+
+
 @needs_blood
 @pytest.mark.parametrize("d", [2, 6])
 def test_same_result_for_other_numbers_of_inputs(d):
@@ -188,7 +243,7 @@ def test_the_engine_argument_is_checked(monkeypatch):
         X, Y = _data()
         with pytest.raises(ValueError, match="engine"):
             hdmr.analyze(problem, X, Y, engine="rust", **boot)  # ty: ignore[invalid-argument-type]
-        for option in ({"batch_size": 50}, {"slice_chunk_size": 1}, {"order": 1}):
+        for option in ({"batch_size": 50}, {"slice_chunk_size": 1}):
             with pytest.raises(ValueError, match="engine='blood'"):
                 hdmr.analyze(problem, X, Y, engine="blood", **boot, **option)
         with pytest.raises(ValueError, match="n_bootstrap"):

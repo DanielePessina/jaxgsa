@@ -75,7 +75,12 @@ from jaxgsa.hdmr._fit import (
     pair_solve_warning,
     ridge_loss_warning,
 )
-from jaxgsa.hdmr._resample import build_basis, can_resample, refit
+from jaxgsa.hdmr._resample import (
+    build_basis,
+    build_first_order_basis,
+    can_resample,
+    refit,
+)
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
 from jaxgsa.problem import Problem
 
@@ -656,9 +661,9 @@ def analyze(
             bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel.
             It uses the same draws and gives the same values to within
             rounding. The point estimates come from JAX either way, so it needs
-            ``n_bootstrap`` above 0. It needs a fit in float64, which is every
-            such fit of float32 or float64 data on the CPU, two or more inputs,
-            ``order=2`` and at least as many rows as pair coefficients. It does
+            ``n_bootstrap`` above 0. It serves ``order=1`` and ``order=2``. The
+            refits run in float64, also for float32 data. An order-2 fit needs
+            the CPU and at least as many rows as pair coefficients. It does
             not take ``batch_size`` or ``slice_chunk_size``.
 
     Raises:
@@ -719,14 +724,9 @@ def analyze(
             one_of("engine", engine, ("jax", "blood")),
             require(
                 engine == "jax"
-                or (
-                    n_bootstrap > 0
-                    and order == 2
-                    and batch_size is None
-                    and slice_chunk_size is None
-                ),
-                "engine='blood' only runs the order-2 bootstrap: it needs n_bootstrap above 0 "
-                "and order=2, and does not support batch_size or slice_chunk_size",
+                or (n_bootstrap > 0 and batch_size is None and slice_chunk_size is None),
+                "engine='blood' only runs the bootstrap: it needs n_bootstrap above 0, and does "
+                "not support batch_size or slice_chunk_size",
             ),
         ),
         # An invalid order is refused by the checks above; do not size its floor.
@@ -763,17 +763,17 @@ def analyze(
         # The bootstrap kernel reads one dtype. The JAX fit promotes to the same one.
         X, Y = (a.astype(jnp.result_type(X, Y, float)) for a in (X, Y))
         N, D = X.shape
-        if not can_resample(
+        if min(order, D) > 1 and not can_resample(
             N,
             D,
             math.prod(Y.shape[1:]),
-            order=min(order, D),
+            order=order,
             n_intervals=n_intervals,
             dtype=_fit_dtype(X, Y, order),
         ):
             raise ValueError(
-                "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. It needs a fit in "
-                "float64, two or more inputs, at least as many rows as pair coefficients "
+                "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. With order=2 it "
+                "needs a fit in float64, at least as many rows as pair coefficients "
                 "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
                 "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
             )
@@ -1422,7 +1422,8 @@ def _bootstrap_indices(
         length ``n_bootstrap`` followed by the canonical ``(T, K, ...)``
         shape.
     """
-    if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
+    fit_dtype = np.dtype(np.float64) if engine == "blood" else _fit_dtype(X, Y, order)
+    if fit_dtype != jnp.result_type(X, Y):
         draws_f64 = partial(
             _bootstrap_indices,
             problem,
@@ -1436,7 +1437,12 @@ def _bootstrap_indices(
             batch_size=batch_size,
             engine=engine,
         )
-        return in_float64(draws_f64, X, Y)
+        draws = in_float64(draws_f64, X, Y)
+        if min(order, X.shape[1]) == 1:
+            # The point fit ran in float32, where the variance of an output can underflow to 0.
+            zero_var = _centred_zero_variance_stats_of(_prepare_Y(Y)[0])[0][..., None]
+            draws = {name: jnp.where(zero_var, jnp.nan, draw) for name, draw in draws.items()}
+        return draws
     N, D = X.shape
     L = math.prod(Y.shape[1:])
     itemsize = jnp.dtype(jnp.result_type(X.dtype, Y.dtype, float)).itemsize
@@ -1474,20 +1480,27 @@ def _bootstrap_indices(
         )
     from jaxgsa.hdmr import _blood
 
+    first_order = min(order, D) == 1
+    if first_order:
+        X_n = cdf_to_unit_interval(X, problem)
+        B = build_first_order_basis(X_n, n_intervals=n_intervals)
+    else:
+        (B,) = basis
     Sa, S = _blood.bootstrap_indices(
         key,
         n_bootstrap,
         _prepare_Y(Y)[0],
-        *basis,
+        B,
         D=D,
         n_intervals=n_intervals,
         max_iter=max_iter,
         ridge=float(ridge),
-        by_jax=partial(_hdmr_replicate, X=X, Y=Y, B=basis[0], **static),
+        by_jax=partial(_hdmr_replicate, X=X, Y=Y, B=None if first_order else B, **static),
     )
     # The field order of the JAX engine, whose lax.map sorts the keys. The
     # warning about NaN draws lists the fields in this order.
-    return {"S": S, "ST": _pair_totals(S, D, n_intervals), "Sa": Sa, "Sb": S - Sa}
+    ST = S if first_order else _pair_totals(S, D, n_intervals)
+    return {"S": S, "ST": ST, "Sa": Sa, "Sb": S - Sa}
 
 
 def _analyze_hdmr_core(

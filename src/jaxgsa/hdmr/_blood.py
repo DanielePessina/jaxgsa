@@ -32,13 +32,14 @@ def bootstrap_indices(
     ridge: float,
     by_jax: Callable[[Array], dict[str, Array]],
 ) -> tuple[Array, Array]:
-    """Refit the order-2 expansion on every row resample with the Blood kernel.
+    """Refit the expansion on every row resample with the Blood kernel.
 
     Args:
         key: The caller's PRNG key. The draws are those of the JAX engine.
         n_bootstrap: Number of replicates.
         Y_3d: Outputs, shape ``(N, T, K)``, float64.
-        B: Bases of the sample from :func:`jaxgsa.hdmr._resample.build_basis`.
+        B: Bases of the sample from :func:`jaxgsa.hdmr._resample.build_basis`, or
+            from ``build_first_order_basis`` for an order-1 fit.
         D: Number of inputs.
         n_intervals: B-spline intervals per dimension.
         max_iter: Maximum backfitting iterations.

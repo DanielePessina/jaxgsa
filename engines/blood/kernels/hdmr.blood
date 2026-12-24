@@ -1,8 +1,10 @@
-/// Order-2 HDMR refits on row resamples, and the ANCOVA indices of each refit.
+/// HDMR refits of order 1 and 2 on row resamples, and the ANCOVA indices of each refit.
 ///
 /// The bases `B` of the rows do not depend on the resample. One that draws row `i` `w[i]` times has the
 /// Gram matrix `H = B' diag(w) B`, and every matrix of the fit is a block of `H`. The equations, the
 /// ridge and the stopping rule are those of jaxgsa's `hdmr._resample.refit`.
+///
+/// An order-1 fit is the same without pairs: it ends after the backfit.
 ///
 /// Column `m d + j` of `B` is first-order function `m` of input `j`. Here the functions of one input lie
 /// together, so column `j m1 + m` holds it. The pair columns keep their order, `p + j m2 + m`.
@@ -294,7 +296,7 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let terms = g.d + g.pairs
     copy(w.c1, mut w.total[0..p * m])
     copy(w.x, mut w.total[p * m..])
-    multiply(TRANS, NO_TRANS, p, m, k, -1.0, w.at, p, w.x, m, 1.0, mut w.total.view_of_mut(), m)
+    if k > 0 { multiply(TRANS, NO_TRANS, p, m, k, -1.0, w.at, p, w.x, m, 1.0, mut w.total.view_of_mut(), m) }
     // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
     symmetric_product(w.h, g.q, w.total, m, mut w.ht.view_of_mut())
     let mean: Vec<f64> = Vec.filled(m, 0.0)
@@ -302,11 +304,13 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     for i in 0..g.q { take(mean, w.colsum[i], mut w.ht[i * m..(i + 1) * m]) }
     // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column sums.
     let pair_h: Vec<f64> = Vec.filled(k * m, 0.0)
-    copy(w.ht.view_of()[p * m..], mut pair_h.view_of_mut())
-    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.ht, m, 1.0, mut pair_h.view_of_mut(), m)
     let sums: Vec<f64> = Vec.filled(k, 0.0)
-    copy(w.colsum.view_of()[p..], mut sums.view_of_mut())
-    multiply(NO_TRANS, NO_TRANS, k, 1, p, -1.0, w.at, p, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
+    if k > 0 {
+        copy(w.ht.view_of()[p * m..], mut pair_h.view_of_mut())
+        multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.ht, m, 1.0, mut pair_h.view_of_mut(), m)
+        copy(w.colsum.view_of()[p..], mut sums.view_of_mut())
+        multiply(NO_TRANS, NO_TRANS, k, 1, p, -1.0, w.at, p, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
+    }
 
     let own: Vec<f64> = Vec.filled(m, 0.0)
     let all: Vec<f64> = Vec.filled(m, 0.0)
@@ -342,21 +346,20 @@ fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: 
     output_moments(y, rows, g, mut w)
     weighted_gram(b, y, g, mut w)
     if !backfit(g, mut w) { return }
-    if !project(g, mut w) { return }
-    if !solve_pairs(g, mut w) { return }
+    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return }
     write_ancova(g, mut w, mut out[0..last])
     out[last] = 1.0
 }
 
-/// Refits every resample. `b` is `(n, p + k)` with jaxgsa's column order, `y` `(n, m)` and `rows`
+/// Refits every resample. `b` is `(n, p + k)`, or `(n, p)` for order 1, with jaxgsa's column order, `y` `(n, m)` and `rows`
 /// `(r, n)`, for `d` inputs with `m1` functions each and at most `sweeps` backfitting sweeps. `out` is
 /// `(r, 2 m (d + pairs) + 1)`: `Sa`, `S`, and 1 where the refit worked. The caller has to refit the
 /// others. Returns 0, or 1 when a size does not match.
 @export("gsa_hdmr")
 pub fn hdmr(y: [f64], b: [f64], rows: [i32], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, mut out: [f64]) -> i32 {
-    if n == 0 || m == 0 || d < 2 || m1 == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
-    let pairs = d * (d - 1) / 2
+    if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
     let (p, m2) = (d * m1, m1 * m1)
+    let pairs = if b.len() == n * p { 0 } else { d * (d - 1) / 2 }
     let k = pairs * m2
     let g = Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
     let len = 2 * m * (d + pairs) + 1

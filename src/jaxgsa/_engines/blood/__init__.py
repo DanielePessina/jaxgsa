@@ -266,16 +266,17 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
 
 
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
-    """Refit an order-2 HDMR expansion on row resamples and return the indices of each refit.
+    """Refit an HDMR expansion on row resamples and return the indices of each refit.
 
-    It runs in float64.
+    It has order 1 or 2, and runs in float64.
 
     Args:
         B: Bases of every row from jaxgsa's ``build_basis``, ``(N, P + pairs * m1**2)`` with
-            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``.
+            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``. Only the first ``P`` columns give
+            an order-1 fit, whose terms are the inputs.
         Y: Outputs ``(N, M)``.
         rows: Sample rows of each resample, ``(R, N)``.
-        inputs: Number of inputs, at least 2.
+        inputs: Number of inputs.
         n_intervals: B-spline intervals per input.
         max_iter: Most backfitting sweeps.
         ridge: Relative Tikhonov ridge.
@@ -288,14 +289,12 @@ def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
     """
     Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
     rows = np.ascontiguousarray(rows, dtype=np.int32)
-    m1, terms = n_intervals + 3, inputs * (inputs + 1) // 2
+    m1 = n_intervals + 3
+    pairs = 0 if B.shape[1] == m1 * inputs else inputs * (inputs - 1) // 2
+    terms = inputs + pairs
     n, m = Y.shape
     r = rows.shape[0]
-    if (
-        inputs < 2
-        or B.shape != (n, m1 * inputs + m1**2 * (terms - inputs))
-        or rows.shape != (r, n)
-    ):
+    if inputs < 1 or B.shape != (n, m1 * inputs + m1**2 * pairs) or rows.shape != (r, n):
         raise ValueError(
             f"shapes do not fit: B {B.shape}, Y {Y.shape}, rows {rows.shape}, inputs={inputs}"
         )
