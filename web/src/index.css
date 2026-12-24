@@ -28,6 +28,8 @@
     --color-border: var(--border);
     --color-destructive: var(--destructive);
     --color-destructive-text: var(--destructive-text);
+    --color-link: var(--link);
+    --color-role-input: var(--role-input);
     --color-output: var(--output);
     --color-output-text: var(--output-text);
     --color-accent-foreground: var(--accent-foreground);
@@ -71,6 +73,8 @@
     --accent-foreground: oklch(0.29 0.075 205);
     --destructive: oklch(0.577 0.245 27.325);
     --destructive-text: oklch(0.46 0.19 27);
+    --link: var(--primary);
+    --role-input: var(--primary);
     --output: oklch(0.67 0.15 65);
     --output-text: oklch(0.43 0.1 60);
     --border: oklch(0.85 0.012 220);
@@ -129,6 +133,59 @@
     --sidebar-accent-foreground: oklch(0.925 0.004 250);
     --sidebar-border: oklch(1 0 0 / 9%);
     --sidebar-ring: oklch(0.75 0.12 195);
+}
+
+/*
+ * The Blood engine: red and black instead of teal. Its own colours are #dc1f3a,
+ * #ff4258 and #0e0e0e. Red is the accent here, so problems are orange, an
+ * input column is black and an output column is blue. The header is black in both modes.
+ */
+:root[data-engine="blood"] {
+    --background: oklch(0.985 0.002 20);
+    --primary: #b3172e;
+    --secondary: oklch(0.94 0.004 20);
+    --muted: oklch(0.955 0.003 20);
+    --muted-foreground: oklch(0.44 0.008 20);
+    --accent: oklch(0.93 0.025 15);
+    --accent-foreground: oklch(0.35 0.12 20);
+    --border: oklch(0.86 0.005 20);
+    --input: oklch(0.86 0.005 20);
+    --ring: #dc1f3a;
+    --destructive: oklch(0.72 0.17 60);
+    --destructive-text: oklch(0.45 0.11 55);
+    --role-input: oklch(0.32 0.01 20);
+    --output: oklch(0.55 0.14 250);
+    --output-text: oklch(0.42 0.12 250);
+    --chart-1: #dc1f3a;
+    --chart-2: oklch(0.32 0.01 20);
+}
+.dark[data-engine="blood"],
+[data-engine="blood"] .studio-header {
+    color-scheme: dark;
+    --background: #090909;
+    --foreground: oklch(0.94 0.003 20);
+    --card: #0e0e0e;
+    --card-foreground: oklch(0.94 0.003 20);
+    --popover: oklch(0.19 0.004 20);
+    --primary: #dc1f3a;
+    --primary-foreground: oklch(1 0 0);
+    --link: #ff4258;
+    --secondary: oklch(0.25 0.006 20);
+    --secondary-foreground: oklch(0.92 0.003 20);
+    --muted: oklch(0.21 0.004 20);
+    --muted-foreground: oklch(0.78 0.006 20);
+    --accent: oklch(0.28 0.045 18);
+    --accent-foreground: oklch(0.9 0.05 18);
+    --border: oklch(1 0 0 / 16%);
+    --input: oklch(1 0 0 / 22%);
+    --ring: #ff4258;
+    --destructive: oklch(0.75 0.16 65);
+    --destructive-text: oklch(0.86 0.11 75);
+    --role-input: oklch(0.9 0.004 20);
+    --output: oklch(0.7 0.13 245);
+    --output-text: oklch(0.85 0.08 245);
+    --chart-1: #ff4258;
+    --chart-2: oklch(0.72 0.006 20);
 }
 
 @layer base {

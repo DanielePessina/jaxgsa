@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeAll } from "vitest";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { analyzeCloud, generateDesign, initEngine } from "@/site/engine";
+import { analyzeCloud, generateDesign } from "@/site/engine";
+import { initJax, jaxKernels } from "@/site/jaxKernels";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
 import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
@@ -32,7 +33,7 @@ const CONFIGS: Record<DesignMethod, DesignConfig> = {
 
 const design = (method: DesignMethod) => generateDesign(method, problem, CONFIGS[method]);
 
-beforeAll(() => initEngine());
+beforeAll(() => initJax());
 
 describe("which rows of a design are independent", () => {
   it.each([["sobol", 256], ["kucherenko", 256]] as const)("finds %s runs that share no input value", (method, most) => {
@@ -120,7 +121,7 @@ describe("which methods fit a table", () => {
       const got = Array.from({ length: 20 }, () => {
         const s = sampleOf(rows, random);
 
-        return Array.from(analyzeCloud("pawn", problem, s.x, { columns: s.columns, rowCount: rows, label: "" }, 1).slices[0].columns[0].values);
+        return Array.from(analyzeCloud(jaxKernels, "pawn", problem, s.x, { columns: s.columns, rowCount: rows, label: "" }, 1).slices[0].columns[0].values);
       }).flat();
 
       const mean = got.reduce((a, b) => a + b, 0) / got.length;
@@ -138,7 +139,7 @@ it("one fit gives PCE and Shapley the same numbers as two fits", async () => {
 
   for (const result of together) {
     // SAFETY: the line above checked the two names.
-    const alone = analyzeCloud(result.method as "pce" | "shapley", problem, sample.x, y, 3);
+    const alone = analyzeCloud(jaxKernels, result.method as "pce" | "shapley", problem, sample.x, y, 3);
     expect(result.settings).toEqual(alone.settings);
     expect(result.slices[0].columns.map((c) => c.key)).toEqual(alone.slices[0].columns.map((c) => c.key));
     alone.slices[0].columns.forEach((c, k) => c.values.forEach((v, i) => expect(result.slices[0].columns[k].values[i]).toBeCloseTo(v, 10)));

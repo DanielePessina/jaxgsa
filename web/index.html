@@ -19,8 +19,9 @@
     <meta property="og:url" content="https://danielepessina.github.io/jaxgsa/studio/" />
     <meta name="twitter:card" content="summary" />
     <script>
-      // Apply the saved choice before paint; otherwise follow the device theme.
+      // Apply the saved choices before paint; without one, follow the device theme.
       try {
+        document.documentElement.dataset.engine = localStorage.getItem("jaxgsa-studio:v2:engine") ?? "jax";
         const savedTheme = localStorage.getItem("jaxgsa-theme");
         const prefersDark = matchMedia("(prefers-color-scheme: dark)").matches;
         document.documentElement.classList.toggle(

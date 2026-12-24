@@ -60,12 +60,12 @@ const MAX_AUTO_TOTAL_SECONDS = 60;
 const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
 
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number): number {
+export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
   if (method === "pce" || method === "shapley") {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
 
-    return 0.1 + (rows * terms ** 2 + terms ** 3) / 6.5e8;
+    return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
 
   return 0.02 + (method === "borgonovo" ? 1.3e-6 : 2e-7) * rows * inputs;
@@ -151,9 +151,10 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
       );
 
       const columns = sample.columns.filter((c) => !skipped.has(yColumnLabel(c.output, c.time)));
-      const seconds = expectedSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order);
+      const seconds = expectedSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine);
+      const together = ENGINES[engine].sharesFit && (methods[0] === "pce" || methods[0] === "shapley");
 
-      return [{ methods, own, sample, skipped, columns, seconds }];
+      return [{ methods, own, sample, skipped, columns, seconds, together }];
     });
 
     return { tasks, left };
@@ -163,9 +164,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const asked = started.key === job?.key && started.methods.includes(task.methods[0]);
 
     if (!job || (task.seconds > MAX_AUTO_SECONDS && !asked)) return [];
-    const auto = task.seconds * task.columns.length <= MAX_AUTO_TOTAL_SECONDS;
+    const auto = task.seconds * (task.together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
 
-    return chunks(task.columns).flatMap((columns, i) => {
+    return (task.together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
       const onScreen = columns.some((c) => yColumnLabel(c.output, c.time) === shown);
 
       return onScreen || auto || asked ? [{ t, columns, task, job, onScreen, queryKey: ["analysis", job.key, task.methods, i] }] : [];

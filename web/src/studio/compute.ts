@@ -1,15 +1,20 @@
 /** The computing side of the studio. It runs inside `analysis.worker.ts`. */
 
-import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "@/site/engine";
+import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
+import type { Kernels } from "@/site/kernels";
 import type { AnalysisResult, GeneratedDesign, TimedResult } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import { METHOD_FACTS } from "./methodFacts";
 import type { AnalysisJob, Progress } from "./engineApi";
 import type { EngineKey } from "./engines";
 
-export async function computeDesign(recipe: DesignRecipe): Promise<GeneratedDesign> {
-  await initEngine();
+/** Each engine loads only when it is used. */
+const LOAD: Record<EngineKey, () => Promise<Kernels>> = {
+  jax: async () => (await import("@/site/jaxKernels")).loadJax(),
+  blood: async () => (await import("@/site/bloodKernels")).loadBlood(),
+};
 
+export function computeDesign(recipe: DesignRecipe): GeneratedDesign {
   return generateDesign(recipe.method, recipe.problem, recipe.config);
 }
 
@@ -20,7 +25,7 @@ export async function computeJob(
   onProgress: (p: Progress) => void,
   onResult: (r: TimedResult) => void,
 ): Promise<void> {
-  await initEngine();
+  const kernels = await LOAD[engine]();
   // Shapley also gives the numbers of PCE, from the same fit. Then one fit is enough.
   const oneFit = job.methods.includes("pce") && job.methods.includes("shapley");
   const methods = oneFit ? job.methods.filter((m) => m !== "pce") : job.methods;
@@ -34,12 +39,12 @@ export async function computeJob(
 
     try {
       if (method === "pce" || method === "shapley" || method === "borgonovo" || method === "pawn") {
-        const result = timed(analyzeCloud(method, job.problem, job.x, job.y, job.order, onSlice));
+        const result = timed(analyzeCloud(kernels, method, job.problem, job.x, job.y, job.order, onSlice));
 
         if (oneFit && method === "shapley") onResult(pceFromShapley(result));
         onResult(result);
       } else if (job.design?.method === method) {
-        onResult(timed(await analyzeGenerated(job.design, job.y, onSlice)));
+        onResult(timed(await analyzeGenerated(kernels, job.design, job.y, onSlice)));
       } else {
         throw new Error("this method needs its own run table");
       }

@@ -37,6 +37,7 @@ Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--
 | `run-table.spec.ts` | "Make a run table": all four designs, returned tables, changed and missing runs |
 | `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows |
 | `worker.spec.ts` | Slow methods and Stop, a crash, an edit during a calculation |
+| `engine.spec.ts` | The switch between JAX and Blood: equal numbers for every method, colours |
 | `helpers.ts` | `Studio` page object, tables, Ishigami |
 | `fixtures/campaign.xlsx` | A workbook written by openpyxl, not by the studio |
 

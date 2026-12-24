@@ -1,7 +1,7 @@
 /** The user's table, or the empty run table of a study. */
 
 import { createContext, useContext, useEffect, useMemo, useRef } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, CircleAlert } from "lucide-react";
 import { DataGrid, type Column, type ColumnOrColumnGroup, type DataGridHandle } from "react-data-grid";
 import "react-data-grid/lib/styles.css";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,7 +12,7 @@ import { ColumnSettings } from "./ColumnSettings";
 import { short } from "./text";
 import type { Study } from "./useStudy";
 
-const DOT = { input: "bg-primary", output: "bg-output", ignore: "bg-muted-foreground/40" } satisfies Record<Role, string>;
+const DOT = { input: "bg-role-input", output: "bg-output", ignore: "bg-muted-foreground/40" } satisfies Record<Role, string>;
 
 const GROUPS = [["input", "Inputs"], ["output", "Outputs"], ["ignore", "Ignored"]] as const satisfies readonly (readonly [Role, string])[];
 
@@ -104,7 +104,11 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
         cellClass: (row) =>
           `${c.kind === "number" ? "text-right tabular-nums" : ""} ${role(c) === "ignore" ? "text-muted-foreground" : ""} ${isBad(row) ? "bg-destructive/15! text-destructive-text" : ""}`,
         renderHeaderCell: ({ tabIndex }) => <HeaderCell column={c} tabIndex={tabIndex} />,
-        renderCell: ({ row }) => shownText(sheet.rows[row.at][c.index], table.decimalMark) || (isBad(row) ? "blank" : ""),
+        renderCell: ({ row }) => {
+          const text = shownText(sheet.rows[row.at][c.index], table.decimalMark);
+
+          return isBad(row) ? <><CircleAlert aria-hidden className="mr-1.5 inline size-3.5 align-[-2px]" />{text || "blank"}</> : text;
+        },
       };
     };
 

@@ -1,7 +1,8 @@
 import { deflateRawSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
 import { writeXlsx } from "hucre/xlsx";
-import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "@/site/engine";
+import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
+import { initJax, jaxKernels } from "@/site/jaxKernels";
 import { type GeneratedDesign } from "@/site/model";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { address, columnLetter, isNote, type Cell, type RawTable } from "./cells";
@@ -242,7 +243,7 @@ describe("the run table comes back", () => {
   let recipe: DesignRecipe;
 
   beforeAll(async () => {
-    await initEngine();
+    await initJax();
     const config = { baseN: 64, calcSecondOrder: false, seed: 3 };
     design = generateDesign("sobol", problem, config);
     recipe = { method: "sobol", config, problem, outputs: ["y"] };
@@ -269,8 +270,8 @@ describe("the run table comes back", () => {
     const all = Array.from({ length: design.nRuns }, (_, i) => i);
     const columns = readRunOutputs(m.sheet, m.table, m.roles, m.match, all);
     const direct = Float64Array.from(all, model);
-    const a = await analyzeGenerated(design, { columns, rowCount: all.length, label: "" });
-    const b = await analyzeGenerated(design, { columns: [{ output: "y", time: 0, values: direct }], rowCount: all.length, label: "" });
+    const a = await analyzeGenerated(jaxKernels, design, { columns, rowCount: all.length, label: "" });
+    const b = await analyzeGenerated(jaxKernels, design, { columns: [{ output: "y", time: 0, values: direct }], rowCount: all.length, label: "" });
     a.slices[0].columns.forEach((c, k) => c.values.forEach((v, i) => expect(v).toBeCloseTo(b.slices[0].columns[k].values[i], 10)));
   });
 
@@ -332,7 +333,7 @@ describe("the run table comes back", () => {
   it("exports results with the ranges and the rows left out", async () => {
     const x = design.samples;
     const y = { columns: [{ output: "y", time: 0, values: Float64Array.from({ length: design.nRuns }, (_, i) => model(i)) }], rowCount: design.nRuns, label: "" };
-    const results = [analyzeCloud("pce", problem, x, y, 2), analyzeCloud("pawn", problem, x, y, 2)].map((r) => ({ ...r, engine: "jax", milliseconds: 20 }));
+    const results = [analyzeCloud(jaxKernels, "pce", problem, x, y, 2), analyzeCloud(jaxKernels, "pawn", problem, x, y, 2)].map((r) => ({ ...r, engine: "jax", milliseconds: 20 }));
     const sheets = resultsWorkbook(results, { source: "a.csv", problem, rowsUsed: design.nRuns, leftOut: ["B3 is blank."], version: "1.3.1", data: [["Row", "x", "y"], [2, 1, 3]] });
     expect(sheets.map((s) => s.name)).toEqual(["pce", "pawn", "About", "Data"]);
     expect(sheets[2].rows).toContainEqual([null, "B3 is blank."]);
