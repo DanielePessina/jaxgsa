@@ -33,6 +33,12 @@ References:
     Peyre & Cuturi (2019). Computational Optimal Transport. Foundations
     and Trends in Machine Learning 11(5-6):355-607.
 
+    Thibault, Chizat, Dossal & Papadakis (2021). Overrelaxed Sinkhorn-Knopp
+    algorithm for regularized optimal transport. Algorithms 14(5):143.
+
+    Young (1954). Iterative methods for solving partial difference equations
+    of elliptic type. Transactions of the AMS 76(1):92-111.
+
     Luise, Rudi, Pontil & Ciliberto (2018). Differential properties of
     Sinkhorn approximation for learning with Wasserstein distance. NeurIPS 31.
     arXiv:1805.11897.
@@ -57,6 +63,23 @@ from jax.scipy.special import logsumexp
 # costs as much as one scaling update, so checking every iteration would
 # tax the whole loop by ~50%.
 _CHECK_EVERY = 10
+
+# Over-relaxation of the scaling updates. After the first check, the plan is held
+# for this many updates, and the last ones of them give the rate of convergence
+# that sets the relaxation. A window right after a change of the relaxation shows
+# a rate that is not settled yet.
+_RELAXED_EVERY = 20
+_RATE_WINDOW = 8
+
+# Largest relaxation (2 no longer converges), and the factor that takes it back
+# towards 1 when the residual grows.
+_RELAX_MAX = 1.95
+_RELAX_BACK = 0.7
+
+# Below this many units of machine epsilon, a residual that does not halve from
+# one check to the next is at its rounding floor. In float32 that floor can be
+# above ``tol``, and more updates do not help.
+_FLOOR_EPS = 100
 
 # Krylov vectors GMRES keeps before it restarts, in the implicit-derivative
 # solve.
@@ -93,7 +116,9 @@ _LAST_STEPS = 100
 
 # Widest class that starts with Newton steps after the warm-up. One step costs
 # about N P^2 / 2 for the Hessian, against 2 N P for a scaling update. So a wider
-# class goes on with scaling updates while they converge fast enough.
+# class goes on with over-relaxed updates while they converge fast enough. The
+# updates are limited by the memory bandwidth and gain little from threads, so
+# they do not win earlier: at P = 330 whole calls took twice as long.
 _NEWTON_MAX_WIDTH = 1024
 
 # Scaling updates that cost as much as the Newton steps of a wide class, per
@@ -183,6 +208,15 @@ def _loop_potential(
     ``(N, P)`` kernel in each of them. If a factor leaves the range the
     dtype handles well, those steps run again in the log domain.
 
+    The updates before the first check are plain. The later ones are
+    over-relaxed: each moves the potential by ``relax`` times the plain update,
+    with ``relax`` between 1 and 2 (Thibault et al. 2021). Near the solution this
+    is successive over-relaxation, and Young's formula links its rate to the rate
+    ``lam`` of the plain updates: ``(rate + relax - 1)**2 = lam * relax**2 *
+    rate``. So each window of updates gives an estimate of ``lam``, and the best
+    ``relax`` for it is ``2 / (1 + sqrt(1 - lam))``. The number of updates then
+    grows like the square root of what plain updates need.
+
     Args:
         log_K: Log-kernel, shape ``(N, P)``.
         log_b: Log target weights, shape ``(P,)``, ``-inf`` on padding.
@@ -191,8 +225,8 @@ def _loop_potential(
         tol: Stopping tolerance on the L1 target-marginal violation.
         log_f: Source potential to start from, shape ``(N,)``. ``None``
             starts from 0.
-        patience: Stop also when the last two checks predict that the loop
-            needs more than this many further iterations.
+        patience: Stop also when the loop is likely to need more than this
+            many iterations in all, or when a check shows little progress.
 
     Returns:
         ``(g_safe, err, used)``: the target potential with the padded entries
@@ -218,18 +252,30 @@ def _loop_potential(
         plan = jnp.exp(log_f[:, None] + log_K + log_g[None, :])
         return plan, jnp.abs(plan.sum(axis=0) - b).sum()
 
-    def _body(state: tuple[Array, Array, Array, Array, Array, Array]):
-        log_f, log_g, plan, it, before, _ = state
-        # Measuring the residual costs a full (N, P) exponential, so it is
-        # done every _CHECK_EVERY iterations and on the final one.
-        stop = jnp.minimum((it // _CHECK_EVERY + 1) * _CHECK_EVERY, max_iter)
+    def _body(state: tuple[Array, ...]) -> tuple[Array, ...]:
+        log_f, log_g, plan, it, before, _, relax = state
+        # Measuring the residual of a new plan costs a full (N, P) exponential, so
+        # it is done every few iterations and on the final one.
+        stop = jnp.where(it < _CHECK_EVERY, _CHECK_EVERY, it + _RELAXED_EVERY)
+        stop = jnp.minimum(stop, max_iter)
 
-        def _step(_: Array, uv: tuple[Array, Array]) -> tuple[Array, Array]:
-            v = jnp.where(valid, b / (uv[0] @ plan), 1.0)
-            return a / (plan @ v), v
+        def _step(state: tuple[Array, ...]) -> tuple[Array, ...]:
+            u, v, errs, k = state
+            # The residual of the last pair (u, v) comes with the update. It is
+            # not exact, because a relaxed u leaves an error in the source marginal.
+            r = u @ plan
+            errs = jnp.append(errs[1:], jnp.abs(jnp.where(valid, v * r, 0.0) - b).sum())
+            plain = jnp.where(valid, b / jnp.where(valid, r, 1.0), 1.0)
+            v = v * (plain / v) ** relax
+            u = u * (a / (plan @ v) / u) ** relax
+            return u, v, errs, k + 1
 
         ones = (jnp.ones(N, dtype=dtype), jnp.ones(log_b.shape, dtype=dtype))
-        u, v = jax.lax.fori_loop(it, stop, _step, ones)
+        no_errs = jnp.full((_RATE_WINDOW + 1,), jnp.inf, dtype)
+        _, v, errs, end = jax.lax.while_loop(
+            lambda s: (s[3] < stop) & (s[2][-1] > 0.5 * tol), _step, (*ones, no_errs, it)
+        )
+        u = a / (plan @ v)
         # Read on the plan the steps used. A new plan is rounded again, and in
         # float32 that alone can keep the residual above tol.
         err_uv = jnp.abs(jnp.where(valid, v * (u @ plan), 0.0) - b).sum()
@@ -247,15 +293,27 @@ def _loop_potential(
             ),
         )
         plan, err = _plan(log_f, log_g)
-        return log_f, log_g, plan, stop, jnp.where(ok, err_uv, err), before
+        err = jnp.where(ok, err_uv, err)
 
-    def _cond(state: tuple[Array, Array, Array, Array, Array, Array]) -> Array:
-        *_, it, err, before = state
-        # The residual falls by a constant factor per check in the end. No fall
-        # at all gives an infinite prediction. The first check has no factor yet.
-        checks = jnp.log(err / tol) / jnp.maximum(jnp.log(before / err), 0.0)
-        slow = jnp.isfinite(before) & (_CHECK_EVERY * checks > patience)
-        return (err > tol) & (it < max_iter) & ~slow
+        rate = (errs[-1] / errs[0]) ** (1.0 / _RATE_WINDOW)
+        # 0 for a window that is not full, and for a NaN.
+        rate = jnp.where((rate > 0.0) & (rate < 1.0), rate, 0.0)
+        lam = jnp.minimum((rate + relax - 1.0) ** 2 / (relax**2 * rate), 1.0)
+        best = jnp.minimum(2.0 / (1.0 + jnp.sqrt(1.0 - lam)), _RELAX_MAX)
+        # Below relax - 1 the rate says nothing about lam.
+        faster = jnp.where((rate > 0.0) & (rate > relax - 1.0), jnp.maximum(relax, best), relax)
+        relax = jnp.where(ok & (err < before), faster, 1.0 + _RELAX_BACK * (relax - 1.0))
+        return log_f, log_g, plan, jnp.where(ok, end, stop), err, before, relax
+
+    def _cond(state: tuple[Array, ...]) -> Array:
+        *_, it, err, before, relax = state
+        # The best rate for a relaxation is relax - 1. The first check has no
+        # relaxation yet.
+        needed = jnp.log(err / tol) / -jnp.log(jnp.maximum(relax - 1.0, 0.1))
+        no_fall = err > 0.5 * before
+        slow = (patience < math.inf) & ((it + needed > patience) | no_fall)
+        floor = no_fall & (err < _FLOOR_EPS * jnp.finfo(dtype).eps)
+        return (err > tol) & (it < max_iter) & ~(jnp.isfinite(before) & (slow | floor))
 
     # The first iteration starts from the raw kernel, which can underflow in
     # a whole column, so it runs in the log domain. Its residual counts only
@@ -264,9 +322,8 @@ def _loop_potential(
     plan, err = _plan(log_f, log_g)
     one = jnp.asarray(1, dtype=jnp.int32)
     err = jnp.where(one >= max_iter, err, jnp.inf)
-    _, log_g, _, used, err, _ = jax.lax.while_loop(
-        _cond, _body, (log_f, log_g, plan, one, err, jnp.full_like(err, jnp.inf))
-    )
+    start = (log_f, log_g, plan, one, err, jnp.full_like(err, jnp.inf), jnp.ones((), dtype))
+    _, log_g, _, used, err, _, _ = jax.lax.while_loop(_cond, _body, start)
     return jnp.where(valid, log_g, 0.0), err, used
 
 

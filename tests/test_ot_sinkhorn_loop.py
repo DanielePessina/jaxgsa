@@ -28,8 +28,9 @@ def _reference(log_K, log_b, log_a, max_iter, tol):
 
 @pytest.mark.parametrize("max_iter", [1, 7, 10, 23, 200])
 @pytest.mark.parametrize("epsilon", [0.03, 1e-4])
-def test_loop_matches_log_domain(max_iter, epsilon):
+def test_plain_loop_matches_log_domain(max_iter, epsilon, monkeypatch):
     """Same potential and residual, also where the kernel underflows (small epsilon)."""
+    monkeypatch.setattr(solver, "_RELAX_MAX", 1.0)
     with jax.enable_x64(True):
         rng = np.random.default_rng(0)
         x = rng.normal(size=(40, 2))
@@ -46,6 +47,29 @@ def test_loop_matches_log_domain(max_iter, epsilon):
         assert np.isfinite(got).all()
         np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-7)
         np.testing.assert_allclose(err, want_err, rtol=1e-6, atol=1e-9)
+
+
+@pytest.mark.parametrize("epsilon", [0.03, 0.003])
+def test_relaxed_loop_needs_fewer_updates(epsilon, monkeypatch):
+    """T4: the same solution as Newton steps, in a third of the plain updates or less."""
+    with jax.enable_x64(True):
+        log_K, log_b, log_a, tol = _problem("float64", n=400, p=60, epsilon=epsilon)
+        args = (log_K, log_b, log_a, jnp.asarray(20_000), jnp.asarray(tol))
+        got, err, used = _loop_potential(*args)
+        want, _ = _newton_potential(*args)
+        assert float(err) <= tol
+        np.testing.assert_allclose(_centered(got), _centered(want), atol=1e-6)
+        monkeypatch.setattr(solver, "_RELAX_MAX", 1.0)
+        _, _, plain = _loop_potential(*args)
+        assert int(used) <= max(int(plain) // 3, 100)
+
+
+def test_loop_stops_at_the_rounding_floor():
+    """In float32, a tolerance below rounding does not use up all iterations."""
+    log_K, log_b, log_a, _ = _problem("float32", n=400, p=60, epsilon=0.03)
+    _, err, used = _loop_potential(log_K, log_b, log_a, jnp.asarray(5000), jnp.asarray(1e-9))
+    assert float(err) < 1e-5
+    assert int(used) < 500
 
 
 def test_loop_falls_back_to_the_log_domain():
@@ -108,11 +132,12 @@ def test_newton_gives_the_potential_of_the_converged_loop(dtype):
 
 @pytest.mark.parametrize("dtype", ["float64", "float32"])
 @pytest.mark.parametrize("offset", [0.0, 50.0])
-def test_newton_converges_where_the_loop_does_not(dtype, offset):
-    """A small epsilon: the loop uses all its iterations, also with a far outlier."""
+def test_newton_converges_where_the_plain_loop_does_not(dtype, offset, monkeypatch):
+    """A small epsilon: plain updates use all iterations, also with a far outlier."""
     with jax.enable_x64(dtype == "float64"):
         log_K, log_b, log_a, tol = _problem(dtype, epsilon=1e-5 if offset else 3e-4, offset=offset)
         args = (log_K, log_b, log_a, jnp.asarray(2000), jnp.asarray(tol))
+        monkeypatch.setattr(solver, "_RELAX_MAX", 1.0)
         _, loop_err, _ = _loop_potential(*args)
         got, err = _newton_potential(*args)
         assert float(loop_err) > tol
