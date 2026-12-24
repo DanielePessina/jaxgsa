@@ -101,7 +101,8 @@ def _compute_indices(
     # curve.
     highest, lowest = jnp.max(Y_curve), jnp.min(Y_curve)
     Y_scaled = Y_curve * _moments.power_of_two_scale(jnp.stack([highest, lowest]))
-    f = jnp.fft.fft(Y_scaled - jnp.mean(Y_scaled))
+    # The curve is real, so the negative frequencies repeat the positive ones.
+    f = jnp.fft.rfft(Y_scaled - jnp.mean(Y_scaled))
     # The squares below use the real and imaginary parts, not jnp.abs: abs has
     # no finite gradient at 0, where a constant curve puts every bin.
     f = f / N
