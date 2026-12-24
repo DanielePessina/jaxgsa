@@ -33,12 +33,14 @@ fn sorted_output(y: [f64]) -> Sorted {
     Sorted { value, row, finite }
 }
 
-/// A resample. The copies of row `i` have the places `start[i]..start[i + 1]`, and `class`, `(d, n)`,
+/// A resample. The copies of row `i` have the places `start[i]..start[i + 1]`, and `class`, `(n, d)`,
 /// holds the class of each place for each input.
 struct Resample {
     start: Vec<u64>
     class: Vec<i32>
-    /// The different class sizes, and the position of each class's size among them, `(d, m)`.
+    /// The size of each class, `(d, m)`, the different sizes, and the position of each class's size
+    /// among them, `(d, m)`.
+    size: Vec<u64>
     sizes: Vec<u64>
     kind: Vec<u64>
     /// Whether the classes of every input hold each drawn row as often as it was drawn.
@@ -51,6 +53,7 @@ fn resample_of(rows: [i32], members: [i32], counts: [i32], g: Split) -> Resample
     for i in rows { start[i.to_u64() + 1] += 1 }
     for i in 0..g.n { start[i + 1] += start[i] }
     let class: Vec<i32> = Vec.filled(g.d * g.n, 0)
+    let size_of: Vec<u64> = Vec.filled(g.d * g.m, 0)
     let sizes: Vec<u64> = []
     let kind: Vec<u64> = Vec.filled(g.d * g.m, 0)
     let next: Vec<u64> = Vec.filled(g.n, 0)
@@ -59,6 +62,7 @@ fn resample_of(rows: [i32], members: [i32], counts: [i32], g: Split) -> Resample
         for i in 0..g.n { next[i] = start[i] }
         for c in 0..g.m {
             let size = counts[j * g.m + c].to_u64()
+            size_of[j * g.m + c] = size
             if size == 0 { continue }
             let known: u64 = 0
             while known < sizes.len() && sizes[known] != size { known += 1 }
@@ -71,13 +75,13 @@ fn resample_of(rows: [i32], members: [i32], counts: [i32], g: Split) -> Resample
                     ok = false
                     continue
                 }
-                class[j * g.n + next[own]] = c.to_i32()
+                class[next[own] * g.d + j] = c.to_i32()
                 next[own] += 1
             }
         }
         for i in 0..g.n { if next[i] != start[i + 1] { ok = false } }
     }
-    Resample { start, class, sizes, kind, ok }
+    Resample { start, class, size: size_of, sizes, kind, ok }
 }
 
 /// Buffers of one task.
@@ -90,16 +94,15 @@ struct OtRoom {
     centre: Vec<f64>
     first: Vec<u64>
     spread: Vec<f64>
-    /// Per class the slot of its next member, and the sum and the cost of the members so far.
+    /// The members of the classes, `(d, n)`, and per input and class the place of the next one.
+    member: Vec<f64>
     next: Vec<u64>
-    sum: Vec<f64>
-    cost: Vec<f64>
 }
 
 fn ot_room(g: Split) -> OtRoom {
     OtRoom {
         value: Vec.filled(g.n, 0.0), place: Vec.filled(g.n, 0), centre: [], first: [], spread: [],
-        next: Vec.filled(g.m, 0), sum: Vec.filled(g.m, 0.0), cost: Vec.filled(g.m, 0.0),
+        member: Vec.filled(g.d * g.n, 0.0), next: Vec.filled(g.d * g.m, 0),
     }
 }
 
@@ -127,6 +130,24 @@ fn slot_means(x: [f64], mut centre: [f64]) -> f64 {
         }
     }
     total / (n * c).to_f64()
+}
+
+/// The sum of the squared differences of `x` and `y`.
+fn sum_gaps(x: [f64], y: [f64]) -> f64 {
+    let v = x.len() / 4 * 4
+    let t = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        let e = std.simd.f64x4.load_slice(x, s) - std.simd.f64x4.load_slice(y, s)
+        t = e.fma(e, t)
+        s += 4
+    }
+    let total = std.simd.f64x4.reduce_add(t)
+    while s < x.len() {
+        total += (x[s] - y[s]) * (x[s] - y[s])
+        s += 1
+    }
+    total
 }
 
 /// Writes the total, the advective and the diffusive index of each input, each of length `d`, and then 1
@@ -169,31 +190,36 @@ fn ot_indices(y: Sorted, r: Resample, g: Split, mut w: OtRoom, mut out: [f64]) {
         from += c
     }
 
+    // The members of every class in ascending order. The classes of one input lie one after the other.
     for j in 0..g.d {
-        fill(mut w.sum.view_of_mut(), 0.0)
-        fill(mut w.cost.view_of_mut(), 0.0)
-        // `next` counts on from the first slot of the class's size.
-        let kinds = r.kind.view_of()[j * g.m..(j + 1) * g.m]
-        for c in 0..g.m { w.next[c] = w.first[kinds[c]] }
-        let class = r.class.view_of()[j * g.n..(j + 1) * g.n]
-        for i in 0..g.n {
-            let c = class[w.place[i]].to_u64()
-            let v = w.value[i]
-            let gap = v - w.centre[w.next[c]]
-            w.cost[c] += gap * gap
-            w.sum[c] += v
+        let at = j * g.n
+        for c in j * g.m..(j + 1) * g.m {
+            w.next[c] = at
+            at += r.size[c]
+        }
+    }
+    for i in 0..g.n {
+        let class = r.class.view_of()[w.place[i] * g.d..(w.place[i] + 1) * g.d]
+        for j in 0..g.d {
+            let c = j * g.m + class[j].to_u64()
+            w.member[w.next[c]] = w.value[i]
             w.next[c] += 1
         }
+    }
+    for j in 0..g.d {
         let (total, advective, diffusive): (f64, f64, f64) = (0.0, 0.0, 0.0)
-        for c in 0..g.m {
-            let size = (w.next[c] - w.first[kinds[c]]).to_f64()
-            if size == 0.0 { continue }
-            let cost = w.spread[kinds[c]] + w.cost[c] / size
-            let shift = w.sum[c] / size - mean
-            total += size / n * cost
-            advective += size / n * shift * shift
+        for c in j * g.m..(j + 1) * g.m {
+            let size = r.size[c]
+            if size == 0 { continue }
+            let own = w.member.view_of()[w.next[c] - size..w.next[c]]
+            let kind = r.kind[c]
+            let cost = w.spread[kind] + sum_gaps(own, w.centre.view_of()[w.first[kind]..w.first[kind] + size]) / size.to_f64()
+            let shift = sum_of(own) / size.to_f64() - mean
+            let share = size.to_f64() / n
+            total += share * cost
+            advective += share * shift * shift
             // Rounding can take the difference below zero.
-            diffusive += size / n * std.f64.max(cost - shift * shift, 0.0)
+            diffusive += share * std.f64.max(cost - shift * shift, 0.0)
         }
         out[j] = total / scale
         out[g.d + j] = advective / scale

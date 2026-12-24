@@ -16,6 +16,7 @@ import pytest
 import jaxgsa
 from jaxgsa import optimal_transport
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa.problem import CategoricalSpec
 
 try:
@@ -205,8 +206,9 @@ def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
     elif case == "sizes":
         Y *= np.array([1e-12, 1.0, 1e12, 1e15])[:, None]
     elif case == "rare":
-        Y[:] = 0
-        Y[:3] = 1
+        # Few enough events for some resamples to miss them all. Their mean is exact: see below.
+        Y[:] = 5
+        Y[:3] = 6
     return Y
 
 
@@ -230,9 +232,10 @@ def test_the_univariate_mode_agrees(case, dtype):
     kwargs: dict[str, Any] = {"mode": "univariate", "n_classes": 7, "on_invalid": "propagate"}
     kwargs |= {"n_bootstrap": 12, "key": 2, "dummy": True, "keep_replicates": True}
     (a, wa), (b, wb) = (_run(X, Y, e, problem, **kwargs) for e in ("jax", "blood"))
-    atol = 1e-10 if Y.dtype != jnp.float32 else (2e-3 if case == "offset" else 2e-5)
-    _agree(a, b, atol)
     assert b.ot.dtype == a.ot.dtype
+    # JAX works in float32 for integers too.
+    atol = 1e-10 if a.ot.dtype == jnp.float64 else (2e-3 if case == "offset" else 2e-5)
+    _agree(a, b, atol)
     np.testing.assert_allclose(a.ot_dummy, b.ot_dummy, atol=atol)
     for name in _INDICES[:3]:
         np.testing.assert_allclose(a.ci.replicates[name], b.ci.replicates[name], atol=atol)
@@ -240,6 +243,20 @@ def test_the_univariate_mode_agrees(case, dtype):
             getattr(a, f"{name}_conf"), getattr(b, f"{name}_conf"), atol=atol
         )
     assert wa == wb
+
+
+@needs_blood
+def test_a_constant_resample_counts_as_the_point_estimate():
+    """Also where the mean of the equal values carries a rounding error."""
+    X, _ = _data(n=203)
+    Y = jnp.zeros(203).at[:3].set(1.0)
+    options: dict[str, Any] = {"n_bootstrap": 40, "key": 2, "keep_replicates": True}
+    result, _ = _run(X, Y, "blood", mode="univariate", **options)
+    rows = draw_row_matrix(jax.random.split(jax.random.key(2))[0], 40, 203)
+    constant = np.asarray((rows >= 3).all(axis=1))
+    assert constant.any() and not constant.all()
+    draws = np.asarray(result.ci.replicates["ot"])
+    np.testing.assert_array_equal(draws[constant], np.broadcast_to(result.ot, (constant.sum(), 3)))
 
 
 @needs_blood
