@@ -1,10 +1,11 @@
 /** The page before there is a table: the three ways to get one. */
 
 import type { ReactNode } from "react";
-import { ChevronDown, FlaskConical, FolderOpen, TableProperties } from "lucide-react";
+import { ChevronDown, FlaskConical, CircleHelp, FolderOpen, Route, TableProperties } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EXAMPLES } from "./examples";
+import { useHelp } from "./Help";
 import { Problems } from "./Problems";
 import type { Study } from "./useStudy";
 
@@ -35,7 +36,9 @@ const Way = ({ title, children, action }: { title: string; children: ReactNode; 
   </li>
 );
 
-export function StartPane({ study, onOpen, onGenerate }: { study: Study; onOpen: () => void; onGenerate: () => void }) {
+export function StartPane({ study, onOpen, onGenerate, onTour }: { study: Study; onOpen: () => void; onGenerate: () => void; onTour: () => void }) {
+  const showHelp = useHelp();
+
   return (
     <div className="flex h-full flex-col overflow-y-auto">
       <Problems study={study} onShowRow={() => {}} />
@@ -52,6 +55,10 @@ export function StartPane({ study, onOpen, onGenerate }: { study: Study; onOpen:
             The studio plans the runs. You fill in the outputs and bring it back.
           </Way>
         </ul>
+        <div className="mt-5 flex items-center gap-6 text-sm">
+          <Button variant="link" className="h-auto p-0 text-link" onClick={onTour}><Route aria-hidden /> Show me around</Button>
+          <Button variant="link" className="h-auto p-0 text-link" onClick={() => showHelp("start")}><CircleHelp aria-hidden /> What the methods measure</Button>
+        </div>
       </div>
     </div>
   );

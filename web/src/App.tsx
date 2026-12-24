@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -12,12 +12,14 @@ import { Separator } from "@/components/ui/separator";
 import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
+import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
+import { EXAMPLES } from "@/studio/examples";
 import { METHOD_FACTS } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
 import { ExampleMenu, StartPane } from "@/studio/StartPane";
 import { TablePane } from "@/studio/TablePane";
-import { useStudy } from "@/studio/useStudy";
+import { useStudy, type Study } from "@/studio/useStudy";
 
 const SamplingDesignDialog = lazy(() => import("@/studio/SamplingDesignDialog"));
 
@@ -51,10 +53,45 @@ function usePastedTable(onTable: (text: string) => void) {
   }, []);
 }
 
+/** The walkthrough. Without a table it loads the first example. A table that is there stays. */
+function useTour(study: Study) {
+  const [visit, setVisit] = useState(0);
+  const [asked, setAsked] = useState(false);
+  const { raw, recipe, making, opening } = study;
+
+  useEffect(() => {
+    if (!asked || (!raw && !recipe) || making || opening) return;
+
+    // The columns of the table get their place one frame after the table.
+    const timer = setTimeout(() => {
+      setAsked(false);
+      void import("@/studio/tour").then(({ startTour }) => startTour(() => document.getElementById("help")?.focus()));
+    }, 150);
+
+    return () => clearTimeout(timer);
+  }, [asked, raw, recipe, making, opening]);
+
+  const start = () => {
+    if (!raw && !recipe && !opening) study.loadExample(EXAMPLES[0].id);
+    // The grid shows again, also when one method was open.
+    setVisit((v) => v + 1);
+    setAsked(true);
+  };
+
+  return { visit, start };
+}
+
+function HelpButton() {
+  const show = useHelp();
+
+  return <Button id="help" variant="ghost" onClick={() => show("start")}><CircleHelp aria-hidden /> Help</Button>;
+}
+
 function Page() {
   const [engine, setEngine] = useEngine();
   const study = useStudy(engine);
   const [asking, setAsking] = useState(false);
+  const { visit, start: startTour } = useTour(study);
 
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
     noClick: true, noKeyboard: true, multiple: false, disabled: asking,
@@ -67,6 +104,7 @@ function Page() {
   const blank = !study.raw && !study.recipe;
 
   return (
+    <HelpProvider onTour={startTour}>
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
@@ -87,16 +125,17 @@ function Page() {
               <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
             </>
           )}
+          <HelpButton />
           <EngineSwitch engine={engine} onChange={setEngine} />
           <ThemeToggle />
         </span>
         <input {...getInputProps({ "aria-label": "Table file" })} />
       </header>
       <main className="min-h-0 flex-1">
-        {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} /> : <ResizablePanelGroup orientation="horizontal">
+        {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} onTour={startTour} /> : <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel defaultSize="46%" minSize="25%"><TablePane study={study} /></ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
-          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
+          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
         </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
@@ -128,6 +167,7 @@ function Page() {
         </Suspense>
       </Dialog>
     </div>
+    </HelpProvider>
   );
 }
 

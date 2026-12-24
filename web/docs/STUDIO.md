@@ -73,6 +73,12 @@ The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSqu
 
 PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
 
+## Help and walkthrough
+
+`HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic.
+
+`tour.ts` holds the walkthrough. It uses driver.js (MIT), which loads only when the walkthrough starts. Each stop points at an element with a `data-tour` attribute. A stop without its element is left out. Without a table, the walkthrough loads the first example. It never replaces a table.
+
 ## Intervals
 
 Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.

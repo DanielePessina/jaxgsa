@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
+import { MethodHelpButton } from "./Help";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
@@ -347,7 +348,7 @@ function OutputPick({ study }: { study: Study }) {
   const times = outputs.filter((o) => o.output === output.output);
 
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div data-tour="output" className="flex min-w-0 items-center gap-2">
       <h2 className="shrink-0 text-base font-medium">Effects on</h2>
       {names.length > 1 ? (
         <Pick label="Output" className="min-w-0" value={output.output} options={names.map((n) => [n, n])} onChange={(n) => study.showOutput(outputs.find((o) => o.output === n)?.label ?? null)} />
@@ -435,7 +436,7 @@ function Results({ study }: { study: Study }) {
       <PaneHead title={<OutputPick study={study} />}>
         <Settings study={study} />
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
+          <DropdownMenuTrigger data-tour="export" render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
@@ -452,6 +453,7 @@ function Results({ study }: { study: Study }) {
               <div className="flex items-center gap-3">
                 <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
                 {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+                <MethodHelpButton method={open.method} />
               </div>
               {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
             </Tabs>
@@ -460,13 +462,13 @@ function Results({ study }: { study: Study }) {
               {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
               {methods.length > 0 && <GridKey study={study} />}
               {input !== null && points && (
-                <>
+                <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                   <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
                     <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
                     <span className="truncate">{output.label} against {input}</span>
                   </h3>
                   <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
-                </>
+                </div>
               )}
             </>
           )}
@@ -527,11 +529,12 @@ function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void
   );
 }
 
-export function ResultsPane({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
+/** A new `visit` shows the grid again. */
+export function ResultsPane({ study, visit, onOpen, onEdit }: { study: Study; visit: number; onOpen: () => void; onEdit: () => void }) {
   return (
     <section aria-label="Results" className="flex h-full flex-col">
       {study.ready ? (
-        <Results key={study.view.opened} study={study} />
+        <Results key={`${study.view.opened} ${visit}`} study={study} />
       ) : (
         <>
           <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />

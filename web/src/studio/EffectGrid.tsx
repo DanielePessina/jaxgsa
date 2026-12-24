@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUpDown, LoaderCircle, TriangleAlert, X } from "lucide-r
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ResultColumn } from "@/site/model";
+import { MethodHelpButton } from "./Help";
 import { METHOD_FACTS } from "./methodFacts";
 import { gridColumnKey, isInOrder, ranks, type RowOrder } from "./ranking";
 import { Estimate, NumberView } from "./Numbers";
@@ -159,12 +160,13 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
 
   const head = (c: GridColumn): ReactNode => (
     <div className="flex h-full flex-col items-start gap-1 py-2 text-xs font-normal text-muted-foreground">
-      <span className="flex w-full items-center gap-1">
+      <span className="flex w-full items-center gap-1" data-tour={c === columns[0] ? "method" : undefined}>
         {c.first && (
           <button type="button" onClick={() => onOpen(c.state.method)} className="min-w-0 cursor-pointer truncate rounded-sm text-sm font-semibold text-foreground underline decoration-foreground/35 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring">
             <span className="sr-only">Details of </span>{c.state.title}
           </button>
         )}
+        {c.first && <MethodHelpButton method={c.state.method} />}
         {(c.state.result?.warnings ?? []).length > 0 && c.first && <span title="Check this result: open the details" className="text-output-text"><TriangleAlert aria-hidden className="size-3.5" /><span className="sr-only">Check this result</span></span>}
         {c.shown && (
           <Button variant="ghost" size="xs" aria-pressed={c === sorted} className={`h-5 gap-0.5 text-muted-foreground @max-[42rem]:px-0 ${narrow ? "px-0" : "px-1"} ${single ? "" : "ml-auto"} ${c.first ? "" : "text-sm font-semibold text-foreground"}`} onClick={() => c.shown && onSort(c.key, c.shown.values)}>
@@ -178,8 +180,8 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   );
 
   return (
-    <div className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
-      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * 120 }}>
+    <div data-tour="grid" className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
+      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * 128 }}>
         <thead className="sticky top-0 z-10 bg-card">
           <tr>
             <th className={`${narrow ? "w-32" : "w-36"} sticky left-0 border-b bg-card px-3 align-bottom text-xs font-normal text-muted-foreground`}><span className="block pb-2">Input</span></th>

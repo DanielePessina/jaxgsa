@@ -108,7 +108,7 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
         </button>
       ) : <span className="flex min-w-0 flex-1 items-center pl-2">{label}</span>}
       <Popover>
-        <PopoverTrigger render={<button type="button" />} tabIndex={tabIndex} aria-label={`Settings of ${column.name}`} className={`flex w-6 shrink-0 items-center justify-center text-muted-foreground ${click}`}>
+        <PopoverTrigger render={<button type="button" />} tabIndex={tabIndex} aria-label={`Settings of ${column.name}`} data-tour="column" className={`flex w-6 shrink-0 items-center justify-center text-muted-foreground ${click}`}>
           <ChevronDown aria-hidden className="size-3.5" />
         </PopoverTrigger>
         <PopoverContent align="end" className="w-80 gap-4 p-4"><ColumnSettings study={study} column={column} /></PopoverContent>

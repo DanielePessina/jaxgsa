@@ -1,0 +1,131 @@
+/** One small drawing for the methods where a picture says it faster than the words. */
+
+import type { MethodKey } from "./methodFacts";
+
+const WIDTH = 360;
+
+const HEIGHT = 96;
+
+const FLOOR = 84;
+
+type Curve = (t: number) => number;
+
+const bell = (centre: number, width: number): Curve => (t) => Math.exp(-(((t - centre) / width) ** 2) / 2) / width;
+
+/** Every row, and the rows of one slice of the input. */
+const ALL = bell(0.45, 0.16);
+
+const SLICE = bell(0.62, 0.1);
+
+const STEPS = Array.from({ length: 121 }, (_, i) => i / 120);
+
+const path = (points: [number, number][]) => points.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("");
+
+const density = (f: Curve): [number, number][] => STEPS.map((t) => [t * WIDTH, FLOOR - 18 * f(t)]);
+
+/** The rising curve: the share of the rows up to each output value. */
+function rising(f: Curve): [number, number][] {
+  const sums: number[] = [];
+
+  for (const t of STEPS) sums.push((sums.at(-1) ?? 0) + f(t));
+
+  return sums.map((s, i) => [STEPS[i] * WIDTH, FLOOR - (72 * s) / (sums.at(-1) ?? 1)]);
+}
+
+const INPUT = "fill-none stroke-primary stroke-2";
+
+const REST = "fill-none stroke-muted-foreground stroke-[1.5]";
+
+function Borgonovo() {
+  const [all, slice] = [density(ALL), density(SLICE)];
+
+  return (
+    <>
+      <path d={`${path(all)}${path([...slice].reverse()).replace("M", "L")}Z`} fillRule="evenodd" className="fill-primary/20" />
+      <path d={path(all)} className={REST} />
+      <path d={path(slice)} className={INPUT} />
+    </>
+  );
+}
+
+function Pawn() {
+  const [all, slice] = [rising(ALL), rising(SLICE)];
+  const at = all.reduce((best, [, y], i) => (slice[i][1] - y > slice[best][1] - all[best][1] ? i : best), 0);
+
+  return (
+    <>
+      <path d={path(all)} className={REST} />
+      <path d={path(slice)} className={INPUT} />
+      <path d={`M${all[at][0]} ${all[at][1]}V${slice[at][1]}`} className="stroke-foreground stroke-2" />
+    </>
+  );
+}
+
+/** The variance as one bar: input A alone, both together, input B alone. */
+function Shares({ split }: { split: boolean }) {
+  const y = 34;
+
+  return (
+    <>
+      <rect x="0" y={y} width="150" height="28" className="fill-primary/70" />
+      <rect x="150" y={y} width="100" height="28" className="fill-primary/25" />
+      <rect x="250" y={y} width="110" height="28" className="fill-muted-foreground/40" />
+      <g className="fill-foreground text-[11px]">
+        <text x="75" y="24" textAnchor="middle">A alone</text>
+        <text x="200" y="24" textAnchor="middle">A with B</text>
+        <text x="305" y="24" textAnchor="middle">B alone</text>
+        {split ? (
+          <>
+            <text x="100" y="84" textAnchor="middle">Sh of A</text>
+            <text x="280" y="84" textAnchor="middle">Sh of B</text>
+          </>
+        ) : (
+          <>
+            <text x="4" y="78">S1 of A</text>
+            <text x="4" y="94">ST of A</text>
+          </>
+        )}
+      </g>
+      <path className="fill-none stroke-foreground" d={split ? "M1 66v4h198v-4M201 66v4h158v-4M200 34v28" : "M50 74h100M50 90h200M150 71v6M250 87v6"} />
+    </>
+  );
+}
+
+/** One input at a time moves from a starting point. */
+function Morris() {
+  const start: [number, number][] = [[60, 70], [170, 50], [270, 76]];
+
+  return (
+    <>
+      <path className="fill-none stroke-border" d={`M0 ${FLOOR + 8}H${WIDTH}M0 4V${FLOOR + 8}`} />
+      {start.map(([x, y]) => (
+        <g key={x}>
+          <path className={INPUT} d={`M${x} ${y}h54`} />
+          <path className={REST} d={`M${x + 54} ${y}v-34`} />
+          <circle cx={x} cy={y} r="4" className="fill-foreground" />
+          <circle cx={x + 54} cy={y} r="3" className="fill-primary" />
+          <circle cx={x + 54} cy={y - 34} r="3" className="fill-muted-foreground" />
+        </g>
+      ))}
+    </>
+  );
+}
+
+const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
+  sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
+  shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
+  morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
+  borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
+  pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The black line is the largest gap." },
+};
+
+export function HelpDrawing({ method }: { method: MethodKey }) {
+  const drawing = DRAWINGS[method];
+
+  return drawing ? (
+    <figure>
+      <svg aria-hidden viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="w-full max-w-sm">{drawing.picture()}</svg>
+      <figcaption className="mt-2 text-xs text-muted-foreground">{drawing.text}</figcaption>
+    </figure>
+  ) : null;
+}
