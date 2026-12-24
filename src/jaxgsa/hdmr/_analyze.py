@@ -332,6 +332,37 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
     return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
 
 
+def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
+    """Warn when the order-2 terms of a fit are solved in float32.
+
+    The public entry points call this, not the fit, so a bootstrap gives one
+    warning and not one per draw. Under a JAX transform it runs once per
+    trace. It reads dtypes and shapes only, so tracers are fine.
+
+    Args:
+        method: Dotted public name of the caller, used in the message.
+        X: Input samples, shape ``(N, D)``.
+        Y: Model outputs.
+        order: Requested expansion order.
+    """
+    if min(order, X.shape[1]) < 2 or _fit_dtype(X, Y, order) != np.float32:
+        return
+    if runs_on_cpu(X, Y):
+        where = "inside a JAX transform (jit, vmap, jacfwd, ...) with jax_enable_x64 off"
+        remedy = "Turn on jax_enable_x64, or call it outside the transform"
+    else:
+        where = "on a device that is not a CPU"
+        remedy = "Turn on jax_enable_x64 and pass float64 arrays, or run it on the CPU"
+    warnings.warn(
+        f"{method}: this order=2 fit runs in float32, because it runs {where}. Rounding "
+        "errors in the pair terms can make the indices and their gradients clearly wrong: "
+        "errors of up to 0.8 in an index were measured. "
+        f"{remedy}, to fit in float64. order=1 does not have this problem.",
+        stacklevel=_user_stacklevel() - 1,  # it counts for a helper of this function
+        category=JaxgsaWarning,
+    )
+
+
 def _resolved_widths(
     problem: Problem,
     n_rows: int,
@@ -626,6 +657,13 @@ def analyze(
             within rounding error: the fit cannot separate them and would
             split their effect in any proportion. :func:`_analyze_hdmr_core`
             raises for the remaining argument checks.
+
+    Warns:
+        JaxgsaWarning: If an ``order=2`` fit runs in float32, which happens on
+            a device that is not a CPU. See :func:`warn_float32_pairs`. Other
+            warnings report too few rows, a zero-variance output, a pair
+            solve that did not converge, a large ``ridge`` and correlated
+            inputs.
     """
     key = as_key(key, "hdmr")
     if _is_irregular_y(Y):
@@ -687,6 +725,7 @@ def analyze(
         )
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
@@ -1035,7 +1074,7 @@ def indices(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
 ) -> HDMRIndices:
-    """Compute HDMR indices as plain arrays, with no diagnostics.
+    """Compute HDMR indices as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     B-spline expansion on the same data and returns the same numbers, but it
@@ -1052,6 +1091,10 @@ def indices(
     NaN without a word, and nothing here says that ``ST`` and ``Sa[:D]``
     change meaning under a declared correlation. That reading is in
     :func:`analyze`'s warning and in :class:`jaxgsa.hdmr.HDMRResult`.
+
+    There is one warning, because it needs no array value: an ``order=2`` fit
+    that runs in float32 can give clearly wrong indices. It appears once per
+    trace. See :func:`warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -1112,6 +1155,7 @@ def indices(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
     )
+    warn_float32_pairs("jaxgsa.hdmr.indices", X, Y, order)
     return HDMRIndices(*(core.layout.squeeze(getattr(core, name)) for name in _INDEX_FIELDS))
 
 

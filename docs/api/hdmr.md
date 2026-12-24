@@ -102,7 +102,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. With a `ridge` above the default, `analyze` estimates how much of `Var(Y)` it takes from each term. It warns when the estimate is 3% or more for a term, and names the terms. The estimate is on the low side, and it leaves out correlation between inputs, so no warning does not prove that the ridge is harmless. `jaxgsa.hdmr.indices` never warns. A fit that runs in float32 gives other values. See [Precision](#precision). |
+| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. With a `ridge` above the default, `analyze` estimates how much of `Var(Y)` it takes from each term. It warns when the estimate is 3% or more for a term, and names the terms. The estimate is on the low side, and it leaves out correlation between inputs, so no warning does not prove that the ridge is harmless. `jaxgsa.hdmr.indices` does not make this check. A fit that runs in float32 gives other values. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -135,18 +135,47 @@ computation that it has transformed. With `jax_enable_x64` on, the fit runs in
 float64 everywhere, and a call inside a transform gives the same result as a
 plain call.
 
-With `jax_enable_x64` off, a float32 call inside a transform differs from the
-same plain call by the float32 error of the fit:
+### Order 2 in float32
+
+::: warning
+An `order=2` fit that runs in float32 can give clearly wrong indices, because
+of rounding errors. jaxgsa warns when it happens.
+:::
+
+It happens in two cases:
+
+- The call is inside a JAX transform, and `jax_enable_x64` is off. Turn on
+  `jax_enable_x64`, or call the function outside the transform.
+- The arrays are float32 and are on a device that is not a CPU. Turn on
+  `jax_enable_x64` and pass float64 arrays, or run the fit on the CPU.
+
+The warning appears once per call, and under `jax.jit` once per trace. A second
+call of the same compiled function does not repeat it. A plain call on the CPU
+does not give it.
+
+This table compares a float32 call inside `jax.jit` with the same data fitted in
+float64, on the CPU:
 
 | Data | `ridge` | Largest difference in `S` | Largest difference in `ST` |
 |---|---|---|---|
-| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.03 | 0.03 |
-| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.14 | 0.18 |
-| Ishigami, 3 inputs, `N = 2000` | `0.01` | 0.14 | 0.32 |
+| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.02 | 0.03 |
+| The same | `0.001` | 0.09 | 0.23 |
+| The same | `0.01` | 0.14 | 0.32 |
+| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.18 | 0.18 |
+| Product of two inputs, 15 inputs, `N = 300` | `1e-6` (default) | 0.42 | 0.36 |
+| The same, but the data of each input fill 2% of its bounds | `1e-6` (default) | 0.82 | 0.78 |
 
-Gradients have the same error, and it can change their sign. An output with a
-standard deviation below about 1e-19 gives NaN there, because its variance
-underflows in float32. Turn on `jax_enable_x64` to avoid all three.
+These are cases with large errors. In 56 groups of test fits, the largest error
+was below 0.01 in 20 groups and above 0.1 in 19. Fits on other devices were not
+measured.
+
+Gradients have the same error, and it can change their sign. With 8 inputs and
+`N = 300`, a gradient of `ST` with a true size of 0.45 was wrong by 0.73. An
+output with a standard deviation below about 1e-19 gives NaN there, because its
+variance underflows in float32. A float64 fit avoids all of this.
+
+An `order=1` fit does not have this problem. In 126 fits with 3 to 25 inputs, the
+largest difference in `S` was 0.002.
 
 ## The two fit paths
 

@@ -47,8 +47,9 @@ data. On the CPU, an `order=2` fit of `hdmr` runs in `float64` when the data are
 `float32`. This includes `shapley` with `backend="hdmr"`. The results are
 `float32`, and your `jax_enable_x64` setting does not change. Inside a JAX
 transform such as `jax.jit`, the fit keeps `float32` unless that setting is on, and
-the result can differ clearly from a plain call. The size of the difference is in
-[`jaxgsa.hdmr`](/api/hdmr#precision).
+the result can differ clearly from a plain call. jaxgsa warns when this happens.
+The size of the difference is in
+[`jaxgsa.hdmr`](/api/hdmr#order-2-in-float32).
 
 ### When single precision is not enough
 
