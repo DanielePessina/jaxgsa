@@ -292,7 +292,12 @@ def analyze(
             surrogate evaluations in compiled CPU kernels from the separate
             ``jaxgsa-blood`` package. It works in float64 for float32 data too.
             ``result.predict`` works in the dtype of the data, and ``rmse``
-            measures what it returns. It does not take
+            measures what it returns. With float32 data and a small ``gamma``,
+            given or chosen by cross-validation, ``result.predict`` can be much
+            worse than with ``"jax"``: in one test at ``gamma=0.05`` its error
+            was 7.1 instead of 0.16. ``rmse`` and the single-precision warning
+            show this. The indices are not affected, and float64 data avoids
+            it. The engine does not take
             ``batch_size`` or ``greedy_update="incremental"``. The two
             engines agree to within rounding while the kernel matrix is well
             conditioned. For a small ``gamma``, rounding decides the last

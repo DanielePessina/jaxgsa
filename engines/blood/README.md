@@ -37,6 +37,14 @@ Sobol, Borgonovo and PCE run in float32 or float64, as your outputs do. The othe
 in float64. Sobol bootstrap intervals use another random generator than jaxgsa, so they agree
 statistically and not digit by digit.
 
+### Known limit: VKOGA predictions from float32 data
+
+With float32 data and a small `gamma`, given or chosen by cross-validation, `result.predict` can be
+much worse with `engine="blood"` than with `engine="jax"`. In one test at `gamma=0.05` its error was
+7.1 instead of 0.16. The fit runs in float64 and gets large coefficients, and `predict` then loses
+their digits in float32. `result.rmse` and the single-precision warning show this. The indices are
+not affected. Float64 data avoids it.
+
 ## Development
 
 Nobody needs this folder to work on jaxgsa. To change the kernels you need:
