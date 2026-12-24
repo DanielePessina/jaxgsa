@@ -5,6 +5,7 @@ import warnings
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from scipy import stats
 
 import jaxgsa.pawn as pawn
@@ -78,3 +79,35 @@ def test_count_cumsum_is_int32_and_exact() -> None:
     np.testing.assert_array_equal(
         np.asarray(out), np.cumsum(np.asarray(oh), axis=0).astype(np.int32)
     )
+
+
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+@pytest.mark.parametrize("statistic", ["median", "max"])
+def test_bootstrap_from_counts_equals_the_gathered_resample(dtype, statistic, monkeypatch):
+    """Tied outputs, excluded rows, an empty bin and a bin with one row included."""
+    from jaxgsa.pawn import _analyze
+
+    with jax.enable_x64(dtype == "float64"):
+        rng = np.random.default_rng(0)
+        n = 200
+        X = rng.random((n, 3))
+        Y = np.stack([X[:, 0] + X[:, 1] ** 2, np.round(3 * X[:, 0]), np.full(n, 2.0)], axis=1)
+        bins = np.floor(5 * X).astype(np.int32)
+        bins[:40, 1] = -1
+        bins[bins[:, 2] == 3, 2] = 4
+        bins[7, 2] = 3
+        keys = _analyze._bootstrap_subkeys(jax.random.key(0), 12)
+        got = _analyze._boot_columns(jnp.asarray(bins), jnp.asarray(Y, dtype), keys, 5, statistic)
+        assert got.dtype == dtype
+        for r, key in enumerate(keys):
+            rows = np.asarray(jax.random.randint(key, (n,), 0, n, dtype=jnp.int32))
+            ks = _analyze._ks_columns(jnp.asarray(bins[rows]), jnp.asarray(Y[rows], dtype), 5)
+            want = _analyze._aggregate_ks(ks, statistic)
+            np.testing.assert_allclose(got[r], want, atol=3e-7 if dtype == "float32" else 1e-14)
+        if dtype == "float32":
+            # The route for more rows than the uint32 counts allow.
+            monkeypatch.setattr(_analyze, "_MAX_UINT32_N", 100)
+            by_rank = _analyze._boot_columns(
+                jnp.asarray(bins), jnp.asarray(Y, dtype), keys, 5, statistic
+            )
+            np.testing.assert_allclose(got, by_rank, atol=3e-7)

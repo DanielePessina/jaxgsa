@@ -513,6 +513,120 @@ def _bootstrap_subkeys(key: Array, n_bootstrap: int) -> Array:
     return subkeys
 
 
+class _ClassOrder(NamedTuple):
+    """One output column sorted by class, then by value, for one input.
+
+    A tie group is a run of equal outputs in the sorted column. All arrays but
+    ``starts`` have shape ``(N,)`` and one entry per row in the class order.
+
+    Attributes:
+        position: Position of the row in the column sorted by value.
+        label: Class of the row, ``n_classes`` for an excluded row.
+        is_first: True on the first row of its tie group within its class.
+        is_last: True on the last row of its tie group within its class.
+        before: Rows of the sorted column before the row's tie group.
+        through: Rows of the sorted column up to the end of that group.
+        starts: First entry of every class, shape ``(n_classes + 1,)``.
+    """
+
+    position: Array
+    label: Array
+    is_first: Array
+    is_last: Array
+    before: Array
+    through: Array
+    starts: Array
+
+
+def _class_orders(bin_idx: Array, y: Array, n_classes: int) -> tuple[Array, _ClassOrder]:
+    """Sort one output column by value, and by class for every input.
+
+    Args:
+        bin_idx: Integer bin indices, shape ``(N, D)``, ``-1`` for an excluded
+            sample.
+        y: Output values, shape ``(N,)``.
+        n_classes: Number of bins (static).
+
+    Returns:
+        ``(order, by_class)``: the rows sorted by value, shape ``(N,)``, and a
+        :class:`_ClassOrder` with a leading axis of length ``D``.
+    """
+    N = y.shape[0]
+    order = jnp.argsort(y, stable=False)
+    y_sorted = y[order]
+    places = jnp.arange(N, dtype=jnp.int32)
+    edge = y_sorted[1:] != y_sorted[:-1]
+    true = jnp.ones(1, dtype=bool)
+    before = jax.lax.cummax(jnp.where(jnp.concatenate([true, edge]), places, 0))
+    ends = jnp.where(jnp.concatenate([edge, true]), places, N - 1)
+    through = jax.lax.cummin(ends, reverse=True) + 1
+
+    def _one_input(bins: Array) -> _ClassOrder:
+        label = jnp.where(bins < 0, n_classes, bins).astype(jnp.int32)[order]
+        position = jnp.argsort(label, stable=True).astype(jnp.int32)
+        label, group = label[position], before[position]
+        change = (label[1:] != label[:-1]) | (group[1:] != group[:-1])
+        starts = jnp.searchsorted(label, jnp.arange(n_classes + 1, dtype=jnp.int32))
+        return _ClassOrder(
+            position=position,
+            label=label,
+            is_first=jnp.concatenate([true, change]),
+            is_last=jnp.concatenate([change, true]),
+            before=group,
+            through=through[position],
+            starts=starts.astype(jnp.int32),
+        )
+
+    return order, jax.vmap(_one_input, in_axes=1)(bin_idx)
+
+
+def _ks_from_counts(draws: Array, by_class: _ClassOrder, n_classes: int) -> Array:
+    """KS statistic of every class of one input, for one resample.
+
+    Between two points of a class its ECDF is constant and the ECDF of all
+    outputs rises. So the largest gap is at a point of the class, or just
+    before one, and no other place is read. That is ``2 N`` gaps for all
+    classes together, not ``N`` for each class.
+
+    Args:
+        draws: Times each row of the sorted column was drawn, shape ``(N,)``.
+        by_class: The class order of the input.
+        n_classes: Number of bins (static).
+
+    Returns:
+        KS statistics, shape ``(n_classes,)``, ``NaN`` where a bin has fewer
+        than two samples. Equal to :func:`_ks_from_sorted` of the resample.
+    """
+    N = draws.shape[0]
+    dtype = jnp.result_type(float)
+    # Exact integers, as in _ks_from_sorted. N * N must fit the type.
+    int_t = jnp.int64 if jax.config.jax_enable_x64 else jnp.uint32
+    n = jnp.asarray(N, dtype=int_t)
+    zero = jnp.zeros(1, dtype=jnp.int32)
+    below = jnp.concatenate([zero, jnp.cumsum(draws)])  # draws before each place
+    cum = jnp.concatenate([zero, jnp.cumsum(draws[by_class.position])])
+    base = cum[by_class.starts]
+    cnt = base[1:] - base[:-1]
+    # An excluded row reads the last class, and its gap is set to 0 below.
+    label = jnp.minimum(by_class.label, n_classes - 1)
+    cnt_row, base_row = cnt[label].astype(int_t), base[label]
+
+    def _gap(n_all: Array, n_class: Array) -> Array:
+        """``|n_all / N - n_class / cnt|`` times ``N * cnt``."""
+        lhs, rhs = n_all.astype(int_t) * cnt_row, n_class.astype(int_t) * n
+        return jnp.maximum(lhs, rhs) - jnp.minimum(lhs, rhs)
+
+    at_point = _gap(below[by_class.through], cum[1:] - base_row)
+    before_point = _gap(below[by_class.before], cum[:-1] - base_row)
+    gaps = jnp.maximum(
+        jnp.where(by_class.is_last, at_point, 0), jnp.where(by_class.is_first, before_point, 0)
+    )
+    gaps = jnp.where(by_class.label < n_classes, gaps, 0)
+    num = jnp.zeros(n_classes, dtype=int_t).at[label].max(gaps, indices_are_sorted=True)
+    den = jnp.maximum(cnt, 1).astype(int_t) * n
+    return jnp.where(cnt >= 2, num.astype(dtype) / den.astype(dtype), jnp.nan)
+
+
 def _boot_columns(
     bin_idx: Array,
     Y_cols: Array,
@@ -525,10 +639,11 @@ def _boot_columns(
     The replicates run one after another under ``lax.map``, so the working
     set is that of a single replicate.
 
-    Each column is sorted once on the full sample. A replicate then sorts the
-    integer ranks of its drawn rows instead of re-sorting floats, and reads
-    the values back from the full sorted column. That gives a valid sorted
-    order of the resample, so the statistic is the same.
+    Each column is sorted once on the full sample. A replicate is then the
+    number of times each row was drawn, and needs no sort. Above
+    ``_MAX_UINT32_N`` rows without x64 the counts do not fit the integer type.
+    A replicate then sorts the integer ranks of its drawn rows and reads the
+    values back from the full sorted column.
 
     Args:
         bin_idx: Integer bin indices, shape ``(N, D)``.
@@ -541,6 +656,24 @@ def _boot_columns(
         PAWN indices, shape ``(R, M, D)``.
     """
     N, M = Y_cols.shape
+
+    def _draw(subkey: Array) -> Array:
+        # int32 keeps the draw identical with x64 on and off.
+        return jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
+
+    if jax.config.jax_enable_x64 or N <= _MAX_UINT32_N:
+        orders, by_class = jax.vmap(lambda y: _class_orders(bin_idx, y, n_classes), in_axes=1)(
+            Y_cols
+        )
+
+        def _from_counts(subkey: Array) -> Array:
+            draws = jnp.zeros(N, dtype=jnp.int32).at[_draw(subkey)].add(1)
+            one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
+            ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(orders, by_class)
+            return _aggregate_ks(ks.astype(jnp.result_type(Y_cols.dtype, jnp.float32)), statistic)
+
+        return jax.lax.map(_from_counts, subkeys)
+
     order = jnp.argsort(Y_cols, axis=0, stable=False)
     y_full = jnp.take_along_axis(Y_cols, order, axis=0)
     rank = (
@@ -549,9 +682,8 @@ def _boot_columns(
         .set(jnp.arange(N, dtype=jnp.int32)[:, None])
     )
 
-    def _one_replicate(subkey: Array) -> Array:
-        # int32 keeps the draw identical with x64 on and off.
-        rows = jax.random.randint(subkey, (N,), 0, N, dtype=jnp.int32)
+    def _from_ranks(subkey: Array) -> Array:
+        rows = _draw(subkey)
         bins_rep = bin_idx[rows]
 
         def _ks_one_col(rank_c: Array, y_c: Array) -> Array:
@@ -562,7 +694,7 @@ def _boot_columns(
         ks = jax.vmap(_ks_one_col, in_axes=(1, 1))(rank, y_full)  # (M, D, C)
         return _aggregate_ks(ks, statistic)
 
-    return jax.lax.map(_one_replicate, subkeys)
+    return jax.lax.map(_from_ranks, subkeys)
 
 
 @partial(jax.jit, static_argnames=("n_classes", "statistic", "chunk"))
