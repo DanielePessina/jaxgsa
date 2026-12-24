@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEMOS } from "./demos";
-import { blankRow, isProblemRows, rowsFromProblem, rowToSpec } from "./problemRows";
+import { blankRow, rowsFromProblem, rowToSpec } from "./problemRows";
 
 describe("rowToSpec", () => {
   it("round-trips every benchmark problem", () => {
@@ -22,21 +22,5 @@ describe("rowToSpec", () => {
 
     expect(spec).toBeNull();
     expect(error).toMatch(message);
-  });
-});
-
-describe("isProblemRows", () => {
-  it("accepts real rows and rejects empty or damaged ones", () => {
-    const base = JSON.stringify(blankRow());
-    const parse = (patch: string) => JSON.parse(`[${base.slice(0, -1)},${patch}}]`);
-
-    expect(isProblemRows([blankRow()])).toBe(true);
-    expect(isProblemRows([])).toBe(false);
-    expect(isProblemRows(null)).toBe(false);
-    expect(isProblemRows(parse('"dist":"weird"'))).toBe(false);
-    expect(isProblemRows(parse('"low":3'))).toBe(false);
-    expect(isProblemRows(parse('"name":null'))).toBe(false);
-    expect(isProblemRows(JSON.parse("[null]"))).toBe(false);
-    expect(isProblemRows(JSON.parse("[1]"))).toBe(false);
   });
 });

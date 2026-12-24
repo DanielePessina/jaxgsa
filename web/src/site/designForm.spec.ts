@@ -5,7 +5,6 @@ import {
   designFormErrors,
   efastDefaultPoints,
   efastMinPoints,
-  mergeStoredForm,
   plannedRuns,
 } from "./designForm";
 
@@ -56,23 +55,5 @@ describe("designConfig and plannedRuns", () => {
 
   it("returns null for an invalid form", () => {
     expect(plannedRuns("sobol", form({ baseN: "100" }), 3)).toBeNull();
-  });
-});
-
-describe("mergeStoredForm", () => {
-  it("keeps string fields and falls back for the rest", () => {
-    // SAFETY: the test feeds wrong-typed stored fields on purpose.
-    const stored = { baseN: "256", seed: 7, nSamples: null, nPerCurve: ["x"] } as never;
-    const merged = mergeStoredForm(stored);
-    expect(merged.baseN).toBe("256");
-    expect(merged.seed).toBe(DEFAULT_DESIGN_FORM.seed);
-    expect(merged.nSamples).toBe(DEFAULT_DESIGN_FORM.nSamples);
-    expect(merged.nPerCurve).toBe(DEFAULT_DESIGN_FORM.nPerCurve);
-  });
-
-  it("returns the defaults for a missing or non-object entry", () => {
-    expect(mergeStoredForm(null)).toEqual(DEFAULT_DESIGN_FORM);
-    // SAFETY: the test feeds a wrong-typed stored value on purpose.
-    expect(mergeStoredForm(5 as never)).toEqual(DEFAULT_DESIGN_FORM);
   });
 });

@@ -3,6 +3,7 @@
  * decimal mark is decided later, where the user can see and change it.
  */
 
+import Papa from "papaparse";
 import { checkTableSize, LIMITS, type Cell, type RawSheet, type RawTable } from "./cells";
 
 export type Delimiter = "," | ";" | "\t" | "|";
@@ -46,65 +47,37 @@ export function decodeText(bytes: Uint8Array): DecodedText {
 }
 
 /** Split text into records of trimmed fields. Quotes may hold line breaks. */
-export function splitRecords(
-  text: string,
-  delimiter: Delimiter,
-  maxRecords = Infinity,
-): string[][] {
+export function splitRecords(text: string, delimiter: Delimiter, maxRecords = Infinity): string[][] {
   const records: string[][] = [];
-  let record: string[] = [];
-  let field = "";
-  let quoted = false;
-  let wasQuoted = false;
-  let quoteRow = 0;
   let cells = 0;
+  let failure: Error | null = null;
 
-  // Counted while reading, so a hostile file stops before it fills the memory.
-  const endField = () => {
-    if (++cells > LIMITS.cells || record.length >= LIMITS.columns) checkTableSize(records.length + 1, record.length + 1, "The table");
+  // One kind of line break, because a file can mix them.
+  Papa.parse<string[]>(text.replace(/\r\n?/g, "\n"), {
+    delimiter,
+    newline: "\n",
+    preview: Number.isFinite(maxRecords) ? maxRecords : 0,
+    // Counted while reading, so a hostile file stops before it fills the memory.
+    step: ({ data, errors }, parser) => {
+      try {
+        cells += data.length;
 
-    if (cells > LIMITS.cells) throw new Error(`The table is too large. The limit is ${LIMITS.cells.toLocaleString("en")} cells.`);
-    record.push(wasQuoted ? field : field.trim());
-    field = "";
-    wasQuoted = false;
-  };
+        if (errors.some((e) => e.code === "MissingQuotes")) throw new Error(`Row ${records.length + 1} opens a quote (") that never closes.`);
+        checkTableSize(records.length + 1, data.length, "The table");
 
-  const endRecord = () => {
-    endField();
+        if (cells > LIMITS.cells) throw new Error(`The table is too large. The limit is ${LIMITS.cells.toLocaleString("en")} cells.`);
+        records.push(data.map((c) => c.trim()));
+      } catch (err) {
+        failure = err instanceof Error ? err : new Error(String(err));
+        parser.abort();
+      }
+    },
+  });
 
-    if (records.length >= LIMITS.rows) checkTableSize(records.length + 1, 1, "The table");
-    records.push(record);
-    record = [];
-  };
+  if (failure) throw failure;
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-
-    if (quoted) {
-      if (ch !== '"') field += ch;
-      else if (text[i + 1] === '"') {
-        field += '"';
-        i++;
-      } else quoted = false;
-    } else if (ch === '"' && field.trim() === "") {
-      quoted = true;
-      wasQuoted = true;
-      field = "";
-      quoteRow = records.length + 1;
-    } else if (ch === delimiter) endField();
-    else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      endRecord();
-
-      if (records.length >= maxRecords) return records;
-    } else if (!wasQuoted || ch.trim() !== "") field += ch;
-  }
-
-  if (quoted) {
-    throw new Error(`Row ${quoteRow} opens a quote (") that never closes.`);
-  }
-
-  if (field !== "" || record.length > 0 || wasQuoted) endRecord();
+  // The line break at the end of the file opens no new row.
+  if (records.at(-1)?.join("") === "" && records.at(-1)?.length === 1) records.pop();
 
   return records;
 }

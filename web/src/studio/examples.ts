@@ -1,9 +1,9 @@
 /** Example studies: a made-up reactor, and the benchmark functions of jaxgsa. */
 
 import { DEMOS } from "@/site/demos";
-import { rowsFromProblem, type ProblemRow } from "@/site/problemRows";
+import { rowsFromProblem, rowToSpec, type ProblemRow } from "@/site/problemRows";
 import type { GeneratedDesign } from "@/site/model";
-import { runTable, toCsv, type OutCell } from "@/tables/exportTable";
+import { runTable, toCsv, type DesignRecipe, type OutCell } from "@/tables/exportTable";
 
 export interface Example {
   id: string;
@@ -57,7 +57,14 @@ export const EXAMPLES: Example[] = [
   })),
 ];
 
-/** A lab export with extra columns, two blanks and one "n/a". */
+/** The example whose study this is exactly, so that its model can fill the table. */
+export function findExample({ problem, outputs }: DesignRecipe): Example | null {
+  const key = JSON.stringify([problem.names, problem.marginals, outputs]);
+
+  return EXAMPLES.find((e) => JSON.stringify([e.inputs.map((i) => i.name), e.inputs.map((i) => rowToSpec(i).spec), [e.output]]) === key) ?? null;
+}
+
+/** A lab export with extra columns. */
 export function exampleTable(): string {
   let seed = 7;
 
@@ -77,9 +84,9 @@ export function exampleTable(): string {
     return [
       `EXP-${String(i + 1).padStart(4, "0")}`,
       ["Ana", "Ben", "Chloe"][i % 3],
-      ...x.map((v, j) => ((i === 3 && j === 0) || (i === 50 && j === 2) ? null : v)),
+      ...x,
       2,
-      i === 76 ? "n/a" : Number(y.conversion.toFixed(3)),
+      Number(y.conversion.toFixed(3)),
       Number(y.purity.toFixed(3)),
     ];
   });

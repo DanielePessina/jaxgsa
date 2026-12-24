@@ -1,0 +1,399 @@
+/** The right side: the results of every method that fits, or the next step of a study. */
+
+import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
+import { CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { downloadBlob } from "@/site/download";
+import type { AnalysisResult, ResultSlice } from "@/site/model";
+import { Compare, sliceOf } from "./Compare";
+import { factsOf, METHOD_FACTS } from "./methodFacts";
+import { Pick } from "./Pick";
+import { pawnFloor } from "./plan";
+import { CHART_ROWS, rankOrder } from "./ranking";
+import { indexText, listText, plural, short } from "./text";
+import type { MethodState } from "./useAnalyses";
+import type { Study } from "./useStudy";
+
+/** The chart library is half of the page, so the table shows before it arrives. */
+const EffectChart = lazy(() => import("./EffectChart"));
+
+const QUIET = "text-sm text-muted-foreground";
+
+function Settings({ study }: { study: Study }) {
+  const canRound = study.inputRanges.some((r) => r.range.dist === "uniform");
+
+  return (
+    <Popover>
+      <PopoverTrigger render={<Button variant="ghost" size="sm" />}><SlidersHorizontal aria-hidden /> Settings</PopoverTrigger>
+      <PopoverContent align="end" className="w-80 gap-4 p-4">
+        <PopoverHeader><PopoverTitle>Settings</PopoverTitle></PopoverHeader>
+        <FieldGroup className="gap-4">
+          <Field data-invalid={study.orderError !== null}>
+            <FieldLabel htmlFor="order">Polynomial order</FieldLabel>
+            <Input id="order" inputMode="numeric" value={study.order} aria-invalid={study.orderError !== null} onChange={(e) => study.setOrder(e.target.value)} />
+            {study.orderError ? (
+              <FieldError className="text-destructive-text">{study.orderError}</FieldError>
+            ) : (
+              <FieldDescription>Used by PCE and Shapley. The fit lowers it when there are too few rows, and says so.</FieldDescription>
+            )}
+          </Field>
+          {canRound && (
+            <Field>
+              <FieldLabel>Input ranges</FieldLabel>
+              <Button variant="outline" onClick={study.roundRanges}>Round the ranges outward</Button>
+              <FieldDescription>Each range is in the header of its column. PCE, Shapley and PAWN use them.</FieldDescription>
+            </Field>
+          )}
+        </FieldGroup>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** A short text about the settings of the run, with the order that was really fitted. */
+export function settingsText(result: AnalysisResult): string {
+  const { order, order_requested: asked, ...rest } = result.settings;
+  const parts = Object.entries(rest).map(([k, v]) => `${k}: ${String(v)}`);
+
+  if (order !== undefined && order !== null) parts.unshift(`order: ${order}${asked !== undefined && asked !== order ? ` (you asked for ${asked})` : ""}`);
+
+  return parts.join(", ");
+}
+
+function fitText({ fit }: ResultSlice): string {
+  if (!fit) return "";
+  const ratio = fit.cvRmse / fit.stdY;
+  // Rounded down, so 99.96% never reads as a perfect fit.
+  const explained = `The fitted polynomial explains ${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
+
+  return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${short(ratio)} times the spread of the output (leave-one-out).` : explained;
+}
+
+/** Edge-to-edge cells, so that the numbers line up with the text around the table. */
+const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-head]:last:pr-0";
+
+function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
+  const main = slice.columns.find((c) => c.key === factsOf(result.method)?.main) ?? slice.columns[0];
+
+  return (
+    <Table className={FLUSH}>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Input</TableHead>
+          {slice.columns.map((c) => <TableHead key={c.key} className="text-right">{c.label}</TableHead>)}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rankOrder(main.values).map((i) => (
+          <TableRow key={result.parameters[i]}>
+            <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
+            {slice.columns.map((c) => <TableCell key={c.key} className="text-right tabular-nums">{indexText(c.values[i])}</TableCell>)}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+const Waiting = ({ children }: { children: ReactNode }) => (
+  <p role="status" className={`flex items-center gap-2 py-8 ${QUIET}`}><LoaderCircle aria-hidden className="size-4 animate-spin" /> {children}</p>
+);
+
+const timeText = (seconds: number) => (seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : plural(Math.round(seconds / 60), "minute"));
+
+/** The state of a method that has nothing to show for this output yet. */
+function NoSlice({ state, output }: { state: MethodState; output: string }) {
+  const skipped = state.skipped.get(output);
+
+  if (skipped) return <p className={`py-8 ${QUIET}`}>{state.title} is left out: {skipped}.</p>;
+
+  if (state.status === "failed") {
+    return (
+      <Alert className="border-destructive/40 bg-destructive/10">
+        <CircleAlert aria-hidden />
+        <AlertTitle>{state.error}</AlertTitle>
+        <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.start}>Try again</Button></AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (state.status === "offered") {
+    return (
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>{state.title} takes about {timeText(state.seconds)} on this table</EmptyTitle>
+          <EmptyDescription>So it does not start by itself. The page stays usable while it runs, and you can stop it.</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent><Button onClick={state.start}>Compute {state.title}</Button></EmptyContent>
+      </Empty>
+    );
+  }
+
+  return <Waiting>Computing {state.title}</Waiting>;
+}
+
+function MethodResult({ study, state, output }: { study: Study; state: MethodState; output: string }) {
+  const slice = sliceOf(state, output);
+  const { result } = state;
+  const facts = METHOD_FACTS[state.method];
+
+  if (!result || !slice) return <NoSlice state={state} output={output} />;
+  const usesRanges = !study.recipe && state.method !== "borgonovo";
+  const guessed = study.inputRanges.filter((r) => r.guessed).length;
+  const { reference } = study;
+
+  return (
+    <div className="flex flex-col gap-4">
+      {(result.warnings ?? []).length > 0 && (
+        <Alert className="border-output/60 bg-output/10">
+          <TriangleAlert aria-hidden />
+          <AlertTitle>Check this result</AlertTitle>
+          <AlertDescription className="text-foreground/80">{(result.warnings ?? []).slice(0, 3).map((w) => <p key={w}>{w}</p>)}</AlertDescription>
+        </Alert>
+      )}
+      <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
+      {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
+      <p className={QUIET}>{facts.measures} {fitText(slice)}</p>
+      <ValueTable result={result} slice={slice} />
+      <div className={`flex flex-col gap-2 ${QUIET}`}>
+        <p>{facts.reading}</p>
+        {state.method === "pawn" && <p>With this number of rows, an input without any effect still gets about {pawnFloor(study.independentRows).toFixed(2)}.</p>}
+        {usesRanges && guessed > 0 && (
+          <p>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
+        )}
+        {reference?.reference && slice.columns.some((c) => c.key === "ST") && (
+          <p>
+            Exact values for {reference.label}: S1 {reference.reference.S1.map((v) => v.toFixed(3)).join(", ")}; ST{" "}
+            {reference.reference.ST.map((v) => v.toFixed(3)).join(", ")}. They follow the order {listText(result.parameters)}.
+          </p>
+        )}
+        {state.status === "partly" && (
+          <p>
+            {state.done} of {state.total} outputs are computed. The others take about {timeText((state.total - state.done) * state.seconds)}, or start when you choose them.{" "}
+            <Button variant="outline" size="sm" onClick={state.start}>Compute all outputs</Button>
+          </p>
+        )}
+        {result.notes.map((n) => <p key={n}>{n}</p>)}
+        <p>
+          Settings: {settingsText(result)}.{" "}
+          <a href={facts.docs} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">How {facts.title} works</a>
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Methods that do not fit, with one line per reason. */
+function LeftOut({ study }: { study: Study }) {
+  const byReason = new Map<string, string[]>();
+
+  for (const { method, reason } of study.left) byReason.set(reason, [...(byReason.get(reason) ?? []), METHOD_FACTS[method].title]);
+
+  return byReason.size === 0 ? null : (
+    <ul aria-label="Methods left out" className={`flex flex-col gap-1 border-t pt-4 ${QUIET}`}>
+      {[...byReason].map(([reason, names]) => <li key={reason}>{listText(names)} {names.length === 1 ? "is" : "are"} left out: {reason}.</li>)}
+    </ul>
+  );
+}
+
+/** Which rows the numbers come from. */
+function rowsText({ recipe, complete, methods, rowsUsed, independentRows, rowsLeftOut }: Study): string {
+  const word = recipe ? "run" : "row";
+  const left = rowsLeftOut > 0 ? ` ${plural(rowsLeftOut, word)} left out. The Excel file lists them.` : "";
+
+  if (!recipe) return `From ${plural(rowsUsed, word)}.${left}`;
+  const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
+  const own = complete ? `${METHOD_FACTS[recipe.method].title} uses all ${plural(rowsUsed, word)}.` : "";
+
+  return `${own}${others ? ` The other methods use the ${independentRows.toLocaleString("en")} independent runs, because the rest repeat their values.` : ""}${left}`.trim();
+}
+
+/** One output, or one time of an output. */
+function OutputPick({ study }: { study: Study }) {
+  const { outputs, output } = study;
+
+  if (!output) return null;
+  const names = [...new Set(outputs.map((o) => o.output))];
+  const times = outputs.filter((o) => o.output === output.output);
+
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <h3 className="shrink-0 text-base font-medium">What moves</h3>
+      {names.length > 1 ? (
+        <Pick label="Output" className="min-w-0" value={output.output} options={names.map((n) => [n, n])} onChange={(n) => study.showOutput(outputs.find((o) => o.output === n)?.label ?? null)} />
+      ) : (
+        <span className="truncate text-base font-medium">{output.output}</span>
+      )}
+      {times.length > 1 && (
+        <>
+          <span className="text-base">at</span>
+          <Pick label="Time" value={output.label} options={times.map((t) => [t.label, String(t.time)])} onChange={study.showOutput} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function Progress({ study }: { study: Study }) {
+  const busy = study.methods.filter((m) => m.status === "computing");
+  const [first] = busy;
+  const ready = study.methods.filter((m) => m.status === "done").length;
+
+  // A screen reader hears one line when everything is there, not one per output.
+  if (!first) return ready > 0 ? <span role="status" className="sr-only">Results are ready for {plural(ready, "method")}.</span> : null;
+
+  return (
+    <span className={`flex items-center gap-2 ${QUIET}`}>
+      <LoaderCircle aria-hidden className="size-4 animate-spin" />
+      {listText(busy.map((m) => m.title))}
+      {first.total > 1 && `, ${first.done} of ${first.total} outputs`}
+    </span>
+  );
+}
+
+function Results({ study }: { study: Study }) {
+  const { methods, output, problem } = study;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const picture = useRef<HTMLDivElement>(null);
+
+  if (!output || !problem) return null;
+  const tab = chosen === "compare" || methods.some((m) => m.method === chosen) ? (chosen ?? "") : ((methods.find((m) => m.status !== "offered") ?? methods[0])?.method ?? "");
+  const busy = methods.some((m) => m.status === "computing");
+  const results = methods.every((m) => m.status === "done") ? "All results" : "Computed results";
+  const compared = methods.filter((m) => sliceOf(m, output.label));
+
+  const saveImage = async () => {
+    setFailed(false);
+
+    try {
+      if (!picture.current) return;
+      const { toBlob } = await import("html-to-image");
+      const blob = await toBlob(picture.current, { pixelRatio: 3, backgroundColor: getComputedStyle(document.body).backgroundColor });
+
+      if (!blob) throw new Error("no image");
+      downloadBlob(`${tab}-${output.label}`.replace(/[^\p{L}\p{N}_-]+/gu, "-") + ".png", blob);
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <>
+      <PaneHead>
+        <Settings study={study} />
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void saveImage()}>This view, image (.png)</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </PaneHead>
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" tabIndex={0} role="region" aria-label="Results of the methods">
+        {failed && <p role="alert" className="text-sm text-destructive-text">The image could not be made. Export the results as Excel or CSV.</p>}
+        {methods.length > 0 && (
+          <Tabs value={tab} onValueChange={(v) => setChosen(String(v))} className="gap-4">
+            <div className="overflow-x-auto">
+              <TabsList className="w-full min-w-max">
+                {methods.map((m) => <TabsTrigger key={m.method} value={m.method} className={m.status === "computing" && !sliceOf(m, output.label) ? "animate-pulse" : ""}>{m.title}</TabsTrigger>)}
+                {methods.length > 1 && <TabsTrigger value="compare">Compare</TabsTrigger>}
+              </TabsList>
+            </div>
+            <div ref={picture} className="flex flex-col gap-4">
+              <OutputPick study={study} />
+              {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
+              <TabsContent value="compare">
+                {compared.length > 0 ? <Compare methods={compared} output={output.label} inputs={problem.names} /> : <Waiting>Computing</Waiting>}
+              </TabsContent>
+            </div>
+          </Tabs>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Progress study={study} />
+          {methods.filter((m) => m.status === "computing").length > 0 && methods.map((m) => m.canStop && (
+            <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
+          ))}
+        </div>
+        <p className={QUIET}>{rowsText(study)}</p>
+        <LeftOut study={study} />
+      </div>
+    </>
+  );
+}
+
+function PaneHead({ title = "Results", children }: { title?: string; children?: ReactNode }) {
+  return (
+    <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4 text-sm">
+      <h2 className="font-medium">{title}</h2>
+      <span className="ml-auto flex items-center gap-2">{children}</span>
+    </div>
+  );
+}
+
+const Step = ({ n, title, children }: { n: number; title: string; children: ReactNode }) => (
+  <li className="flex gap-3">
+    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-medium text-primary-foreground">{n}</span>
+    <div className="flex flex-1 flex-col items-start gap-3">
+      <h3 className="leading-6 font-medium">{title}</h3>
+      {children}
+    </div>
+  </li>
+);
+
+/** A study without results: take the table away, and bring it back. */
+function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
+  return (
+    <ol className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
+      <Step n={1} title="Download the run table">
+        <p className="text-muted-foreground">The Excel file remembers the study, so you can bring it back in any browser.</p>
+        <span className="flex gap-2">
+          <Button onClick={() => study.downloadRuns("xlsx")}><Download aria-hidden /> Excel</Button>
+          <Button variant="outline" onClick={() => study.downloadRuns("csv")}><Download aria-hidden /> CSV</Button>
+        </span>
+      </Step>
+      <Step n={2} title="Run your model once per row">
+        <p className="text-muted-foreground">Write each result in the same row. Keep the run_id column. You can sort the rows and add columns.</p>
+        {study.fillableBy && <Button variant="outline" onClick={study.fillExample}>Fill in the {study.fillableBy.label} example</Button>}
+      </Step>
+      <Step n={3} title="Bring the table back">
+        <p className="text-muted-foreground">Open it here, or drop it anywhere on this page. The results then appear by themselves.</p>
+        <Button variant="outline" onClick={onOpen}><FolderOpen aria-hidden /> Open the filled-in table</Button>
+      </Step>
+      <li><Button variant="link" className="h-auto p-0" onClick={onEdit}>Change the study</Button></li>
+    </ol>
+  );
+}
+
+export function ResultsPane({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
+  return (
+    <section aria-label="Results" className="flex h-full flex-col bg-card">
+      {study.ready ? (
+        <Results key={study.view.opened} study={study} />
+      ) : (
+        <>
+          <PaneHead title={study.recipe && !study.raw ? "Next steps" : "Results"} />
+          {study.recipe && !study.raw ? (
+            study.making ? <div className="px-4"><Waiting>Making the run table</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
+          ) : (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{study.making ? "Making the study again" : "No results yet"}</EmptyTitle>
+                <EmptyDescription>{study.making ? "It takes a moment." : "The line above the table says what is needed first."}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

@@ -1,74 +1,24 @@
-import { useEffect, useState } from "react";
-
 /**
- * Prefix of every localStorage key the studio autosaves. The session keeps
- * only small settings (problem rows, form fields, method selection); uploaded
- * data and results are never stored.
+ * Small settings kept in this browser between visits: the study form, the last
+ * study, the polynomial order. Uploaded data and results are never stored.
+ * Text goes in and out. The reader checks what it gets.
  */
-const PREFIX = "jaxgsa-studio:";
 
-/** Bump when a stored shape changes, so stale entries are ignored. */
-const VERSION = 1;
+const PREFIX = "jaxgsa-studio:v2:";
 
-interface Stored<T> {
-  v: number;
-  value: T;
-}
-
-function read<T>(key: string, initial: T): T {
+export function load(key: string): string | null {
   try {
-    const raw = localStorage.getItem(PREFIX + key);
-
-    if (raw === null) return initial;
-
-    // SAFETY: only `write` stores under PREFIX, always as `Stored<T>`; the
-    // version check below rejects entries from an older shape.
-    const parsed = JSON.parse(raw) as Stored<T>;
-
-    return parsed.v === VERSION ? parsed.value : initial;
+    return localStorage.getItem(PREFIX + key);
   } catch {
-    // Private browsing or corrupt JSON: start from the default.
-    return initial;
+    // Private browsing can block storage. The page then starts from the defaults.
+    return null;
   }
 }
 
-function write<T>(key: string, value: T): void {
+export function save(key: string, text: string): void {
   try {
-    localStorage.setItem(PREFIX + key, JSON.stringify({ v: VERSION, value } satisfies Stored<T>));
+    localStorage.setItem(PREFIX + key, text);
   } catch {
     // Storage blocked or full: the page still works, it just forgets.
-  }
-}
-
-/**
- * `useState` that autosaves to localStorage under `key`.
- *
- * The value must be JSON-serialisable. A missing, blocked or stale entry
- * falls back to `initial`.
- */
-export function usePersistentState<T>(key: string, initial: T) {
-  const [value, setValue] = useState<T>(() => read(key, initial));
-
-  useEffect(() => {
-    write(key, value);
-  }, [key, value]);
-
-  return [value, setValue] as const;
-}
-
-/** Remove every autosaved studio key (the "reset session" button). */
-export function clearPersistedSession(): void {
-  try {
-    const keys: string[] = [];
-
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-
-      if (k?.startsWith(PREFIX)) keys.push(k);
-    }
-
-    keys.forEach((k) => localStorage.removeItem(k));
-  } catch {
-    // Nothing to clear when storage is blocked.
   }
 }

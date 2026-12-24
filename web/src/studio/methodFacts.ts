@@ -10,6 +10,8 @@ export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn"] as const sa
 
 interface MethodFacts {
   title: string;
+  /** Works only on runs that the studio planned for it. */
+  ownRuns: boolean;
   /** Key of the index that ranks the inputs. */
   main: string;
   measures: string;
@@ -26,6 +28,7 @@ const SHARES = "S1 is the share of output variation from one input alone. ST als
 export const METHOD_FACTS = {
   sobol: {
     title: "Sobol",
+    ownRuns: true,
     main: "ST",
     measures: "Share of output variation from each input, alone (S1) and with interactions (ST).",
     needs: "Runs from a Sobol run table (Saltelli column-swap scheme).",
@@ -34,6 +37,7 @@ export const METHOD_FACTS = {
   },
   morris: {
     title: "Morris",
+    ownRuns: true,
     main: "mu_star",
     measures: "Average size of the output change when one input moves (mu*), and how uneven it is (sigma).",
     needs: "Runs from a Morris run table.",
@@ -42,6 +46,7 @@ export const METHOD_FACTS = {
   },
   kucherenko: {
     title: "Kucherenko",
+    ownRuns: true,
     main: "ST",
     measures: "Shares of output variation (S1, ST) from a conditional design.",
     needs: "Runs from a Kucherenko run table. The studio samples independent inputs only.",
@@ -50,6 +55,7 @@ export const METHOD_FACTS = {
   },
   efast: {
     title: "eFAST",
+    ownRuns: true,
     main: "ST",
     measures: "Shares of output variation (S1, ST), read from sine-wave sweeps of each input.",
     needs: "Runs from an eFAST run table.",
@@ -58,6 +64,7 @@ export const METHOD_FACTS = {
   },
   pce: {
     title: "PCE",
+    ownRuns: false,
     main: "ST",
     measures: "Shares of output variation (S1, ST) from a polynomial fitted to your rows.",
     needs: "Any set of rows. Uses your ranges. Assumes independent inputs.",
@@ -66,6 +73,7 @@ export const METHOD_FACTS = {
   },
   shapley: {
     title: "Shapley",
+    ownRuns: false,
     main: "Sh",
     measures: "Output variation split between the inputs, so that the shares add up to 1.",
     needs: "Any set of rows. Uses your ranges and the same fit as PCE. Assumes independent inputs.",
@@ -74,6 +82,7 @@ export const METHOD_FACTS = {
   },
   borgonovo: {
     title: "Borgonovo",
+    ownRuns: false,
     main: "delta",
     measures: "How much the whole output distribution moves when an input is fixed (delta).",
     needs: "Any set of rows. Does not use your ranges.",
@@ -82,6 +91,7 @@ export const METHOD_FACTS = {
   },
   pawn: {
     title: "PAWN",
+    ownRuns: false,
     main: "pawn",
     measures: "Largest gap between the output distributions with an input fixed and not fixed.",
     needs: "Any set of rows. Uses your ranges.",

@@ -19,14 +19,20 @@ export async function computeJob(
   onResult: (r: AnalysisResult) => void,
 ): Promise<void> {
   await initEngine();
+  // Shapley also gives the numbers of PCE, from the same fit. Then one fit is enough.
+  const oneFit = job.methods.includes("pce") && job.methods.includes("shapley");
+  const methods = oneFit ? job.methods.filter((m) => m !== "pce") : job.methods;
 
-  for (const [step, method] of job.methods.entries()) {
+  for (const [step, method] of methods.entries()) {
     const onSlice = (slice: number, slices: number) =>
-      onProgress({ method, step, steps: job.methods.length, slice, slices });
+      onProgress({ method, step, steps: methods.length, slice, slices });
 
     try {
       if (method === "pce" || method === "shapley" || method === "borgonovo" || method === "pawn") {
-        onResult(analyzeCloud(method, job.problem, job.x, job.y, job.order, onSlice));
+        const result = analyzeCloud(method, job.problem, job.x, job.y, job.order, onSlice);
+
+        if (oneFit && method === "shapley") onResult(pceFromShapley(result));
+        onResult(result);
       } else if (job.design?.method === method) {
         onResult(await analyzeGenerated(job.design, job.y, onSlice));
       } else {
@@ -36,4 +42,13 @@ export async function computeJob(
       throw new Error(`${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
+}
+
+/** The PCE result inside a Shapley result: S1 and ST of the same fitted polynomial. */
+export function pceFromShapley(shapley: AnalysisResult): AnalysisResult {
+  return {
+    ...shapley,
+    method: "pce",
+    slices: shapley.slices.map((s) => ({ ...s, columns: s.columns.filter((c) => c.key !== "Sh") })),
+  };
 }

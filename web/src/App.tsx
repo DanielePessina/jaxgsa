@@ -1,194 +1,123 @@
-/** The page: a start screen, a study form, or the table with its results beside it. */
+/** The page: the table on the left, its results on the right. It opens with an example. */
 
-import { useEffect, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
+import { useDropzone } from "react-dropzone";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Separator } from "@/components/ui/separator";
 import { ThemeToggle } from "@/site/ThemeToggle";
-import { clearPersistedSession } from "@/site/session";
-import { AddTable, FileButton, useAnywhere } from "@/studio/AddTable";
-import { ColumnSummary, DataGrid, ReadingOptions, RunsGrid, type RowTarget } from "@/studio/DataGrid";
-import { factsOf, METHOD_FACTS } from "@/studio/methodFacts";
-import { Cautions, ErrorNote, Problems } from "@/studio/Problems";
-import { Results } from "@/studio/Results";
-import { Setup } from "@/studio/Setup";
-import { StartScreen } from "@/studio/StartScreen";
-import { StudyForm } from "@/studio/StudyForm";
-import { Box, plural } from "@/studio/ui";
-import { useStudy, type Study } from "@/studio/useStudy";
+import { METHOD_FACTS } from "@/studio/methodFacts";
+import { ResultsPane } from "@/studio/ResultsPane";
+import { TablePane } from "@/studio/TablePane";
+import { useStudy } from "@/studio/useStudy";
 import { createWorkerEngine } from "@/studio/workerEngine";
 
-const engine = createWorkerEngine();
+const RunTableDialog = lazy(() => import("@/studio/RunTableDialog"));
 
-function Notes({ study }: { study: Study }) {
-  const notes = [
-    ...(study.raw?.notes ?? []),
-    ...(study.table?.notes ?? []),
-    ...(study.table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the Decimals setting."] : []),
-    ...(study.match?.notes ?? []),
-  ];
+const AVAILABLE = createWorkerEngine().methods;
 
-  return notes.length === 0 ? null : <p className="text-sm text-muted-foreground">{notes.join(" ")}</p>;
-}
+const queryClient = new QueryClient({
+  defaultOptions: {
+    // Nothing comes from a server: a result never goes stale, and a second try gives the same.
+    queries: { staleTime: Infinity, gcTime: 60_000, retry: false, networkMode: "always", structuralSharing: false, refetchOnMount: false },
+    mutations: { networkMode: "always" },
+  },
+});
 
-function TakeAway({ study }: { study: Study }) {
-  return (
-    <>
-      <Box tone="ask">
-        <h2 className="text-base font-medium">1. Download the run table</h2>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="lg" onClick={() => study.downloadRuns("xlsx")}><Download aria-hidden /> Excel</Button>
-          <Button type="button" size="lg" variant="outline" onClick={() => study.downloadRuns("csv")}><Download aria-hidden /> CSV</Button>
-        </div>
-        <h2 className="text-base font-medium">2. Run your model once per row</h2>
-        <p>Write each result in the same row. Keep the run_id column. You can sort the rows and add columns.</p>
-        <h2 className="text-base font-medium">3. Bring the table back</h2>
-        <AddTable study={study} title="Drop the filled-in table here" />
-        <p className="text-muted-foreground">You can close this page in between. The Excel file remembers the study, and so does this browser.</p>
-      </Box>
-      {study.example && (
-        <Box>
-          <p>This is the {study.example.label} example. The studio can run its model for you.</p>
-          <Button type="button" variant="outline" onClick={study.fillExample}>Fill in the results</Button>
-        </Box>
-      )}
-    </>
-  );
-}
+/** Take a table that is pasted anywhere on the page. A paste into a field stays there. */
+function usePastedTable(onTable: (text: string) => void) {
+  const latest = useRef(onTable);
+  latest.current = onTable;
 
-function TableScreen({ study }: { study: Study }) {
-  const [target, setTarget] = useState<RowTarget | null>(null);
-  const { raw, design, recipe } = study;
-  /** The run table came back without results. */
-  const waiting = design !== null && study.table !== null && study.unfilled;
-  const busyOrDone = study.progress !== null || study.results.length > 0;
-
-  // The button that starts a run goes away, so focus moves on to the results.
   useEffect(() => {
-    if (busyOrDone) document.getElementById("results-heading")?.focus();
-  }, [busyOrDone]);
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest("input, textarea, [role=dialog]"))) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+
+      // One cell or one word is not a table.
+      if (!/[\t\n;,]/.test(text.trim())) return;
+      e.preventDefault();
+      latest.current(text);
+    };
+
+    document.addEventListener("paste", onPaste);
+
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
+}
+
+function Page() {
+  const study = useStudy(createWorkerEngine);
+  const [asking, setAsking] = useState(false);
+
+  const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
+    noClick: true, noKeyboard: true, multiple: false, disabled: asking,
+    // The reader names the formats it cannot open, and says what to do instead.
+    onDrop: ([file]) => file && study.openFile(file),
+  });
+
+  usePastedTable(study.openText);
+  const name = study.opening ? `Opening ${study.opening}` : (study.raw?.source ?? (study.recipe ? `${METHOD_FACTS[study.recipe.method].title} run table` : ""));
 
   return (
-    <div className="grid items-start gap-5 py-5 xl:grid-cols-[minmax(0,1fr)_27rem]">
-      <div className="min-w-0 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-          <h1 tabIndex={-1} className="min-w-0 text-xl font-medium break-words outline-none">
-            {raw ? raw.source : `${design ? METHOD_FACTS[design.method].title : ""} run table`}
-          </h1>
-          <span className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            <ReadingOptions study={study} />
-            {raw && !waiting && <FileButton study={study} label="Replace this table">Replace the table</FileButton>}
-          </span>
+    <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
+      <header className="flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4">
+        <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
+        <Separator orientation="vertical" className="my-4" />
+        <span className="flex min-w-0 items-center gap-2 text-sm">
+          <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <h1 className="truncate font-medium">{name}</h1>
+          {study.view.example && !study.opening && <Badge variant="secondary">Example</Badge>}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          {!study.view.example && <Button variant="ghost" onClick={study.openExample}>Show the example</Button>}
+          <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Make a run table</Button>
+          <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+          <ThemeToggle />
+        </span>
+        <input {...getInputProps({ "aria-label": "Table file" })} />
+      </header>
+      <main className="min-h-0 flex-1">
+        <ResizablePanelGroup orientation="horizontal">
+          <ResizablePanel defaultSize="64%" minSize="35%"><TablePane study={study} /></ResizablePanel>
+          <ResizableHandle withHandle aria-label="Width of the results" />
+          <ResizablePanel defaultSize="36%" minSize="26%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
+        </ResizablePanelGroup>
+      </main>
+      <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs text-muted-foreground">
+        <span>Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
+        <a className="ml-auto hover:underline" href="https://danielepessina.github.io/jaxgsa/">jaxgsa {__JAXGSA_VERSION__}</a>
+      </footer>
+      {isDragActive && (
+        <div className="absolute inset-2 z-50 flex items-center justify-center gap-3 rounded-xl border-2 border-dashed border-primary bg-background/90 text-lg font-medium">
+          <Upload aria-hidden /> Drop the table to open it
         </div>
-        {design && (
-          <p className="text-sm text-muted-foreground">
-            {METHOD_FACTS[design.method].title} study: {plural(design.nParams, "input")}, {plural(design.nRuns, "run")}.{" "}
-            <button type="button" className="cursor-pointer text-primary underline underline-offset-4" onClick={raw ? study.clearTable : study.editStudy}>
-              {raw ? "Back to the empty run table" : "Change the study"}
-            </button>
-          </p>
-        )}
-        {raw && <ColumnSummary study={study} />}
-        <Notes study={study} />
-        {raw ? <DataGrid study={study} target={target} /> : design && recipe && <RunsGrid design={design} outputs={recipe.outputs} />}
-      </div>
-      <aside aria-label="Study" className="min-w-0 space-y-4 max-xl:max-w-2xl">
-        <ErrorNote study={study} />
-        {raw ? (
-          <>
-            {!busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
-            {waiting && <AddTable study={study} title="Drop the filled-in table here" />}
-            <Cautions study={study} />
-            <Results study={study} />
-            {busyOrDone && <Problems study={study} onShowRow={(row) => setTarget({ row })} />}
-            {busyOrDone ? (
-              <details>
-                <summary className="cursor-pointer text-sm font-medium text-primary">Methods and settings</summary>
-                <div className="mt-3"><Setup study={study} /></div>
-              </details>
-            ) : (
-              <Setup study={study} />
-            )}
-          </>
-        ) : (
-          <TakeAway study={study} />
-        )}
-      </aside>
+      )}
+      <Dialog open={asking} onOpenChange={setAsking}>
+        <Suspense>
+          {asking && (
+            <RunTableDialog
+              available={AVAILABLE}
+              onMake={(recipe) => {
+                study.startStudy(recipe);
+                setAsking(false);
+              }}
+            />
+          )}
+        </Suspense>
+      </Dialog>
     </div>
   );
-}
-
-/** One sentence for screen readers whenever the state of the page changes. */
-function statusText(study: Study): string {
-  if (study.opening) return `Opening ${study.opening}.`;
-
-  if (study.making) return "Making the run table.";
-
-  if (study.progress) return `Computing ${factsOf(study.progress.method)?.title}, method ${study.progress.step + 1} of ${study.progress.steps}.`;
-
-  if (study.results.length > 0) return `Results are ready for ${plural(study.results.length, "method")}.`;
-
-  if (study.raw && study.table) return `Opened ${study.raw.source}: ${plural(study.table.dataRows.length, "row")}, ${plural(study.table.columns.length, "column")}.`;
-
-  return study.design ? `The run table has ${plural(study.design.nRuns, "run")}.` : "";
 }
 
 export default function App() {
-  const study = useStudy(engine);
-  const main = useRef<HTMLElement>(null);
-  const screen = study.raw ? `table:${study.raw.source}` : study.design ? "runs" : study.kind === "runs" ? "form" : "start";
-  const shown = useRef(screen);
-
-  useAnywhere(study, screen !== "form");
-
-  // Move focus with the page, so keyboard and screen reader users follow it.
-  useEffect(() => {
-    if (shown.current === screen) return;
-    shown.current = screen;
-    main.current?.querySelector<HTMLElement>("h1")?.focus();
-    window.scrollTo({ top: 0 });
-  }, [screen]);
-
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="border-b border-border/60">
-        <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-3 px-5 py-3">
-          <span className="flex items-baseline gap-2">
-            <span className="text-lg font-semibold tracking-tight">jaxgsa</span>
-            <span className="text-sm text-muted-foreground">studio</span>
-          </span>
-          <div className="flex items-center gap-3">
-            {screen !== "start" && <Button type="button" variant="outline" onClick={study.reset}>Start over</Button>}
-            <a href="https://danielepessina.github.io/jaxgsa" target="_blank" rel="noreferrer" className="text-sm text-muted-foreground hover:text-foreground">
-              Documentation
-            </a>
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
-      <main ref={main} className="mx-auto w-full max-w-[1760px] grow px-5">
-        <p role="status" className="sr-only">{statusText(study)}</p>
-        {screen === "start" ? <StartScreen study={study} /> : screen === "form" ? <StudyForm study={study} /> : <TableScreen study={study} />}
-      </main>
-      <footer className="border-t border-border/60">
-        <div className="mx-auto flex max-w-[1760px] flex-wrap items-center justify-between gap-3 px-5 py-4 text-sm text-muted-foreground">
-          <span>Everything runs in this browser. Your data is not sent anywhere.</span>
-          <span className="flex flex-wrap items-center gap-4">
-            <button
-              type="button"
-              className="cursor-pointer underline underline-offset-4 hover:text-foreground"
-              onClick={() => {
-                clearPersistedSession();
-                window.location.reload();
-              }}
-            >
-              Forget my saved study
-            </button>
-            <span>
-              Python package: <code className="font-mono">pip install jaxgsa</code> ({__JAXGSA_VERSION__})
-            </span>
-          </span>
-        </div>
-      </footer>
-    </div>
+    <QueryClientProvider client={queryClient}>
+      <Page />
+    </QueryClientProvider>
   );
 }

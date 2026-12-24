@@ -49,33 +49,6 @@ export function efastDefaultPoints(D: number): number {
   return Math.max(efastMinPoints(D), EFAST_LOW_N);
 }
 
-const DESIGN_FORM_KEYS = ["baseN", "nTrajectories", "nLevels", "nSamples", "nPerCurve", "seed"] as const satisfies readonly (keyof DesignForm)[];
-
-/** What storage may hold for the form. Any field can be wrong at run time. */
-export type StoredForm = Partial<Record<keyof DesignForm, string>> | null;
-
-function isText(value: string | undefined): value is string {
-  return Object.prototype.toString.call(value) === "[object String]";
-}
-
-/**
- * Keep only stored fields that are strings; the rest fall back to the
- * defaults. A stale or hand-edited entry must not break the form.
- */
-export function mergeStoredForm(stored: StoredForm): DesignForm {
-  const form: DesignForm = { ...DEFAULT_DESIGN_FORM };
-
-  if (stored === null) return form;
-
-  for (const key of DESIGN_FORM_KEYS) {
-    const value = stored[key];
-
-    if (isText(value)) form[key] = value;
-  }
-
-  return form;
-}
-
 function isInt(text: string): boolean {
   return text.trim() !== "" && Number.isInteger(Number(text));
 }

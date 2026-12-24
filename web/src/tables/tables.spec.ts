@@ -5,9 +5,10 @@ import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "@/si
 import { type GeneratedDesign } from "@/site/model";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { address, columnLetter, isNote, type Cell, type RawTable } from "./cells";
-import { csvCell, findRecipe, resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe } from "./exportTable";
+import { csvCell, resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe } from "./exportTable";
 import { guessRoles, interpretSheet, matchName, readNumber, roundOutward, type Role } from "./interpret";
 import { openTable, refuseFile } from "./openTable";
+import { findRecipe } from "@/studio/recipe";
 import { detectDelimiter, readText } from "./readText";
 import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs } from "./study";
 import { checkZip } from "./zipGuard";

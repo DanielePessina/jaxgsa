@@ -108,28 +108,3 @@ export function rowsFromProblem(p: ProblemSpec): ProblemRow[] {
     };
   });
 }
-
-const ROW_STRING_FIELDS = ["name", "low", "high", "mean", "variance", "gLow", "gHigh"] as const;
-
-const isString = (v: ProblemRow[keyof ProblemRow] | null | undefined): boolean =>
-  Object.prototype.toString.call(v) === "[object String]";
-
-const isObject = (v: ProblemRow | null | undefined): v is ProblemRow =>
-  Object.prototype.toString.call(v) === "[object Object]";
-
-/**
- * Guard for rows read back from storage. The storage layer already drops
- * entries of an older version, so this only catches an empty or damaged list.
- */
-export function isProblemRows(value: ProblemRow[] | null): value is ProblemRow[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (row) =>
-        isObject(row) &&
-        (row.dist === "uniform" || row.dist === "gaussian") &&
-        ROW_STRING_FIELDS.every((key) => isString(row[key])),
-    )
-  );
-}

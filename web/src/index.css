@@ -81,19 +81,6 @@
     --chart-3: oklch(0.62 0.11 65);
     --chart-4: oklch(0.55 0.12 320);
     --chart-5: oklch(0.55 0.10 150);
-    --chart-surface: #ffffff;
-    --chart-grid: #dce5e8;
-    --chart-zero: #697d86;
-    --chart-tick: #435963;
-    --chart-label: #283d48;
-    --chart-bar-1: #27858c;
-    --chart-bar-2: #3974bd;
-    --chart-bar-3: #a46c26;
-    --chart-bar-4: #9255a0;
-    --chart-bar-5: #39805c;
-    --chart-negative: #b8443e;
-    --texture-glow: oklch(0.72 0.1 195 / 10%);
-    --texture-line: oklch(0.25 0.03 220 / 4%);
     --radius: 0.5rem;
     --sidebar: oklch(0.97 0.008 220);
     --sidebar-foreground: oklch(0.21 0.018 245);
@@ -134,19 +121,6 @@
     --chart-3: oklch(0.7 0.14 60);
     --chart-4: oklch(0.65 0.13 320);
     --chart-5: oklch(0.68 0.12 150);
-    --chart-surface: #111318;
-    --chart-grid: #343b45;
-    --chart-zero: #8997a4;
-    --chart-tick: #b4bec8;
-    --chart-label: #d1d7dd;
-    --chart-bar-1: #5cc3c8;
-    --chart-bar-2: #6ba5ed;
-    --chart-bar-3: #dfad68;
-    --chart-bar-4: #c989d3;
-    --chart-bar-5: #70c498;
-    --chart-negative: #ec8179;
-    --texture-glow: oklch(0.7 0.13 195 / 7%);
-    --texture-line: oklch(1 0 0 / 2.5%);
     --sidebar: oklch(0.15 0.007 250);
     --sidebar-foreground: oklch(0.9 0.004 250);
     --sidebar-primary: oklch(0.78 0.14 195);
@@ -162,8 +136,6 @@
         @apply border-border outline-ring/50;
     }
     html {
-        /* ~2pt larger than the 16px default: every rem-based size grows. */
-        font-size: 18px;
         @apply font-sans;
     }
     body {
@@ -174,25 +146,21 @@
     }
 }
 
-/* Technical texture: faint grid + radial glow, pure CSS. */
-body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background-image:
-        radial-gradient(
-            ellipse 80% 45% at 50% -5%,
-            var(--texture-glow),
-            transparent 70%
-        ),
-        linear-gradient(to right, var(--texture-line) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--texture-line) 1px, transparent 1px);
-    background-size:
-        100% 100%,
-        56px 56px,
-        56px 56px;
+/* The table grid takes its colours from the theme. */
+.studio-grid {
+    --rdg-font-size: 0.875rem;
+    --rdg-color: var(--foreground);
+    --rdg-background-color: var(--card);
+    --rdg-header-background-color: var(--muted);
+    --rdg-border-color: var(--border);
+    --rdg-row-hover-background-color: var(--muted);
+    --rdg-selection-color: var(--ring);
+    --rdg-frozen-column-shadow-color: transparent;
+    block-size: 100%;
+    border: 0;
+}
+.studio-grid .rdg-cell {
+    padding-inline: 0.75rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,117 +1,124 @@
 /** What stands between the table and a result, each with its decision next to it. */
 
-import { useState } from "react";
+import type { ReactNode } from "react";
+import { CircleAlert } from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { METHOD_FACTS } from "./methodFacts";
-import { Box, Check, listText, plural } from "./ui";
+import { plural } from "./text";
 import type { Study } from "./useStudy";
 
-export function ErrorNote({ study }: { study: Study }) {
-  return study.error ? (
-    <Box tone="stop" role="alert">
-      <p>{study.error}</p>
-    </Box>
-  ) : null;
-}
-
-const SHOWN = 6;
-
-function Lines({ lines }: { lines: string[] }) {
+function Stop({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
-    <Box tone="stop" role="alert">
-      {lines.slice(0, SHOWN).map((t) => <p key={t}>{t}</p>)}
-      {lines.length > SHOWN && <p>And {lines.length - SHOWN} more.</p>}
-    </Box>
+    <Alert className="flex items-start gap-3 rounded-none border-0 border-b border-destructive/40 bg-destructive/10 px-4 py-3 text-foreground">
+      <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive-text" />
+      <div className="min-w-0 flex-1">
+        <AlertTitle>{title}</AlertTitle>
+        {children && <AlertDescription className="text-foreground/80">{children}</AlertDescription>}
+      </div>
+      {action && <div className="flex shrink-0 gap-2">{action}</div>}
+    </Alert>
   );
 }
 
-function RowProblems({ study, onShowRow }: { study: Study; onShowRow: (row: number) => void }) {
-  const { rowProblems, table } = study;
-  const [all, setAll] = useState(false);
-  const count = rowProblems.length;
+/** A list can be as long as the table, so only the first ones are drawn. */
+const LISTED = 200;
+
+function ProblemList({ study, onShowRow }: { study: Study; onShowRow: (row: number) => void }) {
+  const { rowProblems } = study;
 
   return (
-    <Box tone={study.leaveOut ? "plain" : "stop"}>
-      <p className="font-medium">
-        {plural(count, "row")} of {table?.dataRows.length.toLocaleString("en")} cannot be used as {count === 1 ? "it is" : "they are"}.
-      </p>
-      <ul className={`space-y-1.5 ${all ? "max-h-64 overflow-auto" : ""}`} tabIndex={all ? 0 : undefined}>
-        {(all ? rowProblems.slice(0, 500) : rowProblems.slice(0, 4)).map((p) => (
-          <li key={p.row}>
-            <button type="button" className="cursor-pointer text-left underline decoration-border underline-offset-4 hover:decoration-current" onClick={() => onShowRow(p.row)}>
-              {p.problems.join(" ")}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {count > 4 && (
-        <button type="button" className="cursor-pointer font-medium text-primary hover:underline" onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show ${count > 500 ? "the first 500" : `all ${count}`}`}
-        </button>
-      )}
-      <Check checked={study.leaveOut} onChange={study.setLeaveOut}>
-        Leave {count === 1 ? "this row" : `these ${count.toLocaleString("en")} rows`} out
-      </Check>
-      {!study.leaveOut && <p className="text-muted-foreground">Or correct your file and replace the table.</p>}
-    </Box>
+    <Popover>
+      <PopoverTrigger render={<Button variant="outline" size="sm" />}>Show them</PopoverTrigger>
+      <PopoverContent align="end" className="max-h-80 w-96 gap-0 overflow-y-auto p-1">
+        <ul aria-label="Rows that cannot be used">
+          {rowProblems.slice(0, LISTED).map((p) => (
+            <li key={p.row}>
+              <Button variant="ghost" className="h-auto w-full justify-start px-3 py-2 text-left font-normal whitespace-normal" onClick={() => onShowRow(p.row)}>
+                {p.problems.join(" ")}
+              </Button>
+            </li>
+          ))}
+        </ul>
+        {rowProblems.length > LISTED && <p className="px-3 py-2 text-muted-foreground">And {(rowProblems.length - LISTED).toLocaleString("en")} more.</p>}
+      </PopoverContent>
+    </Popover>
   );
 }
+
+/** Some ids out of a long list. */
+const some = (ids: number[]) => `${ids.slice(0, 12).join(", ")}${ids.length > 12 ? " and more" : ""}`;
 
 export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: number) => void }) {
-  const { columnProblems, rowProblems, match, design } = study;
-  const lines = [...(match?.errors ?? []), ...columnProblems];
-
-  if (lines.length > 0) return <Lines lines={lines} />;
-
-  if (!design) return rowProblems.length > 0 ? <RowProblems study={study} onShowRow={onShowRow} /> : null;
-
+  const { columnProblems, rowProblems, match, design, badRange, orderError, view } = study;
+  const errors = match?.errors ?? [];
   const missing = match?.missing ?? [];
 
-  return (
-    <>
-      {match?.how === "order" && (
-        <Box tone={study.orderAccepted ? "plain" : "stop"}>
-          <p>This table has no run_id column and does not hold all the inputs. The studio cannot check which row belongs to which run.</p>
-          <Check checked={study.orderAccepted} onChange={study.setOrderAccepted}>
-            The rows are in the same order as in the run table I downloaded
-          </Check>
-        </Box>
-      )}
-      {missing.length > 0 && (
-        <Box tone={study.leaveOut ? "plain" : "stop"}>
-          <p>
-            {plural(missing.length, "run")} of {design.nRuns.toLocaleString("en")} {missing.length === 1 ? "has" : "have"} no usable result:{" "}
-            {missing.slice(0, 12).join(", ")}
-            {missing.length > 12 ? " and more" : ""}. {METHOD_FACTS[design.method].title} needs every run.
-          </p>
-          <Check checked={study.leaveOut} onChange={study.setLeaveOut}>
-            Leave these runs out and use only the methods that accept any set of rows:{" "}
-            {listText(study.givenMethods.map((m) => METHOD_FACTS[m].title))}
-          </Check>
-        </Box>
-      )}
-    </>
-  );
-}
+  if (study.error) return <Stop title={study.error} />;
 
-/** Facts that change how the numbers read. They do not stop anything. */
-export function Cautions({ study }: { study: Study }) {
-  const uses = (list: string[]) => study.methods.some((m) => list.includes(m));
-  const { outside, linked, doubts } = study;
+  if (columnProblems.length > 0) {
+    return (
+      <Stop title={columnProblems[0]}>
+        {columnProblems.length > 1 && columnProblems.slice(1, 4).map((t) => <p key={t} className="mb-0!">{t}</p>)}
+      </Stop>
+    );
+  }
 
-  const lines = [
-    ...doubts.slice(0, 6),
-    ...outside.slice(0, 5).map((o) => `${plural(o.rows, "row")} ${o.rows === 1 ? "has" : "have"} a value of ${o.name} outside the range you gave.`),
-    ...(uses(["pce", "shapley"])
-      ? linked.slice(0, 3).map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley here assume independent inputs.`)
-      : []),
-  ];
+  if (errors.length > 0) {
+    return (
+      <Stop title={errors[0]} action={<Button variant="outline" size="sm" onClick={study.leaveStudy}>Read it as an ordinary table</Button>}>
+        {errors.length > 1 && (
+          <>
+            {errors.slice(1, 4).map((t) => <p key={t} className="mb-0!">{t}</p>)}
+            {errors.length > 4 && <p>And {errors.length - 4} more.</p>}
+          </>
+        )}
+      </Stop>
+    );
+  }
 
-  const more = Math.max(0, doubts.length - 6) + Math.max(0, outside.length - 5) + (uses(["pce", "shapley"]) ? Math.max(0, linked.length - 3) : 0);
+  if (match?.how === "order" && !view.orderAccepted) {
+    return (
+      <Stop
+        title="The studio cannot check which row belongs to which run."
+        action={<Button size="sm" onClick={() => study.setOrderAccepted(true)}>The order is the same</Button>}
+      >
+        This table has no run_id column and does not hold all the inputs. Are the rows in the same order as in the run table you downloaded?
+      </Stop>
+    );
+  }
 
-  return lines.length === 0 ? null : (
-    <Box tone="care">
-      {lines.map((l) => <p key={l}>{l}</p>)}
-      {more > 0 && <p>And {more} more like these.</p>}
-    </Box>
-  );
+  if (design && missing.length > 0 && !view.leaveOut) {
+    return (
+      <Stop
+        title={`${plural(missing.length, "run")} of ${design.nRuns.toLocaleString("en")} ${missing.length === 1 ? "has" : "have"} no usable result: ${some(missing)}.`}
+        action={<Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {missing.length === 1 ? "it" : "them"} out</Button>}
+      >
+        {METHOD_FACTS[design.method].title} needs every run. Without these runs, only methods that accept any random sample can be used.
+      </Stop>
+    );
+  }
+
+  if (rowProblems.length > 0 && !view.leaveOut) {
+    const one = rowProblems.length === 1;
+
+    return (
+      <Stop
+        title={`${plural(rowProblems.length, "row")} of ${study.table?.dataRows.length.toLocaleString("en")} cannot be used as ${one ? "it is" : "they are"}.`}
+        action={
+          <>
+            <ProblemList study={study} onShowRow={onShowRow} />
+            <Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {one ? "it" : "them"} out</Button>
+          </>
+        }
+      >
+        {rowProblems[0].problems[0]} Leave {one ? "this row" : "these rows"} out, or correct your file and open it again.
+      </Stop>
+    );
+  }
+
+  if (badRange) return <Stop title={`${badRange.name}: ${badRange.error}.`}>Change it in the header of the column.</Stop>;
+
+  return orderError ? <Stop title={orderError}>Change it under Settings.</Stop> : null;
 }

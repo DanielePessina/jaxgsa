@@ -8,8 +8,7 @@
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign } from "@/site/model";
-import { MAX_DESIGN_CELLS, runsOf, SIZE_KEY } from "@/site/designForm";
-import { isText, type RawTable } from "./cells";
+import { isText } from "./cells";
 import { RUN_ID } from "./interpret";
 
 export type OutCell = string | number | null;
@@ -75,10 +74,10 @@ export interface DesignRecipe {
   outputs: string[];
 }
 
-const RECIPE_LABEL = "Study settings (do not edit)";
+export const RECIPE_LABEL = "Study settings (do not edit)";
 
 /** Excel's limit for one cell. */
-const MAX_CELL_TEXT = 32_767;
+export const MAX_CELL_TEXT = 32_767;
 
 /** `run_id`, the inputs, and one empty column per output. */
 export function runTable(design: GeneratedDesign, outputs: string[], runs?: number[]): OutCell[][] {
@@ -131,93 +130,6 @@ export function runWorkbook(design: GeneratedDesign, recipe: DesignRecipe, runs?
     { name: "Runs", rows: runTable(design, recipe.outputs, runs) },
     { name: "About", rows: about },
   ];
-}
-
-const isFiniteNumber = (v: number | undefined): v is number => Number.isFinite(v);
-
-/**
- * Read the settings back from a returned workbook. The file is not trusted:
- * anything that does not fit the expected shape gives null.
- */
-export function findRecipe(table: RawTable): DesignRecipe | null {
-  for (const sheet of table.sheets) {
-    const text = sheet.rows.find((r) => r[0] === RECIPE_LABEL)?.[1];
-
-    if (text === undefined || text === null || !isText(text) || text.length > MAX_CELL_TEXT) continue;
-
-    try {
-      // SAFETY: every field is checked below before the value is returned.
-      const raw = JSON.parse(text) as Partial<DesignRecipe> & { app?: string; version?: number };
-
-      if (raw.app !== "jaxgsa-studio" || raw.version !== 1) return null;
-
-      return checkRecipe(raw);
-    } catch {
-      return null;
-    }
-  }
-
-  return null;
-}
-
-const MAX_OUTPUTS = 2_000;
-
-/** Design settings and the largest value accepted from a file. */
-const CONFIG_LIMITS = {
-  sobol: { baseN: 1 << 20 },
-  morris: { nTrajectories: 1e6, nLevels: 1e4 },
-  kucherenko: { nSamples: 4e6 },
-  efast: { nPerCurve: 1e6, M: 100 },
-} satisfies Record<DesignMethod, Record<string, number>>;
-
-/** Check settings that came from a file or from storage. Null when anything is off. */
-export function checkRecipe(raw: Partial<DesignRecipe>): DesignRecipe | null {
-  const { method, config, problem, outputs } = raw;
-
-  if (!method || !Object.hasOwn(CONFIG_LIMITS, method) || !config || !problem) return null;
-
-  const isNames = (list: string[] | undefined): list is string[] =>
-    Array.isArray(list) && list.every((n) => isText(n) && n.trim() !== "" && n.length <= 200);
-
-  if (!isNames(problem.names) || !isNames(outputs) || !Array.isArray(problem.marginals)) return null;
-  const D = problem.names.length;
-
-  if (D < 1 || D > 2_000 || problem.marginals.length !== D || new Set(problem.names).size !== D) return null;
-
-  // One long table per output over time is fine. A hundred thousand columns are not.
-  if (outputs.length < 1 || outputs.length > MAX_OUTPUTS || new Set(outputs).size !== outputs.length) return null;
-
-  const marginals: ProblemSpec["marginals"] = [];
-
-  for (const m of problem.marginals) {
-    if (m?.kind === "uniform") {
-      if (!isFiniteNumber(m.low) || !isFiniteNumber(m.high) || m.low >= m.high) return null;
-      marginals.push({ kind: "uniform", low: m.low, high: m.high });
-    } else if (m?.kind === "gaussian") {
-      const bounds = [m.low, m.high].every((b) => b === undefined || isFiniteNumber(b));
-
-      if (!isFiniteNumber(m.mean) || !isFiniteNumber(m.variance) || m.variance <= 0 || !bounds) return null;
-
-      if (m.low !== undefined && m.high !== undefined && m.low >= m.high) return null;
-      marginals.push({ kind: "gaussian", mean: m.mean, variance: m.variance, low: m.low, high: m.high });
-    } else return null;
-  }
-
-  const values = new Map(Object.entries(config));
-  const seed = Number(values.get("seed"));
-
-  if (!Number.isSafeInteger(seed)) return null;
-
-  for (const [key, limit] of Object.entries(CONFIG_LIMITS[method])) {
-    const v = Number(values.get(key));
-
-    if (!Number.isInteger(v) || v < 1 || v > limit) return null;
-  }
-
-  // Each value can be fine while together they ask for gigabytes.
-  if (runsOf(method, Number(values.get(SIZE_KEY[method])), D) * D > MAX_DESIGN_CELLS) return null;
-
-  return { method, config, problem: { names: problem.names, marginals }, outputs };
 }
 
 // ---------------------------------------------------------------------------
