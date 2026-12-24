@@ -32,7 +32,9 @@ RULES = [
     ("namespace gsablood", "namespace gsawasm"),
 ]
 PACKAGE = 'Package {\n    name: "gsawasm"\n    version: "0.1.0"\n    ffi: Ffi { symbols: ["gsa_*"] }\n}\n'
-LINKER = '#!/bin/sh\nexec "$JAXGSA_BLOOD_PYTHON" -m ziglang wasm-ld "$@"\n'
+# Zig brings the compiler and the linker. Apple's clang cannot compile for WebAssembly, and another
+# clang on the computer would give another file.
+TOOL = '#!/bin/sh\nexec "$JAXGSA_BLOOD_PYTHON" -m ziglang {} "$@"\n'
 
 
 def unfuse(text: str) -> str:
@@ -80,14 +82,16 @@ def main() -> None:
             for old, new in RULES:
                 text = text.replace(old, new)
             (stage / f"{name}.blood").write_text(unfuse(text))
-        linker = Path(temporary) / "wasm-ld"
-        linker.write_text(LINKER)
-        linker.chmod(0o755)
+        tools = {name: Path(temporary) / name for name in ("clang", "wasm-ld")}
+        for name, path in tools.items():
+            path.write_text(TOOL.format(name))
+            path.chmod(0o755)
         target = ("--target", "wasm32-unknown-unknown", "--emit", "cdylib")
         run(
             *(blood, "build", ".", *target, "-o", str(out / "jaxgsa_blood.wasm")),
             folder=stage,
-            BLOOD_WASM_LD=str(linker),
+            BLOOD_CC=str(tools["clang"]),
+            BLOOD_WASM_LD=str(tools["wasm-ld"]),
             JAXGSA_BLOOD_PYTHON=sys.executable,
         )
 
