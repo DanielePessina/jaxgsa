@@ -6,6 +6,7 @@
 #
 # If an upload stops halfway, choose "Re-run failed jobs" for that run. It uploads the rest of the
 # same files, which GitHub keeps for 90 days. PyPI takes new files for a release for 14 days.
+# Do not choose "Re-run all jobs" then. It builds new files, and the release would mix two builds.
 #
 # Setup required once on PyPI (no API tokens needed):
 #   PyPI project -> Settings -> Publishing -> add a "trusted publisher" for

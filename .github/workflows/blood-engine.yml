@@ -47,8 +47,8 @@ permissions:
   contents: read
 
 concurrency:
-  # With the name of the caller, a release does not cancel an ordinary run.
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A build that publish.yml calls has a group of its own, so no other run can cancel it.
+  group: blood-engine-${{ inputs.ref && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
