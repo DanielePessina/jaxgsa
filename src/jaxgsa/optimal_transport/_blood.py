@@ -29,6 +29,13 @@ def _whole(group: tuple[Array, Array], n_replicates: int) -> tuple[np.ndarray, n
     return np.broadcast_to(members, shape), np.broadcast_to(sizes, shape[:-1])
 
 
+def univariate_slice_width(Y_3d: Array, slice_chunk_size: int | None) -> int:
+    """Return the number of output columns that :func:`univariate` solves per kernel call."""
+    n, T, K = Y_3d.shape
+    # The kernel holds each output twice, and its rows in order.
+    return resolve_batch_size(24 * n, T * K, slice_chunk_size)
+
+
 def univariate(
     Y_3d: Array,
     all_idx: Array,
@@ -53,11 +60,11 @@ def univariate(
     columns = Y_3d.reshape(n, -1)
     values, rows = scaled_outputs(columns, _METHOD), np.asarray(all_idx)
     layouts = [_whole(group, len(rows)) for group in groups]
-    # The kernel holds each output twice, and its rows in order.
-    width = resolve_batch_size(24 * n, T * K, slice_chunk_size)
+    width = univariate_slice_width(Y_3d, slice_chunk_size)
     dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
     # The columns that the zero-variance warning names get 0, as in the JAX kernel.
-    named = np.asarray(_zero_variance_mask(columns))
+    # An infinite column stays undefined.
+    named = np.asarray(_zero_variance_mask(columns) & jnp.isfinite(columns).all(axis=0))
     parts = []
     for members, sizes in layouts:
         blocks = [

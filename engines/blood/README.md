@@ -73,6 +73,7 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 | `kernels/hsic.blood` | HSIC from compressed kernels, permutation counts, total indices |
 | `kernels/vkoga.blood` | Choice of centres, ridge solves, evaluation of the surrogate |
 | `kernels/ot.blood` | Sinkhorn iterations, damped Newton steps, decreasing `epsilon` |
+| `kernels/ot1d.blood` | Univariate transport: one pass over the sorted output per resample |
 | `kernels/order.blood`, `rank.blood`, `pawn.blood` | Sorting rows; one pass over the sorted sample per resample |
 | `../../src/jaxgsa/_engines/blood/__init__.py` | The NumPy functions that jaxgsa calls |
 | `build.py`, `linux_cc.sh`, `hatch_build.py` | Library, float32 kernels, Linux linker, contents and tag of the wheel |

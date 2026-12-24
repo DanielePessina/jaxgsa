@@ -1879,6 +1879,8 @@ def analyze(
         run_levels: list[list[int] | None],
     ) -> tuple[Array, Array, Array, Array, Array, int]:
         if mode == "univariate" and engine == "blood":
+            if verbose and not slice_widths:
+                slice_widths.append(_blood.univariate_slice_width(Y_3d, slice_chunk_size))
             ot, adv, diff, degen = _blood.univariate(Y_3d, idx, run_groups, slice_chunk_size)
             return ot, adv, diff, degen, jnp.zeros((), jnp.int32), 0
         if mode == "univariate":

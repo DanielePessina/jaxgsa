@@ -201,6 +201,8 @@ def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
         Y[:, 1] = 0.1
     elif case == "nan":
         Y[3, 1, 0], Y[5, 2, 1] = np.nan, np.inf
+    elif case == "infinite":
+        Y[:, 1, 0], Y[:, 2, 1] = np.inf, np.nan
     elif case == "offset":
         Y += 1e3
     elif case == "sizes":
@@ -212,7 +214,8 @@ def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
     return Y
 
 
-_CASES = ["plain", "integers", "booleans", "constant", "nan", "offset", "sizes", "rare"]
+_CASES = ["plain", "integers", "booleans", "constant", "nan", "infinite", "offset"]
+_CASES += ["sizes", "rare"]
 
 
 @needs_blood
@@ -243,6 +246,15 @@ def test_the_univariate_mode_agrees(case, dtype):
             getattr(a, f"{name}_conf"), getattr(b, f"{name}_conf"), atol=atol
         )
     assert wa == wb
+
+
+@pytest.mark.verbose_output
+@needs_blood
+@pytest.mark.parametrize(("width", "origin"), [(2, "user-set"), (None, "resolved from")])
+def test_the_univariate_summary_reports_the_width(capsys, width, origin):
+    X, Y = _data()
+    _run(X, Y, "blood", mode="univariate", slice_chunk_size=width, verbose=True)
+    assert f"slice_chunk_size: {width or 3} ({origin}" in capsys.readouterr().out
 
 
 @needs_blood
