@@ -1694,7 +1694,8 @@ def indices(
     cache key.
 
     Inside a JAX transform the estimator stores whole ``(N, N)`` matrices, at
-    least about six. A plain call on the CPU does not, see :func:`analyze`.
+    least about six. A plain call on the CPU usually does not, see
+    :func:`analyze`.
     Under an outer ``jit`` the two passes are compiled into one program, and
     XLA may then hold both working sets at once.
 

@@ -83,7 +83,7 @@ significant and none of them is more significant than the others.
 
 The estimator sums over `N x N` kernel matrices. The time grows with `N * N`.
 
-On the CPU, from `N = 512` on, `analyze` never stores such a matrix. It computes
+On the CPU, from `N = 512` on, `analyze` usually stores no such matrix. It computes
 the sums from bands of rows, and it counts the permutations from thin factors
 of the kernels. With 4 inputs, `N = 16384` and 50 permutations, the process
 used 0.7 GB in float32. One `N x N` matrix would take 1.1 GB.
