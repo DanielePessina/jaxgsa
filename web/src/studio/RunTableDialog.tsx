@@ -1,6 +1,6 @@
 /** Describe the inputs and choose a design, to get a run table. Loaded when it opens. */
 
-import { useEffect, type ClipboardEvent } from "react";
+import { useEffect, type ClipboardEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useFieldArray, useForm, useWatch, type Control, type UseFormReturn } from "react-hook-form";
@@ -24,26 +24,39 @@ type Form = UseFormReturn<StudyDraft>;
 
 const Problem = ({ children }: { children: string | undefined }) => (children ? <FieldError className="text-destructive-text">{children}</FieldError> : null);
 
+/** A heading above one box. The box carries the full name for a screen reader. */
+const Labelled = ({ text, children }: { text: string | false; children: ReactNode }) => (
+  <div className="flex min-w-0 flex-col gap-1">
+    {text && <span aria-hidden className="text-xs font-medium text-muted-foreground">{text}</span>}
+    {children}
+  </div>
+);
+
 function InputRow({ form, index, onPaste, onRemove }: { form: Form; index: number; onPaste: (e: ClipboardEvent) => void; onRemove: (() => void) | null }) {
   const { control, register, formState } = form;
   const row = useWatch({ control, name: `inputs.${index}` });
+  const above = useWatch({ control, name: `inputs.${index - 1}.dist` });
   const errors = formState.errors.inputs?.[index];
+  // The headings of the row above still hold when the boxes are the same. A normal input has two lines of boxes.
+  const labelled = index === 0 || row.dist !== above || row.dist === "gaussian";
   const label = row.name.trim() || `input ${index + 1}`;
 
   return (
     <li className="flex flex-col gap-1">
       <div className="grid grid-cols-[minmax(0,1fr)_8rem_minmax(0,1fr)_2rem] items-start gap-2">
-        <Input aria-label={`Name of input ${index + 1}`} placeholder="Temperature (°C)" aria-invalid={errors?.name !== undefined} {...register(`inputs.${index}.name`)} onPaste={onPaste} />
-        <Controller
+        <Labelled text={labelled && "Name"}>
+          <Input aria-label={`Name of input ${index + 1}`} placeholder="Temperature (°C)" aria-invalid={errors?.name !== undefined} {...register(`inputs.${index}.name`)} onPaste={onPaste} />
+        </Labelled>
+        <Labelled text={labelled && "Distribution"}><Controller
           control={control} name={`inputs.${index}.dist`}
           render={({ field }) => <Pick label={`Distribution of ${label}`} className="w-full" value={field.value} options={DISTRIBUTIONS.map(([v]) => [v, v === "uniform" ? "Uniform" : "Normal"])} onChange={field.onChange} />}
-        />
+        /></Labelled>
         <div className="grid grid-cols-2 gap-2">
           {rangeFields(row.dist).map(([key, name]) => (
-            <Input key={key} aria-label={`${name} of ${label}`} placeholder={name} inputMode="decimal" aria-invalid={errors?.low !== undefined} {...register(`inputs.${index}.${key}`)} />
+            <Labelled key={key} text={labelled && name}><Input aria-label={`${name} of ${label}`} placeholder={name} inputMode="decimal" aria-invalid={errors?.low !== undefined} {...register(`inputs.${index}.${key}`)} /></Labelled>
           ))}
         </div>
-        <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${label}`} disabled={onRemove === null} onClick={() => onRemove?.()}><X aria-hidden /></Button>
+        <Button type="button" size="icon" variant="ghost" className={labelled ? "mt-5" : ""} aria-label={`Remove ${label}`} disabled={onRemove === null} onClick={() => onRemove?.()}><X aria-hidden /></Button>
       </div>
       <Problem>{errors?.name?.message ?? errors?.low?.message}</Problem>
     </li>
@@ -158,7 +171,8 @@ function Method({ form, methods }: { form: Form; methods: readonly DesignMethod[
 }
 
 export default function RunTableDialog({ available, onMake }: { available: readonly string[]; onMake: (recipe: DesignRecipe) => void }) {
-  const form = useForm<StudyDraft>({ resolver: zodResolver(studyForm), defaultValues: loadDraft(), mode: "onTouched" });
+  // Errors show on submit only. One that appears on leaving a box moves the button under the pointer, and the click is lost.
+  const form = useForm<StudyDraft>({ resolver: zodResolver(studyForm), defaultValues: loadDraft() });
 
   // Kept while the user types, so a closed page loses nothing.
   useEffect(() => form.subscribe({ formState: { values: true }, callback: ({ values }) => saveDraft(values) }), [form]);

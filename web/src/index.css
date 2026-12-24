@@ -160,7 +160,7 @@
     border: 0;
 }
 .studio-grid .rdg-cell {
-    padding-inline: 0.75rem;
+    padding-inline: 0.5rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

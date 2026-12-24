@@ -11,7 +11,29 @@ test("the page opens with an example and its results", async ({ studio, page }) 
   const chart = await studio.export("image");
   expect(chart.name).toBe("pce-Yield-.png");
   expect(chart.bytes.subarray(1, 4).toString()).toBe("PNG");
+  await expect(page.getByText(/The fitted polynomial explains/)).toBeVisible();
+  await expect(page.getByText(/^S1 is the share/)).toBeHidden();
+  await page.getByText("About these numbers").click();
+  await expect(page.getByText(/^S1 is the share/)).toBeVisible();
   studio.expectClean();
+});
+
+test("all columns of the example fit in a laptop window", async ({ studio, page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await studio.done();
+  const table = await page.getByRole("region", { name: "Table", exact: true }).boundingBox();
+  const last = await studio.button("Settings of Purity (%)").boundingBox();
+  expect((last?.x ?? Infinity) + (last?.width ?? 0)).toBeLessThanOrEqual((table?.x ?? 0) + (table?.width ?? 0) + 1);
+});
+
+test("the boxes of a run table have headings that follow the distribution", async ({ studio, page }) => {
+  await studio.button("Make a run table").click();
+  await studio.button("Add an input").click();
+  const list = page.getByRole("dialog").getByRole("list").first();
+  await expect(list.getByText("Lowest value", { exact: true })).toHaveCount(1);
+  await studio.choose("Distribution of input 2", "Normal");
+  await expect(list.getByRole("listitem").nth(1).getByText("Mean", { exact: true })).toBeVisible();
+  await expect(list.getByRole("listitem").nth(0).getByText("Mean", { exact: true })).toHaveCount(0);
 });
 
 test("a benchmark example shows the exact values next to the result", async ({ studio, page }) => {

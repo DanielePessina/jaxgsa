@@ -33,7 +33,7 @@ function rangeText(study: Study, column: TableColumn): string {
 }
 
 /** Wide enough for the header, so the columns do not depend on the rows in view. */
-const columnWidth = (...texts: string[]) => Math.min(280, Math.max(104, 52 + 7.5 * Math.max(...texts.map((t) => t.length))));
+const columnWidth = (name: string, range = "") => Math.min(280, Math.max(96, 36 + 7 * name.length, 50 + 6 * range.length));
 
 /** The last column takes the space that is left. */
 const widthOf = (width: number, last: boolean) => (last ? `minmax(${width}px, 1fr)` : width);
@@ -60,7 +60,7 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
       <PopoverTrigger
         render={<button type="button" />}
         tabIndex={tabIndex}
-        className={`-mx-3 flex h-full w-[calc(100%+1.5rem)] cursor-pointer items-center gap-1 px-3 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${range?.error ? "bg-destructive/15" : ""}`}
+        className={`-mx-2 flex h-full w-[calc(100%+1rem)] cursor-pointer items-center gap-1 px-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${range?.error ? "bg-destructive/15" : ""}`}
       >
         <span className="min-w-0 flex-1 leading-5">
           <span className="sr-only">Settings of </span>
@@ -110,7 +110,7 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
 
     return [
       {
-        key: "row", name: "Row", width: 64, frozen: true, headerCellClass: QUIET,
+        key: "row", name: "Row", width: 52, frozen: true, headerCellClass: QUIET,
         cellClass: "bg-muted! text-right text-muted-foreground tabular-nums", renderCell: ({ row }) => row.at + 1,
       },
       ...GROUPS.flatMap(([r, name]) => {

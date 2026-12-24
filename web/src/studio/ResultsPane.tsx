@@ -163,14 +163,12 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
       )}
       <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
       {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
-      <p className={QUIET}>{facts.measures} {fitText(slice)}</p>
+      {slice.fit && <p className={QUIET}>{fitText(slice)}</p>}
+      {usesRanges && guessed > 0 && (
+        <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
+      )}
       <ValueTable result={result} slice={slice} />
       <div className={`flex flex-col gap-2 ${QUIET}`}>
-        <p>{facts.reading}</p>
-        {state.method === "pawn" && <p>With this number of rows, an input without any effect still gets about {pawnFloor(study.independentRows).toFixed(2)}.</p>}
-        {usesRanges && guessed > 0 && (
-          <p>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
-        )}
         {reference?.reference && slice.columns.some((c) => c.key === "ST") && (
           <p>
             Exact values for {reference.label}: S1 {reference.reference.S1.map((v) => v.toFixed(3)).join(", ")}; ST{" "}
@@ -185,10 +183,18 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         )}
         {result.notes.map((n) => <p key={n}>{n}</p>)}
         <p>{study.engine} computed this in {durationText(result.milliseconds)}.{(state.method === "pce" || state.method === "shapley") && sharedFit(study) && " PCE and Shapley share one fit, so they show the same time."}</p>
-        <p>
-          Settings: {settingsText(result)}.{" "}
-          <a href={facts.docs} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">How {facts.title} works</a>
-        </p>
+        <details>
+          <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">About these numbers</summary>
+          <div className="flex flex-col gap-2 pt-2">
+            <p>{facts.measures}</p>
+            <p>{facts.reading}</p>
+            {state.method === "pawn" && <p>With this number of rows, an input without any effect still gets about {pawnFloor(study.independentRows).toFixed(2)}.</p>}
+            <p>
+              Settings: {settingsText(result)}.{" "}
+              <a href={facts.docs} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-4">How {facts.title} works</a>
+            </p>
+          </div>
+        </details>
       </div>
     </div>
   );
