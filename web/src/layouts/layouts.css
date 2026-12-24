@@ -1,0 +1,17 @@
+/* The layouts use the library sizes as designed, and a plain background. */
+html { font-size: 16px; }
+body::before { display: none; }
+
+.studio-grid {
+  --rdg-font-size: 0.875rem;
+  --rdg-color: var(--foreground);
+  --rdg-background-color: var(--card);
+  --rdg-header-background-color: var(--muted);
+  --rdg-border-color: var(--border);
+  --rdg-row-hover-background-color: var(--muted);
+  --rdg-selection-color: var(--ring);
+  --rdg-frozen-column-shadow-color: transparent;
+  block-size: 100%;
+  border: 0;
+}
+.studio-grid .rdg-cell { padding-inline: 0.75rem; }
