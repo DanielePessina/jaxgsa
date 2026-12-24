@@ -6,7 +6,7 @@ jaxgsa.hdmr.analyze(
     order=2,
     max_iter=100,
     n_intervals=2,
-    ridge=0.01,
+    ridge=1e-6,
     slice_chunk_size=None,
     batch_size=None,
     n_bootstrap=0,
@@ -102,7 +102,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `0.01` | Tikhonov regularization strength. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. Where the fit runs in float32, the pair indices can come out a few hundredths below float64 (Ishigami, `N = 2000`: `ST` up to 0.018 lower), because a float32 fit uses a larger ridge floor. See [Precision](#precision). |
+| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. A fit that runs in float32 gives other values. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -129,10 +129,24 @@ On other backends, and at `order=1`, the fit runs in the precision of the data.
 
 `jaxgsa.hdmr.indices` also keeps the precision of the data inside a JAX
 transform, such as `jax.jit`, `jax.vmap`, `jax.jacfwd` or `jax.lax.map`, when
-`jax_enable_x64` is off. JAX cannot transform a float64 computation while that
-setting is off. A float32 call inside `jax.jit` can therefore differ from the
-same call outside it by the float32 error of the fit, which can reach a few
-hundredths in `S`. With `jax_enable_x64` on, both run in float64.
+`jax_enable_x64` is off. The same holds for `jaxgsa.shapley.indices` with
+`backend="hdmr"`. While that setting is off, JAX cannot compile a float64
+computation that it has transformed. With `jax_enable_x64` on, the fit runs in
+float64 everywhere, and a call inside a transform gives the same result as a
+plain call.
+
+With `jax_enable_x64` off, a float32 call inside a transform differs from the
+same plain call by the float32 error of the fit:
+
+| Data | `ridge` | Largest difference in `S` | Largest difference in `ST` |
+|---|---|---|---|
+| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.03 | 0.03 |
+| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.14 | 0.18 |
+| Ishigami, 3 inputs, `N = 2000` | `0.01` | 0.14 | 0.32 |
+
+Gradients have the same error, and it can change their sign. An output with a
+standard deviation below about 1e-19 gives NaN there, because its variance
+underflows in float32. Turn on `jax_enable_x64` to avoid all three.
 
 ## The two fit paths
 
@@ -241,7 +255,7 @@ entry, in which case the columns are `T` timepoints of that single output.
 ## Traceable core
 
 `jaxgsa.hdmr.indices(problem, X, Y, *, order=2, max_iter=100, n_intervals=2,
-ridge=0.01, slice_chunk_size=None, batch_size=None)` returns an `HDMRIndices`
+ridge=1e-6, slice_chunk_size=None, batch_size=None)` returns an `HDMRIndices`
 named tuple `(Sa, Sb, S, ST)` of bare arrays with none of the checks, so it composes with
 `jit`, `vmap` and `jacfwd`. The first three carry the `n_terms` axis, `ST`
 carries `D`, and there is no `terms` tuple to label them with.

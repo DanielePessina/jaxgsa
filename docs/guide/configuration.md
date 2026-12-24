@@ -46,7 +46,8 @@ There is one exception to the rule that jaxgsa computes in the precision of your
 data. On the CPU, an `order=2` fit of `hdmr` runs in `float64` when the data are
 `float32`. This includes `shapley` with `backend="hdmr"`. The results are
 `float32`, and your `jax_enable_x64` setting does not change. Inside a JAX
-transform such as `jax.jit`, the fit keeps `float32` unless that setting is on. See
+transform such as `jax.jit`, the fit keeps `float32` unless that setting is on, and
+the result can differ clearly from a plain call. The size of the difference is in
 [`jaxgsa.hdmr`](/api/hdmr#precision).
 
 ### When single precision is not enough
@@ -159,9 +160,9 @@ process then reads an entry that another process is still writing. The results
 are correct, and the finished entry is good. Fill the cache first to avoid the
 warning.
 
-If this process cannot write to the directory, `enable_compilation_cache` warns
-once. JAX then loads the kernels that are in the cache and stores no new ones, so
-a cache that you filled before still works.
+If the directory exists and this process cannot write to it,
+`enable_compilation_cache` warns once. JAX then loads the kernels that are in the
+cache and stores no new ones, so a cache that you filled before still works.
 
 ### Fill the cache before the real runs
 

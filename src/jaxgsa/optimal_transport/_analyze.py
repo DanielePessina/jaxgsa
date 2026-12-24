@@ -103,7 +103,13 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport._result import OTResult
-from jaxgsa.optimal_transport._solver import _Potential, _sinkhorn_potential, _sinkhorn_w2
+from jaxgsa.optimal_transport._solver import (
+    _NEWTON_MAX_SIZE,
+    _NEWTON_MAX_WIDTH,
+    _Potential,
+    _sinkhorn_potential,
+    _sinkhorn_w2,
+)
 from jaxgsa.problem import Problem, _categorical_dims
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -1043,10 +1049,19 @@ def _run_joint(
     )
 
 
-# Live (N, P) blocks in one Sinkhorn solve: the cost, the log-kernel, the plan
-# and the new plan. Measured at 4.07 blocks by compile-only analysis of
-# _joint_kernel; priced at 4.
-_JOINT_BLOCKS = 4
+def _joint_blocks(N: int, P: int) -> int:
+    """Return how many ``(N, P)`` blocks one joint solve holds at its peak.
+
+    The scaling updates hold 4: the cost, the log-kernel, the plan and the new
+    plan (4.07 by compile-only analysis of ``_joint_kernel``). Newton steps
+    hold more: 7.2 to 9.4 by the same analysis, priced at 10.
+
+    Args:
+        N: Number of samples.
+        P: Padded class width.
+    """
+    newton = P <= _NEWTON_MAX_WIDTH or N * P <= _NEWTON_MAX_SIZE
+    return 10 if newton else 4
 
 
 def _joint_peak_bytes(N: int, P: int, dtype: DTypeLike) -> int:
@@ -1064,7 +1079,7 @@ def _joint_peak_bytes(N: int, P: int, dtype: DTypeLike) -> int:
     Returns:
         Estimated peak bytes.
     """
-    return _JOINT_BLOCKS * N * P * jnp.dtype(dtype).itemsize
+    return _joint_blocks(N, P) * N * P * jnp.dtype(dtype).itemsize
 
 
 def _warn_joint_memory(N: int, P: int, dtype: DTypeLike, M: int, stacklevel: int) -> None:
@@ -1083,7 +1098,7 @@ def _warn_joint_memory(N: int, P: int, dtype: DTypeLike, M: int, stacklevel: int
         return
     warnings.warn(
         f"jaxgsa.optimal_transport: one Sinkhorn solve is expected to need about "
-        f"{need / 2**30:.2f} GiB (about {_JOINT_BLOCKS} blocks of N={N} by "
+        f"{need / 2**30:.2f} GiB (about {_joint_blocks(N, P)} blocks of N={N} by "
         f"class width {P}), above the {budget / 2**30:.2f} GiB memory budget. "
         f"The size grows as N**2 / n_classes and cannot be batched. Raise n_classes "
         f"(now {M}) to shrink the class width, lower N, or raise the budget with "

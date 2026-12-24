@@ -68,7 +68,8 @@ def test_transforms_match_float64_when_x64_is_on():
         _close(jax.vmap(lambda y: _indices(X, y), in_axes=1)(Y), want)
 
 
-# With x64 off, JAX cannot transform a float64 trace, so these keep float32.
+# With x64 off, JAX cannot compile a transformed float64 trace, so these keep
+# float32.
 # Each takes a function of a vector and returns the function to call on it.
 TRANSFORMS = {
     "jit": jax.jit,
@@ -113,6 +114,28 @@ def test_transforms_run_when_x64_is_off(name, widths, monkeypatch):
         want = TRANSFORMS[name](f)(c)
     assert got.dtype == np.float32 and np.isfinite(got).all()
     np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "transform",
+    [
+        lambda f: jax.jacfwd(jax.jit(f)),
+        lambda f: jax.jacfwd(lambda s: jax.lax.map(f, s * jnp.ones(2))),
+    ],
+    ids=["jacfwd-jit", "jacfwd-map"],
+)
+def test_transforms_run_on_unchanged_closed_over_data(transform):
+    """T4: no operand of the fit is a tracer here, but JAX still stages it."""
+    X, Y = (jnp.asarray(a[:150]) for a in _data())
+
+    def f(s):
+        return s * hdmr.indices(PROBLEM, X, Y, order=2, max_iter=5, n_intervals=1).ST
+
+    with jax.enable_x64(False):
+        got = transform(f)(1.0)
+        want = jax.jit(f)(1.0)
+    assert got.dtype == np.float32
+    np.testing.assert_allclose(got, np.broadcast_to(want, got.shape), atol=1e-3)
 
 
 def test_shapley_indices_run_under_transforms():

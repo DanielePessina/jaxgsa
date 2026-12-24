@@ -94,10 +94,11 @@ def in_float64(fn: Callable[..., _T], *arrays: Array) -> _T:
     own setting is back when the call returns.
 
     With x64 off, call this on concrete arrays only (see :func:`is_traced`).
-    JAX transforms and lowers a trace after the function has returned, when
-    x64 is off again, and it then mixes float32 and int32 constants into the
-    float64 trace: ``jit(jacfwd(...))`` and ``jacfwd(jit(...))`` raise a dtype
-    error. With x64 on, a trace is safe.
+    JAX transforms and lowers a staged trace (``jit`` and the control flow of
+    ``jax.lax``) after the function has returned, when x64 is off again, and it
+    then mixes float32 and int32 constants into the float64 trace:
+    ``jit(jacfwd(...))`` and ``jacfwd(jit(...))`` raise a dtype error. With
+    x64 on, a trace is safe.
 
     Args:
         fn: Takes ``arrays`` and returns a pytree.
