@@ -31,7 +31,7 @@ _A = TypeVar("_A")
 _MIN_BLOCK = 4
 
 # Blocks per thread, so that a slow core does not hold up the others.
-_BLOCKS_PER_WORKER = 3
+BLOCKS_PER_WORKER = 3
 
 
 def usable_cpus() -> int:
@@ -195,7 +195,7 @@ def map_blocks(
     workers = worker_count(bytes_per_task, n // (size or _MIN_BLOCK))
     if workers < 2 or is_traced(*arrays) or not runs_on_cpu(*arrays):
         return fn(*operands, rows)
-    size = size or max(_MIN_BLOCK, -(-n // (_BLOCKS_PER_WORKER * workers)))
+    size = size or max(_MIN_BLOCK, -(-n // (BLOCKS_PER_WORKER * workers)))
     starts = range(0, n, size)
     # The last block ends at the last item, so it can repeat items of the block
     # before it. All blocks have one size and share one compiled program.
