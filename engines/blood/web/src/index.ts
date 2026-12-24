@@ -162,6 +162,8 @@ export interface BootstrapOptions {
   seed: number;
   /** Confidence level, 0.95 by default. */
   level?: number;
+  /** Called after each batch with the resamples finished so far. A worker can post the number while it calculates. */
+  onDraws?: (done: number) => void;
 }
 
 /** One value per input. NaN where no draw of the index is usable. */
@@ -220,7 +222,7 @@ export function integers(seed: number, n: number): () => number {
  * does not grow with the number of resamples.
  */
 function resample(
-  { resamples, seed, level = 0.95 }: BootstrapOptions,
+  { resamples, seed, level = 0.95, onDraws }: BootstrapOptions,
   n: number,
   width: number,
   size: number,
@@ -241,6 +243,7 @@ function resample(
 
     for (let i = 0; i < units.length; i++) units[i] = next();
     out.set(draw(units, count), from * width);
+    onDraws?.(from + count);
   }
 
   return out;

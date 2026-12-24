@@ -164,6 +164,10 @@ function bootstrap() {
   agree("shapley intervals: as by hand", { all: ends(shapley) }, byHand(n, refit, 3 * d), 1e-6);
   const pce = blood.analyzePce(p, x, y, { bootstrap: options });
   check("pce intervals: those of the same fit", gap({ a: [...pce.conf!.S1.low, ...pce.conf!.ST.high] }, { a: [...shapley.conf!.S1.low, ...shapley.conf!.ST.high] }) === 0);
+  const done: number[] = [];
+  const counted = blood.analyzePce(p, x, y, { bootstrap: { ...options, onDraws: (count) => done.push(count) } });
+  check("onDraws counts the finished resamples", done.length > 1 && done.every((v, i) => v > (done[i - 1] ?? 0)) && done.at(-1) === options.resamples, done.join(" "));
+  check("onDraws does not change the draws", gap({ a: ends(counted) }, { a: ends(pce) }) === 0);
   const two = blood.analyzePceOutputs(p, x, [y.map((v) => v * v), y], { bootstrap: options });
   check("pce intervals: two outputs together", gap({ a: ends(two[1]) }, { a: ends(shapley) }) < 1e-9);
 
