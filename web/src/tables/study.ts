@@ -1,6 +1,6 @@
 /**
  * From chosen columns to numbers the engine can use, plus the row matching
- * for a run table that was filled in elsewhere.
+ * for a sampling design that was filled in elsewhere.
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
@@ -94,7 +94,7 @@ export function describeBadCell(bad: BadCell, column: string): string {
 export function findColumnProblems(
   table: Interpretation,
   roles: Map<number, Role>,
-  /** A returned run table: the study says what the inputs are. */
+  /** A returned sampling design: the study says what the inputs are. */
   returned = false,
 ): string[] {
   const out: string[] = [];
@@ -217,7 +217,7 @@ export function findLinkedInputs(data: TableData, threshold = 0.3): LinkedPair[]
 }
 
 // ---------------------------------------------------------------------------
-// Matching a filled-in run table to the design it came from
+// Matching a filled-in sampling design to the design it came from
 // ---------------------------------------------------------------------------
 
 export interface DesignRuns {
@@ -377,7 +377,7 @@ export function matchRuns(
     if (changedRuns > 0) {
       errors.push(
         `${changedRuns} run${changedRuns === 1 ? " has" : "s have"} different inputs from the study. ${changed[0]}. ` +
-          "The outputs must come from the inputs in the run table.",
+          "The outputs must come from the inputs in the sampling design.",
         ...changed.slice(1).map((t) => `${t}.`),
       );
     }

@@ -103,7 +103,7 @@ export function pceFitWarnings(
     const moved = Math.max(0, ...fits.map((f) => f.ridgeSensitivity));
 
     if (moved > RIDGE_SENSITIVITY) {
-      out.push(`The indices depend on a small stabilising term in the fit: ST moves by ${moved.toExponential(1)} when that term doubles. This happens when the values fill a small part of the input ranges. Check the ranges, or use a lower order.`);
+      out.push(`The indices depend on a small stabilising term in the fit: ST moves by ${Number(moved.toPrecision(2))} when that term doubles. This happens when the values fill a small part of the input ranges. Check the ranges, or use a lower order.`);
     }
   }
 

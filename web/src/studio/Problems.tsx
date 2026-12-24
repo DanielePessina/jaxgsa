@@ -84,7 +84,7 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
         title="The studio cannot check which row belongs to which run."
         action={<Button size="sm" onClick={() => study.setOrderAccepted(true)}>The order is the same</Button>}
       >
-        This table has no run_id column and does not hold all the inputs. Are the rows in the same order as in the run table you downloaded?
+        This table has no run_id column and does not hold all the inputs. Are the rows in the same order as in the sampling design you downloaded?
       </Stop>
     );
   }

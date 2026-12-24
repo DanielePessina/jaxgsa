@@ -111,13 +111,13 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
   const own = DESIGN_METHODS.find((m) => m === method);
 
   if (own) {
-    if (design?.method !== own) return "it needs its own run table";
+    if (design?.method !== own) return "it needs its own sampling design";
 
     return complete ? null : "it needs a result for every run";
   }
 
   if (design && independentRuns(design).length === 0) {
-    return `the rows of a ${METHOD_FACTS[design.method].title} run table follow paths, so they are not a random sample`;
+    return `the rows of a ${METHOD_FACTS[design.method].title} sampling design follow paths, so they are not a random sample`;
   }
 
   const N = sample.ids.length;

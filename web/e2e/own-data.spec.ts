@@ -1,7 +1,7 @@
 /** "I already have data": one table with inputs and results. */
 
 import { readFile } from "node:fs/promises";
-import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, test, toText, values, type Grid, type UploadFile } from "./helpers";
+import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, seededRandom, test, toText, values, type Grid, type UploadFile } from "./helpers";
 
 const lab = labTable();
 
@@ -42,7 +42,7 @@ test("own data: an Excel workbook with several sheets and title rows", async ({ 
   await studio.choose("Output", "Purity (%)");
 
   for (const m of ["Shapley", "Borgonovo", "PAWN", "PCE"]) {
-    await studio.tab(m);
+    await studio.method(m);
     await expect(page.getByRole("tabpanel").getByRole("table")).toContainText("Temperature");
     await expect(page.locator(".recharts-bar-rectangle").first()).toBeVisible();
   }
@@ -60,7 +60,7 @@ test("own data: rows that cannot be used are left out only with consent", async 
   broken[12][7] = "<LOD";
   await studio.open(file("lab.csv", toText(broken)));
   await expect(studio.alerts).toContainText("3 rows of 300 cannot be used as they are.");
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(studio.grid).toHaveCount(0);
 
   // A problem leads to its row.
   await studio.button("Show them").click();
@@ -70,7 +70,8 @@ test("own data: rows that cannot be used are left out only with consent", async 
 
   await studio.button("Leave them out").click();
   await studio.done();
-  await expect(page.getByText("From 297 rows. 3 rows left out.")).toBeVisible();
+  await expect(page.getByText("3 rows left out. The Excel file lists them.")).toBeVisible();
+  await expect(page.getByText("Dots: 297 rows.")).toBeVisible();
 
   // Another use of a column can change which rows are bad, so the consent is gone.
   await studio.column("Catalyst (g/L)");
@@ -81,6 +82,7 @@ test("own data: rows that cannot be used are left out only with consent", async 
 test("own data: ranges are a guess until the user sets them, and they change the result", async ({ studio, page }) => {
   await studio.open(file("lab.csv", toText(lab)));
   const before = values(await studio.results(), "pce", "S1");
+  await studio.method("PCE");
   await expect(page.getByText(/The input ranges are a guess from your table/)).toBeVisible();
 
   await studio.column("Temperature (°C)");
@@ -98,7 +100,7 @@ test("own data: ranges are a guess until the user sets them, and they change the
   await studio.column("Temperature (°C)");
   await low.fill("95");
   await expect(studio.alerts.first()).toContainText("the lowest value must be below the highest");
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(studio.grid).toHaveCount(0);
 });
 
 test("own data: a corrected copy of the file keeps the ranges, and can be dropped anywhere", async ({ studio, page }) => {
@@ -112,7 +114,7 @@ test("own data: a corrected copy of the file keeps the ranges, and can be droppe
     document.querySelector("main")?.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
   }, toText(lab));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("lab-fixed.csv");
-  await expect(studio.button("Settings of Temperature (°C)")).toContainText("50 to");
+  await expect(studio.header("Temperature (°C)")).toContainText("50 to");
 });
 
 test("own data: roles can be changed, and a bad choice is explained", async ({ studio }) => {
@@ -132,9 +134,12 @@ test("own data: several outputs over time", async ({ studio, page }) => {
   await studio.done();
   await studio.choose("Time", "10");
   await expect(page.getByRole("combobox", { name: "Time" })).toContainText("10");
+  await expect(studio.header("y_t10").getByRole("button", { name: "Plot y_t10" })).toHaveAttribute("aria-pressed", "true");
+  await studio.header("y_t2.5").getByRole("button", { name: "Plot y_t2.5" }).click();
+  await expect(page.getByRole("combobox", { name: "Time" })).toContainText("2.5");
   await studio.choose("Output", "z");
   await expect(page.getByRole("combobox", { name: "Time" })).toHaveCount(0);
-  await expect(page.getByRole("tabpanel").getByRole("row").nth(1)).toContainText("b");
+  await expect(studio.grid.getByRole("row").nth(1).getByRole("button", { name: "Plot b" })).toBeVisible();
 });
 
 test("own data: a pasted table", async ({ studio, page }) => {
@@ -168,7 +173,7 @@ test("own data: order 0 cannot run", async ({ studio, page }) => {
   await studio.button(/^Settings$/).click();
   await page.getByLabel("Polynomial order").fill("0");
   await expect(studio.alerts.first()).toContainText(/must be a whole number of 1 or more/);
-  await expect(page.getByRole("tab")).toHaveCount(0);
+  await expect(studio.grid).toHaveCount(0);
 });
 
 interface Golden {
@@ -230,31 +235,51 @@ test("own data: methods that do not fit are left out, each with its reason", asy
   const linked = lab.slice(1).map((r) => [r[2], Number(r[2]) * 2 + Number(r[3]), r[7]]);
   await studio.open(file("linked.csv", toText([["a", "b", "y"], ...linked])));
   await studio.done();
-  expect(await studio.tabs()).toEqual(["Borgonovo", "PAWN", "Compare"]);
+  expect(await studio.methods()).toEqual(["Borgonovo", "PAWN"]);
   await expect(reasons).toContainText("PCE and Shapley are left out: independent inputs are required, but a and b move together");
 
   await studio.open(file("short.csv", toText(lab.slice(0, 41).map((r) => [r[2], r[3], r[7]]))));
   await studio.done();
-  expect(await studio.tabs()).toEqual(["PCE", "Shapley", "Compare"]);
+  expect(await studio.methods()).toEqual(["PCE", "Shapley"]);
   await expect(reasons).toContainText("at least 100 rows. There are 40");
 
   // An output with a few levels: delta has no meaning for it.
   await studio.open(file("levels.csv", toText([["a", "b", "score"], ...lab.slice(1).map((r) => [r[2], r[3], Math.round(Number(r[7]) / 20)])])));
   await studio.done();
-  await studio.tab("Borgonovo");
+  await studio.method("Borgonovo");
   await expect(page.getByRole("tabpanel")).toContainText("only a few different values");
 });
 
-test("own data: the compare tab ranks every input in every method, and sorts by the one chosen", async ({ studio, page }) => {
+test("own data: the grid ranks every input in every method, and sorts by the one chosen", async ({ studio, page }) => {
   await studio.open(file("lab.csv", toText(lab)));
   await studio.done();
-  await studio.tab("Compare");
-  const table = page.getByRole("tabpanel").getByRole("table");
-  const first = table.getByRole("row").nth(1);
-  await expect(table.getByRole("row")).toHaveCount(6);
+  const first = studio.grid.getByRole("row").nth(1);
+  await expect(studio.grid.getByRole("row")).toHaveCount(5);
   await expect(first).toContainText("Temperature");
-  await expect(first.getByRole("meter", { name: "Temperature (°C), PCE" })).toHaveAttribute("aria-valuetext", /^0\.5413, rank 1$/);
+  await expect(first.getByRole("meter", { name: "Temperature (°C), PCE ST" })).toHaveAttribute("aria-valuetext", /^0\.5413, rank 1/);
   await studio.button(/^Sort by PAWN/).click();
-  await expect(table.locator('th[aria-sort="descending"]')).toContainText("PAWN");
-  await expect(first).toContainText("#1");
+  await expect(studio.grid.locator('th[aria-sort="descending"]')).toContainText("PAWN");
+  await expect(first.getByRole("meter", { name: /PAWN/ })).toHaveAttribute("aria-valuetext", /rank 1(?:,|$)/);
+
+  // The choice of an input is one choice for the table, the grid and the plot.
+  await page.getByRole("region", { name: "Table", exact: true }).getByRole("button", { name: "Plot Catalyst (g/L)" }).click();
+  await expect(studio.grid.getByRole("button", { name: "Plot Catalyst (g/L)" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("figure", { name: "Yield (%) against Catalyst (g/L)" })).toBeVisible();
+});
+
+test("own data: the image of a long grid holds every input", async ({ studio, page }) => {
+  await page.setViewportSize({ width: 1440, height: 700 });
+  const random = seededRandom(5);
+  const names = Array.from({ length: 30 }, (_, i) => `in${i + 1}`);
+
+  const rows = Array.from({ length: 200 }, () => names.map(() => Number(random().toFixed(4))));
+
+  await studio.open(file("long.csv", toText([[...names, "y"], ...rows.map((r) => [...r, r[0] + 2 * r[1]])])));
+  await studio.done();
+  expect(await studio.grid.evaluate((e) => e.scrollHeight > e.clientHeight), "the grid scrolls on the page").toBe(true);
+  const { height } = (await studio.grid.locator("table").boundingBox()) ?? { height: Infinity };
+  const { bytes } = await studio.export("image");
+  // The height stands in the header of a PNG. The picture has three dots per pixel of the page.
+  expect(bytes.readUInt32BE(20) / 3).toBeGreaterThan(height);
+  expect(await studio.grid.evaluate((e) => e.scrollHeight > e.clientHeight), "the page is as before").toBe(true);
 });

@@ -233,7 +233,7 @@ describe("exports", () => {
   });
 });
 
-describe("the run table comes back", () => {
+describe("the sampling design comes back", () => {
   const problem: ProblemSpec = {
     names: ["Flow, inlet", "=T"],
     marginals: [{ kind: "uniform", low: 0, high: 10 }, { kind: "gaussian", mean: 5, variance: 4 }],

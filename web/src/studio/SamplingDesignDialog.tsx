@@ -1,4 +1,4 @@
-/** Describe the inputs and choose a design, to get a run table. Loaded when it opens. */
+/** Describe the inputs and choose a design, to get a sampling design. Loaded when it opens. */
 
 import { useEffect, type ClipboardEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
@@ -170,7 +170,7 @@ function Method({ form, methods }: { form: Form; methods: readonly DesignMethod[
   );
 }
 
-export default function RunTableDialog({ available, onMake }: { available: readonly string[]; onMake: (recipe: DesignRecipe) => void }) {
+export default function SamplingDesignDialog({ available, onMake }: { available: readonly string[]; onMake: (recipe: DesignRecipe) => void }) {
   // Errors show on submit only. One that appears on leaving a box moves the button under the pointer, and the click is lost.
   const form = useForm<StudyDraft>({ resolver: zodResolver(studyForm), defaultValues: loadDraft() });
 
@@ -187,7 +187,7 @@ export default function RunTableDialog({ available, onMake }: { available: reado
   return (
     <DialogContent className="flex max-h-[calc(100dvh-4rem)] flex-col gap-0 p-0 sm:max-w-5xl">
       <DialogHeader className="border-b p-6 pr-14">
-        <DialogTitle className="text-lg">Make a run table</DialogTitle>
+        <DialogTitle className="text-lg">Generate a sampling design</DialogTitle>
         <DialogDescription>The studio plans the runs. You run your model once per row, and bring the table back.</DialogDescription>
       </DialogHeader>
       <form
@@ -210,7 +210,7 @@ export default function RunTableDialog({ available, onMake }: { available: reado
         <DialogFooter className="m-0 items-center px-6">
           <Pick label="Fill in an example" className="mr-auto" value="" options={[["", "Fill in an example"], ...EXAMPLES.map((x): [string, string] => [x.id, x.label])]} onChange={loadExample} />
           <Button type="button" variant="ghost" onClick={() => form.reset(BLANK_DRAFT)}>Clear the form</Button>
-          <Button type="submit">Make the run table</Button>
+          <Button type="submit">Generate the design</Button>
         </DialogFooter>
       </form>
     </DialogContent>

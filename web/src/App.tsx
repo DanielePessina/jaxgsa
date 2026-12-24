@@ -1,4 +1,4 @@
-/** The page: the table on the left, its results on the right. It opens with an example. */
+/** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { FileSpreadsheet, FolderOpen, TableProperties, Upload } from "lucide-react";
@@ -15,10 +15,11 @@ import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { ENGINES } from "@/studio/engines";
 import { METHOD_FACTS } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
+import { ExampleMenu, StartPane } from "@/studio/StartPane";
 import { TablePane } from "@/studio/TablePane";
 import { useStudy } from "@/studio/useStudy";
 
-const RunTableDialog = lazy(() => import("@/studio/RunTableDialog"));
+const SamplingDesignDialog = lazy(() => import("@/studio/SamplingDesignDialog"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -62,33 +63,41 @@ function Page() {
   });
 
   usePastedTable(study.openText);
-  const name = study.opening ? `Opening ${study.opening}` : (study.raw?.source ?? (study.recipe ? `${METHOD_FACTS[study.recipe.method].title} run table` : ""));
+  const name = study.opening ? `Opening ${study.opening}` : (study.raw?.source ?? (study.recipe ? `${METHOD_FACTS[study.recipe.method].title} sampling design` : ""));
+  const blank = !study.raw && !study.recipe;
 
   return (
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
-        <Separator orientation="vertical" className="my-4" />
-        <span className="flex min-w-0 items-center gap-2 text-sm">
-          <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-          <h1 className="truncate font-medium">{name}</h1>
-          {study.view.example && !study.opening && <Badge variant="secondary">Example</Badge>}
-        </span>
+        {name && <Separator orientation="vertical" className="my-4" />}
+        {name && (
+          <span className="flex min-w-0 items-center gap-2 text-sm">
+            <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            {blank ? <span role="status" className="truncate font-medium">{name}</span> : <h1 className="truncate font-medium">{name}</h1>}
+            {study.view.example && !study.opening && <Badge variant="secondary">Example</Badge>}
+          </span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
-          {!study.view.example && <Button variant="ghost" onClick={study.openExample}>Show the example</Button>}
-          <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Make a run table</Button>
-          <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+          {/* Without a table, the same three actions stand in the middle of the page. */}
+          {!blank && (
+            <>
+              <ExampleMenu study={study} quiet />
+              <Button variant="outline" onClick={() => setAsking(true)}><TableProperties aria-hidden /> Generate a sampling design</Button>
+              <Button onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+            </>
+          )}
           <EngineSwitch engine={engine} onChange={setEngine} />
           <ThemeToggle />
         </span>
         <input {...getInputProps({ "aria-label": "Table file" })} />
       </header>
       <main className="min-h-0 flex-1">
-        <ResizablePanelGroup orientation="horizontal">
-          <ResizablePanel defaultSize="64%" minSize="35%"><TablePane study={study} /></ResizablePanel>
+        {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} /> : <ResizablePanelGroup orientation="horizontal">
+          <ResizablePanel defaultSize="46%" minSize="25%"><TablePane study={study} /></ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
-          <ResizablePanel defaultSize="36%" minSize="26%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
-        </ResizablePanelGroup>
+          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
+        </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
         <span className="mr-auto truncate">Your data stays in this browser. Excel, CSV, TSV and Parquet files open here. You can also drop a file or paste cells.</span>
@@ -108,7 +117,7 @@ function Page() {
       <Dialog open={asking} onOpenChange={setAsking}>
         <Suspense>
           {asking && (
-            <RunTableDialog
+            <SamplingDesignDialog
               available={ENGINES[engine].methods}
               onMake={(recipe) => {
                 study.startStudy(recipe);

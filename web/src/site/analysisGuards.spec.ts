@@ -52,7 +52,7 @@ describe("pceFitWarnings", () => {
   it("warns about a near-singular design, and otherwise about indices that depend on the ridge", () => {
     const good = fit("y", 0.99, 0.1);
     expect(pceFitWarnings([{ ...good, pivotShare: 1e-10, ridgeSensitivity: 0.2 }], same)).toEqual([expect.stringContaining("hardly separate")]);
-    expect(pceFitWarnings([good, { ...good, ridgeSensitivity: 0.05 }], same)).toEqual([expect.stringContaining("ST moves by 5.0e-2")]);
+    expect(pceFitWarnings([good, { ...good, ridgeSensitivity: 0.05 }], same)).toEqual([expect.stringContaining("ST moves by 0.05")]);
   });
 
   it("does not warn at exactly 0.5", () => {

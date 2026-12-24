@@ -149,12 +149,47 @@ export class Studio {
     await expect(this.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
   }
 
-  async tab(name: string): Promise<void> {
-    await this.page.getByRole("tab", { name, exact: true }).click();
+  /** Load an example with its outputs. The menu stands in the header, and on the page without a table. */
+  async example(name = "Reactor"): Promise<void> {
+    await this.button("Load an example").click();
+    await this.page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
+    await expect(this.page.getByRole("heading", { level: 1 })).toContainText(name);
   }
 
-  tabs(): Promise<string[]> {
-    return this.page.getByRole("tab").allTextContents();
+  /** Open the page again, with the first example. */
+  async restart(): Promise<void> {
+    await this.page.reload();
+    await this.example();
+  }
+
+  /** The header of a column, with its range. */
+  header(name: string): Locator {
+    return this.page.getByRole("columnheader").filter({ has: this.button(`Settings of ${name}`) });
+  }
+
+  /** The table of all inputs and methods. */
+  get grid(): Locator {
+    return this.page.getByRole("region", { name: "All inputs and methods" });
+  }
+
+  /** Open the page of one method, from the grid or from the page of another method. */
+  async method(name: string): Promise<void> {
+    const tab = this.page.getByRole("tab", { name, exact: true });
+    const link = this.page.getByRole("button", { name: `Details of ${name}`, exact: true });
+    await tab.or(link).click();
+    await expect(this.button("All methods")).toBeVisible();
+  }
+
+  async allMethods(): Promise<void> {
+    await this.button("All methods").click();
+    await expect(this.grid).toBeVisible();
+  }
+
+  /** The methods of the grid, in their order. */
+  async methods(): Promise<string[]> {
+    const names = await this.page.getByRole("button", { name: /^Details of/ }).allTextContents();
+
+    return names.map((n) => n.replace("Details of ", ""));
   }
 
   async choose(label: string, option: string): Promise<void> {
@@ -208,7 +243,8 @@ export const test = base.extend<{ studio: Studio }>({
   studio: async ({ page }, use) => {
     const studio = new Studio(page);
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // The tests start with the first example. `start.spec.ts` covers the page without a table.
+    await studio.example();
     await use(studio);
   },
 });

@@ -1,7 +1,7 @@
 /** The right side: the results of every method that fits, or the next step of a study. */
 
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
-import { CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
+import { ArrowLeft, CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -13,17 +13,21 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
-import { Compare, sliceOf } from "./Compare";
+import { EffectGrid } from "./EffectGrid";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
-import { durationText, indexText, listText, plural, short } from "./text";
-import type { MethodState } from "./useAnalyses";
+import { Estimate } from "./Numbers";
+import { shortText } from "./numberText";
+import { durationText, listText, plural, timeText } from "./text";
+import { sliceOf, type MethodState } from "./useAnalyses";
 import type { Study } from "./useStudy";
 
 /** The chart library is half of the page, so the table shows before it arrives. */
 const EffectChart = lazy(() => import("./EffectChart"));
+
+const DataPlot = lazy(() => import("./DataPlot"));
 
 const QUIET = "text-sm text-muted-foreground";
 
@@ -83,13 +87,13 @@ function fitText({ fit }: ResultSlice): string {
   // Rounded down, so 99.96% never reads as a perfect fit.
   const explained = `The fitted polynomial explains ${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
 
-  return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${short(ratio)} times the spread of the output (leave-one-out).` : explained;
+  return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${shortText(ratio)} times the spread of the output (leave-one-out).` : explained;
 }
 
 /** Edge-to-edge cells, so that the numbers line up with the text around the table. */
 const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-head]:last:pr-0";
 
-/** An interval stands under its value, small and quiet, so that three indices fit side by side. */
+/** What the small numbers beside a value are. */
 const UNDER = "block text-xs font-normal text-muted-foreground";
 
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
@@ -114,8 +118,7 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
             {slice.columns.map((c) => (
               <TableCell key={c.key} className="text-right tabular-nums">
-                {indexText(c.values[i], digits)}
-                {c.low && c.high && <span className={UNDER}>{indexText(c.low[i], digits)} to {indexText(c.high[i], digits)}</span>}
+                <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />
               </TableCell>
             ))}
           </TableRow>
@@ -128,8 +131,6 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
 const Waiting = ({ children }: { children: ReactNode }) => (
   <p role="status" className={`flex items-center gap-2 py-8 ${QUIET}`}><LoaderCircle aria-hidden className="size-4 animate-spin" /> {children}</p>
 );
-
-const timeText = (seconds: number) => (seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : plural(Math.round(seconds / 60), "minute"));
 
 /** The state of a method that has nothing to show for this output yet. */
 function NoSlice({ state, output }: { state: MethodState; output: string }) {
@@ -329,7 +330,8 @@ function rowsText({ recipe, complete, methods, rowsUsed, independentRows, rowsLe
   const word = recipe ? "run" : "row";
   const left = rowsLeftOut > 0 ? ` ${plural(rowsLeftOut, word)} left out. The Excel file lists them.` : "";
 
-  if (!recipe) return `From ${plural(rowsUsed, word)}.${left}`;
+  // Under the plot stands how many rows there are.
+  if (!recipe) return left.trim();
   const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
   const own = complete ? `${METHOD_FACTS[recipe.method].title} uses all ${plural(rowsUsed, word)}.` : "";
 
@@ -346,7 +348,7 @@ function OutputPick({ study }: { study: Study }) {
 
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <h3 className="shrink-0 text-base font-medium">What moves</h3>
+      <h2 className="shrink-0 text-base font-medium">Effects on</h2>
       {names.length > 1 ? (
         <Pick label="Output" className="min-w-0" value={output.output} options={names.map((n) => [n, n])} onChange={(n) => study.showOutput(outputs.find((o) => o.output === n)?.label ?? null)} />
       ) : (
@@ -380,17 +382,34 @@ function Progress({ study }: { study: Study }) {
   );
 }
 
+/** How to read the grid, in the words that the methods on screen need. */
+function GridKey({ study }: { study: Study }) {
+  const has = (key: string) => study.methods.some((m) => m.method === key);
+  const borgonovo = study.methods.find((m) => m.method === "borgonovo");
+  const delta = borgonovo && sliceOf(borgonovo, study.output?.label)?.columns.find((c) => c.key === METHOD_FACTS.borgonovo.main);
+  const above = delta?.low?.some((low, i) => low > delta.values[i]);
+
+  return (
+    <p className="text-xs text-muted-foreground">
+      {study.methods.length > 1 && "Each column has its own scale. "}
+      {(has("borgonovo") || has("pawn")) && "delta and PAWN stay a little above 0 for an input without any effect. "}
+      {/* Its place is kept, so the plot does not move when the intervals arrive. */}
+      {borgonovo && <span className={above ? "" : "invisible"}>{`Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}</span>}
+    </p>
+  );
+}
+
 function Results({ study }: { study: Study }) {
-  const { methods, output, problem } = study;
-  const [chosen, setChosen] = useState<string | null>(null);
+  const { methods, output, problem, input, points } = study;
+  /** The method whose page is open. Null for the grid. */
+  const [detail, setDetail] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const picture = useRef<HTMLDivElement>(null);
 
   if (!output || !problem) return null;
-  const tab = chosen === "compare" || methods.some((m) => m.method === chosen) ? (chosen ?? "") : ((methods.find((m) => m.status !== "offered") ?? methods[0])?.method ?? "");
+  const open = methods.find((m) => m.method === detail);
   const busy = methods.some((m) => m.status === "computing");
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
-  const compared = methods.filter((m) => sliceOf(m, output.label));
 
   const saveImage = async () => {
     setFailed(false);
@@ -398,18 +417,22 @@ function Results({ study }: { study: Study }) {
     try {
       if (!picture.current) return;
       const { toBlob } = await import("html-to-image");
+      // The grid shows all its rows in the picture, also those that need scrolling on the page.
+      picture.current.dataset.whole = "";
       const blob = await toBlob(picture.current, { pixelRatio: 3, backgroundColor: getComputedStyle(document.body).backgroundColor });
 
       if (!blob) throw new Error("no image");
-      downloadBlob(`${tab}-${output.label}`.replace(/[^\p{L}\p{N}_-]+/gu, "-") + ".png", blob);
+      downloadBlob(`${open?.method ?? "all-methods"}-${output.label}`.replace(/[^\p{L}\p{N}_-]+/gu, "-") + ".png", blob);
     } catch {
       setFailed(true);
+    } finally {
+      if (picture.current) delete picture.current.dataset.whole;
     }
   };
 
   return (
     <>
-      <PaneHead>
+      <PaneHead title={<OutputPick study={study} />}>
         <Settings study={study} />
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
@@ -423,40 +446,48 @@ function Results({ study }: { study: Study }) {
       </PaneHead>
       <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" tabIndex={0} role="region" aria-label="Results of the methods">
         {failed && <p role="alert" className="text-sm text-destructive-text">The image could not be made. Export the results as Excel or CSV.</p>}
-        {methods.length > 0 && (
-          <Tabs value={tab} onValueChange={(v) => setChosen(String(v))} className="gap-4">
-            <div className="overflow-x-auto">
-              <TabsList className="w-full min-w-max">
-                {methods.map((m) => <TabsTrigger key={m.method} value={m.method} className={m.status === "computing" && !sliceOf(m, output.label) ? "animate-pulse" : ""}>{m.title}</TabsTrigger>)}
-                {methods.length > 1 && <TabsTrigger value="compare">Compare</TabsTrigger>}
-              </TabsList>
-            </div>
-            <div ref={picture} className="flex flex-col gap-4">
-              <OutputPick study={study} />
+        <div ref={picture} className="flex shrink-0 grow flex-col gap-3">
+          {open ? (
+            <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
+              <div className="flex items-center gap-3">
+                <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
+                {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+              </div>
               {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
-              <TabsContent value="compare">
-                {compared.length > 0 ? <Compare engine={study.engine} methods={compared} output={output.label} inputs={problem.names} /> : <Waiting>Computing</Waiting>}
-              </TabsContent>
-            </div>
-          </Tabs>
-        )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+            </Tabs>
+          ) : (
+            <>
+              {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+              {methods.length > 0 && <GridKey study={study} />}
+              {input !== null && points && (
+                <>
+                  <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
+                    <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
+                    <span className="truncate">{output.label} against {input}</span>
+                  </h3>
+                  <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
           <Progress study={study} />
           {methods.filter((m) => m.status === "computing").length > 0 && methods.map((m) => m.canStop && (
             <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
           ))}
         </div>
-        <p className={QUIET}>{rowsText(study)}</p>
+        {rowsText(study) && <p className={QUIET}>{rowsText(study)}</p>}
         <LeftOut study={study} />
       </div>
     </>
   );
 }
 
-function PaneHead({ title = "Results", children }: { title?: string; children?: ReactNode }) {
+function PaneHead({ title = <h2 className="font-medium">Results</h2>, children }: { title?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 border-b px-4 text-sm">
-      <h2 className="font-medium">{title}</h2>
+    <div className="flex h-12 shrink-0 items-center gap-2 border-b bg-card px-4 text-sm">
+      {title}
       <span className="ml-auto flex items-center gap-2">{children}</span>
     </div>
   );
@@ -476,7 +507,7 @@ const Step = ({ n, title, children }: { n: number; title: string; children: Reac
 function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
   return (
     <ol className="flex flex-col gap-6 overflow-y-auto p-4 text-sm">
-      <Step n={1} title="Download the run table">
+      <Step n={1} title="Download the sampling design">
         <p className="text-muted-foreground">The Excel file remembers the study, so you can bring it back in any browser.</p>
         <span className="flex gap-2">
           <Button onClick={() => study.downloadRuns("xlsx")}><Download aria-hidden /> Excel</Button>
@@ -498,18 +529,18 @@ function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void
 
 export function ResultsPane({ study, onOpen, onEdit }: { study: Study; onOpen: () => void; onEdit: () => void }) {
   return (
-    <section aria-label="Results" className="flex h-full flex-col bg-card">
+    <section aria-label="Results" className="flex h-full flex-col">
       {study.ready ? (
         <Results key={study.view.opened} study={study} />
       ) : (
         <>
-          <PaneHead title={study.recipe && !study.raw ? "Next steps" : "Results"} />
+          <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />
           {study.recipe && !study.raw ? (
-            study.making ? <div className="px-4"><Waiting>Making the run table</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
+            study.making ? <div className="px-4"><Waiting>Generating the sampling design</Waiting></div> : study.design && <NextSteps study={study} onOpen={onOpen} onEdit={onEdit} />
           ) : (
             <Empty>
               <EmptyHeader>
-                <EmptyTitle>{study.making ? "Making the study again" : "No results yet"}</EmptyTitle>
+                <EmptyTitle>{study.making ? "Generating the sampling design again" : "No results yet"}</EmptyTitle>
                 <EmptyDescription>{study.making ? "It takes a moment." : "The line above the table says what is needed first."}</EmptyDescription>
               </EmptyHeader>
             </Empty>

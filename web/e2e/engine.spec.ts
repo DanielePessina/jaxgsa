@@ -17,25 +17,28 @@ function expectSame(got: ResultRow[], want: ResultRow[]) {
   }
 }
 
-test("engine: the switch keeps the table, the settings and the tab, and gives the same numbers", async ({ studio, page }) => {
+test("engine: the switch keeps the table, the settings and the open method, and gives the same numbers", async ({ studio, page }) => {
   const table = labTable().map((r, i) => [...r, i === 0 ? "Purity result" : Number(r[7]) ** 2]);
   await studio.open(file("lab.csv", toText(table)));
   await studio.column("pH");
   await page.getByLabel("Lowest value").fill("5");
   await studio.closePopover();
-  await studio.tab("Compare");
+  await studio.button("Plot Catalyst (g/L)").first().click();
+  await studio.method("PAWN");
   const jax = await studio.results();
-  await expect(page.getByRole("cell", { name: "Time, JAX" })).toBeVisible();
+  await expect(page.getByText(/JAX computed this in/)).toBeVisible();
   expect(studio.requests.some((u) => BLOOD_FILE.test(u)), "the Blood file loads only when it is chosen").toBe(false);
 
   await page.getByRole("radio", { name: "JAX" }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("cell", { name: "Time, Blood" })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Compare" })).toHaveAttribute("aria-selected", "true");
-  await expect(studio.button("Settings of pH")).toContainText("5 to");
+  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+  await expect(page.getByRole("tab", { name: "PAWN" })).toHaveAttribute("aria-selected", "true");
+  await expect(studio.header("pH")).toContainText("5 to");
   expectSame(await studio.results(), jax);
   const csv = (await studio.export("CSV")).bytes.toString("utf8").trim().split(/\r?\n/).slice(1);
   expect(csv.every((line) => line.endsWith(",blood")), "the export names the engine").toBe(true);
+  await studio.allMethods();
+  await expect(studio.grid.getByRole("button", { name: "Plot Catalyst (g/L)" })).toHaveAttribute("aria-pressed", "true");
 
   await page.reload();
   await expect(page.getByRole("radio", { name: "Blood" })).toBeChecked();
@@ -44,14 +47,15 @@ test("engine: the switch keeps the table, the settings and the tab, and gives th
 
 for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
   test(`engine: ${method} gives the same numbers with both`, async ({ studio, page }) => {
-    await studio.button("Make a run table").click();
+    await studio.button("Generate a sampling design").click();
     await studio.choose("Fill in an example", "Ishigami");
     await page.getByRole("radio", { name: new RegExp(`^${method}`) }).check();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate the design").click();
     await studio.button("Fill in the Ishigami example").click();
     const jax = await studio.results();
     expect(jax.some((r) => r.method === method.toLowerCase())).toBe(true);
     await page.getByRole("radio", { name: "Blood" }).click();
+    await studio.method(method);
     await expect(page.getByText(/Blood computed this in/)).toBeVisible();
     expectSame(await studio.results(), jax);
     studio.expectClean();
@@ -61,7 +65,7 @@ for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
 for (const scheme of ["light", "dark"] as const) {
   test(`engine: the Blood colours pass the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.reload();
+    await studio.restart();
     await page.getByRole("radio", { name: "Blood" }).click();
 
     const check = async (screen: string) => {
@@ -72,15 +76,15 @@ for (const scheme of ["light", "dark"] as const) {
 
     await studio.done();
     await check("example");
-    await studio.tab("Compare");
-    await check("compare");
+    await studio.method("PCE");
+    await check("one method");
     const broken = labTable();
     broken[5][2] = "";
     await studio.open(file("lab.csv", toText(broken)));
     await expect(studio.alerts).toBeVisible();
     await check("problems");
-    await studio.button("Make a run table").click();
-    await studio.button("Make the run table").click();
+    await studio.button("Generate a sampling design").click();
+    await studio.button("Generate the design").click();
     await expect(page.getByText("Give this a name.").first()).toBeVisible();
     await check("form with errors");
   });

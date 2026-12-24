@@ -50,7 +50,7 @@ export async function computeJob(
       } else if (job.design?.method === method) {
         onResult(timed(await analyzeGenerated(kernels, job.design, job.y, onSlice)));
       } else {
-        throw new Error("this method needs its own run table");
+        throw new Error("this method needs its own sampling design");
       }
     } catch (err) {
       throw new Error(`${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
@@ -92,7 +92,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
 
     if (method === "pawn") return kernels.pawn(problem, x, values, options(k));
 
-    if (design?.method !== method) throw new Error("this method needs its own run table");
+    if (design?.method !== method) throw new Error("this method needs its own sampling design");
 
     if (method === "sobol") {
       // SAFETY: the method of the design names its port object.

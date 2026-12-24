@@ -27,18 +27,20 @@ npx playwright install --with-deps chromium
 E2E_CHANNEL=chromium npm run test:e2e
 ```
 
-Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--debug`.
+Run one file: `npm run test:e2e -- sampling-design.spec`. Debug: add `--headed` or `--debug`.
 
 ## Files
 
 | File | Covers |
 | --- | --- |
 | `own-data.spec.ts` | "Open your file": messy files, problems, ranges, roles, and the same numbers as Python |
-| `run-table.spec.ts` | "Make a run table": all four designs, returned tables, changed and missing runs |
-| `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows |
+| `start.spec.ts` | The page without a table, and the examples |
+| `sampling-design.spec.ts` | "Generate a sampling design": all four designs, returned tables, changed and missing runs |
+| `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows, one method opened from the grid |
 | `worker.spec.ts` | Slow methods and Stop, a crash, an edit during a calculation |
 | `engine.spec.ts` | The switch between JAX and Blood: equal numbers for every method, colours |
 | `intervals.spec.ts` | The 95% intervals: both engines agree, files, resamples setting, slow ones start on a click and stop |
+| `steady.spec.ts` | The rows and the plot stay in place while results and intervals arrive |
 | `failures.spec.ts` | One output or one calculation that fails or hangs leaves the others alone |
 | `helpers.ts` | `Studio` page object, tables, Ishigami |
 | `fixtures/campaign.xlsx` | A workbook written by openpyxl, not by the studio |

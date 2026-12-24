@@ -1,5 +1,5 @@
 /**
- * Tables the user takes away: the run table to fill in, and the results.
+ * Tables the user takes away: the sampling design to fill in, and the results.
  *
  * Text can come from an uploaded file, so it can look like a formula
  * ("=HYPERLINK(...)"). In .xlsx every text cell is written as a string, which
@@ -63,7 +63,7 @@ export async function toWorkbook(sheets: OutSheet[]): Promise<Blob> {
 }
 
 // ---------------------------------------------------------------------------
-// The run table
+// The sampling design
 // ---------------------------------------------------------------------------
 
 /** Everything needed to make the same design again. */
@@ -109,12 +109,12 @@ function rangeRows(problem: ProblemSpec): OutCell[][] {
   });
 }
 
-/** Sheets of the run-table workbook. The second one lets the studio reopen the study. */
+/** Sheets of the design workbook. The second one lets the studio reopen the study. */
 export function runWorkbook(design: GeneratedDesign, recipe: DesignRecipe, runs?: number[]): OutSheet[] {
   const settings = JSON.stringify({ app: "jaxgsa-studio", version: 1, ...recipe });
 
   const about: OutCell[][] = [
-    ["jaxgsa studio run table", null],
+    ["jaxgsa studio sampling design", null],
     ["What to do", `Run your model once per row of the "Runs" sheet. Write each result in the same row.`],
     ["Keep", "Keep the run_id column. You can sort the rows, add columns and add notes."],
     ["Method", design.method],

@@ -19,9 +19,11 @@ function slowTable(): Grid {
 
 test("worker: a slow method waits for a click, the page stays usable, and Stop ends it", async ({ studio, page }) => {
   await studio.open(file("slow.csv", toText(slowTable())));
-  await expect(page.getByRole("tab", { name: "Borgonovo" })).toHaveAttribute("aria-selected", "true");
   await studio.done();
-  await studio.tab("PCE");
+  // The first method with numbers sorts the grid.
+  await expect(studio.grid.locator('th[aria-sort="descending"]')).toContainText("Borgonovo");
+  await expect(page.getByText("Dots: 5,000 of 10,000 rows")).toBeVisible();
+  await studio.method("PCE");
   await studio.button("Compute PCE").click();
   await expect(studio.button("Stop PCE")).toBeVisible();
 
@@ -51,11 +53,14 @@ test("worker: a crash is reported, and trying again works", async ({ studio, pag
   await studio.done();
   await page.route(WORKER, (r) => r.abort());
   await studio.open(file("lab.csv", toText(labTable())));
-  await expect(studio.alerts).toContainText("The calculation stopped.");
+  await expect(studio.alerts.first()).toContainText("The calculation stopped.");
   await page.unroute(WORKER);
 
-  for (const name of ["PCE", "Borgonovo", "PAWN"]) {
-    await studio.tab(name);
+  // From the grid, and from the page of a method.
+  await studio.grid.getByRole("button", { name: "Try again" }).first().click();
+
+  for (const name of ["Borgonovo", "PAWN"]) {
+    await studio.method(name);
     await studio.button("Try again").click();
   }
 
@@ -72,14 +77,14 @@ test("worker: an edit starts again, and only the last one counts", async ({ stud
   await studio.closePopover();
   const last = await studio.results();
   await studio.open(file("again.csv", toText(labTable())));
-  await expect(studio.button("Settings of pH")).toContainText("3 to");
+  await expect(studio.header("pH")).toContainText("3 to");
   expect(await studio.results()).toEqual(last);
 });
 
-test("worker: a table opened while a run table is being made wins", async ({ studio, page }) => {
+test("worker: a table opened while a sampling design is being made wins", async ({ studio, page }) => {
   await studio.done();
 
-  // Hold the worker, so the run table is still being made when the file arrives.
+  // Hold the worker, so the sampling design is still being made when the file arrives.
   let release = () => {};
 
   const held = new Promise<void>((r) => (release = r));
@@ -87,10 +92,10 @@ test("worker: a table opened while a run table is being made wins", async ({ stu
     await held;
     await r.continue().catch(() => {});
   });
-  await studio.button("Make a run table").click();
+  await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Ishigami");
-  await studio.button("Make the run table").click();
-  await expect(page.getByText("Making the run table")).toBeVisible();
+  await studio.button("Generate the design").click();
+  await expect(page.getByText("Generating the sampling design")).toBeVisible();
   await studio.open(file("lab.csv", toText(labTable())));
   release();
   await studio.done();
