@@ -202,7 +202,8 @@ fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
     }
 }
 
-/// Writes S1 `(m, d)`, ST `(m, d)` and S2 `(m, d, d)`, whose diagonal is NaN.
+/// Writes S1 `(m, d)`, ST `(m, d)`, S2 `(m, d, d)`, whose diagonal is NaN, and the Shapley effects
+/// `(m, d)`, which split the variance of each term equally between its inputs.
 fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
     let md = g.m * g.d
     for i in 0..md { out[i] = 0.0 }
@@ -210,7 +211,8 @@ fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
         for j in 0..g.d { out[md + i * g.d + j] = w.st[j * g.m + i] }
     }
     let s2 = 2 * md
-    for i in s2..s2 + md * g.d { out[i] = 0.0 }
+    let sh = s2 + md * g.d
+    for i in s2..sh + md { out[i] = 0.0 }
     for k in 1..g.p {
         let held: u64 = 0
         let low: u64 = 0
@@ -220,6 +222,11 @@ fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
                 if held == 0 { low = j }
                 high = j
                 held += 1
+            }
+        }
+        for j in 0..g.d {
+            if active[k * g.d + j] != 0 {
+                for i in 0..g.m { out[sh + i * g.d + j] += w.c2[k * g.m + i] / held.to_f64() }
             }
         }
         if held == 1 { for i in 0..g.m { out[i * g.d + low] += w.c2[k * g.m + i] } }
@@ -237,13 +244,14 @@ fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
         for j in 0..g.d {
             out[i * g.d + j] *= inv
             out[md + i * g.d + j] *= inv
+            out[sh + i * g.d + j] *= inv
             for k in 0..g.d { out[s2 + (i * g.d + j) * g.d + k] *= inv }
             out[s2 + (i * g.d + j) * g.d + j] = std.f64.NAN
         }
     }
 }
 
-/// One resample. `out` gets S1, ST, S2, the pivot share, the ridge ratio and the margin. Returns early,
+/// One resample. `out` gets S1, ST, S2, the Shapley effects, the pivot share, the ridge ratio and the margin. Returns early,
 /// with `out` still NaN, when this form of the fit cannot be trusted.
 fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w: Bench, mut out: [f64]) needs { Cblas } {
     let p = g.p
@@ -300,13 +308,13 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
 
 /// Refits every resample. `q` is `(n, p)`, `r0` `(p, p)`, `y` `(n, m)`, `rows` `(r, n)` and `active`
 /// `(p, d)`, 1 where the term holds the input. Term 0 is the constant. `ridge` is NaN for the default.
-/// `out` is `(r, m (2 d + d^2) + 3)`: S1, ST, S2, the pivot share, the ridge ratio and the
-/// [[margin]]. The caller has to refit by QR where the margin is too small, or all of them are NaN. Returns 0, or 1 when a size does
-/// not match.
+/// `out` is `(r, m (3 d + d^2) + 3)`: S1, ST, S2, the Shapley effects, the pivot share, the ridge ratio
+/// and the [[margin]]. The caller has to refit by QR where the margin is too small, or all of them are
+/// NaN. Returns 0, or 1 when a size does not match.
 @export("gsa_pce")
 pub fn pce(y: [f64], q: [f64], r0: [f64], rows: [i32], active: [u8], n: u64, p: u64, m: u64, d: u64, ridge: f64, mut out: [f64]) -> i32 {
     let g = Fit { n, p, m, d, ridge }
-    let len = m * (2 * d + d * d) + 3
+    let len = m * (3 * d + d * d) + 3
     if n == 0 || p == 0 || m == 0 || d == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
     if q.len() != n * p || r0.len() != p * p || y.len() != n * m || active.len() != p * d || out.len() != rows.len() / n * len { return 1 }
     // A few resamples per task reuse one set of buffers.

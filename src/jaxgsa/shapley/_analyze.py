@@ -27,6 +27,7 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -70,6 +71,7 @@ _IRREGULAR_KWARGS = (
     "conf_level",
     "ci_method",
     "key",
+    "engine",
     "batch_size",
     "slice_chunk_size",
     "on_invalid",
@@ -566,6 +568,87 @@ def _bootstrap_indices(
     return dict(zip(_INDEX_FIELDS, draws, strict=True))
 
 
+def _blood_draws(
+    problem: "Problem",
+    X: Array,
+    Y_3d: Array,
+    key: Array,
+    *,
+    n_bootstrap: int,
+    backend: Literal["pce", "hdmr"],
+    include_correlative: bool,
+    backend_kwargs: dict[str, Any],
+) -> dict[str, Array]:
+    """Do the work of :func:`_bootstrap_indices` with the compiled kernels.
+
+    Arguments and result are those of that function.
+
+    Raises:
+        ValueError: If the backend's kernel does not serve the fit.
+    """
+    method = "jaxgsa.shapley.analyze"
+    kwargs: dict[str, Any]
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import _bootstrap_indices as hdmr_draws
+        from jaxgsa.hdmr._analyze import _get_hdmr_static_data, check_blood_fit
+
+        # The kernel reads one dtype. The defaults are those of hdmr.analyze.
+        X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float)) for a in (X, Y_3d))
+        kwargs = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6} | backend_kwargs
+        order, n_intervals = kwargs["order"], kwargs["n_intervals"]
+        check_blood_fit(method, X, Y_3d, order=order, n_intervals=n_intervals)
+        kwargs |= {"slice_chunk_size": None, "batch_size": None, "engine": "blood"}
+        fields = hdmr_draws(problem, X, Y_3d, key, n_bootstrap=n_bootstrap, **kwargs)
+        D = X.shape[1]
+        c2 = _get_hdmr_static_data(D, min(order, D), n_intervals).c2
+        partial_variance = fields["S"] if include_correlative else fields["Sa"]
+        draws = _hdmr_allocation(partial_variance, D, c2, ())
+        return dict(zip(_INDEX_FIELDS, draws, strict=True))
+
+    from jaxgsa.pce import _blood
+    from jaxgsa.pce._analyze import _auto_order, _bootstrap_operands
+    from jaxgsa.pce._engine import build_multi_index
+
+    kwargs = {"order": 3, "ridge": None, "fit_ratio": 0.5} | backend_kwargs
+    # One scale per output keeps the squares of very large values finite, and cancels.
+    operands = _bootstrap_operands(
+        problem,
+        X,
+        Y_3d * overflow_scale(Y_3d),
+        order=kwargs["order"],
+        fit_ratio=kwargs["fit_ratio"],
+    )
+    if len(operands) == 2:
+        raise ValueError(
+            f"{method}: engine='blood' does not support a fit in row batches, and this fit does "
+            "not fit the memory budget in one pass. Raise the budget with "
+            "jaxgsa.config.set_memory_budget, or use engine='jax'."
+        )
+    N, D = X.shape
+    by_qr = jax.jit(
+        partial(
+            _shapley_replicate,
+            X=operands[0],
+            Y_3d=operands[1],
+            problem=problem,
+            backend=backend,
+            include_correlative=include_correlative,
+            backend_kwargs=tuple(kwargs.items()),
+        )
+    )
+    draws = _blood.bootstrap_indices(
+        key,
+        n_bootstrap,
+        operands,
+        build_multi_index(D, _auto_order(D, N, kwargs["order"], kwargs["fit_ratio"])),
+        kwargs["ridge"],
+        by_qr,
+        fields=_INDEX_FIELDS,
+        method=method,
+    )
+    return dict(zip(_INDEX_FIELDS, draws, strict=True))
+
+
 def analyze(
     problem: "Problem",
     X: Array,
@@ -582,6 +665,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
     **backend_kwargs: Any,
 ) -> ShapleyResult | IrregularResult:
     """Fit a surrogate and return its Shapley effects (convenience wrapper).
@@ -656,6 +740,13 @@ def analyze(
             one summary.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel.
+            It uses the same draws and gives the same values to within
+            rounding. The point estimates come from JAX either way, so it needs
+            ``n_bootstrap`` above 0. It does not take ``batch_size`` or
+            ``slice_chunk_size``. The limits on the fit are those of the same
+            keyword in the backend's ``analyze``.
         **backend_kwargs: Passed through unchanged to the selected backend's
             ``analyze`` (e.g. ``order``/``ridge``/``fit_ratio`` for PCE,
             ``order``/``n_intervals``/``ridge`` for HDMR). The two chunking
@@ -669,6 +760,8 @@ def analyze(
         method, plus the confidence intervals when ``n_bootstrap > 0``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``backend`` is unknown, ``include_correlative`` is
             requested with the PCE backend, ``problem.correlation`` declares
             a dependence structure with the PCE backend (use
@@ -679,8 +772,9 @@ def analyze(
             parameter with the HDMR backend (the open tail biases the HDMR
             fit; the PCE backend accepts them), ``batch_size`` or
             ``slice_chunk_size`` is not an integer of at least 1,
-            ``slice_chunk_size`` is set with the PCE backend, or the
-            underlying ``analyze`` rejects its inputs.
+            ``slice_chunk_size`` is set with the PCE backend, ``engine="blood"``
+            does not serve the call, or the underlying ``analyze`` rejects its
+            inputs.
         TypeError: If ``backend_kwargs`` contains a keyword the selected
             backend's ``analyze`` does not accept.
 
@@ -732,9 +826,17 @@ def analyze(
         (
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("backend", backend, ("pce", "hdmr")),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or (n_bootstrap > 0 and batch_size is slice_chunk_size is None),
+                "engine='blood' only runs the bootstrap: it needs n_bootstrap above 0 and "
+                "does not support batch_size or slice_chunk_size",
+            ),
         ),
         method="jaxgsa.shapley.analyze",
     )
+    if engine != "jax":
+        load_engine(engine, "jaxgsa.shapley.analyze")  # before any work, in case it is missing
     backend_kwargs = _chunk_kwargs(
         backend, batch_size, slice_chunk_size, backend_kwargs, "jaxgsa.shapley.analyze"
     )
@@ -795,6 +897,7 @@ def analyze(
             backend=backend,
             include_correlative=include_correlative,
             backend_kwargs=backend_kwargs,
+            engine=engine,
         )
 
     if verbose:
@@ -838,6 +941,7 @@ def analyze(
                     batch_size=batch_size,
                     slice_chunk_size=slice_chunk_size,
                 ),
+                *(["bootstrap engine: blood"] if engine == "blood" else []),
             ],
             index_name="Sh",
             values=result.Sh,
@@ -922,6 +1026,7 @@ def _with_intervals(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: dict[str, Any],
+    engine: Literal["jax", "blood"],
 ) -> ShapleyResult:
     """Attach bootstrap intervals to a point-estimate Shapley result.
 
@@ -944,6 +1049,7 @@ def _with_intervals(
         backend: Which surrogate to refit per replicate.
         include_correlative: HDMR-only allocation flag.
         backend_kwargs: Fit arguments for the backend.
+        engine: What refits the replicates; see :func:`analyze`.
 
     Returns:
         A copy of ``result`` carrying ``Sh_conf``, ``S1_conf``, ``ST_conf``
@@ -956,7 +1062,7 @@ def _with_intervals(
         X_kept, Y_kept = X_kept[keep], Y_kept[keep]
 
     Y_3d, layout = _prepare_Y(Y_kept)
-    draws = _bootstrap_indices(
+    draws = (_bootstrap_indices if engine == "jax" else _blood_draws)(
         problem,
         X_kept,
         Y_3d,

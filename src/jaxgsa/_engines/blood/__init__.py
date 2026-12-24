@@ -236,12 +236,13 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         ridge: Tikhonov parameter, or None for jaxgsa's default rule.
 
     Returns:
-        ``(S1, ST, S2, share, ratio, margin)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M, D,
-        D)``, ``(R,)``, ``(R,)`` and ``(R,)``. ``share`` is the smallest pivot share of the design
-        and ``ratio`` the largest change of a total index when the ridge doubles. ``margin`` is a
-        lower bound on the smallest eigenvalue of ``Q' diag(w) Q``. Refit a resample by QR when
-        its margin is not above 1e-7 in float64 or 3e-5 in float32. A NaN margin, with NaN in the
-        rest, asks for that too.
+        ``(S1, ST, S2, share, ratio, margin, Sh)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M,
+        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``Sh`` holds the Shapley effects:
+        the variance of each term, split equally between its inputs. ``share`` is the smallest
+        pivot share of the design and ``ratio`` the largest change of a total index when the ridge
+        doubles. ``margin`` is a lower bound on the smallest eigenvalue of ``Q' diag(w) Q``.
+        Refit a resample by QR when its margin is not above 1e-7 in float64 or 3e-5 in float32. A
+        NaN margin, with NaN in the rest, asks for that too.
     """
     Y = _columns(Y)
     Q, R0 = (np.ascontiguousarray(a, dtype=Y.dtype) for a in (Q, R0))
@@ -252,9 +253,9 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         raise ValueError(
             f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}"
         )
-    out = np.empty((r, m * (2 * d + d * d) + 3), Y.dtype)
+    out = np.empty((r, m * (3 * d + d * d) + 3), Y.dtype)
     _call("pce", Y, Q, R0, rows, active, n, p, m, d, float("nan") if ridge is None else ridge, out)
-    s1, st, s2 = (out[:, i * m * d : (i + 1) * m * d if i < 2 else -3] for i in range(3))
+    s1, st, s2, sh = np.split(out[:, :-3], np.array([1, 2, 2 + d]) * m * d, axis=1)
     return (
         s1.reshape(r, m, d),
         st.reshape(r, m, d),
@@ -262,6 +263,7 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         out[:, -3],
         out[:, -2],
         out[:, -1],
+        sh.reshape(r, m, d),
     )
 
 

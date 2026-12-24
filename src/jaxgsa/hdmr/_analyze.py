@@ -377,6 +377,36 @@ def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
     )
 
 
+def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals: int) -> None:
+    """Refuse a fit whose resamples the compiled kernel does not serve.
+
+    Args:
+        method: Name of the calling method, for the message.
+        X: Input samples, shape ``(N, D)``.
+        Y: Outputs, samples first, in the dtype of ``X``.
+        order: Requested expansion order.
+        n_intervals: B-spline intervals per dimension.
+
+    Raises:
+        ValueError: If the kernel does not serve the fit.
+    """
+    N, D = X.shape
+    if min(order, D) > 1 and not can_resample(
+        N,
+        D,
+        math.prod(Y.shape[1:]),
+        order=order,
+        n_intervals=n_intervals,
+        dtype=_fit_dtype(X, Y, order),
+    ):
+        raise ValueError(
+            f"{method}: engine='blood' does not support this fit. With order=2 it "
+            "needs a fit in float64, at least as many rows as pair coefficients "
+            "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
+            "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
+        )
+
+
 def _resolved_widths(
     problem: Problem,
     n_rows: int,
@@ -763,21 +793,7 @@ def analyze(
     if engine == "blood":
         # The bootstrap kernel reads one dtype. The JAX fit promotes to the same one.
         X, Y = (a.astype(jnp.result_type(X, Y, float)) for a in (X, Y))
-        N, D = X.shape
-        if min(order, D) > 1 and not can_resample(
-            N,
-            D,
-            math.prod(Y.shape[1:]),
-            order=order,
-            n_intervals=n_intervals,
-            dtype=_fit_dtype(X, Y, order),
-        ):
-            raise ValueError(
-                "jaxgsa.hdmr.analyze: engine='blood' does not support this fit. With order=2 it "
-                "needs a fit in float64, at least as many rows as pair coefficients "
-                "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
-                "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
-            )
+        check_blood_fit("jaxgsa.hdmr.analyze", X, Y, order=order, n_intervals=n_intervals)
     warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any

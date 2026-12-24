@@ -1383,7 +1383,10 @@ def _bootstrap_indices(
     N, D = X.shape
     multi_index = build_multi_index(D, _auto_order(D, N, order, fit_ratio))
     by_qr = partial(_pce_replicate_jit, X=operands[0], Y_3d=operands[1], **dict(static))
-    return _blood.bootstrap_indices(key, n_bootstrap, operands, multi_index, ridge, by_qr)
+    S1, ST, S2, share, ratio = _blood.bootstrap_indices(
+        key, n_bootstrap, operands, multi_index, ridge, by_qr
+    )
+    return S1, ST, S2, share, ratio
 
 
 def indices(

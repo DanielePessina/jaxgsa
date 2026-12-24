@@ -71,6 +71,17 @@ def test_every_refit_matches_qr(dtype, ridge, n, m, order):
     _compare(*_case(n, m, order, 5, dtype), ridge=ridge)
 
 
+def test_shapley_effects_split_each_term_equally_between_its_inputs():
+    phi, y, rows, index = _case(400, 3, 4, 3, np.float64, d=4)
+    got = _blood(phi, y, rows, index, 0.0)[6]
+    held = index[1:] > 0
+    for r, sh in zip(rows, got):
+        variance = np.linalg.lstsq(phi[r], y[r], rcond=None)[0][1:] ** 2
+        want = (variance / held.sum(axis=1)[:, None]).T @ held / variance.sum(axis=0)[:, None]
+        np.testing.assert_allclose(sh, want, atol=1e-10)
+        np.testing.assert_allclose(sh.sum(axis=1), 1)
+
+
 def test_margin_is_a_lower_bound_on_the_smallest_eigenvalue():
     phi, y, rows, index = _case(500, 1, 6, 6, np.float64, d=3)
     q = np.asarray(jnp.linalg.qr(jnp.asarray(phi))[0])
