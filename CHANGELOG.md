@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `hdmr.analyze` warns when a `ridge` above the default (1e-6) removes a clear part of an effect, and names the terms. A large ridge flattens effects that change direction over the range of an input: on Ishigami, `ridge=0.01` lowers `S` of `x2` from 0.37 to 0.01. The check reads the loss from the matrices of the fit, with no second fit. It costs nothing at the default ridge, and no index changes.
+
 ### Fixed
 
 - `sobol` point estimates are NaN wherever the estimator's denominator is zero in exact arithmetic. Before, a 0/1 output whose A and B values were all equal, with some AB values different, gave finite nonsense with no warning. At 16 base points, Jansen and Saltelli-Jansen gave `ST = 8.2e32` (float64) and `1.1e16` (float32), Mauntz-Kucherenko `2.1e31`, Martinez `ST = 1`, and Janon-Monod `S1 = 1, ST = 0` on inputs whose own columns were constant. The pooled variance was centred on a rounded mean, so it came out tiny and positive, and only `var == 0` was tested. Every denominator is now tested with equality comparisons on the outputs it is computed from, on every route: `analyze`, `on_invalid="skip"`, `indices`, `jit`, `vmap` and chunked slices. A check against an exact copy of the rule found 306 wrong NaN positions in float64 and 968 in float32 before, and 0 after. Point estimates on outputs without such ties do not change. Their bootstrap draws do not change for Jansen, Saltelli-Jansen and Mauntz-Kucherenko, and move by at most 2.4e-7 (float32) for the other three estimators. On nearly constant outputs they can move more: by 1.1e-3 in one float32 Martinez case. The NaN rule is stated and proved in a Lean 4 formalization, to be published separately.

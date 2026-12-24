@@ -66,10 +66,12 @@ from jaxgsa.hdmr._engine import (
     _compute_f_crits,
 )
 from jaxgsa.hdmr._fit import (
+    DEFAULT_RIDGE,
     _fit_bytes_per_row,
     _fit_hdmr,
     _resolve_fit_widths,
     pair_solve_warning,
+    ridge_loss_warning,
 )
 from jaxgsa.hdmr._resample import build_basis, can_resample, refit
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
@@ -814,6 +816,8 @@ class _HDMRCore(NamedTuple):
         c3: Parameter index triples, in term order.
         layout: Which rank the caller's ``Y`` had, for the squeeze back.
         pair_rel: Worst relative residual of the joint pair CG, or ``None``.
+        ridge_loss: Share of ``Var(Y)`` the ridge takes from each term, at
+            least, shape ``(T*K, n_terms)``, or ``None`` when not asked for.
     """
 
     Sa: Array
@@ -833,6 +837,7 @@ class _HDMRCore(NamedTuple):
     c3: tuple[tuple[int, int, int], ...]
     layout: YLayout
     pair_rel: Array | None = None
+    ridge_loss: Array | None = None
 
 
 def _hdmr_core(
@@ -847,6 +852,7 @@ def _hdmr_core(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
     zero_var: Array | None = None,
+    check_ridge: bool = False,
 ) -> _HDMRCore:
     """Fit RS-HDMR and return the arrays, with no result and no diagnostics.
 
@@ -877,6 +883,7 @@ def _hdmr_core(
         batch_size: Rows per fit batch, or ``None``.
         zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if the
             caller has it, or ``None`` to compute it in the fit.
+        check_ridge: Also compute ``ridge_loss``.
 
     Returns:
         The :class:`_HDMRCore` bundle.
@@ -919,6 +926,7 @@ def _hdmr_core(
             slice_chunk_size=slice_chunk_size,
             batch_size=batch_size,
             zero_var=zero_var,
+            check_ridge=check_ridge,
         )
         return in_float64(fit_f64, X, Y)
     check_scalars(
@@ -983,6 +991,7 @@ def _hdmr_core(
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
         zero_var=zero_var,
+        check_ridge=check_ridge,
     )
     Sa_out, Sb_out, S_out, ST_out, select_sum = _assemble_indices(
         fit.Sa, fit.Sb, fit.S, fit.select, c2_idx, c3_idx, T=T, K=K_out, n=n, n1=n1
@@ -1006,6 +1015,7 @@ def _hdmr_core(
         c3=tuple(c3),
         layout=layout,
         pair_rel=fit.pair_rel,
+        ridge_loss=fit.ridge_loss,
     )
 
 
@@ -1507,6 +1517,7 @@ def _analyze_hdmr_core(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
         zero_var=zero_var,
+        check_ridge=ridge > DEFAULT_RIDGE,
     )
     if core.order < order:
         # This runs inside _analyze_hdmr_core, one call below the public
@@ -1523,6 +1534,8 @@ def _analyze_hdmr_core(
     layout = core.layout
     T, K_out = core.Sa.shape[:2]
     term_labels = _build_term_labels(problem, tuple(range(problem.n_params)), core.c2, core.c3)
+    if (msg := ridge_loss_warning(core.ridge_loss, ridge, term_labels)) is not None:
+        warnings.warn(msg, stacklevel=3, category=JaxgsaWarning)
 
     # Bundle all fitted state needed to reconstruct predictions at new points.
     fit_state: _HDMRFit = {
