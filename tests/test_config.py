@@ -1,12 +1,17 @@
 """Tests for jaxgsa runtime configuration helpers."""
 
 import math
+import os
+import warnings
 
 import jax
+import jax.numpy as jnp
 import pytest
+from jax.experimental.compilation_cache import compilation_cache
 
 import jaxgsa
 from jaxgsa._core import batching as _batching
+from jaxgsa._core.warning_types import JaxgsaWarning
 
 # JAX config is process-global; enable_compilation_cache mutates it. Snapshot the
 # three flags this module touches and restore them after each test so the cache
@@ -24,6 +29,7 @@ def _restore_jax_cache_config():
     yield
     for flag, value in saved.items():
         jax.config.update(flag, value)
+    compilation_cache.reset_cache()
 
 
 def test_enable_compilation_cache_sets_config_and_expands_user(tmp_path, monkeypatch):
@@ -50,6 +56,48 @@ def test_enable_compilation_cache_sets_config_and_expands_user(tmp_path, monkeyp
     assert returned == str(tmp_path / "jaxgsa-cache")
     # The default stores every program: most compile in less than 1 s.
     assert getattr(jax.config, "jax_persistent_cache_min_compile_time_secs") == 0.0
+
+
+def _compile_something(factor: float) -> None:
+    """Compile and run a new small program."""
+    jax.jit(lambda x: x * factor + 1.0)(jnp.ones(3)).block_until_ready()
+
+
+def test_the_cache_moves_to_the_new_directory(tmp_path):
+    """Kernels go to the requested directory, also if JAX has another cache open."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    jaxgsa.config.enable_compilation_cache(first)
+    _compile_something(2.5)
+    n_first = len(list(first.iterdir()))
+    assert n_first > 0
+    jaxgsa.config.enable_compilation_cache(second)
+    _compile_something(3.5)
+    assert len(list(second.iterdir())) > 0
+    assert len(list(first.iterdir())) == n_first
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_read_only_cache_is_read_and_warns_once(tmp_path):
+    jaxgsa.config.enable_compilation_cache(tmp_path)
+    _compile_something(4.5)
+    entries = sorted(tmp_path.iterdir())
+    tmp_path.chmod(0o555)
+    try:
+        with pytest.warns(JaxgsaWarning, match="cannot write") as caught:
+            jaxgsa.config.enable_compilation_cache(tmp_path)
+        assert len(caught) == 1
+        hits = []
+        jax.monitoring.register_event_listener(lambda name, **_: hits.append(name))
+        jax.clear_caches()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _compile_something(4.5)  # in the cache
+            _compile_something(5.5)  # not in the cache
+        assert "/jax/compilation_cache/cache_hits" in hits
+        assert sorted(tmp_path.iterdir()) == entries
+    finally:
+        jax.monitoring.clear_event_listeners()
+        tmp_path.chmod(0o755)
 
 
 @pytest.fixture
