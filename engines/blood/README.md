@@ -18,7 +18,7 @@ same with both engines. This engine has no gradients and does not use a GPU.
 
 | Platform | Needs |
 |---|---|
-| macOS on Apple silicon | macOS 11 (tested on macOS 14 and 15) |
+| macOS on Apple silicon | macOS 11 (tested on macOS 15 only) |
 | Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
 
