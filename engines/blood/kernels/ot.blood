@@ -46,8 +46,8 @@ fn exp_sum(from: [f64], by: [f64], shift: f64, mut to: [f64]) {
 /// Builds the plan from the potentials and sets the factors to 1.
 fn rebuild(t: Transport, mut w: State) needs { Cblas } {
     for k in 0..t.q { exp_sum(t.s.view_of()[k * t.n..(k + 1) * t.n], w.f, w.g[k], mut w.plan[k * t.n..(k + 1) * t.n]) }
-    w.u.fill(1.0)
-    w.v.fill(1.0)
+    fill(mut w.u.view_of_mut(), 1.0)
+    fill(mut w.v.view_of_mut(), 1.0)
     onto_class(t, w.plan, w.u, mut w.y.view_of_mut())
 }
 
@@ -234,7 +234,7 @@ fn shrink(t: Transport, mut w: State, first: u64, last: u64, tol: f64) -> f64 ne
     if !(most < std.f64.INFINITY) { return std.f64.INFINITY }
     let by = std.f64.max(most / EASY, 1.0)
     let done = first
-    w.f.fill(0.0)
+    fill(mut w.f.view_of_mut(), 0.0)
     let easy = Transport { n: t.n, q: t.q, s: Vec.filled(t.s.len(), 0.0) }
     let left = -t.n.to_f64().ln()
     let right = -t.q.to_f64().ln()

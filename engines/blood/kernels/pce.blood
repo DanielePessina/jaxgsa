@@ -93,8 +93,8 @@ fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
 
 /// Fills `w.count`, and `w.same` with 1 for each output that has one value in the whole resample.
 fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
-    w.count.fill(0.0)
-    w.same.fill(1.0)
+    fill(mut w.count.view_of_mut(), 0.0)
+    fill(mut w.same.view_of_mut(), 1.0)
     let first = rows[0].to_u64() * g.m
     for r in rows { w.count[r.to_u64()] += 1.0 }
     for i in 0..g.n {
@@ -106,8 +106,8 @@ fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
 
 /// Fills `w.l` with the lower triangle of `G` and `w.z` with `Q' diag(count) Y`.
 fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
-    w.l.fill(0.0)
-    w.z.fill(0.0)
+    fill(mut w.l.view_of_mut(), 0.0)
+    fill(mut w.z.view_of_mut(), 0.0)
     let (p, m) = (g.p, g.m)
     let at: u64 = 0
     while at < g.n {
@@ -122,9 +122,9 @@ fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
 /// `z += L^-1 Q' diag(count) (Y - Q L^-T z)`
 fn refine(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
     let (p, m) = (g.p, g.m)
-    w.c.copy_from(w.z)
+    copy(w.z, mut w.c.view_of_mut())
     solve(LOWER, TRANS, w.l, g.p, mut w.c.view_of_mut(), g.m)
-    w.c2.fill(0.0)
+    fill(mut w.c2.view_of_mut(), 0.0)
     let at: u64 = 0
     while at < g.n {
         let (k, next) = load_rows(q, y, g, at, mut w)
@@ -168,7 +168,7 @@ fn coefficients(g: Fit, lam: f64, mut w: Bench) -> bool needs { Cblas } {
     copy_scaled(w.s, lam, mut w.x.view_of_mut())
     for i in 0..g.p { w.x[i * g.p + i] += 1.0 }
     if !cholesky(mut w.x.view_of_mut(), g.p) { return false }
-    w.c.copy_from(w.z)
+    copy(w.z, mut w.c.view_of_mut())
     solve(LOWER, NO_TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
     solve(LOWER, TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
     solve(UPPER, NO_TRANS, w.r, g.p, mut w.c.view_of_mut(), g.m)
@@ -191,8 +191,8 @@ fn add_row(from: [f64], mut to: [f64]) {
 /// input, over the terms that hold the input into `w.st`, `(d, m)`.
 fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
     for i in 0..w.c.len() { w.c2[i] = w.c[i] * w.c[i] }
-    w.total.fill(0.0)
-    w.st.fill(0.0)
+    fill(mut w.total.view_of_mut(), 0.0)
+    fill(mut w.st.view_of_mut(), 0.0)
     for k in 1..g.p {
         let own = w.c2.view_of()[k * g.m..(k + 1) * g.m]
         add_row(own, mut w.total.view_of_mut())
@@ -255,7 +255,7 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     let safe = margin(p, mut w)
     solve(LOWER, NO_TRANS, w.l, p, mut w.z.view_of_mut(), g.m)
     if safe < REFINE_BELOW { refine(q, y, g, mut w) }
-    w.r.copy_from(r0)
+    copy(r0, mut w.r.view_of_mut())
     lift(w.l, mut w.r.view_of_mut(), p)
 
     let lam = g.ridge

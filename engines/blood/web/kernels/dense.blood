@@ -63,7 +63,7 @@ const NO_TRANS: i32 = 111
 fn multiply(_ta: i32, _tb: i32, r: u64, k: u64, n: u64, _alpha: f64, a: [f64], _lda: u64, b: [f64], _ldb: u64, _beta: f64, mut c: [f64], _ldc: u64) {
     for i in 0..r {
         let own = i * k
-        c[own..own + k].fill(0.0)
+        fill(mut c[own..own + k], 0.0)
         for g in 0..n {
             let count = a[i * n + g]
             if count != 0.0 { add_scaled(count, b[g * k..(g + 1) * k], mut c[own..own + k]) }

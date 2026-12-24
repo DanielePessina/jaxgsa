@@ -45,10 +45,10 @@ fn fitter(g: Hdmr) -> Fitter {
 /// an output without variance.
 fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
     let m = g.m
-    w.count.fill(0.0)
+    fill(mut w.count.view_of_mut(), 0.0)
     for r in rows { w.count[r.to_u64()] += 1.0 }
-    w.low.fill(std.f64.INFINITY)
-    w.high.fill(std.f64.NEG_INFINITY)
+    fill(mut w.low.view_of_mut(), std.f64.INFINITY)
+    fill(mut w.high.view_of_mut(), std.f64.NEG_INFINITY)
     for i in 0..g.n {
         if w.count[i] > 0.0 {
             for j in 0..m {
@@ -65,9 +65,9 @@ fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
     }
     // The corrected two-pass variance: the second pass also measures the rounding error of the mean.
     let total = g.n.to_f64()
-    w.mean.fill(0.0)
-    w.shift.fill(0.0)
-    w.v.fill(0.0)
+    fill(mut w.mean.view_of_mut(), 0.0)
+    fill(mut w.shift.view_of_mut(), 0.0)
+    fill(mut w.v.view_of_mut(), 0.0)
     for i in 0..g.n {
         let c = w.count[i]
         if c > 0.0 { for j in 0..m { w.mean[j] += c * (y[i * m + j] * w.scale[j]) } }
@@ -97,9 +97,9 @@ fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
 /// Fills the lower triangle of `w.h` with `H`, `w.z` with `B' diag(count) (y - mean)` and `w.colsum` with
 /// the column sums of `diag(count) B`.
 fn weighted_gram(b: [f64], y: [f64], g: Hdmr, mut w: Fitter) needs { Cblas } {
-    w.h.fill(0.0)
-    w.z.fill(0.0)
-    w.colsum.fill(0.0)
+    fill(mut w.h.view_of_mut(), 0.0)
+    fill(mut w.z.view_of_mut(), 0.0)
+    fill(mut w.colsum.view_of_mut(), 0.0)
     let (q, m) = (g.q, g.m)
     let i: u64 = 0
     while i < g.n {
@@ -202,7 +202,7 @@ fn backfit(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
 /// the same constant, so `G1` has a null space.
 fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     let (p, k) = (g.p, g.k)
-    w.vectors.copy_from(w.g1)
+    copy(w.g1, mut w.vectors.view_of_mut())
     if !eigen(mut w.vectors.view_of_mut(), p, mut w.values.view_of_mut(), mut w.work.view_of_mut()) { return false }
     let cut = ROOT_EPS * w.values[p - 1]
     for i in 0..p {
@@ -214,7 +214,7 @@ fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     multiply(NO_TRANS, NO_TRANS, k, p, p, 1.0, w.e, p, w.vectors, p, 0.0, mut w.at.view_of_mut(), p)
     for i in 0..k {
         let from = (p + i) * g.q + p
-        w.gt[i * k..i * k + i + 1].copy_from(w.h.view_of()[from..from + i + 1])
+        copy(w.h.view_of()[from..from + i + 1], mut w.gt[i * k..i * k + i + 1])
     }
     gram(NO_TRANS, k, p, -1.0, w.e, p, 1.0, mut w.gt.view_of_mut(), k)
     true
@@ -243,9 +243,9 @@ fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     }
 
     // x = z2 - G21 c1 - A' (z1 - G1 c1)
-    w.r1.copy_from(w.z.view_of()[0..p * g.m])
+    copy(w.z.view_of()[0..p * g.m], mut w.r1.view_of_mut())
     multiply(NO_TRANS, NO_TRANS, p, m, p, -1.0, w.g1, p, w.c1, m, 1.0, mut w.r1.view_of_mut(), m)
-    w.x.copy_from(w.z.view_of()[p * g.m..])
+    copy(w.z.view_of()[p * g.m..], mut w.x.view_of_mut())
     multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.h.view_of()[p * g.q..], g.q, w.c1, m, 1.0, mut w.x.view_of_mut(), m)
     multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.r1, m, 1.0, mut w.x.view_of_mut(), m)
 
@@ -292,8 +292,8 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let (p, k, m, m1, m2) = (g.p, g.k, g.m, g.m1, g.m2)
     let n = g.n.to_f64()
     let terms = g.d + g.pairs
-    w.total[0..p * m].copy_from(w.c1)
-    w.total[p * m..].copy_from(w.x)
+    copy(w.c1, mut w.total[0..p * m])
+    copy(w.x, mut w.total[p * m..])
     multiply(TRANS, NO_TRANS, p, m, k, -1.0, w.at, p, w.x, m, 1.0, mut w.total.view_of_mut(), m)
     // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
     symmetric_product(w.h, g.q, w.total, m, mut w.ht.view_of_mut())
@@ -302,17 +302,17 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     for i in 0..g.q { take(mean, w.colsum[i], mut w.ht[i * m..(i + 1) * m]) }
     // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column sums.
     let pair_h: Vec<f64> = Vec.filled(k * m, 0.0)
-    pair_h.copy_from(w.ht.view_of()[p * m..])
+    copy(w.ht.view_of()[p * m..], mut pair_h.view_of_mut())
     multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.ht, m, 1.0, mut pair_h.view_of_mut(), m)
     let sums: Vec<f64> = Vec.filled(k, 0.0)
-    sums.copy_from(w.colsum.view_of()[p..])
+    copy(w.colsum.view_of()[p..], mut sums.view_of_mut())
     multiply(NO_TRANS, NO_TRANS, k, 1, p, -1.0, w.at, p, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
 
     let own: Vec<f64> = Vec.filled(m, 0.0)
     let all: Vec<f64> = Vec.filled(m, 0.0)
     for t in 0..terms {
-        own.fill(0.0)
-        all.fill(0.0)
+        fill(mut own.view_of_mut(), 0.0)
+        fill(mut all.view_of_mut(), 0.0)
         if t < g.d {
             let c = w.c1.view_of()[t * m1 * m..(t + 1) * m1 * m]
             multiply(NO_TRANS, NO_TRANS, m1, m, m1, 1.0, w.g1.view_of()[t * m1 * (p + 1)..], p, c, m, 0.0, mut w.bx.view_of_mut(), m)

@@ -103,7 +103,7 @@ fn shortlist(power: [f64], open: [bool]) -> (Vec<u64>, f64) {
 /// residual replaces `r`.
 fn worst_slice(g: Data, v: [f64], c: [f64], m: u64, scale: [f64], mut r: [f64]) -> (f64, u64) needs { Cblas } {
     let all: Vec<f64> = Vec.filled(g.s * g.n, 0.0)
-    all.copy_from(g.y)
+    copy(g.y, mut all.view_of_mut())
     multiply(TRANS, NO_TRANS, g.s, g.train, m, -1.0, c, g.s, v, g.n, 1.0, mut all.view_of_mut(), g.n)
     let most: f64 = -1.0
     let at: u64 = 0
@@ -221,7 +221,7 @@ fn greedy(g: Data, rule: Rule) -> Basis needs { Cblas } {
     }
     if !(worst > rule.tol_residual) { return Basis { picks, m: 0, v } }
     let r: Vec<f64> = Vec.filled(nt, 0.0)
-    r.copy_from(g.y.view_of()[w * n..w * n + nt])
+    copy(g.y.view_of()[w * n..w * n + nt], mut r.view_of_mut())
     // Newton coefficients, (cap, s).
     let c: Vec<f64> = Vec.filled(cap * s, 0.0)
     let used: Vec<f64> = Vec.filled(nt, 0.0)
@@ -239,8 +239,8 @@ fn greedy(g: Data, rule: Rule) -> Basis needs { Cblas } {
         let (b, last) = pick_block(g, rule, v, m, room, list, bound, power, used, mut picks, mut lower.view_of_mut())
         if b == 0 { break }
         let part = extend(g, rule, v, c, m, b, picks, lower, wide, mut open.view_of_mut(), mut fresh.view_of_mut())
-        c[m * s..(m + b) * s].copy_from(part)
-        v[m * n..(m + b) * n].copy_from(fresh)
+        copy(part, mut c[m * s..(m + b) * s])
+        copy(fresh, mut v[m * n..(m + b) * n])
         // The residual rule may have been met inside the block.
         let (kept, done) = (b, last)
         for j in 0..b {
@@ -343,7 +343,7 @@ pub fn vkoga_cv(x: [f64], y: [f64], fold: [i32], gammas: [f64], ridges: [f64], f
                 fold_errors(split(x, y, fold, (t % folds).to_i32(), n, d, s), rule, ridges, mut part.view_of_mut())
                 part
             })
-            for t in 0..parts.len() { out[(first + t) * e * s..(first + t + 1) * e * s].copy_from(parts[t]) }
+            for t in 0..parts.len() { copy(parts[t], mut out[(first + t) * e * s..(first + t + 1) * e * s]) }
             first += workers
         }
     }
@@ -403,7 +403,7 @@ pub fn vkoga_eval(u: [f64], centres: [f64], coef: [f64], mean: [f64], d: u64, gr
                     kernel_row(centres, m, 0, u[at * d..(at + 1) * d], gamma, mut one.view_of_mut())
                     for j in 0..m { k[b * m + j] += one[j] }
                 }
-                part[b * s..(b + 1) * s].copy_from(mean)
+                copy(mean, mut part[b * s..(b + 1) * s])
             }
             multiply(NO_TRANS, NO_TRANS, have, s, m, 1.0 / group.to_f64(), k, m, coef, s, 1.0, mut part, s)
         })

@@ -1,5 +1,13 @@
-/// Vector loops over one row of output slices. Every slice argument has the same length.
+/// Vector loops over one row of output slices. Unless noted, every slice argument has the same length.
 namespace gsablood
+
+/// `to = value`, for a vector or a part of one. A slice argument has the method `fill`.
+@inline
+fn fill(mut to: [f64], value: f64) { to.fill(value) }
+
+/// `to = from`, for the common length.
+@inline
+fn copy(from: [f64], mut to: [f64]) { to.copy_from(from) }
 
 /// `acc += x - c`
 @inline

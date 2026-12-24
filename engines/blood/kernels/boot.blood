@@ -23,7 +23,7 @@ fn Design.indices(g: Design) -> u64 { 2 * g.d + g.pairs() }
 /// `n` draws with replacement, two from each splitmix64 word, counted into `row`.
 @overflow(wrap)
 fn count_row(seed: u64, n: u64, mut row: [f64]) {
-    row[0..n].fill(0.0)
+    fill(mut row[0..n], 0.0)
     let x = seed
     for i in 0..(n + 1) / 2 {
         x += 0x9E3779B97F4A7C15
