@@ -1,0 +1,93 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["ziglang==0.17.1"]
+# ///
+"""Build ``dist/jaxgsa_blood.wasm``, the kernels for a browser, with the licences next to it.
+
+Usage: ``uv run --script web/build.py``. It needs Blood, see README.md. Zig brings the linker.
+
+The kernels in ``../kernels`` that need no BLAS are used after the text changes in ``RULES``. Those in
+``kernels`` are for the browser only.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from build import run, toolchain_folder  # noqa: E402
+
+SHARED = ("rows", "point", "kde", "borgonovo", "pawn")
+RULES = [
+    ("std.tasks.par_for_chunks_mut(", "each_chunk("),
+    ("std.tasks.par_map_dynamic(slices, 1, ", "each_ladder(slices, "),
+    ("provide { std.tasks.PoolTasks } {", "if true {"),
+    (" needs { std.tasks.Tasks }", ""),
+    ("namespace gsablood", "namespace gsawasm"),
+]
+PACKAGE = 'Package {\n    name: "gsawasm"\n    version: "0.1.0"\n    ffi: Ffi { symbols: ["gsa_*"] }\n}\n'
+LINKER = '#!/bin/sh\nexec "$JAXGSA_BLOOD_PYTHON" -m ziglang wasm-ld "$@"\n'
+
+
+def unfuse(text: str) -> str:
+    """Turn every ``a.fma(b, c)`` into ``(a * (b) + c)``.
+
+    WebAssembly has no fused multiply-add. Blood would compute it in software, which is slow.
+
+    Args:
+        text: Blood source.
+
+    Returns:
+        The source without ``.fma``.
+    """
+    while (at := text.rfind(".fma(")) >= 0:
+        start, depth = at, 0
+        while depth or text[start - 1].isalnum() or text[start - 1] in "_)":
+            start -= 1
+            depth += {")": 1, "(": -1}.get(text[start], 0)
+        end, depth, comma = at + 5, 0, 0
+        while depth or text[end] != ")":
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            comma = end if text[end] == "," and not depth else comma
+            end += 1
+        product = f"{text[start:at]} * ({text[at + 5 : comma]})"
+        text = f"{text[:start]}({product} + {text[comma + 2 : end]}){text[end + 1 :]}"
+    return text
+
+
+def main() -> None:
+    """Build the module."""
+    os.environ["PATH"] = f"{Path.home() / '.blood/bin'}{os.pathsep}{os.environ['PATH']}"
+    blood = shutil.which("blood")
+    if blood is None:
+        sys.exit("Blood is missing; see README.md")
+    out = HERE / "dist"
+    out.mkdir(exist_ok=True)
+    for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
+        shutil.copy(toolchain_folder(Path(blood)) / notice, out / f"Blood-{notice}")
+    with tempfile.TemporaryDirectory() as temporary:
+        stage = Path(temporary) / "gsawasm"
+        shutil.copytree(HERE / "kernels", stage)
+        (stage / "package.blood").write_text(PACKAGE)
+        for name in SHARED:
+            text = (HERE.parent / "kernels" / f"{name}.blood").read_text()
+            for old, new in RULES:
+                text = text.replace(old, new)
+            (stage / f"{name}.blood").write_text(unfuse(text))
+        linker = Path(temporary) / "wasm-ld"
+        linker.write_text(LINKER)
+        linker.chmod(0o755)
+        target = ("--target", "wasm32-unknown-unknown", "--emit", "cdylib")
+        run(
+            *(blood, "build", ".", *target, "-o", str(out / "jaxgsa_blood.wasm")),
+            folder=stage,
+            BLOOD_WASM_LD=str(linker),
+            JAXGSA_BLOOD_PYTHON=sys.executable,
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,448 @@
+/**
+ * The Blood kernels for a browser, behind the analyze functions of the jaxgsa studio.
+ *
+ * `initBlood` loads the module once. The analyze functions are then synchronous and take and return
+ * what the studio's functions of the same name do, in float64. `BLOOD_METHODS` lists what exists here.
+ * Every other method throws; nothing falls back to another engine.
+ */
+
+export type MarginalSpec =
+  | { kind: "uniform"; low: number; high: number }
+  | { kind: "gaussian"; mean: number; variance: number; low?: number; high?: number }
+  | { kind: "categorical"; probs: number[] };
+
+export interface ProblemSpec {
+  names: string[];
+  marginals: MarginalSpec[];
+}
+
+export interface PceDiagnostics {
+  explainedVariance: number;
+  cvRmse: number;
+  stdY: number;
+}
+
+type Values = Float64Array | number[];
+type Block = Float64Array | Int32Array | BigInt64Array | BigUint64Array;
+
+interface Exports {
+  memory: WebAssembly.Memory;
+  blood_alloc(bytes: number, align: number): number;
+  blood_free(at: number, bytes: number): void;
+  __wasm_call_ctors?(): void;
+  [kernel: `gsa_${string}`]: (...args: (number | bigint)[]) => number;
+}
+
+export const BLOOD_METHODS = ["sobol", "borgonovo", "pce", "shapley", "pawn"] as const;
+
+let started: Promise<void> | null = null;
+let kernels: Exports | null = null;
+
+/** Load the module once. `source` is its URL, or its bytes. */
+export function initBlood(source: string | URL | BufferSource): Promise<void> {
+  started ??= load(source).catch((error: unknown) => {
+    started = null;
+    throw error;
+  });
+
+  return started;
+}
+
+async function load(source: string | URL | BufferSource): Promise<void> {
+  let bytes: BufferSource;
+
+  if (typeof source === "string" || source instanceof URL) {
+    const answer = await fetch(source);
+
+    if (!answer.ok) throw new Error(`blood: ${String(source)} answered ${answer.status}`);
+    bytes = await answer.arrayBuffer();
+  } else {
+    bytes = source;
+  }
+
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  // SAFETY: web/build.py builds the module with these exports.
+  const loaded = instance.exports as unknown as Exports;
+  loaded.__wasm_call_ctors?.();
+  kernels = loaded;
+}
+
+/** Throw for a method without a Blood kernel. */
+export function requireBloodMethod(method: string): void {
+  if (!(BLOOD_METHODS as readonly string[]).includes(method)) {
+    throw new Error(`blood: ${method} has no Blood version. Use the other engine for it.`);
+  }
+}
+
+// Plain loops: the `from` methods of typed arrays are about ten times slower on large inputs.
+function column(x: Float64Array, d: number, k: number): Float64Array {
+  const out = new Float64Array(x.length / d);
+
+  for (let i = 0; i < out.length; i++) out[i] = x[i * d + k];
+
+  return out;
+}
+
+function rowNumbers(n: number): Int32Array {
+  const out = new Int32Array(n);
+
+  for (let i = 0; i < n; i++) out[i] = i;
+
+  return out;
+}
+
+function gather(values: Float64Array, map: Int32Array): Float64Array {
+  const out = new Float64Array(map.length);
+
+  for (let i = 0; i < out.length; i++) out[i] = values[map[i]];
+
+  return out;
+}
+
+const floats = (values: Values) => (values instanceof Float64Array ? values : Float64Array.from(values));
+
+/** Run a kernel on copies of the arrays. `out`, the last argument, is copied back. */
+function call(name: `gsa_${string}`, args: (Block | number | bigint)[], out: Float64Array): number {
+  if (!kernels) throw new Error("blood: call and await initBlood first");
+  const k = kernels;
+  const blocks: [number, Block][] = [];
+
+  try {
+    const flat = [...args, out].flatMap((a) => {
+      if (typeof a !== "object") return [a];
+      const at = k.blood_alloc(Math.max(a.byteLength, 1), 16) >>> 0;
+
+      if (at === 0) throw new Error(`blood: ${name} is out of memory`);
+      blocks.push([at, a]);
+
+      return [at, a.length];
+    });
+
+    // The memory can move while it grows, so the views are made after the last allocation.
+    for (const [at, a] of blocks) {
+      new Uint8Array(k.memory.buffer, at, a.byteLength).set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+    }
+
+    const code = k[name](...flat);
+    out.set(new Float64Array(k.memory.buffer, blocks[blocks.length - 1][0], out.length));
+
+    return code;
+  } catch (error) {
+    // After a trap the module's memory cannot be trusted. The next call must load it again.
+    if (error instanceof WebAssembly.RuntimeError) {
+      kernels = null;
+      started = null;
+      blocks.length = 0;
+      throw new Error(`blood: ${name} stopped, probably out of memory (${error.message})`);
+    }
+
+    throw error;
+  } finally {
+    for (const [at, a] of blocks) k.blood_free(at, Math.max(a.byteLength, 1));
+  }
+}
+
+function check(name: string, code: number): void {
+  if (code !== 0) throw new Error(`blood: ${name} refused its arguments (code ${code})`);
+}
+
+/** Rows of `x`, `(rows, d)`, checked against the outputs. */
+function countRows(method: string, d: number, x: Float64Array, y: Float64Array): number {
+  const n = x.length / d;
+
+  if (!Number.isInteger(n) || n === 0) throw new Error(`${method}: x length ${x.length} is not a multiple of D=${d}`);
+
+  if (y.length !== n) throw new Error(`${method}: x has ${n} rows but y has ${y.length} values`);
+
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Sobol
+// ---------------------------------------------------------------------------
+
+export interface AnalyzeSobolOptions {
+  calcSecondOrder?: boolean;
+  baseN?: number;
+  /** Maps each row of the Saltelli design to its output in `y`. */
+  expandedToUnique?: Int32Array;
+}
+
+/** S1 and ST (`saltelli-jansen`) of a design with `(D + 2)` rows per base point. */
+export function analyzeSobol(y: Values, nParams: number, options: AnalyzeSobolOptions = {}) {
+  if (options.calcSecondOrder) throw new Error("jaxgsa.sobol.analyze: calcSecondOrder=true is not supported yet");
+  const map = options.expandedToUnique;
+  const own = floats(y);
+  const expanded = map ? gather(own, map) : own;
+  const n = expanded.length / (nParams + 2);
+
+  if (!Number.isInteger(n) || n === 0) {
+    throw new Error(`jaxgsa.sobol.analyze: n_expanded=${expanded.length} is not a multiple of step=${nParams + 2}`);
+  }
+
+  if (options.baseN !== undefined && options.baseN !== n) {
+    throw new Error(`jaxgsa.sobol.analyze: baseN=${options.baseN} does not match the derived base_n=${n}`);
+  }
+
+  const out = new Float64Array(2 * nParams);
+  check("sobol", call("gsa_point", [expanded, BigInt(n), BigInt(nParams), 1n, 0], out));
+
+  return { S1: out.slice(0, nParams), ST: out.slice(nParams) };
+}
+
+// ---------------------------------------------------------------------------
+// Borgonovo
+// ---------------------------------------------------------------------------
+
+export interface BorgonovoOptions {
+  gridSize?: number;
+  bandwidth?: number | null;
+  nClasses?: number | null;
+}
+
+/** Row numbers in ascending order of input `k`; equal values keep their order. */
+function rowOrder(x: Float64Array, d: number, k: number): Int32Array {
+  const own = column(x, d, k);
+
+  return rowNumbers(own.length).sort((a, b) => own[a] - own[b]);
+}
+
+export function analyzeBorgonovo(problem: ProblemSpec, x: Values, y: Values, options: BorgonovoOptions = {}) {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("borgonovo", d, xs, ys);
+  const m = options.nClasses ?? Math.min(Math.ceil(n ** (2 / (7 + Math.tanh((1500 - n) / 500)))), 48);
+  const edges = Array.from({ length: m + 1 }, (_, c) => Math.floor((c / m) * n));
+  const sizes = edges.slice(1).map((edge, c) => edge - edges[c]);
+  const width = Math.max(...sizes);
+  const members = new Int32Array(d * m * width);
+  const counts = new BigInt64Array(d * m);
+  const constant: boolean[] = [];
+
+  for (let k = 0; k < d; k++) {
+    const order = rowOrder(xs, d, k);
+    constant.push(xs[order[0] * d + k] === xs[order[n - 1] * d + k]);
+
+    for (let c = 0; c < m; c++) {
+      members.set(order.subarray(edges[c], edges[c + 1]), (k * m + c) * width);
+      counts[k * m + c] = BigInt(sizes[c]);
+    }
+  }
+
+  const out = new Float64Array(2 * d + 2);
+
+  const code = call(
+    "gsa_borgonovo",
+    [
+      ys,
+      BigInt(n),
+      1n,
+      1n,
+      BigInt(d),
+      rowNumbers(n),
+      BigUint64Array.of(BigInt(d), BigInt(d), BigInt(m), BigInt(width)),
+      members,
+      counts,
+      BigInt(options.gridSize ?? 100),
+      options.bandwidth ?? NaN,
+      0.01,
+      NaN,
+    ],
+    out,
+  );
+
+  check("borgonovo", code);
+  const pick = (from: number) => out.slice(from, from + d).map((v, k) => (constant[k] ? 0 : v));
+
+  return { delta: pick(0), S1: pick(d) };
+}
+
+// ---------------------------------------------------------------------------
+// PAWN
+// ---------------------------------------------------------------------------
+
+export interface PawnOptions {
+  nClasses?: number;
+  statistic?: "median" | "max" | "mean";
+}
+
+/** The standard normal distribution function, to rounding: a series near 0, a continued fraction outside. */
+export function normalCdf(z: number): number {
+  const a = Math.abs(z);
+
+  if (!(a < Infinity)) return Number.isNaN(z) ? NaN : z > 0 ? 1 : 0;
+  const density = Math.exp(-0.5 * a * a) / Math.sqrt(2 * Math.PI);
+  let upper: number;
+
+  if (a < 3) {
+    let [term, sum] = [a, a];
+
+    for (let k = 3; term > 1e-17 * sum; k += 2) {
+      term *= (a * a) / k;
+      sum += term;
+    }
+
+    upper = 0.5 - density * sum;
+  } else {
+    let tail = a;
+
+    for (let k = 100; k > 0; k--) tail = a + k / tail;
+    upper = density / tail;
+  }
+
+  return z > 0 ? 1 - upper : upper;
+}
+
+/** The class of each value of an input: equal shares of its distribution, or `classes` when outside it. */
+function classesOf(spec: MarginalSpec, values: Float64Array, classes: number): Int32Array {
+  let share: (v: number) => number;
+
+  if (spec.kind === "categorical") throw new Error("pawn: categorical marginals are not yet ported");
+
+  if (spec.kind === "uniform") {
+    const scale = 1 / (spec.high - spec.low);
+    share = (v) => (v - spec.low) * scale;
+  } else {
+    const std = Math.sqrt(spec.variance);
+    const low = normalCdf(((spec.low ?? -Infinity) - spec.mean) / std);
+    const range = normalCdf(((spec.high ?? Infinity) - spec.mean) / std) - low;
+    share = (v) => (normalCdf((v - spec.mean) / std) - low) / range;
+  }
+
+  const out = new Int32Array(values.length);
+
+  for (let i = 0; i < out.length; i++) {
+    const u = share(values[i]);
+    out[i] = u >= 0 && u <= 1 ? Math.min(Math.floor(u * classes), classes - 1) : classes;
+  }
+
+  return out;
+}
+
+export function analyzePawn(problem: ProblemSpec, x: Values, y: Values, options: PawnOptions = {}) {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("pawn", d, xs, ys);
+  const classes = options.nClasses ?? 10;
+
+  if (!(classes >= 2)) throw new Error(`pawn: n_classes must be >= 2, got ${classes}`);
+  const own = new Int32Array(d * n);
+
+  for (let k = 0; k < d; k++) {
+    own.set(classesOf(problem.marginals[k], column(xs, d, k), classes), k * n);
+  }
+
+  const rows = rowNumbers(n);
+  const statistic = BigInt(["median", "max", "mean"].indexOf(options.statistic ?? "median"));
+  const pawn = new Float64Array(d);
+  check("pawn", call("gsa_pawn", [ys, own, rows, BigInt(n), BigInt(classes), statistic], pawn));
+
+  return { pawn };
+}
+
+// ---------------------------------------------------------------------------
+// Polynomial chaos and Shapley effects
+// ---------------------------------------------------------------------------
+
+export interface PceFitOptions {
+  order?: number;
+  ridge?: number;
+  fitRatio?: number;
+  diagnostics?: boolean;
+}
+
+/** Terms of total degree `degree` or less in `d` inputs. */
+function termCount(d: number, degree: number): number {
+  let count = 1;
+
+  for (let i = 1; i <= degree; i++) count = (count * (d + i)) / i;
+
+  return Math.round(count);
+}
+
+/** Degrees of each term, `(terms, d)`, by total degree and then in ascending order. */
+function multiIndex(d: number, degree: number): Int32Array {
+  const out = new Int32Array(termCount(d, degree) * d);
+  const own = new Int32Array(d);
+  let at = 0;
+
+  const fill = (k: number, left: number) => {
+    if (k === d - 1) {
+      own[k] = left;
+      out.set(own, at);
+      at += d;
+
+      return;
+    }
+
+    for (let v = 0; v <= left; v++) {
+      own[k] = v;
+      fill(k + 1, left - v);
+    }
+  };
+
+  for (let total = 0; total <= degree; total++) fill(0, total);
+
+  return out;
+}
+
+/** Inputs on the domain of their polynomials: [-1, 1] for uniform, standard normal for gaussian. */
+function reference(problem: ProblemSpec, x: Float64Array) {
+  const d = problem.names.length;
+  const out = new Float64Array(x.length);
+
+  const hermite = Int32Array.from(problem.marginals, (spec, k) => {
+    if (spec.kind === "categorical") {
+      throw new Error(`pce: parameter "${problem.names[k]}" is categorical; no polynomial family exists for it`);
+    }
+
+    if (spec.kind === "gaussian" && (spec.low !== undefined || spec.high !== undefined)) {
+      throw new Error(`pce: parameter "${problem.names[k]}" is a truncated gaussian, which is not yet ported`);
+    }
+
+    const [shift, scale] =
+      spec.kind === "uniform"
+        ? [(spec.low + spec.high) / 2, (spec.high - spec.low) / 2]
+        : [spec.mean, Math.sqrt(spec.variance)];
+
+    for (let i = k; i < x.length; i += d) out[i] = (x[i] - shift) / scale;
+
+    return spec.kind === "gaussian" ? 1 : 0;
+  });
+
+  return { out, hermite };
+}
+
+function fit(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions) {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("pce", d, xs, ys);
+  const most = Math.max(1, Math.floor((options.fitRatio ?? 0.5) * n));
+  let order = options.order ?? 3;
+
+  while (order > 1 && termCount(d, order) > most) order -= 1;
+  const { out: inputs, hermite } = reference(problem, xs);
+  const out = new Float64Array(3 * d + 3);
+  const args = [inputs, ys, hermite, multiIndex(d, order), BigInt(order), options.ridge ?? 1e-8];
+  const code = call("gsa_surrogate", args, out);
+
+  if (code === 2) throw new Error("pce: the inputs do not determine the polynomial terms. Add runs or lower the order.");
+  check("pce", code);
+  const [explainedVariance, cvRmse, stdY] = out.subarray(3 * d);
+
+  return {
+    S1: out.slice(0, d),
+    ST: out.slice(d, 2 * d),
+    Sh: out.slice(2 * d, 3 * d),
+    order,
+    diagnostics: options.diagnostics ? { explainedVariance, cvRmse, stdY } : undefined,
+  };
+}
+
+export function analyzePce(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions = {}) {
+  const { S1, ST, order, diagnostics } = fit(problem, x, y, options);
+
+  return { S1, ST, order, diagnostics };
+}
+
+/** Shapley effects of the same fit as {@link analyzePce}, with its S1 and ST. */
+export function analyzeShapleyPce(problem: ProblemSpec, x: Values, y: Values, options: PceFitOptions = {}) {
+  return fit(problem, x, y, options);
+}

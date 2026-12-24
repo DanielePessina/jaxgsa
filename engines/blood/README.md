@@ -80,6 +80,27 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 Without `build.py`, `uv build` gives the source distribution and the pure Python wheel, and neither
 contains a library. `scripts/check_dist.py` checks the files of a release.
 
+## In a browser
+
+`web` holds the first methods for a browser: Sobol, Borgonovo, PCE, Shapley effects from the PCE fit,
+and PAWN, in float64 on one thread. The functions in `web/src/index.ts` have the names, arguments and
+results of the jaxgsa studio's own functions. Morris, eFAST and Kucherenko have no Blood version, and
+asking for one raises an error.
+
+```ts
+await initBlood(new URL("jaxgsa_blood.wasm", import.meta.url));
+const { S1, ST } = analyzePce(problem, x, y, { order: 3 });
+```
+
+```sh
+uv run --script web/build.py    # web/dist/jaxgsa_blood.wasm and its licences, 139 kB (51 kB zipped)
+(cd ../../web && npm ci)        # once: the test borrows Vite, Playwright and the studio's functions
+node web/test/run.mjs           # compares both, and the pinned Python results, in Chrome
+```
+
+`web/kernels` holds what only the browser needs: small replacements for the BLAS and LAPACK routines,
+and the PCE fit. `web/build.py` takes the other kernels from `kernels`.
+
 ## Licences
 
 The kernels have jaxgsa's licence. The library contains parts of Blood's standard library, and a
