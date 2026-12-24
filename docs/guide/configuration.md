@@ -150,6 +150,10 @@ process then reads an entry that another process is still writing. The results
 are correct, and the finished entry is good. Fill the cache first to avoid the
 warning.
 
+If this process cannot write to the directory, `enable_compilation_cache` warns
+once. JAX then loads the kernels that are in the cache and stores no new ones, so
+a cache that you filled before still works.
+
 ### Fill the cache before the real runs
 
 This is useful for a container image, a CI job, or a cluster job with many
