@@ -468,18 +468,28 @@ def test_interval_covers_a_deterministic_relation():
     assert lo <= 1.0 <= hi
 
 
-def test_subsample_order_matches_a_stable_argsort():
-    """The integer sort keeps subsample order in ties, with NaN and -0 included."""
-    from jaxgsa._core.partition import _dense_ranks
-    from jaxgsa.rank._analyze import _subsample_order
+@pytest.mark.parametrize("ties", ["none", "small", "large"])
+@pytest.mark.parametrize("packed", [True, False])
+def test_subsample_order_matches_a_stable_argsort(ties, packed, monkeypatch):
+    """Without ties the order is read off the full one. Ties keep the subsample order."""
+    from jaxgsa.rank import _analyze
 
+    if not packed:
+        monkeypatch.setattr(_analyze, "_MAX_PACKED_ROWS", 100)
     rng = np.random.default_rng(0)
     X = rng.random((200, 4))
-    X[:, 1] = np.round(X[:, 1], 1)
-    X[:, 2] = 0.5
-    X[::3, 3], X[1::3, 3], X[5, 3] = -0.0, 0.0, np.nan
+    if ties == "small":
+        X[:, 1] = np.floor(rng.permutation(200) / 4)
+        X[[3, 90, 150], 2] = 0.25
+        X[[7, 8], 3] = np.nan
+    if ties == "large":
+        X[:, 1] = np.round(X[:, 1], 1)
+        X[:, 2] = 0.5
+        X[::3, 3], X[1::3, 3], X[5, 3] = -0.0, 0.0, np.nan
     X = jnp.asarray(X)
     rows = jnp.asarray(rng.permutation(200)[:160])
+    full = _analyze._full_order(X)
+    assert bool(full.small_ties) is (ties != "large")
     np.testing.assert_array_equal(
-        _subsample_order(_dense_ranks(X), rows), jnp.argsort(X[rows], axis=0, stable=True)
+        _analyze._subsample_order(X, full, rows), jnp.argsort(X[rows], axis=0, stable=True)
     )

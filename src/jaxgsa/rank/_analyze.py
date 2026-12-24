@@ -142,24 +142,99 @@ def _slice_width(
     return resolve_batch_size(_RANK_LIVE_ARRAYS * n_rows * itemsize, n_slices, slice_chunk_size)
 
 
-def _subsample_order(ranks: Array, rows: Array) -> Array:
+# Largest group of equal values that a subsample order handles without a sort.
+_MAX_SMALL_TIE = 4
+
+
+class _FullOrder(NamedTuple):
+    """The order of the full sample, from which each subsample's order is read.
+
+    Attributes:
+        order: Rows of the full sample sorted by each input, shape ``(N, D)``.
+        ranks: Dense ranks from :func:`jaxgsa._core.partition._dense_ranks`,
+            shape ``(N, D)``.
+        tied: ``tied[j - 1, i, d]`` is True if places ``i`` and ``i + j`` of
+            the order hold equal values, for ``j < _MAX_SMALL_TIE``. Shape
+            ``(_MAX_SMALL_TIE - 1, N, D)``.
+        small_ties: True if no value occurs more than ``_MAX_SMALL_TIE`` times
+            in an input (scalar). Rounding to float32 gives such ties by
+            chance.
+    """
+
+    order: Array
+    ranks: Array
+    tied: Array
+    small_ties: Array
+
+
+def _full_order(X: Array) -> _FullOrder:
+    """Sort the full sample once, for :func:`_subsample_order`."""
+    ranks = _dense_ranks(X)
+    order = jnp.argsort(X, axis=0, stable=True).astype(jnp.int32)
+    in_order = jnp.take_along_axis(ranks, order, axis=0)
+
+    def _equal(j: int) -> Array:
+        end = jnp.zeros((min(j, X.shape[0]), X.shape[1]), dtype=bool)
+        return jnp.concatenate([in_order[j:] == in_order[:-j], end])
+
+    tied = jnp.stack([_equal(j) for j in range(1, _MAX_SMALL_TIE)])
+    return _FullOrder(order, ranks, tied, ~jnp.any(_equal(_MAX_SMALL_TIE)))
+
+
+def _subsample_order(X: Array, full: _FullOrder, rows: Array) -> Array:
     """Sort the rows of a subsample by every input, ties in subsample order.
 
+    The subsample's rows come in the same order as in the full sample. So one
+    pass over the full order that skips the other rows gives the result, and
+    no sort is needed. Within a tie the pass has the order of the full sample.
+    Each row of a small tie is moved past the rows of its tie that are on the
+    wrong side of it. Data with a larger tie is sorted.
+
     Args:
-        ranks: Dense ranks of the full sample's inputs, shape ``(N, D)``, from
-            :func:`jaxgsa._core.partition._dense_ranks`, with ``N`` at most
-            ``_MAX_PACKED_ROWS``.
-        rows: Rows of the subsample, shape ``(m,)``.
+        X: Input samples, shape ``(N, D)``.
+        full: The order of the full sample, from :func:`_full_order`.
+        rows: Rows of the subsample, distinct, shape ``(m,)``.
 
     Returns:
-        ``jnp.argsort(X[rows], axis=0, stable=True)``, shape ``(m, D)``, from
-        a sort of the integers ``rank * N + position``. On a CPU that is 3x
-        faster than an argsort of floats.
+        ``jnp.argsort(X[rows], axis=0, stable=True)``, shape ``(m, D)``.
     """
-    n = jnp.uint32(ranks.shape[0])
-    position = jnp.arange(rows.shape[0], dtype=jnp.uint32)
-    keys = jax.lax.sort(ranks.T[:, rows] * n + position)  # (D, m)
-    return (keys % n).astype(jnp.int32).T
+    n, m = X.shape[0], rows.shape[0]
+
+    def skip(*, reorder_ties: bool) -> Array:
+        # Position of each full-sample row in the subsample, m if it is out.
+        position = jnp.full(n, m, dtype=jnp.int32).at[rows].set(jnp.arange(m, dtype=jnp.int32))
+
+        def one_input(order: Array, tied: Array) -> Array:
+            positions = position[order]
+            kept = positions < m
+            slot = jnp.cumsum(kept, dtype=jnp.int32) - 1
+            for j in range(1, min(_MAX_SMALL_TIE, n) if reorder_ties else 1):
+                # A row that is out has the largest position, m, so as the
+                # second of a pair it never swaps. As the first it must not
+                # move the other.
+                swapped = tied[j - 1, :-j] & kept[:-j] & (positions[:-j] > positions[j:])
+                none = jnp.zeros(j, dtype=jnp.int32)
+                step = swapped.astype(jnp.int32)
+                slot = slot + jnp.concatenate([step, none]) - jnp.concatenate([none, step])
+            # A row that is out writes to the spare last slot.
+            slot = jnp.where(kept, slot, m)
+            return jnp.zeros(m + 1, dtype=jnp.int32).at[slot].set(positions)[:m]
+
+        return jax.vmap(one_input, in_axes=(1, 2), out_axes=1)(full.order, full.tied)
+
+    def sort() -> Array:
+        if n > _MAX_PACKED_ROWS:
+            return jnp.argsort(X[rows], axis=0, stable=True).astype(jnp.int32)
+        # A sort of the integers rank * N + position. On a CPU that is 3x
+        # faster than an argsort of floats.
+        position = jnp.arange(m, dtype=jnp.uint32)
+        keys = jax.lax.sort(full.ranks.T[:, rows] * jnp.uint32(n) + position)  # (D, m)
+        return (keys % jnp.uint32(n)).astype(jnp.int32).T
+
+    # The cheapest route for the data: no tie, small ties only, or a larger tie.
+    route = jnp.where(jnp.any(full.tied), jnp.where(full.small_ties, 1, 2), 0)
+    routes = (partial(skip, reorder_ties=False), partial(skip, reorder_ties=True), sort)
+    return jax.lax.switch(route, routes)
 
 
 def _rank_columns(
@@ -167,7 +242,7 @@ def _rank_columns(
     Y_cols: Array,
     width: int,
     rows: Array | None = None,
-    ranks: Array | None = None,
+    full: _FullOrder | None = None,
 ) -> Array:
     """Compute rank-based first-order indices for every output column.
 
@@ -182,8 +257,8 @@ def _rank_columns(
         rows: Rows to keep, shape ``(m,)``, or ``None`` for all. A subsample
             gathers its rows inside each chunk, so no subsampled copy of the
             whole of ``Y`` is formed.
-        ranks: Dense ranks of ``X`` for :func:`_subsample_order`, or ``None``
-            to sort the values of ``X``. Read only with ``rows``.
+        full: The order of ``X`` for :func:`_subsample_order`. Needed with
+            ``rows``.
 
     Returns:
         Indices, shape ``(T * K, D)``. A column with zero variance gives
@@ -193,10 +268,9 @@ def _rank_columns(
     # every chunk.
     if rows is None:
         order = jnp.argsort(X, axis=0, stable=True)  # (N, D)
-    elif ranks is not None:
-        order = _subsample_order(ranks, rows)
     else:
-        order = jnp.argsort(X[rows], axis=0, stable=True)
+        assert full is not None
+        order = _subsample_order(X, full, rows)
 
     def one_chunk(cols: Array) -> Array:
         """Indices of one chunk of columns, shape ``(width, D)``."""
@@ -281,13 +355,13 @@ def _subsample_estimates(
     """
     n, T, K = Y_3d.shape
     Y_cols = Y_3d.reshape(n, T * K)
-    ranks = _dense_ranks(X) if n <= _MAX_PACKED_ROWS else None
+    full = _full_order(X)
 
     def draw(subkey: Array) -> Array:
         return jax.random.permutation(subkey, n)[:m]
 
     def estimate(rows: Array) -> Array:
-        return _rank_columns(X, Y_cols, width, rows, ranks).reshape(T, K, -1)
+        return _rank_columns(X, Y_cols, width, rows, full).reshape(T, K, -1)
 
     if draw_together:
         return jax.lax.map(estimate, jax.vmap(draw)(keys))
