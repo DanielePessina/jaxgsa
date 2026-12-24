@@ -64,6 +64,8 @@ export interface EstimateParts {
   centre: string;
   /** The one distance when both sides round to the same. Otherwise null. */
   same: string | null;
+  /** The ends of the interval, when the estimate lies outside it. Two distances with the same sign would mislead. Otherwise null. */
+  range: string | null;
   /** The two distances with their signs. */
   up: string;
   down: string;
@@ -75,11 +77,13 @@ export interface EstimateParts {
  * Write `value` with the distances to `low` and `high`. All parts share their
  * decimals and their power of ten. A distance that is too small for the
  * decimals reads "<0.0001" and never 0, and so does the estimate. The value can lie outside the
- * interval. Then both distances have the same sign.
+ * interval. Then `range` gives its two ends.
  */
 export function estimateParts(value: number, low: number, high: number, decimals = 3): EstimateParts | null {
   if (![value, low, high].every(Number.isFinite)) return null;
-  const [up, down] = [high - value, low - value];
+  // Two numbers that differ only by rounding are the same place.
+  const from = (end: number) => (Math.abs(end - value) <= 1e-12 * Math.abs(value) ? 0 : end - value);
+  const [up, down] = [from(high), from(low)];
   const largest = Math.max(Math.abs(value), Math.abs(up), Math.abs(down));
   const exponent = needsPower(largest) ? exponentOf(largest) : null;
   const [v, u, d] = [value, up, down].map((x) => (exponent === null ? x : x / 10 ** exponent));
@@ -97,10 +101,12 @@ export function estimateParts(value: number, low: number, high: number, decimals
   };
 
   const [above, below] = [size(u), size(d)];
+  const written = (x: number) => (x < 0 ? `${size(x).startsWith("<") ? ">" : ""}${MINUS}${size(x).replace("<", "")}` : size(x));
 
   return {
     // An estimate that is too small for the decimals has a size, like a distance. It never reads 0.
-    centre: v < 0 ? `${size(v).startsWith("<") ? ">" : ""}${MINUS}${size(v).replace("<", "")}` : size(v),
+    centre: written(v),
+    range: u < 0 || d > 0 ? `${written(v + d)} to ${written(v + u)}` : null,
     same: u >= 0 && d <= 0 && above === below ? above : null,
     up: `${u < 0 ? MINUS : "+"}${above}`,
     down: `${d > 0 ? "+" : MINUS}${below}`,

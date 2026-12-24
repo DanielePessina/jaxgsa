@@ -31,7 +31,7 @@ describe("estimateParts", () => {
     const p = estimateParts(value, low, high, decimals);
 
     if (!p) return null;
-    const inner = p.same === null ? `${p.centre} ${p.up} ${p.down}` : `${p.centre} ± ${p.same}`;
+    const inner = p.range !== null ? `${p.centre} (${p.range})` : p.same === null ? `${p.centre} ${p.up} ${p.down}` : `${p.centre} ± ${p.same}`;
 
     return p.exponent === null ? inner : `(${inner}) e${p.exponent}`;
   };
@@ -47,8 +47,10 @@ describe("estimateParts", () => {
     ["never a distance of zero that is not zero", 0.5, 0.499999, 0.500001, "0.5000 ± <0.0001"],
     ["a true zero", 0, 0, 0, "0 ± 0"],
     ["a small value in a wide interval", 0.0004, -0.0016, 0.0024, "0.0004 ± 0.0020"],
-    ["a value below its interval", 0.036, 0.048, 0.1, "0.036 +0.064 +0.012"],
-    ["a value above its interval", 0.1, 0.05, 0.08, "0.100 −0.020 −0.050"],
+    ["a value below its interval", 0.036, 0.048, 0.1, "0.036 (0.048 to 0.100)"],
+    ["a value above its interval", 0.1, 0.05, 0.08, "0.100 (0.050 to 0.080)"],
+    ["a value outside, all with one power of ten", 1e-4, 2e-4, 4e-4, "(1.0 (2.0 to 4.0)) e-4"],
+    ["a value that is outside by rounding only", 0.5, 0.5 + 1e-16 * 4, 0.6, "0.500 +0.100 −0"],
     ["large values", 1.2e6, 1.1e6, 1.3e6, "(1.20 ± 0.10) e6"],
     ["nothing without an interval", 0.5, NaN, NaN, null],
   ])("%s", (_, value, low, high, want) => {

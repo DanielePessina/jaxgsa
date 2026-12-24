@@ -8,7 +8,9 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 
 The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
 
-The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
+The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. When the estimate lies outside its interval, the two ends stand in brackets. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
+
+"About these results" under the plot holds the notes: how to read the columns, which rows are used, and which methods are left out and why. Its line always counts the rows and methods that are left out.
 
 The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 
@@ -72,6 +74,12 @@ Time from opening a file to all automatic results, measured once on an Apple M1 
 The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. `range.golden.json` pins that case. `scripts/pce_range_golden.py` makes it.
 
 PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
+
+## Help and walkthrough
+
+`HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic. "Help" and "Show me around" stand in the header, with and without a table.
+
+`tour.ts` holds the walkthrough. It uses driver.js (MIT), which loads only when the walkthrough starts. Each stop points at an element with a `data-tour` attribute. A stop without its element is left out. Without a table, the walkthrough loads the first example. It never replaces a table.
 
 ## Intervals
 

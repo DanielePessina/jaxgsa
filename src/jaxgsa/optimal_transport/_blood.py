@@ -112,6 +112,9 @@ def class_costs(
     solve = load_engine("blood", _METHOD).ot
     cloud, rows = host_outputs(Z, _METHOD), np.asarray(all_idx)
     n = cloud.shape[0]
+    # The variance of equal points can round to a little above 0, as in the JAX kernel.
+    point = np.unique(cloud, axis=0, return_inverse=True)[1].reshape(-1)[rows]
+    constant = (point == point[:, :1]).all(axis=1)
     parts = []
     for group in groups:
         members, sizes = _whole(group, len(rows))
@@ -131,7 +134,7 @@ def class_costs(
                 jnp.asarray(advective, Z.dtype),
                 jnp.asarray(sizes / n, Z.dtype),
                 (~(error <= tol)).sum(axis=(1, 2)),
-                jnp.asarray(V, Z.dtype),
+                jnp.asarray(np.where(constant & np.isfinite(V), 0.0, V), Z.dtype),
             )
         )
     return parts
