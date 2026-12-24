@@ -336,7 +336,8 @@ def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
     """Warn when the order-2 terms of a fit are solved in float32.
 
     The public entry points call this, not the fit, so a bootstrap gives one
-    warning and not one per draw. Under a JAX transform it runs once per
+    warning and not one per draw. Irregular outputs give one per output,
+    because each has its own fit. Under a JAX transform it runs once per
     trace. It reads dtypes and shapes only, so tracers are fine.
 
     Args:
@@ -352,11 +353,16 @@ def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
         remedy = "Turn on jax_enable_x64, or call it outside the transform"
     else:
         where = "on a device that is not a CPU"
-        remedy = "Turn on jax_enable_x64 and pass float64 arrays, or run it on the CPU"
+        remedy = (
+            "Pass float64 arrays"
+            if x64_enabled()
+            else "Turn on jax_enable_x64 and pass float64 arrays"
+        )
+        remedy += ", or run it on the CPU"
     warnings.warn(
         f"{method}: this order=2 fit runs in float32, because it runs {where}. Rounding "
-        "errors in the pair terms can make the indices and their gradients clearly wrong: "
-        "errors of up to 0.8 in an index were measured. "
+        "errors in the pair terms can make the indices and their gradients clearly wrong. When "
+        "the data fill a small part of the bounds, the indices can be useless, even infinite. "
         f"{remedy}, to fit in float64. order=1 does not have this problem.",
         stacklevel=_user_stacklevel() - 1,  # it counts for a helper of this function
         category=JaxgsaWarning,
@@ -1579,7 +1585,8 @@ def _analyze_hdmr_core(
     T, K_out = core.Sa.shape[:2]
     term_labels = _build_term_labels(problem, tuple(range(problem.n_params)), core.c2, core.c3)
     if (msg := ridge_loss_warning(core.ridge_loss, ridge, term_labels)) is not None:
-        warnings.warn(msg, stacklevel=3, category=JaxgsaWarning)
+        # Shapley and irregular outputs also come through here, so count the frames.
+        warnings.warn(msg, stacklevel=_user_stacklevel() - 1, category=JaxgsaWarning)
 
     # Bundle all fitted state needed to reconstruct predictions at new points.
     fit_state: _HDMRFit = {

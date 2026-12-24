@@ -139,7 +139,7 @@ def test_another_device_warns_once_and_not_per_draw(module, x64, not_a_cpu):
     assert found[0].filename == __file__
     text = str(found[0].message)
     assert text.startswith(f"jaxgsa.{module.__name__.rsplit('.', 1)[-1]}")
-    assert "not a CPU" in text and "pass float64 arrays" in text
+    assert "not a CPU" in text and "pass float64 arrays" in text.lower()
 
 
 def test_float64_data_on_another_device_is_silent(not_a_cpu):
@@ -158,3 +158,12 @@ def test_a_wrong_argument_gives_its_error_and_no_warning():
                 jax.jit(lambda a, b: hdmr.indices(PROBLEM, a, b, order=3))(X, Y)
 
         assert _messages(bad) == []
+
+
+def test_x64_on_is_not_told_to_turn_it_on(not_a_cpu):
+    with jax.enable_x64(True):
+        X, Y = _data()
+        found = _messages(lambda: hdmr.analyze(PROBLEM, X, Y, verbose=False))
+    assert len(found) == 1
+    assert "Turn on" not in str(found[0].message)
+    assert "Pass float64 arrays" in str(found[0].message)

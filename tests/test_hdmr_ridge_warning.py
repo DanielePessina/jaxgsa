@@ -122,3 +122,17 @@ def test_indices_stay_silent_and_traceable():
         return hdmr.indices(problem, x, y, ridge=1e-2).ST
 
     assert not _ridge_warnings(lambda: (total(X), jax.jit(total)(X)))[1]
+
+
+@pytest.mark.parametrize("module", [hdmr, shapley], ids=["hdmr", "shapley"])
+def test_irregular_outputs_warn_on_the_callers_line(module):
+    """Each output has its own fit, so each gives its own warning."""
+    problem, X, y = _data("ishigami")
+    problem = problem.with_output_names(("a", "b"))
+    Y = {"a": (np.arange(1.0), y[:, None]), "b": (np.arange(2.0), np.stack([y, y], axis=1))}
+    kwargs = {"backend": "hdmr"} if module is shapley else {}
+    _, caught = _ridge_warnings(
+        lambda: module.analyze(problem, X, Y, ridge=1e-2, verbose=False, **kwargs)
+    )
+    assert len(caught) == 2
+    assert all(w.filename == __file__ for w in caught)

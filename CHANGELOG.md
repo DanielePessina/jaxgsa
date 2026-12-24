@@ -4,7 +4,7 @@
 
 ### Added
 
-- `hdmr` and `shapley` with `backend="hdmr"` warn when an `order=2` fit runs in float32: inside a JAX transform with `jax_enable_x64` off, or on a device that is not a CPU. Rounding errors can make such indices clearly wrong. On Ishigami inside `jax.jit`, `ST` was wrong by 0.03 at the default ridge and by 0.32 at `ridge=0.01`. With `jax_enable_x64` on, the fit runs in float64 on the CPU. The warning appears once per call or trace. No index changes.
+- `hdmr` and `shapley` with `backend="hdmr"` warn when an `order=2` fit runs in float32: inside a JAX transform with `jax_enable_x64` off, or on a device that is not a CPU. Rounding errors can make such indices clearly wrong. On Ishigami inside `jax.jit`, `ST` was wrong by 0.03 at the default ridge and by 0.32 at `ridge=0.01`. When the data fill a small part of the bounds, the indices can be useless, even infinite. With `jax_enable_x64` on, the fit runs in float64 on the CPU. The warning appears once per call or trace, and once per output when the outputs have different time points. No index changes.
 - `hdmr.analyze` warns when a `ridge` above the default (1e-6) removes a clear part of an effect, and names the terms. A large ridge flattens effects that change direction over the range of an input: on Ishigami, `ridge=0.01` lowers `S` of `x2` from 0.37 to 0.01. The check reads the loss from the matrices of the fit, with no second fit. It costs nothing at the default ridge, and no index changes.
 
 ### Fixed

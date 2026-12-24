@@ -372,6 +372,43 @@ def _first_order_loss(
     return _ridge_loss(G1_diag, partial_residual, ridge, floor, noise), noise
 
 
+@jax.jit
+def _append_pair_loss(
+    losses: list[Array],
+    BtB: Array,
+    rhs: Sequence[Array],
+    ridge: float,
+    raw_scale: Array,
+    noise: list[Array],
+) -> list[Array]:
+    """Append :func:`_ridge_loss` of the pair terms to the first-order losses.
+
+    Args:
+        losses: First-order loss per lane chunk, shape ``(cs, n1)`` each.
+        BtB: Projected pair Gram blocks, shape ``(n2, m2, m2)``.
+        rhs: Projected pair moments per lane chunk, shape ``(cs, n2, m2)`` each.
+        ridge: Relative ridge.
+        raw_scale: Scale of the pair blocks before the projection, shape ``(n2,)``.
+        noise: Residual variance per lane chunk, shape ``(cs,)`` each.
+
+    Returns:
+        The losses with shape ``(cs, n1 + n2)`` each.
+    """
+    floor = jnp.sqrt(jnp.finfo(BtB.dtype).eps) * raw_scale
+    return [
+        jnp.concatenate([lost, _ridge_loss(BtB, r, ridge, floor, left)], axis=1)
+        for lost, r, left in zip(losses, rhs, noise, strict=True)
+    ]
+
+
+@functools.partial(jax.jit, static_argnums=3)
+def _loss_share(losses: list[Array], variances: list[Array], N: int, L: int) -> Array:
+    """Return the losses of the first ``L`` lanes as shares of the output variance."""
+    return jnp.concatenate(
+        [lost / (N * V[:, None]) for lost, V in zip(losses, variances, strict=True)]
+    )[:L]
+
+
 @lru_cache(maxsize=32)
 def _get_gram_backfit(m1: int, n1: int, max_iter: int, ridge: float):
     """Build and cache the vmapped Gram-space first-order backfit.
@@ -2284,11 +2321,7 @@ def _fit_hdmr(
                 G1_flat, G12, A, BtB, BtY, b1res_chunks, C1_chunks
             )
             if check_ridge and ridge >= term_ridge:
-                floor = jnp.sqrt(jnp.finfo(dtype).eps) * raw_scale
-                losses = [
-                    jnp.concatenate([lost, _ridge_loss(BtB, r, ridge, floor, left)], axis=1)
-                    for lost, r, left in zip(losses, rhs, noise, strict=True)
-                ]
+                losses = _append_pair_loss(losses, BtB, rhs, ridge, raw_scale, noise)
             C2_stack: Array | None = None
             if dense:
                 C2_stack = _dense_pair_solve(
@@ -2420,9 +2453,5 @@ def _fit_hdmr(
         f0=f0,
         streamed=b < N,
         pair_rel=pair_rel,
-        ridge_loss=jnp.concatenate(
-            [lost / (N * V[:, None]) for lost, V in zip(losses, V_chunks, strict=True)]
-        )[:L]
-        if check_ridge
-        else None,
+        ridge_loss=_loss_share(losses, V_chunks, N, L) if check_ridge else None,
     )

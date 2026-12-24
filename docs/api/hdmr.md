@@ -132,47 +132,56 @@ transform, such as `jax.jit`, `jax.vmap`, `jax.jacfwd` or `jax.lax.map`, when
 `jax_enable_x64` is off. The same holds for `jaxgsa.shapley.indices` with
 `backend="hdmr"`. While that setting is off, JAX cannot compile a float64
 computation that it has transformed. With `jax_enable_x64` on, the fit runs in
-float64 everywhere, and a call inside a transform gives the same result as a
-plain call.
+float64 on the CPU, and a call inside a transform gives the same result as a
+plain call. On another device, float32 arrays stay float32, also with that
+setting on.
 
 ### Order 2 in float32
 
 ::: warning
 An `order=2` fit that runs in float32 can give clearly wrong indices, because
-of rounding errors. jaxgsa warns when it happens.
+of rounding errors. When the data fill a small part of the bounds, the indices
+can be useless, even infinite. jaxgsa warns when an `order=2` fit runs in float32.
 :::
 
 It happens in two cases:
 
 - The call is inside a JAX transform, and `jax_enable_x64` is off. Turn on
   `jax_enable_x64`, or call the function outside the transform.
-- The arrays are float32 and are on a device that is not a CPU. Turn on
-  `jax_enable_x64` and pass float64 arrays, or run the fit on the CPU.
+- The arrays are float32 and are on a device that is not a CPU. Pass float64
+  arrays, which needs `jax_enable_x64`, or run the fit on the CPU.
 
 The warning appears once per call, and under `jax.jit` once per trace. A second
 call of the same compiled function does not repeat it. A plain call on the CPU
-does not give it.
+does not give it. When the outputs have different time points, each output has
+its own fit and its own warnings.
 
 This table compares a float32 call inside `jax.jit` with the same data fitted in
-float64, on the CPU:
+float64, on the CPU. Each row gives the largest error of four samples:
 
-| Data | `ridge` | Largest difference in `S` | Largest difference in `ST` |
+| Data | `ridge` | Largest error in `S` | Largest error in `ST` |
 |---|---|---|---|
-| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.02 | 0.03 |
+| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.03 | 0.03 |
 | The same | `0.001` | 0.09 | 0.23 |
 | The same | `0.01` | 0.14 | 0.32 |
-| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.18 | 0.18 |
-| Product of two inputs, 15 inputs, `N = 300` | `1e-6` (default) | 0.42 | 0.36 |
-| The same, but the data of each input fill 2% of its bounds | `1e-6` (default) | 0.82 | 0.78 |
+| Ishigami plus `x4 * x5` and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.13 | 0.13 |
+| `x1 * x2`, 15 inputs, `N = 300` | `1e-6` (default) | 0.07 | 0.06 |
+| The same, but the data of each input fill 2% of the bounds | `1e-6` (default) | 2e37 | 4e37 |
 
-These are cases with large errors. In 56 groups of test fits, the largest error
-was below 0.01 in 20 groups and above 0.1 in 18. Fits on other devices were not
-measured.
+::: details The data of the table
+The samples are `U = numpy.random.default_rng(seed).random((N, D))` for `seed` 0
+to 3. Ishigami uses `X = -pi + 2 * pi * U`, with the bounds `(-pi, pi)`. The
+noise is standard normal, from `default_rng(100 + seed)`. The product uses the
+bounds `(0, 1)`, with `X = U` and `X = 0.5 + 0.02 * (U - 0.5)`.
+:::
 
-Gradients have the same error, and it can change their sign. With 8 inputs and
-`N = 300`, a gradient of `ST` with a true size of 0.45 was wrong by 0.73. An
-output with a standard deviation below about 1e-19 gives NaN there, because its
-variance underflows in float32. A float64 fit avoids all of this.
+The error depends on the data in a way that is hard to predict. In the last row,
+two of the four samples had errors of 0.2 and 0.002 in `ST`. Fits on other
+devices were not measured.
+
+Gradients have the same error, and it can change their sign. An output with a
+standard deviation below about 1e-19 gives NaN there, because its variance
+underflows in float32. A float64 fit avoids all of this.
 
 An `order=1` fit does not have this problem. In 126 fits with 3 to 25 inputs, the
 largest difference in `S` was 0.002.

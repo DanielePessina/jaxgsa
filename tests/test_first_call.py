@@ -53,7 +53,7 @@ def test_a_repeated_hdmr_call_compiles_nothing_large_again():
     solves = ("_projected_pair_system", "_first_order_system", "_fold_projection")
     # The first ridge above the default compiles the check of its loss, once.
     names = _compiled(fit(ridge=1e-4))
-    assert len(names) < 15
+    assert len(names) < 7  # one at a time, the steps of the check were 10 programs
     assert not any(solve in " ".join(names) for solve in solves)
     # The ridge is a constant of the two first-order and pair solvers only.
     assert len(_compiled(fit(ridge=1e-3))) <= 2
