@@ -157,11 +157,11 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   // One height from the start, so the rows and the plot stay in place while results and intervals arrive.
   const height = tall ? "h-[61px]" : "h-[29px]";
   const narrow = columns.length > 4;
-  const line = CALM ? "px-3 align-top" : "border-l px-2.5 align-top first:border-l-0";
+  const line = `${CALM ? "" : "border-l first:border-l-0"} ${narrow ? "px-1.5" : CALM ? "px-3" : "px-2.5"} align-top`;
 
   const head = (c: GridColumn): ReactNode => (
     <div className="flex h-full flex-col items-start gap-1 py-2 text-xs font-normal text-muted-foreground">
-      <span className="flex w-full items-center gap-1" data-tour={c === columns[0] ? "method" : undefined}>
+      <span className={`flex w-full items-center ${narrow ? "gap-0.5" : "gap-1"}`} data-tour={c === columns[0] ? "method" : undefined}>
         {c.first && (
           <button type="button" onClick={() => onOpen(c.state.method)} className="min-w-0 cursor-pointer truncate rounded-sm text-sm font-semibold text-foreground underline decoration-foreground/35 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring">
             <span className="sr-only">Details of </span>{c.state.title}
@@ -187,7 +187,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
 
   return (
     <div data-tour="grid" className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
-      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * 128 }}>
+      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * (narrow ? 120 : 128) }}>
         <thead className="sticky top-0 z-10 bg-card">
           <tr>
             <th className={`${narrow ? "w-32" : "w-36"} sticky left-0 border-b bg-card px-3 align-bottom text-xs font-normal text-muted-foreground`}><span className="block pb-2">Input</span></th>
