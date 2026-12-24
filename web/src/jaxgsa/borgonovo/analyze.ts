@@ -18,13 +18,13 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 
 const SQRT_2PI = Math.sqrt(2 * Math.PI);
 
-const DEGENERATE_BW_TOL = 1e-2;
+export const DEGENERATE_BW_TOL = 1e-2;
 
-const DEGENERATE_BW_FRACTION = 0.1;
+export const DEGENERATE_BW_FRACTION = 0.1;
 
 const MAX_CLASSES = 48;
 
-const DEFAULT_GRID_SIZE = 100;
+export const DEFAULT_GRID_SIZE = 100;
 
 export interface BorgonovoOptions {
   /** Number of output-grid points for the KDE (default 100). */
@@ -55,7 +55,7 @@ function countDifferent(values: Float64Array): number {
 }
 
 /** Silverman rule `(0.75 * counts)**(-0.2) * std` (`_kde_bandwidths`). */
-function kdeBandwidth(counts: number, std: number, factor: number | null): number {
+export function kdeBandwidth(counts: number, std: number, factor: number | null): number {
   const f = factor ?? Math.pow(0.75 * counts, -0.2);
 
   return f * std;
@@ -127,7 +127,7 @@ function trapezoid(f: Float64Array, grid: Float64Array): number {
 }
 
 /** Plischke heuristic class count (`_plischke_n_classes`). */
-function plischkeNClasses(N: number): number {
+export function plischkeNClasses(N: number): number {
   const exponent = 2 / (7 + Math.tanh((1500 - N) / 500));
 
   return Math.min(Math.ceil(Math.pow(N, exponent)), MAX_CLASSES);

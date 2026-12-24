@@ -9,12 +9,18 @@
 
 import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
+import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
+import { bootstrapKucherenko } from "@/jaxgsa/kucherenko/bootstrap";
 import { analyzeMorris } from "@/jaxgsa/morris/analyze";
+import { bootstrapMorris } from "@/jaxgsa/morris/bootstrap";
 import { analyzePawn } from "@/jaxgsa/pawn/analyze";
+import { bootstrapPawn } from "@/jaxgsa/pawn/bootstrap";
+import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
+import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
 import type { Kernels } from "./kernels";
 
 let started: Promise<void> | null = null;
@@ -45,6 +51,14 @@ export const jaxKernels: Kernels = {
   surrogate: (problem, x, ys, order) => ys.map((y) => analyzeShapleyPce(problem, x, y, { order, diagnostics: true })),
   borgonovo: analyzeBorgonovo,
   pawn: analyzePawn,
+  intervals: {
+    sobol: (design, y, options) => bootstrapSobol(y, design.nParams, design.expandedToUnique, options),
+    morris: bootstrapMorris,
+    kucherenko: bootstrapKucherenko,
+    surrogate: bootstrapSurrogate,
+    borgonovo: bootstrapBorgonovo,
+    pawn: bootstrapPawn,
+  },
 };
 
 export async function loadJax(): Promise<Kernels> {

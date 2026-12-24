@@ -15,6 +15,17 @@ import type { MethodState } from "./useAnalyses";
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
   m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
+const intervalText = ({ low, high }: { low?: Float64Array; high?: Float64Array }, i: number) =>
+  low && high && Number.isFinite(low[i]) ? `, 95% interval ${indexText(low[i], 3)} to ${indexText(high[i], 3)}` : "";
+
+/** The interval as a thin line along the bar. */
+function Range({ low = NaN, high = NaN, top }: { low?: number; high?: number; top: number }) {
+  if (!Number.isFinite(low) || !Number.isFinite(high) || top <= 0) return null;
+  const from = Math.max(0, low) / top;
+
+  return <span aria-hidden className="absolute inset-y-0 my-auto h-px bg-foreground" style={{ left: `${100 * from}%`, width: `${100 * Math.max(0, high / top - from)}%` }} />;
+}
+
 export function Compare({ engine, methods, output, inputs }: { engine: string; methods: MethodState[]; output: string; inputs: string[] }) {
   const [by, setBy] = useState<string | null>(null);
 
@@ -22,7 +33,7 @@ export function Compare({ engine, methods, output, inputs }: { engine: string; m
     const facts = METHOD_FACTS[m.method];
     const main = sliceOf(m, output)?.columns.find((c) => c.key === facts.main);
 
-    return main ? [{ key: m.method, title: facts.title, index: main.label, values: main.values, places: ranks(main.values), time: durationText(m.result?.milliseconds ?? 0), top: Math.max(...Array.from(main.values).filter(Number.isFinite), 0) }] : [];
+    return main ? [{ key: m.method, title: facts.title, index: main.label, values: main.values, low: main.low, high: main.high, places: ranks(main.values), time: durationText(m.result?.milliseconds ?? 0), top: Math.max(...[...main.values, ...(main.high ?? [])].filter(Number.isFinite), 0) }] : [];
   });
 
   const sorted = columns.find((c) => c.key === by) ?? columns[0];
@@ -34,6 +45,7 @@ export function Compare({ engine, methods, output, inputs }: { engine: string; m
       <p className="text-sm text-muted-foreground">
         # is the rank of the input in that method. A bar compares the inputs within one method. The methods measure different things, so their numbers are not on one scale.
         {columns.some((c) => c.key === "borgonovo" || c.key === "pawn") && " delta and PAWN stay a little above 0 for an input without any effect."}
+        {columns.some((c) => c.low) && " The thin line on a bar is its 95% interval."}
       </p>
       <Table className="**:data-[slot=table-cell]:px-1.5 **:data-[slot=table-head]:px-1.5 **:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:last:pr-0">
         <TableHeader>
@@ -57,15 +69,16 @@ export function Compare({ engine, methods, output, inputs }: { engine: string; m
                 <TableCell key={c.key} className="min-w-16">
                   <Meter.Root
                     value={Math.max(0, c.values[i] || 0)} max={c.top || 1} aria-label={`${inputs[i]}, ${c.title}`}
-                    getAriaValueText={() => `${indexText(c.values[i])}, rank ${c.places[i] ?? "none"}`}
+                    getAriaValueText={() => `${indexText(c.values[i])}, rank ${c.places[i] ?? "none"}${intervalText(c, i)}`}
                     className="flex flex-col gap-1"
                   >
                     <span className="flex items-baseline justify-between gap-1">
                       <span className="tabular-nums">{indexText(c.values[i], 2)}</span>
                       <span className="text-xs text-muted-foreground tabular-nums">{c.places[i] === null ? "" : `#${c.places[i]}`}</span>
                     </span>
-                    <Meter.Track className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <Meter.Track className="relative h-1.5 overflow-hidden rounded-full bg-muted">
                       <Meter.Indicator className="h-full rounded-full bg-chart-1" />
+                      <Range low={c.low?.[i]} high={c.high?.[i]} top={c.top} />
                     </Meter.Track>
                   </Meter.Root>
                 </TableCell>

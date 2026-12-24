@@ -10,12 +10,14 @@ import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
 import { sample, type SobolDesign } from "@/jaxgsa/sobol/sample";
 import { type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels } from "./kernels";
+import { failedOutput, throwIfAllFailed, together } from "./perOutput";
 import { efastLowNWarning, pceFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   AnalysisSettings,
   DesignConfig,
   DesignMethod,
+  FailedOutput,
   EfastConfig,
   GeneratedDesign,
   GivenDataMethod,
@@ -23,6 +25,7 @@ import type {
   MorrisConfig,
   ResultSlice,
   SobolConfig,
+  YColumn,
   YData,
 } from "./model";
 import { yColumnLabel } from "./model";
@@ -127,8 +130,7 @@ export function generateDesign(
         ["n_runs", String(nRuns)],
       ],
       notes: [
-        "eFAST has no bootstrap by design: a search curve is an ordered sweep, " +
-          "so dropping a point changes what the Fourier transform computes.",
+        "eFAST has no interval, because each input has one search curve and there is nothing to resample.",
       ],
     };
   }
@@ -180,65 +182,72 @@ export async function analyzeGenerated(
   onSlice?: OnSlice,
 ): Promise<AnalysisResult> {
   const params = gen.problem.names;
+  const failed: FailedOutput[] = [];
   const slices: ResultSlice[] = [];
 
   for (const [k, col] of y.columns.entries()) {
     onSlice?.(k, y.columns.length);
 
-    if (gen.method === "sobol") {
-      // SAFETY: the generated design's method discriminator matches its Sobol port.
-      const design = gen.port as SobolDesign;
+    try {
+      if (gen.method === "sobol") {
+        // SAFETY: the generated design's method discriminator matches its Sobol port.
+        const design = gen.port as SobolDesign;
 
-      const { S1, ST } = kernels.sobol(design, col.values);
+        const { S1, ST } = kernels.sobol(design, col.values);
 
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "S1", label: "S1", values: S1 },
-          { key: "ST", label: "ST", values: ST },
-        ],
-      });
-    } else if (gen.method === "morris") {
-      // SAFETY: the generated design's method discriminator matches its Morris port.
-      const design = gen.port as MorrisDesign;
-      const { mu, mu_star, sigma } = kernels.morris(design, col.values);
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "mu", label: "mu", values: mu },
-          { key: "mu_star", label: "mu*", values: mu_star },
-          { key: "sigma", label: "sigma", values: sigma },
-        ],
-      });
-    } else if (gen.method === "efast") {
-      // SAFETY: the generated design's method discriminator matches its eFAST port.
-      const design = gen.port as EfastDesign;
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [
+            { key: "S1", label: "S1", values: S1 },
+            { key: "ST", label: "ST", values: ST },
+          ],
+        });
+      } else if (gen.method === "morris") {
+        // SAFETY: the generated design's method discriminator matches its Morris port.
+        const design = gen.port as MorrisDesign;
+        const { mu, mu_star, sigma } = kernels.morris(design, col.values);
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [
+            { key: "mu", label: "mu", values: mu },
+            { key: "mu_star", label: "mu*", values: mu_star },
+            { key: "sigma", label: "sigma", values: sigma },
+          ],
+        });
+      } else if (gen.method === "efast") {
+        // SAFETY: the generated design's method discriminator matches its eFAST port.
+        const design = gen.port as EfastDesign;
 
-      const { S1, ST } = await kernels.efast(design, col.values);
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "S1", label: "S1", values: S1 },
-          { key: "ST", label: "ST", values: ST },
-        ],
-      });
-    } else {
-      // SAFETY: the remaining generated design is Kucherenko by the DesignMethod union.
-      const design = gen.port as KucherenkoDesign;
-      const { S1, ST } = kernels.kucherenko(design.samples, col.values, design.nParams);
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "S1", label: "S1", values: S1 },
-          { key: "ST", label: "ST", values: ST },
-        ],
-      });
+        const { S1, ST } = await kernels.efast(design, col.values);
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [
+            { key: "S1", label: "S1", values: S1 },
+            { key: "ST", label: "ST", values: ST },
+          ],
+        });
+      } else {
+        // SAFETY: the remaining generated design is Kucherenko by the DesignMethod union.
+        const design = gen.port as KucherenkoDesign;
+        const { S1, ST } = kernels.kucherenko(design.samples, col.values, design.nParams);
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [
+            { key: "S1", label: "S1", values: S1 },
+            { key: "ST", label: "ST", values: ST },
+          ],
+        });
+      }
+    } catch (err) {
+      failed.push(failedOutput(col, err instanceof Error ? err.message : String(err)));
     }
   }
+
+  throwIfAllFailed(y.columns, failed);
 
   const warnings: string[] = [];
 
@@ -249,7 +258,7 @@ export async function analyzeGenerated(
     if (hint) warnings.push(hint);
   }
 
-  return result(gen.method, params, slices, gen.notes, Object.fromEntries(gen.summary), warnings);
+  return { ...result(gen.method, params, slices, gen.notes, Object.fromEntries(gen.summary), warnings), failed };
 }
 
 // ---------------------------------------------------------------------------
@@ -287,45 +296,59 @@ export function analyzeCloud(
   }
 
   const slices: ResultSlice[] = [];
+  const failed: FailedOutput[] = [];
+  /** Outputs with a value for every row, for the shared fit. */
+  const sound: YColumn[] = [];
   const fits: SliceFit[] = [];
   let effectiveOrder = order;
 
   for (const [k, col] of y.columns.entries()) {
     onSlice?.(k, y.columns.length);
 
-    if (col.values.length !== N) {
-      throw new Error(
-        `x has ${N} rows but output "${col.output}" (t${col.time}) has ${col.values.length} values`,
-      );
-    }
+    try {
+      if (col.values.length !== N) {
+        throw new Error(
+          `x has ${N} rows but output "${col.output}" (t${col.time}) has ${col.values.length} values`,
+        );
+      }
 
-    if (method === "pce" || method === "shapley") continue;
+      if (method === "pce" || method === "shapley") {
+          sound.push(col);
 
-    if (method === "borgonovo") {
-      const { delta, S1 } = kernels.borgonovo(problem, xf, col.values);
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [
-          { key: "delta", label: "delta", values: delta },
-          { key: "S1", label: "S1", values: S1 },
-        ],
-      });
-    } else {
-      const { pawn } = kernels.pawn(problem, xf, col.values);
-      slices.push({
-        output: col.output,
-        time: col.time,
-        columns: [{ key: "pawn", label: "PAWN", values: pawn }],
-      });
+          continue;
+        }
+
+      if (method === "borgonovo") {
+        const { delta, S1 } = kernels.borgonovo(problem, xf, col.values);
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [
+            { key: "delta", label: "delta", values: delta },
+            { key: "S1", label: "S1", values: S1 },
+          ],
+        });
+      } else {
+        const { pawn } = kernels.pawn(problem, xf, col.values);
+        slices.push({
+          output: col.output,
+          time: col.time,
+          columns: [{ key: "pawn", label: "PAWN", values: pawn }],
+        });
+      }
+    } catch (err) {
+      failed.push(failedOutput(col, err instanceof Error ? err.message : String(err)));
     }
   }
 
-  if (!usesOrder) return result(method, params, slices, [], {});
+  if (!usesOrder) {
+    throwIfAllFailed(y.columns, failed);
+
+    return { ...result(method, params, slices, [], {}), failed };
+  }
 
   // Outputs of one table can share a part of the fit, so an engine gets them together.
-  for (const [k, fit] of kernels.surrogate(problem, xf, y.columns.map((c) => c.values), order).entries()) {
-    const { output, time } = y.columns[k];
+  for (const [{ output, time }, fit] of together(sound, failed, (ys) => kernels.surrogate(problem, xf, ys, order))) {
     effectiveOrder = fit.order;
 
     if (fit.diagnostics) fits.push({ ...fit.diagnostics, label: yColumnLabel(output, time) });
@@ -341,14 +364,19 @@ export function analyzeCloud(
     });
   }
 
+  throwIfAllFailed(y.columns, failed);
+
   // The effective order is what was fitted. autoOrder lowers the request when
   // the term count would not fit the sample budget.
-  return result(
-    method,
-    params,
-    slices,
-    [],
-    { order: effectiveOrder, order_requested: order },
-    pceFitWarnings(fits, { requested: order, effective: effectiveOrder, nRows: N }),
-  );
+  return {
+    ...result(
+      method,
+      params,
+      slices,
+      [],
+      { order: effectiveOrder, order_requested: order },
+      pceFitWarnings(fits, { requested: order, effective: effectiveOrder, nRows: N }),
+    ),
+    failed,
+  };
 }

@@ -3,6 +3,7 @@
  * quality and short eFAST curves.
  */
 
+import { NEAR_SINGULAR, RIDGE_SENSITIVITY } from "@/jaxgsa/pce/leastSquares";
 import type { FitQuality } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
@@ -14,20 +15,26 @@ export const POORFIT_THRESHOLD = 0.5;
  */
 export const LOO_RATIO_THRESHOLD = Math.sqrt(1 - POORFIT_THRESHOLD);
 
-/** `ILL_CONDITIONED_PIVOT_THRESHOLD` and `RIDGE_SENSITIVITY_THRESHOLD` in `fit_quality.py`. */
-const NEAR_SINGULAR = 1e-9;
-
-const RIDGE_SENSITIVITY = 1e-3;
-
-export type OrderParse =
+export type NumberParse =
   | { ok: true; value: number }
   | { ok: false; message: string };
+
+/** Fewer resamples make the ends of an interval jump. More make it slow and change little. */
+const RESAMPLES = { least: 100, most: 10_000 };
+
+export function parseResamples(text: string): NumberParse {
+  const value = /^\d+$/.test(text.trim()) ? Number(text.trim()) : NaN;
+
+  return value >= RESAMPLES.least && value <= RESAMPLES.most
+    ? { ok: true, value }
+    : { ok: false, message: `Enter a whole number from ${RESAMPLES.least} to ${RESAMPLES.most.toLocaleString("en")}.` };
+}
 
 /**
  * Read the PCE order field. The order must be a whole number of at least 1
  * (Python raises `order must be >= 1`). An empty field is an error, not 0.
  */
-export function parseOrder(text: string): OrderParse {
+export function parseOrder(text: string): NumberParse {
   const trimmed = text.trim();
 
   if (trimmed === "") {

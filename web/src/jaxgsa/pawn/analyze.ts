@@ -138,7 +138,7 @@ function pawnKs(
 }
 
 /** Aggregate bin KS values per parameter (`_aggregate_ks`). */
-function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: PawnOptions["statistic"]): Float64Array {
+export function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: PawnOptions["statistic"]): Float64Array {
   const out = new Float64Array(D);
 
   for (let d = 0; d < D; d++) {
@@ -177,6 +177,32 @@ function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: Paw
   return out;
 }
 
+/** The bin of every row and input, (N, D) row by row. -1 for a value outside the marginal. */
+export function binRows(problem: ProblemSpec, xf: Float64Array, nClasses: number): Int32Array {
+  const D = problem.names.length;
+  const N = xf.length / D;
+  // Equal-width binning on the CDF-transformed unit interval.
+  const binIdx = new Int32Array(N * D);
+
+  for (let d = 0; d < D; d++) {
+    const col = new Float64Array(N);
+
+    for (let i = 0; i < N; i++) col[i] = xf[i * D + d];
+
+    const u = cdfToUnitInterval(col, problem.marginals[d]);
+
+    for (let i = 0; i < N; i++) {
+      const inRange = u[i] >= 0 && u[i] <= 1;
+      const idx = Math.floor(u[i] * nClasses);
+      const clipped = Math.min(Math.max(idx, 0), nClasses - 1);
+
+      binIdx[i * D + d] = inRange ? clipped : -1;
+    }
+  }
+
+  return binIdx;
+}
+
 /**
  * PAWN index for a scalar output. `x` is (N, D) row-major; `y` is (N,).
  * Mirrors `jaxgsa.pawn.analyze` with the defaults (`n_classes=10`,
@@ -207,25 +233,7 @@ export function analyzePawn(
     throw new Error(`pawn: n_classes must be >= 2, got ${nClasses}`);
   }
 
-  // Equal-width binning on the CDF-transformed unit interval.
-  const binIdx = new Int32Array(N * D);
-
-  for (let d = 0; d < D; d++) {
-    const col = new Float64Array(N);
-
-    for (let i = 0; i < N; i++) col[i] = xf[i * D + d];
-
-    const u = cdfToUnitInterval(col, problem.marginals[d]);
-
-    for (let i = 0; i < N; i++) {
-      const inRange = u[i] >= 0 && u[i] <= 1;
-      const idx = Math.floor(u[i] * nClasses);
-      const clipped = Math.min(Math.max(idx, 0), nClasses - 1);
-
-      binIdx[i * D + d] = inRange ? clipped : -1;
-    }
-  }
-
+  const binIdx = binRows(problem, xf, nClasses);
   const ks = pawnKs(yf, binIdx, D, nClasses);
   const pawn = aggregate(ks, D, nClasses, statistic);
 

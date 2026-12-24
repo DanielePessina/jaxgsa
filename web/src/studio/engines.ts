@@ -10,11 +10,15 @@ interface EngineFacts {
   fitSpeed: number;
   /** All outputs together cost about one fit, so they are not cut into parts. */
   sharesFit: boolean;
+  /** Work of the many refits behind an interval per second. */
+  refitSpeed: number;
+  /** Seconds per resample, row and input. */
+  drawCost: { borgonovo: number; pawn: number; design: number };
 }
 
 export const ENGINES = {
-  jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false },
-  blood: { title: "Blood", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 3.5e9, sharesFit: true },
+  jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false, refitSpeed: 1.05e9, drawCost: { borgonovo: 2.3e-7, pawn: 5e-8, design: 4e-9 } },
+  blood: { title: "Blood", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 3.5e9, sharesFit: true, refitSpeed: 1.3e10, drawCost: { borgonovo: 5e-8, pawn: 2e-8, design: 4e-9 } },
 } satisfies Record<string, EngineFacts>;
 
 export type EngineKey = keyof typeof ENGINES;

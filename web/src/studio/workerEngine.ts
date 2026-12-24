@@ -4,7 +4,7 @@
  * immediate: a worker that is computing cannot read a message.
  */
 
-import type { GeneratedDesign } from "@/site/model";
+import type { GeneratedDesign, TimedIntervals } from "@/site/model";
 import type { AnalysisReply, AnalysisRequest } from "./analysis.worker";
 import type { Engine } from "./engineApi";
 import { ENGINES, type EngineKey } from "./engines";
@@ -80,5 +80,17 @@ export function createWorkerEngine(engine: EngineKey): Engine {
 
         return reply.kind === "done";
       }),
+    intervals: async (job, resamples, onDraws) => {
+      const made: TimedIntervals[] = [];
+
+      await ask({ kind: "intervals", engine, job, resamples }, (reply) => {
+        if (reply.kind === "draws") onDraws(reply.share);
+        else if (reply.kind === "intervals") made.push(reply.intervals);
+
+        return reply.kind === "intervals";
+      });
+
+      return made[0] ?? null;
+    },
   };
 }

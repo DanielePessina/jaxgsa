@@ -4,7 +4,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import type { GeneratedDesign, TimedResult, YData } from "@/site/model";
+import type { GeneratedDesign, TimedIntervals, TimedResult, YData } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import type { MethodKey } from "./methodFacts";
 
@@ -40,6 +40,8 @@ export interface Engine {
     onProgress: (p: Progress) => void,
     onResult: (r: TimedResult) => void,
   ) => Promise<boolean>;
+  /** The intervals of one method. PCE and Shapley share theirs. Null when it was cancelled. */
+  intervals: (job: AnalysisJob, resamples: number, onDraws: (share: number) => void) => Promise<TimedIntervals | null>;
   /** Stop the current work at once. Does nothing when idle. New work also stops the old. */
   cancel: () => void;
 }

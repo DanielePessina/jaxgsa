@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { parseOrder } from "@/site/analysisGuards";
+import { parseOrder, parseResamples } from "@/site/analysisGuards";
 import { downloadBlob, downloadText } from "@/site/download";
 import { yColumnLabel, type GeneratedDesign, type TimedResult } from "@/site/model";
 import { blankRow, rowToSpec, type ProblemRow } from "@/site/problemRows";
@@ -90,6 +90,14 @@ export function useStudy(engine: EngineKey) {
     const saved = load("order") ?? "";
 
     return parseOrder(saved).ok ? saved : "3";
+  });
+
+  /** The text of the setting, and the last number it held. The number stays while the text is wrong. */
+  const [resamples, setResamples] = useState(() => {
+    const saved = parseResamples(load("resamples") ?? "");
+    const value = saved.ok ? saved.value : 1000;
+
+    return { text: String(value), value };
   });
 
   const [shown, setShown] = useState<string | null>(null);
@@ -223,12 +231,13 @@ export function useStudy(engine: EngineKey) {
   const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
   const changes = [engine, view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
   const jobKey = hashKey(changes);
+  const parsedResamples = parseResamples(resamples.text);
 
   const job = useMemo((): Job | null => {
     if (!samples || !problem || usedOrder === null) return null;
 
-    return { key: jobKey, problem, design, all: samples.all, sample: samples.random, complete, linked, order: usedOrder };
-  }, [samples, problem, usedOrder, jobKey, design, complete, linked]);
+    return { key: jobKey, problem, design, all: samples.all, sample: samples.random, complete, linked, order: usedOrder, resamples: resamples.value };
+  }, [samples, problem, usedOrder, jobKey, design, complete, linked, resamples.value]);
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
@@ -282,6 +291,7 @@ export function useStudy(engine: EngineKey) {
   };
 
   useEffect(() => save("order", order), [order]);
+  useEffect(() => save("resamples", String(resamples.value)), [resamples.value]);
 
   // -------------------------------------------------------------- downloads
 
@@ -343,6 +353,12 @@ export function useStudy(engine: EngineKey) {
     setLeaveOut: (leaveOut: boolean) => patch({ leaveOut }),
     setOrderAccepted: (orderAccepted: boolean) => patch({ orderAccepted }),
     order, setOrder,
+    resamples: resamples.text,
+    setResamples: (text: string) => {
+      const next = parseResamples(text);
+      setResamples((old) => ({ text, value: next.ok ? next.value : old.value }));
+    },
+    resamplesError: parsedResamples.ok ? null : parsedResamples.message,
 
     /** Null while something stands between the table and a result. */
     ready: job !== null,

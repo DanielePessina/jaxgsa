@@ -29,6 +29,30 @@ describe.each([["JAX", jaxKernels], ["Blood", bloodKernels]] as const)("%s", (_,
     expect(got.diagnostics?.ridgeSensitivity).toBeLessThan(1e-3);
   });
 
+  it("puts the PCE intervals of that table around the indices", () => {
+    const [want] = kernels.surrogate(problem, x, [y], 5);
+    const [{ conf, weakDraws }] = kernels.intervals.surrogate(problem, x, [y], 5, { resamples: 200, seed: 0 });
+
+    for (const key of ["S1", "ST"] as const) {
+      want[key].forEach((v, d) => {
+        expect(conf[key].low[d], `${key} ${d}`).toBeLessThanOrEqual(v);
+        expect(conf[key].high[d], `${key} ${d}`).toBeGreaterThanOrEqual(v);
+        expect(conf[key].high[d] - conf[key].low[d], `${key} ${d}`).toBeLessThan(0.2);
+      });
+    }
+
+    expect(weakDraws).toBe(0);
+  });
+
+  it("counts the resamples with too few different rows", () => {
+    // 35 terms, and 70 rows that repeat 36.
+    const few = Array.from({ length: 70 }, (_v, i) => (i < 36 ? i : i % 3));
+    const fewX = Float64Array.from(few.flatMap((i) => raw.x[i]));
+    const [{ weakDraws }] = kernels.intervals.surrogate(problem, fewX, [Float64Array.from(few, (i) => raw.y[i])], 4, { resamples: 20, seed: 0 });
+    // About 1 resample in 100 holds 35 different rows, which is enough.
+    expect(weakDraws).toBeGreaterThanOrEqual(17);
+  });
+
   it("refuses inputs that cannot be told apart", () => {
     expect(() => kernels.surrogate(problem, x.map((v, i) => (i % 3 === 2 ? x[i - 1] : v)), [y], 3)).toThrow(/linear combination|same/);
   });
