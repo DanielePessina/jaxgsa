@@ -80,6 +80,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.partition import _MAX_PACKED_ROWS, _dense_ranks
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.validation import (
     _centred_zero_variance_stats_of,
     _prepare_Y,
@@ -172,6 +173,7 @@ class _FullOrder(NamedTuple):
     small_ties: Array
 
 
+@jax.jit
 def _full_order(X: Array) -> _FullOrder:
     """Sort the full sample once, for :func:`_subsample_order`."""
     ranks = _dense_ranks(X)
@@ -347,7 +349,7 @@ def _subsample_rows(key: Array, n: int) -> Array:
 
 @partial(jax.jit, static_argnames=("m", "width", "draw_together"))
 def _subsample_estimates(
-    keys: Array, X: Array, Y_3d: Array, m: int, width: int, draw_together: bool
+    X: Array, Y_3d: Array, full: _FullOrder, keys: Array, m: int, width: int, draw_together: bool
 ) -> Array:
     """Compute the index on one subsample of ``m`` distinct rows per key.
 
@@ -356,9 +358,10 @@ def _subsample_estimates(
     them.
 
     Args:
-        keys: PRNG keys, one per resample, shape ``(n_resamples,)``.
         X: Input samples, shape ``(N, D)``.
         Y_3d: Outputs, shape ``(N, T, K)``.
+        full: The order of ``X``, from :func:`_full_order`.
+        keys: PRNG keys, one per resample, shape ``(n_resamples,)``.
         m: Rows kept in each subsample.
         width: Output slices per chunk.
         draw_together: Draw the rows of every subsample first, in one batch.
@@ -370,7 +373,6 @@ def _subsample_estimates(
     """
     n, T, K = Y_3d.shape
     Y_cols = Y_3d.reshape(n, T * K)
-    full = _full_order(X)
 
     def estimate(rows: Array) -> Array:
         return _rank_columns(X, Y_cols, width, rows, full).reshape(T, K, -1)
@@ -445,8 +447,18 @@ def _subsample_draws(
     if engine == "blood":
         stacked = _blood.subsample_estimates(_subsample_rows, keys, X, Y_3d)
     else:
-        together = draw_width(key, n_resamples, n) >= n_resamples
-        stacked = _subsample_estimates(keys, X, Y_3d, m, width, draw_together=together)
+        n_slices = Y_3d.shape[1] * Y_3d.shape[2]
+        stacked = map_blocks(
+            partial(
+                _subsample_estimates,
+                m=m,
+                width=width,
+                draw_together=draw_width(key, n_resamples, n) >= n_resamples,
+            ),
+            (X, Y_3d, _full_order(X)),
+            keys,
+            bytes_per_task=8 * n * (min(width, n_slices) + X.shape[1]) * Y_3d.dtype.itemsize,
+        )
     # A subsample whose outputs are all equal has a NaN index, which is right
     # for that subsample. A plain mean would carry the NaN into every draw
     # through ``spread`` and ``corrected`` (N = 32, a 0/1 output with two

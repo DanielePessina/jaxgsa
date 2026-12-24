@@ -266,6 +266,22 @@ megabytes. Pass `unit="b"` to get an exact `int` of bytes.
 A new budget applies only to calls made after it. An analysis already running
 keeps the budget it started with.
 
+## CPU threads
+
+On a CPU, JAX runs a program of many small steps on one core. jaxgsa therefore
+runs the bootstrap resamples of `pawn`, `rank`, `pce`, `shapley` and `hdmr` in
+several threads. The results do not depend on the number of threads.
+
+The number of threads is the smallest of these:
+
+- the CPUs that the process may use (on Linux, `taskset` and similar tools
+  limit this number)
+- the number of blocks of resamples
+- the number of blocks that fit in the memory budget
+
+Lower the memory budget to use fewer threads. A call inside a JAX transform,
+such as `jax.jit`, and a call on a GPU do not use threads.
+
 ## The batching contract
 
 Four rules, and they hold everywhere the keyword appears.
