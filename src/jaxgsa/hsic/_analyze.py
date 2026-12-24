@@ -921,11 +921,10 @@ def _first_order_pass(
             return _centered_kernel(*_column(Xr, mr, j), bandwidth)
 
         Kc = jax.lax.map(in_kernel, start + jnp.arange(chunk))
-        n_sq = jnp.asarray(n, dtype=Kc.dtype) ** 2
 
-        def score(Lc: Array) -> Array:
+        def score(Kc: Array, Lc: Array) -> Array:
             """HSIC of every kernel of the chunk against one centred kernel."""
-            return jnp.sum(Kc * Lc[None], axis=(1, 2)) / n_sq
+            return jnp.sum(Kc * Lc[None], axis=(1, 2)) / jnp.asarray(n, dtype=Kc.dtype) ** 2
 
         hxx = jax.lax.map(lambda K: _hsic_centered(K, K), Kc)
 
@@ -935,26 +934,34 @@ def _first_order_pass(
         def one_slice(args: tuple[Array, Array]) -> tuple[Array, Array]:
             t, pkeys = args
             Lc = _out_kernel(Y_cols, y_med, t, bandwidth)
-            raw = score(Lc)
+            raw = score(Kc, Lc)
             reached = jax.lax.stop_gradient(raw - tie_x * jnp.sqrt(hsic_yy[t]))
 
-            def body(counts: Array, pkey: Array) -> tuple[Array, None]:
-                """Add one permutation draw's exceedance counts to the running total."""
-                perm = jax.random.permutation(pkey, n)
-                # Left unmaterialised on purpose: XLA fuses the two takes
-                # into the reduction in score(), which measured 4x faster
-                # than writing the permuted kernel out and reading it back.
-                Lp = jnp.take(jnp.take(Lc, perm, axis=0), perm, axis=1)
-                return counts + (score(Lp) >= reached).astype(counts.dtype), None
+            def permute(K: Array, L: Array, reached: Array, pkeys: Array) -> Array:
+                """Count over all permutations, with the full kernels."""
 
-            def permute() -> Array:
+                def body(counts: Array, pkey: Array) -> tuple[Array, None]:
+                    perm = jax.random.permutation(pkey, n)
+                    # Left unmaterialised on purpose: XLA fuses the two takes
+                    # into the reduction in score(), which measured 4x faster
+                    # than writing the permuted kernel out and reading it back.
+                    Lp = jnp.take(jnp.take(L, perm, axis=0), perm, axis=1)
+                    return counts + (score(K, Lp) >= reached).astype(counts.dtype), None
+
                 return jax.lax.scan(body, jnp.zeros((chunk,), dtype=jnp.int32), pkeys)[0]
 
+            operands = (*jax.lax.stop_gradient((Kc, Lc)), reached, pkeys)
             if known is None:
-                return raw, permute()
+                return raw, permute(*operands)
             have = jax.lax.dynamic_slice_in_dim(known_counts[t], start, chunk)
             all_ok = jnp.all(jax.lax.dynamic_slice_in_dim(known_ok[t], start, chunk))
-            return raw, jax.lax.cond(all_ok, lambda: have, permute)
+
+            # Under vmap a cond runs both branches. One member at a time, it runs one.
+            @jax.custom_batching.sequential_vmap
+            def missing(all_ok: Array, have: Array, *operands: Array) -> Array:
+                return jax.lax.cond(all_ok, lambda *_: have, permute, *operands)
+
+            return raw, missing(all_ok, have, *operands)
 
         raw, counts = jax.lax.map(one_slice, (jnp.arange(total), perm_keys))
         return hxx, raw, counts
@@ -1267,13 +1274,17 @@ def _run_kernel(
     if n >= _FACTOR_MIN_N:
         # Two copies of a chunk of input factors: before and after the reshape.
         factor_bytes = 2 * n * _INPUT_RANK * X_unit.dtype.itemsize
-        known = _count_with_factors(
-            *jax.lax.stop_gradient((X_unit, Y_cols, x_med, y_med)),
-            keys,
+        count = partial(
+            _count_with_factors,
             n_perms=n_perms,
             bandwidth=bandwidth,
             chunk=max(1, min(d, get_memory_budget() // factor_bytes)),
             width=draw_width(keys, n_perms, n),
+        )
+        # Under vmap, a switch runs all its branches. One member at a time, it
+        # runs one.
+        known = jax.custom_batching.sequential_vmap(count)(
+            *jax.lax.stop_gradient((X_unit, Y_cols, x_med, y_med)), keys
         )
     hsic_yy, hsic_xx, hsic_xy, counts = _first_order_pass(
         X_unit,
