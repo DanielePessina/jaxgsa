@@ -16,5 +16,8 @@ export function indexText(v: number, digits = 4): string {
   return Math.abs(v) >= 1e5 ? v.toExponential(2) : v.toFixed(digits);
 }
 
+/** An expected time, without false precision. */
+export const timeText = (seconds: number) => (seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : plural(Math.round(seconds / 60), "minute"));
+
 /** How long a calculation took. */
 export const durationText = (ms: number): string => (ms < 1000 ? `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);

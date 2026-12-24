@@ -35,7 +35,7 @@ Run one file: `npm run test:e2e -- run-table.spec`. Debug: add `--headed` or `--
 | --- | --- |
 | `own-data.spec.ts` | "Open your file": messy files, problems, ranges, roles, and the same numbers as Python |
 | `run-table.spec.ts` | "Make a run table": all four designs, returned tables, changed and missing runs |
-| `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows |
+| `page.spec.ts` | Example, saved settings, keyboard, accessibility checks in both themes, narrow windows, one method opened from the grid |
 | `worker.spec.ts` | Slow methods and Stop, a crash, an edit during a calculation |
 | `engine.spec.ts` | The switch between JAX and Blood: equal numbers for every method, colours |
 | `intervals.spec.ts` | The 95% intervals: both engines agree, files, resamples setting, slow ones start on a click and stop |

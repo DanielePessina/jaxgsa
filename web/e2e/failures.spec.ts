@@ -33,11 +33,13 @@ const intervals = (page: Page) => page.getByText("95% intervals (1,000 resamples
 test("failures: one method fails, and the others finish with their intervals", async ({ studio, page }) => {
   await sabotage(page, "borgonovo", "fails");
   await studio.done();
-  await studio.tab("Borgonovo");
+  await expect(studio.grid).toContainText("no memory");
+  await expect(studio.grid.getByRole("button", { name: "Try again" })).toBeVisible();
+  await studio.method("Borgonovo");
   await expect(studio.alerts).toContainText("no memory");
 
   for (const name of ["PCE", "Shapley", "PAWN"]) {
-    await studio.tab(name);
+    await studio.method(name);
     await expect(intervals(page)).toBeVisible({ timeout: 30_000 });
   }
 });
@@ -47,32 +49,32 @@ for (const engine of ["JAX", "Blood"]) {
     await sabotage(page, "pce", "loses Purity (%)");
     await page.getByRole("radio", { name: engine }).click();
     await studio.done();
-    await studio.tab("PCE");
+    await studio.method("PCE");
     await expect(page.getByText(/1 output has no result: Purity/)).toBeVisible();
     await expect(intervals(page)).toBeVisible({ timeout: 30_000 });
     await studio.choose("Output", "Purity (%)");
     await expect(studio.alerts).toContainText("PCE has no result for Purity (%)");
-    await studio.tab("PAWN");
+    await studio.method("PAWN");
     await expect(intervals(page)).toBeVisible({ timeout: 30_000 });
   });
 }
 
 test("failures: a method that hangs can be stopped, and holds nothing up", async ({ studio, page }) => {
   await sabotage(page, "pawn", "hangs");
-  await studio.tab("PAWN");
+  await studio.method("PAWN");
   await expect(studio.button("Stop PAWN")).toBeVisible();
   await studio.button("Stop PAWN").click();
   await expect(page.getByText("PAWN is stopped")).toBeVisible();
   await expect(studio.button("Compute PAWN")).toBeVisible();
   await studio.done();
-  await studio.tab("PCE");
+  await studio.method("PCE");
   await expect(intervals(page)).toBeVisible({ timeout: 30_000 });
 });
 
 test("failures: a method that hangs says that it is late, and the intervals of the others go on", async ({ studio, page }) => {
   await sabotage(page, "pawn", "hangs");
-  await studio.tab("PAWN");
+  await studio.method("PAWN");
   await expect(page.getByText("Computing PAWN. It takes longer than expected.")).toBeVisible({ timeout: 40_000 });
-  await studio.tab("PCE");
+  await studio.method("PCE");
   await expect(intervals(page)).toBeVisible({ timeout: 30_000 });
 });

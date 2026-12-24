@@ -5,6 +5,13 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 - **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
 - **Make a run table.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
 
+The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
+
+- A bar compares the inputs within one column. Each column has its own scale.
+- With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
+- With JAX and up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
+- The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
+
 ## Where the code is
 
 | Folder | Holds |

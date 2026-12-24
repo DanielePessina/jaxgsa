@@ -6,7 +6,9 @@ import { expect, expectClose, file, ISHIGAMI, labTable, test, toText, values } f
 test("the page opens with an example and its results", async ({ studio, page }) => {
   await studio.done();
   await expect(studio.counts).toHaveText("400 rows, 4 inputs, 2 outputs");
-  expect(await studio.tabs()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN", "Compare"]);
+  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN"]);
+  await expect(page.getByRole("figure", { name: "Yield (%) against Temperature (°C)" })).toBeVisible();
+  await studio.method("PCE");
   await expect(page.locator(".recharts-bar-rectangle").first()).toBeVisible();
   const chart = await studio.export("image");
   expect(chart.name).toBe("pce-Yield-.png");
@@ -18,11 +20,11 @@ test("the page opens with an example and its results", async ({ studio, page }) 
   studio.expectClean();
 });
 
-test("all columns of the example fit in a laptop window", async ({ studio, page }) => {
+test("the inputs of the example fit in a laptop window", async ({ studio, page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await studio.done();
   const table = await page.getByRole("region", { name: "Table", exact: true }).boundingBox();
-  const last = await studio.button("Settings of Purity (%)").boundingBox();
+  const last = await studio.button("Settings of pH").boundingBox();
   expect((last?.x ?? Infinity) + (last?.width ?? 0)).toBeLessThanOrEqual((table?.x ?? 0) + (table?.width ?? 0) + 1);
 });
 
@@ -42,6 +44,7 @@ test("a benchmark example shows the exact values next to the result", async ({ s
   await page.getByLabel("Base samples").fill("2048");
   await studio.button("Make the run table").click();
   await studio.button("Fill in the Ishigami example").click();
+  await studio.method("Sobol");
   await expect(page.getByText(/Exact values for Ishigami: S1 0\.314, 0\.442, 0\.000/)).toBeVisible();
   expectClose(values(await studio.results(), "sobol", "S1"), ISHIGAMI.S1, 0.05, "Sobol S1");
   studio.expectClean();
@@ -75,6 +78,11 @@ test("the table, the settings of a column and the results work with the keyboard
   await page.keyboard.press("Enter");
   await expect(page.getByLabel("Lowest value")).toBeVisible();
   await studio.closePopover();
+  await studio.grid.getByRole("button", { name: "Plot pH" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("figure", { name: "Yield (%) against pH" })).toBeVisible();
+  await studio.button("Details of PCE").focus();
+  await page.keyboard.press("Enter");
   await page.getByRole("tab", { name: "PCE" }).focus();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("Enter");
@@ -100,8 +108,8 @@ for (const scheme of ["light", "dark"] as const) {
 
     await studio.done();
     await check("example");
-    await studio.tab("Compare");
-    await check("compare");
+    await studio.method("PCE");
+    await check("one method");
     await studio.column("pH");
     await check("column settings");
     await studio.closePopover();
@@ -126,10 +134,10 @@ for (const width of [1920, 1280, 1024]) {
     await page.setViewportSize({ width, height: 800 });
     await studio.done();
 
-    for (const tab of ["PCE", "Compare"]) {
-      await studio.tab(tab);
+    for (const view of ["all methods", "one method"]) {
+      if (view === "one method") await studio.method("PCE");
       const over = await page.evaluate(() => [document.documentElement.scrollWidth - innerWidth, document.documentElement.scrollHeight - innerHeight]);
-      expect(Math.max(...over), tab).toBeLessThanOrEqual(0);
+      expect(Math.max(...over), view).toBeLessThanOrEqual(0);
     }
   });
 }

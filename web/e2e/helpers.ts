@@ -149,12 +149,34 @@ export class Studio {
     await expect(this.page.getByRole("heading", { level: 1, name, exact: true })).toBeVisible();
   }
 
-  async tab(name: string): Promise<void> {
-    await this.page.getByRole("tab", { name, exact: true }).click();
+  /** The header of a column, with its range. */
+  header(name: string): Locator {
+    return this.page.getByRole("columnheader").filter({ has: this.button(`Settings of ${name}`) });
   }
 
-  tabs(): Promise<string[]> {
-    return this.page.getByRole("tab").allTextContents();
+  /** The table of all inputs and methods. */
+  get grid(): Locator {
+    return this.page.getByRole("region", { name: "All inputs and methods" });
+  }
+
+  /** Open the page of one method, from the grid or from the page of another method. */
+  async method(name: string): Promise<void> {
+    const tab = this.page.getByRole("tab", { name, exact: true });
+    const link = this.page.getByRole("button", { name: `Details of ${name}`, exact: true });
+    await tab.or(link).click();
+    await expect(this.button("All methods")).toBeVisible();
+  }
+
+  async allMethods(): Promise<void> {
+    await this.button("All methods").click();
+    await expect(this.grid).toBeVisible();
+  }
+
+  /** The methods of the grid, in their order. */
+  async methods(): Promise<string[]> {
+    const names = await this.page.getByRole("button", { name: /^Details of/ }).allTextContents();
+
+    return names.map((n) => n.replace("Details of ", ""));
   }
 
   async choose(label: string, option: string): Promise<void> {

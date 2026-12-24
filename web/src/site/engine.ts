@@ -313,10 +313,10 @@ export function analyzeCloud(
       }
 
       if (method === "pce" || method === "shapley") {
-          sound.push(col);
+        sound.push(col);
 
-          continue;
-        }
+        continue;
+      }
 
       if (method === "borgonovo") {
         const { delta, S1 } = kernels.borgonovo(problem, xf, col.values);

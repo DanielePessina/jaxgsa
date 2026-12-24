@@ -34,8 +34,8 @@ function fill(table: Grid): Grid {
 }
 
 const CASES: [Method, [string, string] | undefined, string, number, string[]][] = [
-  ["Sobol", ["Base samples", "4096"], "ST", 0.03, ["Sobol", "PCE", "Shapley", "Borgonovo", "PAWN", "Compare"]],
-  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06, ["Kucherenko", "PCE", "Shapley", "Borgonovo", "PAWN", "Compare"]],
+  ["Sobol", ["Base samples", "4096"], "ST", 0.03, ["Sobol", "PCE", "Shapley", "Borgonovo", "PAWN"]],
+  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06, ["Kucherenko", "PCE", "Shapley", "Borgonovo", "PAWN"]],
   ["eFAST", ["Points per input", "1025"], "S1", 0.03, ["eFAST"]],
   ["Morris", undefined, "mu*", Infinity, ["Morris"]],
 ];
@@ -49,7 +49,7 @@ for (const [method, size, index, tolerance, tabs] of CASES) {
     await studio.open(file("back.csv", toText([head, ...shuffled(rows, seededRandom(2))])));
     const results = await studio.results();
     expect(inputsOf(results)).toEqual(["x1", "x2", "x3"]);
-    expect(await studio.tabs()).toEqual(tabs);
+    expect(await studio.methods()).toEqual(tabs);
 
     const got = values(results, method.toLowerCase(), index);
     expect(got).toHaveLength(3);
@@ -167,6 +167,6 @@ test("run table: normal inputs with limits, and the methods that cannot use them
   const table = await takeCsv(studio);
   await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
   await studio.done();
-  expect(await studio.tabs()).toEqual(["Sobol", "Borgonovo", "PAWN", "Compare"]);
+  expect(await studio.methods()).toEqual(["Sobol", "Borgonovo", "PAWN"]);
   await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });

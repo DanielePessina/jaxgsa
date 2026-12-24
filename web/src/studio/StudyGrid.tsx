@@ -21,19 +21,22 @@ const QUIET = "text-muted-foreground font-normal!";
 /** Lets a header follow the study while the columns stay the same objects, so the grid does not measure them again. */
 const Shown = createContext<Study | null>(null);
 
+/** Three digits are enough under a name. The settings of the column show the whole number. */
+const brief = (v: number | string) => (Number.isFinite(Number(v)) && String(v).trim() !== "" ? String(Number(Number(v).toPrecision(3))) : String(v));
+
 /** The second line of a header: the range of an input, or what the column holds. */
 function rangeText(study: Study, column: TableColumn): string {
   const range = study.inputRanges.find((r) => r.index === column.index)?.range;
 
-  if (range) return range.dist === "gaussian" ? `Normal, mean ${range.mean || "?"}` : `${range.low} to ${range.high}`;
+  if (range) return range.dist === "gaussian" ? `Normal, mean ${range.mean || "?"}` : `${brief(range.low)} to ${brief(range.high)}`;
 
-  if (column.kind === "number") return `${short(column.min)} to ${short(column.max)}`;
+  if (column.kind === "number") return `${brief(column.min)} to ${brief(column.max)}`;
 
   return column.kind === "empty" ? "Empty" : "Text";
 }
 
 /** Wide enough for the header, so the columns do not depend on the rows in view. */
-const columnWidth = (name: string, range = "") => Math.min(280, Math.max(96, 36 + 7 * name.length, 50 + 6 * range.length));
+const columnWidth = (name: string, range = "") => Math.min(280, Math.max(92, 44 + 7 * name.length, 48 + 6 * range.length));
 
 /** The last column takes the space that is left. */
 const widthOf = (width: number, last: boolean) => (last ? `minmax(${width}px, 1fr)` : width);
@@ -55,25 +58,37 @@ function HeaderCell({ column, tabIndex }: { column: TableColumn; tabIndex: numbe
   const role = study.roles.get(column.index) ?? "ignore";
   const range = study.inputRanges.find((r) => r.index === column.index);
 
+  const plotted = (role === "input" && study.input === column.name) || (role === "output" && study.output?.output === column.name);
+  const click = "cursor-pointer outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  const colour = role === "input" && study.ready ? { background: study.colourOf(column.name) } : undefined;
+
+  const label = (
+    <span className="min-w-0 flex-1 leading-5">
+      <span className="block truncate font-medium" title={column.name}>{column.name}</span>
+      <span className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
+        <span aria-hidden className={`size-2 shrink-0 ${role === "input" ? "rounded-xs" : "rounded-full"} ${DOT[role]}`} style={colour} />
+        <span className="truncate">{rangeText(study, column)}</span>
+      </span>
+    </span>
+  );
+
   return (
-    <Popover>
-      <PopoverTrigger
-        render={<button type="button" />}
-        tabIndex={tabIndex}
-        className={`-mx-2 flex h-full w-[calc(100%+1rem)] cursor-pointer items-center gap-1 px-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${range?.error ? "bg-destructive/15" : ""}`}
-      >
-        <span className="min-w-0 flex-1 leading-5">
-          <span className="sr-only">Settings of </span>
-          <span className="block truncate font-medium" title={column.name}>{column.name}</span>
-          <span className="flex items-center gap-1.5 text-xs font-normal text-muted-foreground">
-            <span aria-hidden className={`size-2 shrink-0 rounded-full ${DOT[role]}`} />
-            <span className="truncate">{rangeText(study, column)}</span>
-          </span>
-        </span>
-        <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 gap-4 p-4"><ColumnSettings study={study} column={column} /></PopoverContent>
-    </Popover>
+    <span className={`-mx-2 flex h-full w-[calc(100%+1rem)] ${range?.error ? "bg-destructive/15" : ""}`} style={plotted ? { boxShadow: `inset 0 -3px ${colour?.background ?? "var(--output)"}` } : undefined}>
+      {study.ready && role !== "ignore" ? (
+        <button
+          type="button" tabIndex={tabIndex} aria-pressed={plotted} className={`flex min-w-0 flex-1 items-center pl-2 text-left ${click}`}
+          onClick={() => (role === "input" ? study.pickInput(column.name) : study.showOutput(study.outputs.find((o) => o.output === column.name)?.label ?? null))}
+        >
+          <span className="sr-only">Plot </span>{label}
+        </button>
+      ) : <span className="flex min-w-0 flex-1 items-center pl-2">{label}</span>}
+      <Popover>
+        <PopoverTrigger render={<button type="button" />} tabIndex={tabIndex} aria-label={`Settings of ${column.name}`} className={`flex w-6 shrink-0 items-center justify-center text-muted-foreground ${click}`}>
+          <ChevronDown aria-hidden className="size-3.5" />
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-80 gap-4 p-4"><ColumnSettings study={study} column={column} /></PopoverContent>
+      </Popover>
+    </span>
   );
 }
 
@@ -100,9 +115,9 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
       const isBad = (row: Row) => used && !isNumber(readNumber(sheet.rows[row.at][c.index], table.decimalMark));
 
       return {
-        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, `${short(c.min)} to ${short(c.max)}`), c === last), minWidth: 80,
+        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, `${brief(c.min)} to ${brief(c.max)}`), c === last), minWidth: 80,
         cellClass: (row) =>
-          `${c.kind === "number" ? "text-right tabular-nums" : ""} ${role(c) === "ignore" ? "text-muted-foreground" : ""} ${isBad(row) ? "bg-destructive/15! text-destructive-text" : ""}`,
+          `c-${c.index} ${c.kind === "number" ? "text-right tabular-nums" : ""} ${role(c) === "ignore" ? "text-muted-foreground" : ""} ${isBad(row) ? "bg-destructive/15! text-destructive-text" : ""}`,
         renderHeaderCell: ({ tabIndex }) => <HeaderCell column={c} tabIndex={tabIndex} />,
         renderCell: ({ row }) => {
           const text = shownText(sheet.rows[row.at][c.index], table.decimalMark);
@@ -134,8 +149,12 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
     if (rowIdx >= 0) grid.current?.setActivePosition({ rowIdx, idx: 0 }, { shouldFocus: true });
   }, [target, rows]);
 
+  const marked = table?.columns.find((c) => roles.get(c.index) === "input" && c.name === study.input);
+
   return (
     <Shown value={study}>
+      {/* A rule and not a new class, so that the columns stay the same objects. */}
+      {marked && study.ready && <style>{`.studio-grid .c-${marked.index} { background: color-mix(in oklch, ${study.colourOf(marked.name)} 10%, transparent); }`}</style>}
       <DataGrid
         key={`${view.opened}-${view.sheet}`} ref={grid} aria-label="Your table" className="studio-grid" columns={columns} rows={rows}
         rowHeight={32} headerRowHeight={48} rowClass={(row) => (out.has(row.at) ? "text-muted-foreground line-through" : undefined)}

@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type GeneratedDesign, type TimedIntervals, type TimedResult } from "@/site/model";
+import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { ENGINES, type EngineKey } from "./engines";
 import { METHOD_FACTS, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
@@ -90,6 +90,10 @@ const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
 const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
+
+/** The result of a method for one output. */
+export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
+  m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
 export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
