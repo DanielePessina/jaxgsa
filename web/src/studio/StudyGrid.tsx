@@ -9,7 +9,7 @@ import { classifyYColumn, yColumnLabel, type GeneratedDesign } from "@/site/mode
 import { cellText, isNumber, type Cell } from "@/tables/cells";
 import { readNumber, RUN_ID, type DecimalMark, type Role, type TableColumn } from "@/tables/interpret";
 import { ColumnSettings } from "./ColumnSettings";
-import { shortText } from "./numberText";
+import { axisText, shortText } from "./numberText";
 import { plural, short } from "./text";
 import type { Study } from "./useStudy";
 
@@ -25,6 +25,14 @@ const Shown = createContext<Study | null>(null);
 /** Three digits are enough under a name. The settings of the column show the whole number. */
 const brief = (v: number | string) => (Number.isFinite(Number(v)) && String(v).trim() !== "" ? shortText(Number(v), 3) : String(v));
 
+/** Two different ends never read the same: a pressure from 101,300 to 101,350 shows all its digits. */
+function endsText(low: number | string, high: number | string): string {
+  const [from, to] = [brief(low), brief(high)];
+  const ends = [Number(low), Number(high)];
+
+  return from === to && ends.every(Number.isFinite) ? ends.map(axisText(ends)).join(" to ") : `${from} to ${to}`;
+}
+
 /** The label that the results use for an output column. A column such as y_t10 is y at time 10. */
 function labelOf(name: string): string {
   const { output, time } = classifyYColumn(name);
@@ -36,9 +44,9 @@ function labelOf(name: string): string {
 function rangeText(study: Study, column: TableColumn): string {
   const range = study.inputRanges.find((r) => r.index === column.index)?.range;
 
-  if (range) return range.dist === "gaussian" ? `Normal, mean ${range.mean || "?"}` : `${brief(range.low)} to ${brief(range.high)}`;
+  if (range) return range.dist === "gaussian" ? `Normal, mean ${range.mean || "?"}` : endsText(range.low, range.high);
 
-  if (column.kind === "number") return `${brief(column.min)} to ${brief(column.max)}`;
+  if (column.kind === "number") return endsText(column.min, column.max);
 
   return column.kind === "empty" ? "Empty" : "Text";
 }
@@ -183,7 +191,7 @@ export function StudyGrid({ study, target }: { study: Study; target: RowTarget |
       (role(c) === "output" || (role(c) === "input" && !recipe)) && !isNumber(readNumber(sheet.rows[row.at][c.index], table.decimalMark));
 
     const column = (c: TableColumn): Column<Row> => ({
-        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, `${brief(c.min)} to ${brief(c.max)}`), c === last), minWidth: 80,
+        key: String(c.index), name: c.name, resizable: true, width: widthOf(columnWidth(c.name, endsText(c.min, c.max)), c === last), minWidth: 80,
         cellClass: (row) =>
           `c-${c.index} ${c.kind === "number" ? "text-right tabular-nums" : ""} ${role(c) === "ignore" ? "text-muted-foreground" : ""} ${isBad(c, row) ? "bg-destructive/15! text-destructive-text" : ""}`,
         renderHeaderCell: ({ tabIndex }) => <HeaderCell column={c} tabIndex={tabIndex} />,

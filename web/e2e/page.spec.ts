@@ -151,6 +151,13 @@ for (const width of [1920, 1280, 1024]) {
   });
 }
 
+test("a narrow range far from zero keeps its digits", async ({ studio }) => {
+  const rows = Array.from({ length: 60 }, (_, i) => [101300 + ((i * 37) % 60) * 0.8, (i * 7) % 60, 0].map(String));
+  const table = [["Pressure (Pa)", "Flow", "Yield"], ...rows.map(([p, f]) => [p, f, String(Number(p) - 101300 + Number(f))])];
+  await studio.open(file("narrow.csv", toText(table)));
+  await expect(studio.header("Pressure (Pa)")).toContainText("101300 to 101347");
+});
+
 test("the groups of columns fold, and a folded group still shows its problems", async ({ studio, page }) => {
   const broken = labTable();
   broken[2][2] = "n/a";
