@@ -20,7 +20,7 @@ const GROUPS: [string, HelpTopic[]][] = [
 function Part({ title, children }: { title: string; children: string }) {
   return (
     <section>
-      <h3 className="mb-1 font-medium">{title}</h3>
+      <h4 className="mb-1 font-medium">{title}</h4>
       <p>{children}</p>
     </section>
   );
@@ -42,7 +42,7 @@ function MethodTopic({ method }: { method: MethodKey }) {
           <Part title={method === "sobol" ? "Name" : "Next to Sobol indices"}>{help.sobol}</Part>
           {method === "shapley" && <Part title="Shapley effects and SHAP values">{SHAP_HELP}</Part>}
           <section>
-            <h3 className="mb-1 font-medium">References</h3>
+            <h4 className="mb-1 font-medium">References</h4>
             <ul className="flex flex-col gap-1">
               {help.references.map((r) => <li key={r.text}><a className="text-link underline underline-offset-4" href={"doi" in r ? `https://doi.org/${r.doi}` : r.url} target="_blank" rel="noreferrer">{r.text}</a></li>)}
               <li><a className="text-link underline underline-offset-4" href={METHOD_FACTS[method].docs} target="_blank" rel="noreferrer">{METHOD_FACTS[method].title} in the package docs</a></li>
@@ -57,7 +57,10 @@ function MethodTopic({ method }: { method: MethodKey }) {
 export default function HelpPane({ topic, onTopic, onTour }: { topic: HelpTopic; onTopic: (topic: HelpTopic) => void; onTour: () => void }) {
   const text = useRef<HTMLDivElement>(null);
 
-  useEffect(() => text.current?.scrollTo(0, 0), [topic]);
+  useEffect(() => {
+    // Without the braces, React would take the promise that newer browsers return as a clean-up function.
+    void text.current?.scrollTo(0, 0);
+  }, [topic]);
 
   return (
     <DialogContent initialFocus={text} className="top-0 right-0 left-auto flex h-dvh w-176 max-w-full translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 sm:max-w-full">
@@ -82,7 +85,7 @@ export default function HelpPane({ topic, onTopic, onTour }: { topic: HelpTopic;
           ))}
         </nav>
         <div ref={text} tabIndex={0} role="region" aria-label={titleOf(topic)} className="flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5 leading-6 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-          <h2 className="text-lg font-medium">{titleOf(topic)}</h2>
+          <h3 className="text-lg font-medium">{titleOf(topic)}</h3>
           {isMethodKey(topic) ? <MethodTopic method={topic} /> : (topic === "start" ? START_HELP : INTERVAL_HELP).map((p) => <p key={p}>{p}</p>)}
         </div>
       </div>

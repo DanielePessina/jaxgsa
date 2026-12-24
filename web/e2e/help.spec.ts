@@ -6,7 +6,7 @@ import { expect, file, labTable, Studio, test, toText } from "./helpers";
 test("help: the header opens it, and a question mark opens the method", async ({ studio, page }) => {
   const pane = page.getByRole("dialog", { name: "Help" });
   await studio.button(/^Help$/).click();
-  await expect(pane.getByRole("heading", { level: 2 })).toHaveText("About the methods");
+  await expect(pane.getByRole("heading", { level: 3 })).toHaveText("About the methods");
   await pane.getByRole("button", { name: "Shapley" }).click();
   await pane.getByText("More", { exact: true }).click();
   await expect(pane.getByText(/not SHAP values/)).toBeVisible();
@@ -22,7 +22,7 @@ test("help: the header opens it, and a question mark opens the method", async ({
   await expect(studio.button(/^Help$/)).toBeFocused();
 
   await studio.button("Help for PAWN").click();
-  await expect(pane.getByRole("heading", { level: 2 })).toHaveText("PAWN");
+  await expect(pane.getByRole("heading", { level: 3 })).toHaveText("PAWN");
   studio.expectClean();
 });
 
@@ -48,7 +48,7 @@ test("tour: it walks over the page with the keyboard, and Esc ends it", async ({
 test("tour: it loads an example only when there is no table", async ({ studio, page }) => {
   await studio.open(file("mine.csv", toText(labTable())));
   await studio.button(/^Help$/).click();
-  await studio.button("Show me around").click();
+  await page.getByRole("dialog", { name: "Help" }).getByRole("button", { name: "Show me around" }).click();
   await expect(page.locator(".studio-tour")).toContainText("1 of 7");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("mine.csv");
