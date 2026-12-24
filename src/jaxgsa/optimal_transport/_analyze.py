@@ -1544,11 +1544,14 @@ def analyze(
             marginal violation. ``None`` selects ``1e-9`` in float64 and
             ``1e-6`` in float32, where a tighter value is unresolvable.
             One warning is emitted if any solve fails to converge. In
-            float32 the residual can stop falling a little above ``1e-6``
-            for a large cloud, because the residual is a sum over ``N``
-            rounded terms. The cost itself is converged there, so raising
-            ``max_iter`` does not clear the warning. Raise ``tol`` or
-            enable float64 if you need it silent.
+            float32 the residual can stop falling a little above ``1e-6``,
+            because it is a sum over ``N`` rounded terms. A Sinkhorn loop
+            that finds no progress over about 200 updates there stops
+            before ``max_iter``, so raising ``max_iter`` does not always
+            clear the warning. The indices are then less exact: with
+            heavy-tailed outputs, a solve was up to 3e-4 (relative) from its
+            float64 value in the tested cases. Float64 data, or a larger
+            ``tol``, clears it.
 
             Cost: the time is spent in the solves. A Sinkhorn update
             costs about 1 to 3 ns times ``N * P``, where
@@ -1953,10 +1956,10 @@ def analyze(
         if n_bad:
             warnings.warn(
                 f"jaxgsa.optimal_transport: {n_bad} of {n_solves} Sinkhorn solves did not reach "
-                f"tol={tol:g} within max_iter={max_iter}; results use the last "
-                "iterate (consider raising max_iter or epsilon, loosening tol, or "
-                "enabling jax x64: in float32 the residual cannot fall below "
-                "its rounding floor, so more iterations do not help there)",
+                f"tol={tol:g} (max_iter={max_iter}); results use the last iterate. "
+                "Consider raising max_iter or epsilon, loosening tol, or enabling jax "
+                "x64. In float32 a solve can also stop before max_iter, when its "
+                "residual makes no more progress near the rounding limit",
                 stacklevel=2,
                 category=JaxgsaWarning,
             )

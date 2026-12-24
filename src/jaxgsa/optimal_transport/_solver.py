@@ -71,14 +71,25 @@ _CHECK_EVERY = 10
 _RELAXED_EVERY = 20
 _RATE_WINDOW = 8
 
-# Largest relaxation (2 no longer converges), and the factor that takes it back
-# towards 1 when the residual grows.
+# Largest relaxation (2 no longer converges). The formula for the relaxation holds
+# near the solution, so the larger value needs a residual below _RELAX_NEAR. With
+# 1.95 from the start, some solves of 0/1 outputs and tight clusters stalled on an
+# early plateau, where the residual hardly falls and the measured rate is near 1.
 _RELAX_MAX = 1.95
+_RELAX_MAX_FAR = 1.8
+_RELAX_NEAR = 1e-3
+
+# The factor that takes the relaxation back towards 1 when the residual grows.
 _RELAX_BACK = 0.7
 
-# Below this many units of machine epsilon, a residual that does not halve from
-# one check to the next is at its rounding floor. In float32 that floor can be
-# above ``tol``, and more updates do not help.
+# A check without progress finds more than this fraction of the smallest residual of
+# the checks before it.
+_STALLED = 0.9
+
+# After this many checks in a row without progress, a residual below this many units
+# of machine epsilon is at its rounding floor. One check is not enough: the residual
+# of a relaxed solve can rise for a few checks and then fall again.
+_FLOOR_CHECKS = 10
 _FLOOR_EPS = 100
 
 # Krylov vectors GMRES keeps before it restarts, in the implicit-derivative
@@ -262,7 +273,7 @@ def _loop_potential(
         return plan, jnp.abs(plan.sum(axis=0) - b).sum()
 
     def _body(state: tuple[Array, ...]) -> tuple[Array, ...]:
-        log_f, log_g, plan, it, before, _, relax = state
+        log_f, log_g, plan, it, before, _, relax, low, idle = state
         # Measuring the residual of a new plan costs a full (N, P) exponential, so
         # it is done every few iterations and on the final one.
         stop = jnp.where(it < _CHECK_EVERY, _CHECK_EVERY, it + _RELAXED_EVERY)
@@ -308,20 +319,22 @@ def _loop_potential(
         # 0 for a window that is not full, and for a NaN.
         rate = jnp.where((rate > 0.0) & (rate < 1.0), rate, 0.0)
         lam = jnp.minimum((rate + relax - 1.0) ** 2 / (relax**2 * rate), 1.0)
-        best = jnp.minimum(2.0 / (1.0 + jnp.sqrt(1.0 - lam)), _RELAX_MAX)
+        top = jnp.where(err < _RELAX_NEAR, _RELAX_MAX, _RELAX_MAX_FAR)
+        best = jnp.minimum(2.0 / (1.0 + jnp.sqrt(1.0 - lam)), top)
         # Below relax - 1 the rate says nothing about lam.
         faster = jnp.where((rate > 0.0) & (rate > relax - 1.0), jnp.maximum(relax, best), relax)
         relax = jnp.where(ok & (err < before), faster, 1.0 + _RELAX_BACK * (relax - 1.0))
-        return log_f, log_g, plan, jnp.where(ok, end, stop), err, before, relax
+        idle = jnp.where(err > _STALLED * low, idle + 1, 0)
+        low = jnp.minimum(low, err)
+        return log_f, log_g, plan, jnp.where(ok, end, stop), err, before, relax, low, idle
 
     def _cond(state: tuple[Array, ...]) -> Array:
-        *_, it, err, before, relax = state
+        *_, it, err, before, relax, _, idle = state
         # The best rate for a relaxation is relax - 1. The first check has no
         # relaxation yet.
         needed = jnp.log(err / tol) / -jnp.log(jnp.maximum(relax - 1.0, 0.1))
-        no_fall = err > 0.5 * before
-        slow = (patience < math.inf) & ((it + needed > patience) | no_fall)
-        floor = no_fall & (err < _FLOOR_EPS * jnp.finfo(dtype).eps)
+        slow = (patience < math.inf) & ((it + needed > patience) | (idle > 0))
+        floor = (idle >= _FLOOR_CHECKS) & (err < _FLOOR_EPS * jnp.finfo(dtype).eps)
         return (err > tol) & (it < max_iter) & ~(jnp.isfinite(before) & (slow | floor))
 
     # The first iteration starts from the raw kernel, which can underflow in
@@ -331,8 +344,10 @@ def _loop_potential(
     plan, err = _plan(log_f, log_g)
     one = jnp.asarray(1, dtype=jnp.int32)
     err = jnp.where(one >= max_iter, err, jnp.inf)
-    start = (log_f, log_g, plan, one, err, jnp.full_like(err, jnp.inf), jnp.ones((), dtype))
-    _, log_g, _, used, err, _, _ = jax.lax.while_loop(_cond, _body, start)
+    inf = jnp.full_like(err, jnp.inf)
+    relax = jnp.ones((), dtype)
+    start = (log_f, log_g, plan, one, err, inf, relax, inf, jnp.zeros((), jnp.int32))
+    _, log_g, _, used, err, *_ = jax.lax.while_loop(_cond, _body, start)
     return jnp.where(valid, log_g, 0.0), err, used
 
 
