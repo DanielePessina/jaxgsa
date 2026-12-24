@@ -3,8 +3,12 @@
 Nothing in this module is public API. See :mod:`jaxgsa._core`.
 
 jaxgsa computes in whatever precision JAX is configured for, and infers the
-dtype from the caller's arrays. It does not set ``jax_enable_x64`` and it
-ships no wrapper around ``jax.enable_x64()``: the flag has to be set before
+dtype from the caller's arrays. There is one exception. On the CPU, the
+order-2 HDMR fit of float32 data runs in float64 and returns float32
+(:func:`in_float64`, :func:`jaxgsa.hdmr._analyze._fit_dtype`).
+
+jaxgsa never changes the caller's ``jax_enable_x64`` setting and ships no
+public wrapper around ``jax.enable_x64()``: the flag has to be set before
 JAX creates its first array, so a library call cannot guarantee it runs
 first. The one obligation the library takes on in exchange is to never
 silently destroy precision. :func:`x64_enabled` and :func:`default_float_dtype`
@@ -15,21 +19,102 @@ tolerance.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, TypeVar
 
 import jax
+import jax.core
+import jax.numpy as jnp
 import numpy as np
+from jax import Array
 
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 __all__ = [
     "default_float_dtype",
     "float_eps",
+    "in_float64",
+    "is_traced",
+    "runs_on_cpu",
     "unit_clip_bounds",
     "warn_on_float64_downcast",
     "x64_enabled",
 ]
+
+
+_T = TypeVar("_T")
+
+
+def runs_on_cpu(*arrays: Any) -> bool:
+    """Report whether a computation on ``arrays`` runs on the CPU.
+
+    Args:
+        *arrays: The operands. A traced or a NumPy array has no device, so it
+            counts as an array on JAX's default device.
+
+    Returns:
+        True when every operand is on the CPU.
+    """
+    default = jax.config.jax_default_device
+    if default is None:
+        platforms = {jax.default_backend()}
+    else:
+        platforms = {default if isinstance(default, str) else default.platform}
+    placed = [a for a in arrays if isinstance(a, jax.Array) and not isinstance(a, jax.core.Tracer)]
+    if placed:
+        platforms = {device.platform for a in placed for device in a.devices()}
+    return platforms == {"cpu"}
+
+
+def is_traced(*arrays: Any) -> bool:
+    """Report whether a computation on ``arrays`` is traced by a JAX transform.
+
+    Args:
+        *arrays: The operands.
+
+    Returns:
+        True when an operand is a tracer, and inside ``jit`` and the control
+        flow of ``jax.lax`` also when every operand is concrete.
+    """
+    # JAX stages every operation there, so a fresh constant is a tracer too.
+    return any(isinstance(a, jax.core.Tracer) for a in (*arrays, jnp.zeros(())))
+
+
+@jax.jit
+def _narrow(leaves: list[Array]) -> list[Array]:
+    """Cast float64 arrays to float32 and int64 arrays to int32."""
+    to = {np.dtype(np.float64): jnp.float32, np.dtype(np.int64): jnp.int32}
+    return [a.astype(to.get(np.dtype(a.dtype), a.dtype)) for a in leaves]
+
+
+def in_float64(fn: Callable[..., _T], *arrays: Array) -> _T:
+    """Run ``fn`` on float32 arrays in float64 and return float32 results.
+
+    The x64 flag is set for this call only, on this thread, and the caller's
+    own setting is back when the call returns.
+
+    With x64 off, call this on concrete arrays only (see :func:`is_traced`).
+    JAX transforms and lowers a staged trace (``jit`` and the control flow of
+    ``jax.lax``) after the function has returned, when x64 is off again, and it
+    then mixes float32 and int32 constants into the float64 trace:
+    ``jit(jacfwd(...))`` and ``jacfwd(jit(...))`` raise a dtype error. With
+    x64 on, a trace is safe.
+
+    Args:
+        fn: Takes ``arrays`` and returns a pytree.
+        *arrays: Its float32 operands.
+
+    Returns:
+        What ``fn`` returns, with float64 as float32 and int64 as int32.
+    """
+    operands = [jnp.asarray(a) for a in arrays]
+    with jax.enable_x64(True):
+        out = fn(*(a.astype(jnp.float64) for a in operands))
+        leaves, tree = jax.tree.flatten(out)
+        at = [i for i, leaf in enumerate(leaves) if isinstance(leaf, jax.Array)]
+        for i, narrow in zip(at, _narrow([leaves[i] for i in at]), strict=True):
+            leaves[i] = narrow
+    return jax.tree.unflatten(tree, leaves)
 
 
 def x64_enabled() -> bool:

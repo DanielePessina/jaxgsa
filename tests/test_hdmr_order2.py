@@ -243,15 +243,18 @@ def test_float32_never_takes_a_direct_pair_solve():
     assert _fit._pair_solver(500, 4, 10, 25, 4) == "cg"
 
 
+@pytest.mark.parametrize("on_cpu", [True, False], ids=["float64-fit", "float32-fit"])
 @pytest.mark.parametrize(("D", "N", "spread", "seed"), [(8, 1024, 0.3, 3), (5, 800, 1e-3, 1)])
-def test_float32_narrow_input_gives_no_spurious_pairs(D, N, spread, seed):
+def test_float32_narrow_input_gives_no_spurious_pairs(D, N, spread, seed, on_cpu, monkeypatch):
     """An input that does not fill its bounds must not create pair indices.
 
     Its projected pair blocks are float32 round-off. A float32 direct
     (factored) solve fitted them: spurious S2 up to 0.0067 at D = 8 and
     0.0068 at D = 5. The early-stopped pair CG gives 0.0002 (float64: 0.0003).
-    The only true pair is x2 x3.
+    The only true pair is x2 x3. On the CPU the fit runs in float64; the
+    float32 fit is the one that other backends run.
     """
+    monkeypatch.setattr("jaxgsa.hdmr._analyze.runs_on_cpu", lambda *arrays: on_cpu)
     rng = np.random.default_rng(seed)
     X = rng.uniform(size=(N, D))
     X[:, D - 1] = 0.5 + spread * rng.uniform(size=N)

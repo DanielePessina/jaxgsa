@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 import jax
@@ -43,6 +44,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
     _is_constant_slice,
@@ -491,6 +493,20 @@ def _bootstrap_indices(
         One stacked draw array per index field, each with a leading axis of
         length ``n_bootstrap`` followed by the canonical ``(T, K, D)`` shape.
     """
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import _fit_dtype
+
+        if _fit_dtype(X, Y_3d, backend_kwargs.get("order", 2)) != jnp.result_type(X, Y_3d):
+            draws_f64 = partial(
+                _bootstrap_indices,
+                problem,
+                key=key,
+                n_bootstrap=n_bootstrap,
+                backend=backend,
+                include_correlative=include_correlative,
+                backend_kwargs=backend_kwargs,
+            )
+            return in_float64(draws_f64, X, Y_3d)
     run = bootstrap_draws
     operands: tuple[Array, ...] = (X, Y_3d)
     if backend == "pce":
@@ -858,14 +874,15 @@ def _chunk_notes(
 
         fitted = order if order is not None else int(backend_kwargs.get("order", 3))
         return [_batch_note(problem, n_runs, n_slices, dtype, fitted, batch_size)]
-    from jaxgsa.hdmr._analyze import _resolved_widths
+    from jaxgsa.hdmr._analyze import _fit_dtype, _resolved_widths
 
+    fitted = order if order is not None else int(backend_kwargs.get("order", 2))
     b, cs = _resolved_widths(
         problem,
         n_runs,
         n_slices,
-        dtype,
-        order=order if order is not None else int(backend_kwargs.get("order", 2)),
+        _fit_dtype(jnp.asarray(X), jnp.asarray(Y), fitted),
+        order=fitted,
         n_intervals=int(backend_kwargs.get("n_intervals", 2)),
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
