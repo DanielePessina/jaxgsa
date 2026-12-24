@@ -1620,12 +1620,11 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
-            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel
-            from the separate ``jaxgsa-blood`` package. It uses the same draws
-            and gives the same values to within rounding. The point estimates
-            come from JAX either way, so it needs ``n_bootstrap`` above 0. It
-            does not take ``batch_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel.
+            It uses the same draws and gives the same values to within
+            rounding. The point estimates come from JAX either way, so it needs
+            ``n_bootstrap`` above 0. It does not take ``batch_size``.
 
     Returns:
         PCEResult holding S1 and ST, shape ``(D,)`` / ``(K, D)`` /
@@ -1637,8 +1636,8 @@ def analyze(
         intervals when ``n_bootstrap > 0``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``X`` fails validation against ``problem``, ``Y``'s
             layout cannot be resolved against ``X``'s row count,
             ``batch_size`` is given and not a positive integer,

@@ -1,8 +1,7 @@
 """The ``engine="blood"`` of ``hsic.analyze`` against JAX.
 
 Both engines get the same permutations. The comparison tests need the
-``jaxgsa-blood`` package, which is not a dependency. Without it they are
-skipped.
+compiled engine and are skipped without it.
 """
 
 import importlib
@@ -19,10 +18,10 @@ import jaxgsa
 from jaxgsa import hsic
 
 try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa_blood"), "hsic")
+    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hsic")
 except (ImportError, OSError):
     _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="jaxgsa-blood is not installed")
+needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 
 def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 200, d: int = 3):
@@ -144,8 +143,8 @@ def test_the_engine_argument_is_checked(monkeypatch):
     X, Y = _data(dtype="float32")
     with pytest.raises(ValueError, match="engine"):
         hsic.analyze(_problem(), X, Y, engine="rust", key=0)  # ty: ignore[invalid-argument-type]
-    monkeypatch.setitem(sys.modules, "jaxgsa_blood", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.hsic.*jaxgsa-blood"):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+    with pytest.raises(ImportError, match=r"jaxgsa\.hsic.*no compiled engine"):
         hsic.analyze(_problem(), X, Y, engine="blood", key=0, verbose=False)
 
 

@@ -88,6 +88,19 @@ def _thread_local_config() -> list[tuple[Any, Any]] | None:
         return None
 
 
+def _numpy_rules() -> Callable[[], None]:
+    """Return a function that gives a new thread the caller's NumPy promotion rules.
+
+    NumPy 2.1 starts each new thread with its old rules, where ``2.0 *
+    np.float32(1)`` is a float64. A program traced there would turn float32 data
+    into float64 results. Later versions have only the new rules.
+    """
+    get, put = (getattr(np, f"_{verb}_promotion_state", None) for verb in ("get", "set"))
+    if get is None or put is None:
+        return lambda: None
+    return partial(put, get())
+
+
 def _in_config(local: list[tuple[Any, Any]], fn: Callable[[], Any]) -> Any:
     """Run ``fn()`` with the captured thread-local config values entered."""
     from jax._src import config as jax_config  # noqa: PLC0415
@@ -101,7 +114,8 @@ def _in_config(local: list[tuple[Any, Any]], fn: Callable[[], Any]) -> Any:
 def run_tasks(fn: Callable[[_A], _T], tasks: Sequence[_A], workers: int) -> list[_T]:
     """Return ``[fn(task) for task in tasks]``, computed by several threads.
 
-    Each task runs under the caller's thread-local JAX config. When the tasks
+    Each task runs under the caller's thread-local JAX config and NumPy promotion
+    rules. When the tasks
     share a program that is not compiled yet, JAX compiles it once and the
     other threads wait for it.
 
@@ -120,7 +134,7 @@ def run_tasks(fn: Callable[[_A], _T], tasks: Sequence[_A], workers: int) -> list
     local = _thread_local_config() if workers > 1 else None
     if local is None or len(tasks) < 2:
         return [ready(task) for task in tasks]
-    pool = ThreadPoolExecutor(max_workers=workers)
+    pool = ThreadPoolExecutor(max_workers=workers, initializer=_numpy_rules())
     futures: list[Future[_T]] = []
     try:
         for task in tasks:

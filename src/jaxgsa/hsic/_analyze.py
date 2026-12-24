@@ -1923,12 +1923,11 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``T``. Pass ``False`` for a silent run.
-        engine: Beta; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs them in a compiled CPU kernel from the
-            separate ``jaxgsa-blood`` package. It uses the same permutations
-            and gives the same indices to within rounding. It works in float64
-            for float32 data too. A permutation that ties with the data in
-            exact arithmetic always counts.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            kernels. ``"blood"`` runs them in a compiled CPU kernel. It uses
+            the same permutations and gives the same indices to within
+            rounding. It works in float64 for float32 data too. A permutation
+            that ties with the data in exact arithmetic always counts.
 
     Returns:
         An :class:`HSICResult` with ``R2``, ``T``, ``p_values``, and
@@ -1939,8 +1938,8 @@ def analyze(
         without it.
 
     Raises:
-        ImportError: If ``engine="blood"`` and ``jaxgsa-blood`` is missing or
-            does not load.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``n_perms < 1``,
             ``N < 4``, ``bandwidth`` is non-positive or non-finite,

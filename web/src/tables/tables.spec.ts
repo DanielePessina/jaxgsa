@@ -1,0 +1,427 @@
+import { deflateRawSync } from "node:zlib";
+import { beforeAll, describe, expect, it } from "vitest";
+import { writeXlsx } from "hucre/xlsx";
+import { analyzeCloud, analyzeGenerated, generateDesign, initEngine } from "@/site/engine";
+import { type GeneratedDesign } from "@/site/model";
+import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { address, columnLetter, isNote, type Cell, type RawTable } from "./cells";
+import { csvCell, resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe } from "./exportTable";
+import { guessRoles, interpretSheet, matchName, readNumber, roundOutward, type Role } from "./interpret";
+import { openTable, refuseFile } from "./openTable";
+import { findRecipe } from "@/studio/recipe";
+import { detectDelimiter, readText } from "./readText";
+import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs } from "./study";
+import { checkZip } from "./zipGuard";
+
+
+const rolesOf = (t: RawTable, known?: { inputs: string[] }) => {
+  const sheet = t.sheets[0];
+  const table = interpretSheet(sheet);
+  const guess = guessRoles(sheet, table, known);
+  const roles = new Map([...guess].map(([k, v]): [number, Role] => [k, v.role]));
+  const names = (role: Role) => table.columns.filter((c) => roles.get(c.index) === role).map((c) => c.name);
+
+  return { sheet, table, roles, guess, inputs: names("input"), outputs: names("output"), ignored: names("ignore") };
+};
+
+/** A zip with one deflated entry. `declared` is the size the zip claims. */
+function zip(name: string, body: Uint8Array, declared = body.length): Uint8Array<ArrayBuffer> {
+  const packed = deflateRawSync(body);
+  const n = Buffer.from(name);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(8, 8);
+  local.writeUInt32LE(packed.length, 18);
+  local.writeUInt32LE(declared, 22);
+  local.writeUInt16LE(n.length, 26);
+  const entry = Buffer.alloc(46);
+  entry.writeUInt32LE(0x02014b50, 0);
+  entry.writeUInt16LE(8, 10);
+  entry.writeUInt32LE(packed.length, 20);
+  entry.writeUInt32LE(declared, 24);
+  entry.writeUInt16LE(n.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(46 + n.length, 12);
+  end.writeUInt32LE(30 + n.length + packed.length, 16);
+
+  return new Uint8Array(Buffer.concat([local, n, packed, entry, n, end]));
+}
+
+const LAB = [
+  "Sample ID,Date,Operator,Temperature (°C),Catalyst (g/L),Volume,Yield (%),Purity (%),Notes",
+  "E1,2026-01-01,Ana,61.5,0.7,2,40.1,97,",
+  "E2,2026-01-02,Ben,75.25,1.9,2,63.0,96,ok",
+  "E3,2026-01-03,Ana,88,2.4,2,81.7,95,",
+].join("\n");
+
+describe("cells", () => {
+  it("names columns like a spreadsheet", () => {
+    expect([0, 25, 26, 701, 702].map(columnLetter)).toEqual(["A", "Z", "AA", "ZZ", "AAA"]);
+    expect(address(11, 2)).toBe("C12");
+  });
+});
+
+describe("text tables", () => {
+  it("guesses roles for a lab export with extra columns", () => {
+    const r = rolesOf(readText(LAB, "lab.csv"));
+    expect(r.inputs).toEqual(["Temperature (°C)", "Catalyst (g/L)"]);
+    expect(r.outputs).toEqual(["Yield (%)", "Purity (%)"]);
+    expect(r.guess.get(5)?.reason).toBe("the same value in every row");
+    expect(r.ignored).toEqual(["Sample ID", "Date", "Operator", "Volume", "Notes"]);
+  });
+
+  it("reads semicolons with decimal commas", () => {
+    const r = rolesOf(readText("a;b;y\n1,5;2;3,25\n-0,5;4;1e3\n", "x.csv"));
+    expect(r.table.decimalMark).toBe("comma");
+    expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([1.5, 2, -0.5, 4]);
+    expect([...readData(r.sheet, r.table, r.roles).outputs[0].values]).toEqual([3.25, 1000]);
+  });
+
+  it("does not guess the meaning of 1,234", () => {
+    const t = readText("a\ty\n1,234\t1\n2,500\t2\n3,125\t5\n", "x.tsv");
+    const table = interpretSheet(t.sheets[0]);
+    expect(table.decimalUnclear).toBe(true);
+    expect(table.columns[0].bad[0]).toMatchObject({ address: "A2" });
+    expect(table.columns[0].bad[0].problem).toContain("decimals or thousands");
+    expect(interpretSheet(t.sheets[0], { decimalMark: "comma" }).columns[0].min).toBe(1.234);
+  });
+
+  it("finds the header below title rows and keeps spreadsheet row numbers", () => {
+    const t = readText(`Campaign 2026\nExported by LIMS\n\n${LAB.replace("75.25", "n/a")}`, "t.csv");
+    const r = rolesOf(t);
+    expect(r.table.headerRow).toBe(3);
+    expect(findRowProblems(r.sheet, r.table, r.roles)).toEqual([
+      { row: 5, problems: ['D6 (Temperature (°C)) holds "n/a", not a number.'] },
+    ]);
+  });
+
+  it("handles a table without a header", () => {
+    const r = rolesOf(readText("1.5,2,3\n4,5.5,6\n7,8,9.5\n", "x.csv"));
+    expect(r.table.headerRow).toBeNull();
+    expect(r.table.dataRows).toHaveLength(3);
+    expect(r.outputs).toEqual(["Column C"]);
+  });
+
+  it("keeps quotes, line breaks and delimiters inside fields", () => {
+    const t = readText('"Flow, inlet","say ""hi""",y\r\n1,2,"a\nb"\r\n', "x.csv");
+    expect(t.sheets[0].rows).toEqual([["Flow, inlet", 'say "hi"', "y"], ["1", "2", "a\nb"]]);
+    expect(() => readText('a,b\n1,"2\n', "x.csv")).toThrow("Row 2 opens a quote");
+  });
+
+  it("reports shifted rows and blank rows instead of hiding them", () => {
+    const r = rolesOf(readText("a,b,y\n1,2,3\n\n1,5,2,3\n4,5,6\n", "x.csv"));
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toContain(3);
+    expect(r.table.notes).toContain("1 blank row was skipped.");
+  });
+
+  it("renames duplicate and unnamed columns out loud", () => {
+    const { table } = rolesOf(readText("a,a,\n1,2,3\n4,5,6\n", "x.csv"));
+    expect(table.columns.map((c) => c.name)).toEqual(["a", "a (2)", "Column C"]);
+    expect(table.notes).toHaveLength(2);
+  });
+
+  it("falls back to Windows-1252 and says so", async () => {
+    const t = await openTable(Uint8Array.from([0x54, 0xb0, 0x2c, 0x79, 0x0a, 0x31, 0x2c, 0x32]).buffer, "w.csv");
+    expect(t.sheets[0].rows[0]).toEqual(["T°", "y"]);
+    expect(t.notes.join()).toContain("Windows-1252");
+  });
+
+  it("picks the delimiter from the body, not the title", () => {
+    expect(detectDelimiter("Runs; exported, today, by, me\na\tb\n1\t2\n3\t4\n5\t6\n")).toBe("\t");
+  });
+});
+
+describe("readNumber", () => {
+  it.each<[Cell, string]>([
+    [null, "is blank"],
+    ["  ", "is blank"],
+    ["45%", "Remove the % sign"],
+    ["Infinity", "not a number"],
+    ["0x10", "not a number"],
+    [true, "TRUE"],
+    [{ note: "error", text: "#DIV/0!" }, "the error #DIV/0!"],
+    [{ note: "date", text: "2026-01-05" }, "a date"],
+  ])("explains %j", (cell, want) => {
+    expect(readNumber(cell, "point")).toContain(want);
+  });
+
+  it("accepts a Unicode minus", () => {
+    expect(readNumber("\u22122.5", "point")).toBe(-2.5);
+  });
+});
+
+describe("workbooks", () => {
+  it("keeps sheets, dates, errors and unsaved formulas visible", async () => {
+    const bytes = await writeXlsx({
+      sheets: [
+        { name: "Notes", rows: [["read me"]] },
+        {
+          name: "Runs",
+          rows: [["a", "when", "y"], [1.5, new Date(Date.UTC(2026, 0, 2)), { formula: "A2*2" }], [2, null, { formula: "A3*2", formulaResult: 4 }]],
+        },
+      ],
+    });
+
+    const t = await openTable(new Uint8Array(bytes).buffer, "b.xlsx");
+    expect(t.sheets.map((s) => s.name)).toEqual(["Notes", "Runs"]);
+    const [, first, second] = t.sheets[1].rows;
+    expect(first[1]).toEqual({ note: "date", text: "2026-01-02" });
+    expect(isNote(first[2]) && first[2].note).toBe("formula");
+    expect(second[2]).toBe(4);
+  });
+
+  it("stops a zip bomb, also when the zip lies about its size", async () => {
+    const body = new Uint8Array(3_000_000);
+    await expect(checkZip(zip("xl/a.xml", body), 1_000_000)).rejects.toThrow("MB of data once unzipped");
+    await expect(checkZip(zip("xl/a.xml", body, 10), 1_000_000)).rejects.toThrow("MB of data once unzipped");
+    await expect(checkZip(zip("xl/a.xml", body), 4_000_000)).resolves.toBeUndefined();
+  });
+
+  it("refuses other formats with a next step", async () => {
+    await expect(openTable(zip("a.txt", new Uint8Array(9)).buffer, "a.xlsx")).rejects.toThrow("not an Excel workbook");
+    await expect(openTable(Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0]).buffer, "a.xlsx")).rejects.toThrow("save it as .xlsx");
+    await expect(openTable(Uint8Array.from([97, 0, 98]).buffer, "a.csv")).rejects.toThrow("not a text table");
+    expect(refuseFile("m.pkl", 5)).toContain("can run code");
+    expect(refuseFile("big.csv", 1e12)).toContain("limit");
+    expect(refuseFile("a.csv", 0)).toContain("empty");
+  });
+});
+
+describe("ranges and checks", () => {
+  it("rounds outward, never inward", () => {
+    expect(roundOutward({ low: 60.07, high: 89.94 })).toEqual({ low: 60, high: 90 });
+    expect(roundOutward({ low: 0.5031, high: 2.4982 })).toEqual({ low: 0.5, high: 2.5 });
+
+    for (const [low, high] of [[-3.1, 1e5], [1e-9, 3e-9], [0, 1], [-0.3, 0.3]]) {
+      const r = roundOutward({ low, high });
+      expect(r.low).toBeLessThanOrEqual(low);
+      expect(r.high).toBeGreaterThanOrEqual(high);
+    }
+  });
+
+  it("counts values outside a range and finds linked inputs", () => {
+    const rows = Array.from({ length: 40 }, (_, i) => `${i},${2 * i + (i % 3)},${(i * 7) % 11},${i}`);
+    const r = rolesOf(readText(`a,b,c,y\n${rows.join("\n").replace("0,0,0", "0.5,0,0")}`, "x.csv"));
+    const data = readData(r.sheet, r.table, r.roles);
+    expect(countOutside(data, 0, 0, 29)).toBe(10);
+    expect(findLinkedInputs(data)[0]).toMatchObject({ a: "a", b: "b" });
+    expect(findLinkedInputs(data)).toHaveLength(1);
+  });
+
+  it("asks for an input and an output", () => {
+    const r = rolesOf(readText("a,y\n1,2\n3,5\n", "x.csv"));
+    expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+    expect(findColumnProblems(r.table, new Map())).toHaveLength(2);
+  });
+});
+
+describe("exports", () => {
+  it("makes formula-like text harmless and round-trips it", () => {
+    expect(csvCell('=HYPERLINK("http://x","y")')).toBe(`"'=HYPERLINK(""http://x"",""y"")"`);
+    expect(["+1", "-x", "@a", "\tz"].map(csvCell).every((c) => /^"?'/.test(c))).toBe(true);
+    expect(csvCell(-1.5)).toBe("-1.5");
+    expect(matchName("'-x ")).toBe("-x");
+  });
+
+  it("never writes a formula to a workbook", async () => {
+    const blob = await toWorkbook([{ name: "a/b", rows: [["=1+1", "@x"], ["-2+3", 1]] }]);
+    const t = await openTable(await blob.arrayBuffer(), "x.xlsx");
+    expect(t.sheets[0]).toMatchObject({ name: "a b", rows: [["=1+1", "@x"], ["-2+3", 1]] });
+  });
+});
+
+describe("the run table comes back", () => {
+  const problem: ProblemSpec = {
+    names: ["Flow, inlet", "=T"],
+    marginals: [{ kind: "uniform", low: 0, high: 10 }, { kind: "gaussian", mean: 5, variance: 4 }],
+  };
+
+  let design: GeneratedDesign;
+  let recipe: DesignRecipe;
+
+  beforeAll(async () => {
+    await initEngine();
+    const config = { baseN: 64, calcSecondOrder: false, seed: 3 };
+    design = generateDesign("sobol", problem, config);
+    recipe = { method: "sobol", config, problem, outputs: ["y"] };
+  });
+
+  const model = (id: number) => design.samples[id * 2] + 3 * design.samples[id * 2 + 1];
+
+  const filled = (change: (rows: (string | number | null)[][]) => (string | number | null)[][] = (r) => r) => {
+    const [head, ...rows] = runTable(design, ["y"]);
+
+    return readText(toCsv([head, ...change(rows.map((r) => [...r.slice(0, 3), model(Number(r[0]))]))]), "back.csv");
+  };
+
+  const match = (t: RawTable) => {
+    const r = rolesOf(t, { inputs: problem.names });
+
+    return { ...r, match: matchRuns(r.sheet, r.table, r.roles, design) };
+  };
+
+  it("gives the same indices after a shuffle as in run order", async () => {
+    const m = match(filled((rows) => [...rows].sort((a, b) => Number(a[3]) - Number(b[3]))));
+    expect(m.outputs).toEqual(["y"]);
+    expect(m.match).toMatchObject({ how: "run_id", errors: [], missing: [] });
+    const all = Array.from({ length: design.nRuns }, (_, i) => i);
+    const columns = readRunOutputs(m.sheet, m.table, m.roles, m.match, all);
+    const direct = Float64Array.from(all, model);
+    const a = await analyzeGenerated(design, { columns, rowCount: all.length, label: "" });
+    const b = await analyzeGenerated(design, { columns: [{ output: "y", time: 0, values: direct }], rowCount: all.length, label: "" });
+    a.slices[0].columns.forEach((c, k) => c.values.forEach((v, i) => expect(v).toBeCloseTo(b.slices[0].columns[k].values[i], 10)));
+  });
+
+  it("matches by inputs when run_id is gone, also after rounding", () => {
+    const blankIds = match(filled((rows) => rows.map((r) => [null, ...r.slice(1)])));
+    expect(blankIds.match.errors[0]).toContain("(run_id) is blank");
+
+    const round = (id: number, j: number) => Number(design.samples[id * 2 + j].toFixed(5));
+
+    const rows = Array.from({ length: design.nRuns }, (_, i) => {
+      const id = design.nRuns - 1 - i;
+
+      return [round(id, 0), round(id, 1), model(id)];
+    });
+
+    const n = match(readText(toCsv([[...problem.names, "y"], ...rows]), "bare.csv"));
+    expect(n.match).toMatchObject({ how: "inputs", errors: [], missing: [] });
+    expect([n.match.rowOfRun[0], n.match.rowOfRun[design.nRuns - 1]]).toEqual([design.nRuns, 1]);
+  });
+
+  it("reports changed inputs, duplicates, strangers and missing runs", () => {
+    const changed = match(filled((rows) => rows.map((r, i) => (i === 4 ? [r[0], 999, r[2], r[3]] : r))));
+    expect(changed.match.errors[0]).toContain("B6 (Flow, inlet) is 999, but run 4 asked for");
+    expect(match(filled((rows) => [...rows, rows[7]])).match.errors[0]).toContain("Run 7 is in the table twice");
+    expect(match(filled((rows) => rows.map((r, i) => (i === 0 ? [9999, ...r.slice(1)] : r)))).match.errors[0]).toContain("run_id 9999");
+    const gaps = match(filled((rows) => rows.slice(2).map((r, i) => (i === 0 ? [...r.slice(0, 3), null] : r))));
+    expect(gaps.match).toMatchObject({ errors: [], missing: [0, 1, 2] });
+  });
+
+  it("falls back to row order only when the count fits", () => {
+    const only = match(readText(`y\n${Array.from({ length: design.nRuns }, (_, i) => model(i)).join("\n")}`, "y.csv"));
+    expect(only.match).toMatchObject({ how: "order", errors: [], missing: [] });
+    expect(match(readText("y\n1.5\n2\n3\n", "y.csv")).match.errors[0]).toContain("no run_id column");
+  });
+
+  it("reopens a study from the workbook, and refuses a tampered one", async () => {
+    const t = await openTable(await (await toWorkbook(runWorkbook(design, recipe))).arrayBuffer(), "runs.xlsx");
+    const back = findRecipe(t);
+    expect(back).toEqual({ ...recipe, problem: { ...problem, marginals: [problem.marginals[0], { ...problem.marginals[1], low: undefined, high: undefined }] } });
+    expect([...generateDesign(back!.method, back!.problem, back!.config).samples]).toEqual([...design.samples]);
+
+    const tamper = (change: Partial<DesignRecipe>) =>
+      findRecipe({ ...t, sheets: [{ name: "About", hidden: false, raggedRows: [], rows: [["Study settings (do not edit)", JSON.stringify({ app: "jaxgsa-studio", version: 1, ...recipe, ...change })]] }] });
+
+    expect(tamper({})).not.toBeNull();
+    expect(tamper({ config: { baseN: 2 ** 40, calcSecondOrder: false, seed: 0 } })).toBeNull();
+    expect(tamper({ problem: { names: ["a"], marginals: [{ kind: "uniform", low: 2, high: 1 }] } })).toBeNull();
+    expect(tamper({ outputs: undefined })).toBeNull();
+
+    // Every field is in range, but together they ask for 3 GB.
+    const names = Array.from({ length: 20 }, (_, i) => `x${i}`);
+    const wide = { names, marginals: names.map(() => ({ kind: "uniform" as const, low: 0, high: 1 })) };
+    expect(tamper({ method: "efast", problem: wide, config: { nPerCurve: 1_000_000, M: 4, seed: 1 } })).toBeNull();
+    expect(tamper({ method: "efast", problem: wide, config: { nPerCurve: 2_000, M: 4, seed: 1 } })).not.toBeNull();
+    expect(tamper({ outputs: Array.from({ length: 5_000 }, (_, i) => `y${i}`) })).toBeNull();
+    expect(tamper({ outputs: ["y", "y"] })).toBeNull();
+  });
+
+  it("exports results with the ranges and the rows left out", async () => {
+    const x = design.samples;
+    const y = { columns: [{ output: "y", time: 0, values: Float64Array.from({ length: design.nRuns }, (_, i) => model(i)) }], rowCount: design.nRuns, label: "" };
+    const results = [analyzeCloud("pce", problem, x, y, 2), analyzeCloud("pawn", problem, x, y, 2)].map((r) => ({ ...r, engine: "jax", milliseconds: 20 }));
+    const sheets = resultsWorkbook(results, { source: "a.csv", problem, rowsUsed: design.nRuns, leftOut: ["B3 is blank."], version: "1.3.1", data: [["Row", "x", "y"], [2, 1, 3]] });
+    expect(sheets.map((s) => s.name)).toEqual(["pce", "pawn", "About", "Data"]);
+    expect(sheets[2].rows).toContainEqual([null, "B3 is blank."]);
+    expect(sheets[2].rows).toContainEqual(["engine", "jax"]);
+    expect(resultsTable(results)).toHaveLength(1 + 2 * 2 + 2);
+  });
+});
+
+describe("hostile files", () => {
+  const LONG = 20_000;
+
+  it("refuses a workbook that points to a second list of entries", async () => {
+    const bytes = new Uint8Array(await (await toWorkbook([{ name: "a", rows: [["x"], [1]] }])).arrayBuffer());
+    const view = new DataView(bytes.buffer);
+    let end = bytes.length - 22;
+
+    while (view.getUint32(end, true) !== 0x06054b50) end--;
+
+    for (const [offset, write] of [
+      [10, () => view.setUint16(end + 10, 0xffff, true)],
+      [12, () => view.setUint32(end + 12, 0xffffffff, true)],
+      [16, () => view.setUint32(end + 16, 0xffffffff, true)],
+    ] as const) {
+      const before = bytes.slice();
+      write();
+      await expect(openTable(bytes.slice().buffer, "a.xlsx"), `at ${offset}`).rejects.toThrow(/Zip64/);
+      bytes.set(before);
+    }
+
+    await expect(openTable(bytes.slice().buffer, "a.xlsx")).resolves.toBeDefined();
+  });
+
+  it("stops at the first row that is too wide, also when the extra cells are blank", () => {
+    expect(() => readText(`a${",".repeat(LONG)}\n1\n`, "a.csv")).toThrow(/columns\. The limit is 5000/);
+  });
+
+  it("limits the number of rows", () => {
+    expect(() => readText("1\n".repeat(1_048_577), "a.csv")).toThrow(/more than 1,048,576 rows/);
+  });
+});
+
+describe("tables that are easy to misread", () => {
+  const read = (text: string, known?: { inputs: string[]; outputs: string[] }) => {
+    const sheet = readText(text, "a.csv").sheets[0];
+    const table = interpretSheet(sheet);
+    const guesses = guessRoles(sheet, table, known);
+    const roles = new Map([...guesses].map(([i, g]) => [i, g.role]));
+    const named = (role: string) => table.columns.filter((c) => roles.get(c.index) === role).map((c) => c.name);
+
+    return { sheet, table, roles, inputs: named("input"), outputs: named("output"), doubts: [...guesses.values()].flatMap((g) => g.doubt ?? []) };
+  };
+
+  it("asks about summary rows below the data, but not about a level called max", () => {
+    const stats = read("s,a,y\nS1,6,4\nS2,7,5\nS3,8,6\nAverage,7,5\nMax,8,6\n");
+    expect(findRowProblems(stats.sheet, stats.table, stats.roles).map((p) => p.row)).toEqual([4, 5]);
+    const levels = read("level,a,y\nmin,6,4\nmax,7,5\nmin,8,6\nmax,7,7\n");
+    expect(findRowProblems(levels.sheet, levels.table, levels.roles)).toEqual([]);
+  });
+
+  it("finds result words inside snake_case and camelCase names", () => {
+    expect(read("temp,cat,product_yield,purityPct\n6,1,41,92\n7,3,52,94\n8,2,61,95\n").outputs).toEqual(["product_yield", "purityPct"]);
+  });
+
+  it("says when a role follows only from the position", () => {
+    expect(read("t,yield,pressure\n6,41,2\n7,52,5\n8,61,3\n").doubts[0]).toContain('"pressure" is used as an output only because');
+    expect(read("t,IC50,EC50\n6,41,2\n7,52,5\n8,61,3\n").doubts[0]).toContain("No column name sounds like a result");
+    expect(read("t,p,yield\n6,41,2\n7,52,5\n8,61,3\n").doubts).toEqual([]);
+  });
+
+  it("ignores sample and replicate numbers, but keeps an input that goes 0, 1, 2", () => {
+    const t = read("Sample,Replicate,Time (h),Yield\n101,1,0,41\n103,2,1,52\n108,1,2,61\n");
+    expect(t.inputs).toEqual(["Time (h)"]);
+    expect(t.doubts[0]).toContain("goes up by 1");
+  });
+
+  it("says that thousands commas keep a column out, and that a header is missing", () => {
+    expect(read('cost,t,yield\n"1,234",6,4\n"2,500",7,5\n"3,750",9,6\n').doubts[0]).toContain('"1,234" can mean two different numbers');
+    expect(read("s,0,5,10\nA,1,2,3\nB,2,4,3\nC,4,4,5\n").table.notes[0]).toContain("No row with column names");
+  });
+
+  it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
+    const known = { inputs: ["Temperature (°C)", "Catalyst (g/L)"], outputs: ["Yield (%)", "Purity"] };
+    const t = read("run_id,Temperature...C.,Catalyst..g.L.,Yield....,elapsed\n0,60,1,4,9\n1,70,2,5,7\n2,80,3,7,8\n", known);
+    expect(t.inputs).toEqual(["Temperature...C.", "Catalyst..g.L."]);
+    expect(t.outputs).toEqual(["Yield...."]);
+    expect(t.doubts[0]).toContain('"elapsed" is not part of your study');
+    expect(findMissingColumns(t.table, [...known.inputs, "pH"], known.outputs, "run_id")).toEqual([
+      expect.stringContaining('does not hold "pH"'),
+      expect.stringContaining('the result "Purity"'),
+    ]);
+  });
+});

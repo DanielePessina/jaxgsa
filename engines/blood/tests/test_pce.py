@@ -4,10 +4,9 @@ import jax.numpy as jnp
 import jaxgsa
 import numpy as np
 import pytest
+from jaxgsa._engines import blood
 from jaxgsa.pce import _analyze as host
 from jaxgsa.pce import _engine as engine
-
-import jaxgsa_blood
 
 TOL = {np.float32: 1e-4, np.float64: 1e-10}
 LEAST = {np.float32: 3e-5, np.float64: 1e-7}  # below this margin, jaxgsa refits by QR
@@ -34,7 +33,7 @@ def _case(n, m, order, r, dtype, *, d=D, low=0.0, high=1.0, seed=0):
 
 
 def _by_qr(phi, y, rows, index, ridge):
-    """Refit each resample by jaxgsa's QR and return the draws as ``jaxgsa_blood.pce`` does."""
+    """Refit each resample by jaxgsa's QR and return the draws as ``blood.pce`` does."""
     draws = []
     for r in rows:
         yr = jnp.asarray(y[r])
@@ -48,7 +47,7 @@ def _by_qr(phi, y, rows, index, ridge):
 
 def _blood(phi, y, rows, index, ridge):
     q, r0 = jnp.linalg.qr(jnp.asarray(phi))
-    return jaxgsa_blood.pce(q, r0, y, rows, index > 0, ridge=ridge)
+    return blood.pce(q, r0, y, rows, index > 0, ridge=ridge)
 
 
 def _compare(phi, y, rows, index, *, ridge=None, tol=None):
@@ -160,7 +159,7 @@ def test_wrong_sizes_and_rows_are_refused():
     phi, y, rows, index = _case(100, 2, 2, 3, np.float64)
     q, r0 = (np.asarray(a) for a in jnp.linalg.qr(jnp.asarray(phi)))
     with pytest.raises(ValueError):
-        jaxgsa_blood.pce(q[:-1], r0, y, rows, index > 0)
+        blood.pce(q[:-1], r0, y, rows, index > 0)
     rows[1, 5] = 100
     with pytest.raises(RuntimeError):
-        jaxgsa_blood.pce(q, r0, y, rows, index > 0)
+        blood.pce(q, r0, y, rows, index > 0)

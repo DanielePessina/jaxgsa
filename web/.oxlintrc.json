@@ -13,6 +13,7 @@
     ".roo/**",
     ".windsurf/**",
     "dist/**",
+    "src/components/ui/**",
     "tools/oxlint/anti-slop/**"
   ],
   "jsPlugins": [

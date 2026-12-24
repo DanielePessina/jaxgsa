@@ -1,49 +1,40 @@
-"""How jaxgsa finds a compiled engine, with stand-ins for the installed package."""
+"""How jaxgsa finds a compiled engine, with stand-ins for its module."""
 
-import platform
+import subprocess
 import sys
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from jaxgsa._core import engines
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, load: Any, here: tuple[str, str]) -> None:
-    """Pretend that this is the platform ``here`` with one engine, or none if ``load`` is None."""
-    points = [] if load is None else [SimpleNamespace(load=load)]
-    monkeypatch.setattr(engines, "entry_points", lambda *, group, name: points)
-    monkeypatch.setattr(sys, "platform", here[0])
-    monkeypatch.setattr(platform, "machine", lambda: here[1])
-
-
-def _broken() -> None:
-    raise OSError("wrong architecture")
-
-
-LINUX = ("linux", "x86_64")
+def _raise(error: Exception) -> None:
+    raise error
 
 
 @pytest.mark.parametrize(
-    ("load", "here", "message"),
+    ("error", "message"),
     [
-        (None, LINUX, r"^jaxgsa\.rank\.analyze: .*needs jaxgsa-blood, which is not on PyPI yet"),
-        (None, ("win32", "AMD64"), r"no version for win32 AMD64\. Use engine='jax'"),
-        (None, ("darwin", "x86_64"), r"no version for darwin x86_64"),
-        (_broken, LINUX, r"jaxgsa-blood does not load: wrong architecture"),
-        (lambda: SimpleNamespace().symbol, LINUX, r"jaxgsa-blood does not load: .*symbol"),
-        (lambda: SimpleNamespace(), LINUX, r"interface version None"),
-        (lambda: SimpleNamespace(JAXGSA_INTERFACE=99), LINUX, r"version 99.*Update jaxgsa and"),
+        (ModuleNotFoundError("x"), r"^jaxgsa\.rank\.analyze: .*no compiled engine 'blood'.*macOS"),
+        (OSError("wrong architecture"), r"engine='blood' does not load: wrong architecture"),
+        (AttributeError("no symbol gsa_ot"), r"does not load: no symbol gsa_ot"),
     ],
 )
-def test_an_engine_that_cannot_run_says_why(monkeypatch, load, here, message):
-    _install(monkeypatch, load, here)
+def test_an_engine_that_cannot_run_says_why(monkeypatch, error, message):
+    monkeypatch.setattr(engines, "import_module", lambda name: _raise(error))
     with pytest.raises(ImportError, match=message):
         engines.load_engine("blood", "jaxgsa.rank.analyze")
 
 
-def test_a_matching_engine_loads(monkeypatch):
-    module = SimpleNamespace(JAXGSA_INTERFACE=engines.INTERFACE)
-    _install(monkeypatch, lambda: module, LINUX)
+def test_an_engine_that_works_is_returned(monkeypatch):
+    module = SimpleNamespace()
+    monkeypatch.setattr(engines, "import_module", lambda name: module)
     assert engines.load_engine("blood", "jaxgsa.rank.analyze") is module
+
+
+def test_import_jaxgsa_does_not_load_the_engine():
+    code = (
+        "import sys, jaxgsa; assert not any(m.startswith('jaxgsa._engines') for m in sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
