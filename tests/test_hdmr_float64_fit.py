@@ -235,3 +235,50 @@ def test_a_constant_output_still_gives_nan_and_a_warning():
     with pytest.warns(JaxgsaWarning, match="zero variance"):
         result = hdmr.analyze(PROBLEM, X, Y, order=2, verbose=False)
     assert np.isfinite(result.ST[0]).all() and np.isnan(result.ST[1]).all()
+
+
+@pytest.mark.parametrize("ridge", [1e-6, 1e-2])
+def test_a_float32_fit_keeps_first_order_effects_out_of_the_pairs(ridge):
+    """T4: the pair terms are projected off the oscillating directions too.
+
+    Their eigenvalues are about 1e-4 of the largest. A cut above that dropped
+    them, and with ``ridge=1e-2`` two pairs of Ishigami took 0.14 each of the
+    first-order effect of ``x2``. Here the fit runs in float32, as in ``jit``.
+    """
+    X = np.random.default_rng(0).uniform(-np.pi, np.pi, (2000, 3))
+    Y = np.sin(X[:, 0]) + 7 * np.sin(X[:, 1]) ** 2 + 0.1 * X[:, 2] ** 4 * np.sin(X[:, 0])
+    problem = Problem.from_dict({f"x{i}": (-np.pi, np.pi) for i in range(3)})
+
+    def fit(x, y):
+        return hdmr.indices(problem, x, y, order=2, ridge=ridge).S
+
+    with jax.enable_x64(False):
+        got = jax.jit(fit)(jnp.asarray(X, "float32"), jnp.asarray(Y, "float32"))
+    with jax.enable_x64(True):
+        want = fit(jnp.asarray(X), jnp.asarray(Y))
+    # Terms: x1, x2, x3, (x1, x2), (x1, x3), (x2, x3).
+    np.testing.assert_allclose(got[jnp.array([3, 5])], want[jnp.array([3, 5])], atol=0.01)
+
+
+@pytest.mark.parametrize(("D", "N"), [(8, 300), (8, 1024), (15, 300)])
+def test_a_float32_fit_keeps_the_effect_of_a_strong_pair(D, N):
+    """T4: the pair system stays positive definite in float32.
+
+    N = 300 has more pair coefficients than rows, N = 1024 fewer. The older
+    fit, by CG with a cut of ``sqrt(eps)`` in the projection, was off by
+    0.014 to 0.13 in ``S``.
+    """
+    rng = np.random.default_rng(0)
+    X = rng.random((N, D))
+    Y = 2 * (2 * X[:, 0] - 1) * (2 * X[:, 1] - 1) + 0.5 * X[:, 0] - 0.3 * X[:, 1]
+    Y = Y + 0.02 * Y.std() * rng.normal(size=N)
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(D)})
+
+    def fit(x, y):
+        return hdmr.indices(problem, x, y, order=2).S
+
+    with jax.enable_x64(False):
+        got = jax.jit(fit)(jnp.asarray(X, "float32"), jnp.asarray(Y, "float32"))
+    with jax.enable_x64(True):
+        want = fit(jnp.asarray(X), jnp.asarray(Y))
+    np.testing.assert_allclose(got, want, atol=5e-3)

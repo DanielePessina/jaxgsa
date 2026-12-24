@@ -293,9 +293,18 @@ def _live_pairs(BtB: Array, ridge: float | Array, raw_scale: Array) -> tuple[Arr
 def _eigen_cut(G: Array) -> tuple[Array, Array, Array]:
     """Eigen-decompose a symmetric Gram and flag the directions to keep.
 
-    Eigenvalues below ``sqrt(eps)`` of the largest are dropped: the
-    first-order bases of different inputs share the constant function, so the
-    Gram has a null space.
+    Small eigenvalues are dropped: the first-order bases of different inputs
+    share the constant function, so the Gram has a null space. The cut is
+    relative to the largest eigenvalue: ``sqrt(eps)`` in float64 (1.5e-8) and
+    ``10 eps`` in float32 (1.2e-6).
+
+    A dropped direction must hold nothing real: the pair terms are then not
+    projected off it, and they fit the first-order effect that lies on it. A
+    kept one must be above round-off. With 3 to 40 inputs, 1 to 8 intervals
+    and N = 250 to 65536, float32 round-off was at most 1.3e-7, whatever the
+    size of the Gram, and the smallest real eigenvalue was 2.1e-6 to 1.4e-4.
+    It falls as inputs are added, so ``sqrt(eps)`` (3.5e-4) or a cut that
+    grows with ``P`` drops real directions.
 
     Args:
         G: Gram matrix, shape ``(P, P)``.
@@ -305,8 +314,9 @@ def _eigen_cut(G: Array) -> tuple[Array, Array, Array]:
         ``keep``, shapes ``(P,)``, ``(P, P)`` and ``(P,)``.
     """
     w, V = jnp.linalg.eigh((G + G.T) / 2)
-    keep = w > jnp.sqrt(jnp.finfo(G.dtype).eps) * jnp.max(w)
-    return w, V, keep
+    eps = float(jnp.finfo(G.dtype).eps)
+    cut = math.sqrt(eps) if G.dtype == jnp.float64 else 10 * eps
+    return w, V, w > cut * jnp.max(w)
 
 
 @jax.jit
@@ -469,7 +479,7 @@ def _project_on_first_order(G1: Array, G12: Array) -> Array:
 
     This is ``pinv(G1) @ G12``. The first-order bases of different inputs
     share the constant function (each sums to one), so ``G1`` has a null
-    space. Eigenvalues below ``sqrt(eps)`` of the largest are dropped.
+    space. Small eigenvalues are dropped, see :func:`_eigen_cut`.
 
     In float64 the eigenvector factors are applied one after the other. The
     pseudo-inverse as one matrix loses digits when an input fills a part of
@@ -491,7 +501,9 @@ def _project_on_first_order(G1: Array, G12: Array) -> Array:
     if G1.dtype == jnp.float64:
         A = V @ (inv[:, None] * (V.T @ flat))
     else:
-        A = ((V * inv[None, :]) @ V.T) @ flat
+        pinv = (V * inv[None, :]) @ V.T
+        A = pinv @ flat
+        A = A + pinv @ (flat - G1 @ A)
     return A.reshape(G12.shape)
 
 
@@ -1040,6 +1052,10 @@ def _acc_gram22(B2_b: Array, G22: Array) -> Array:
     return G22 + B2f.T @ B2f
 
 
+# Largest system of the factored float32 solve. At 7500 it took twice as long as CG.
+_FACTORED_MAX_SIZE = 4096
+
+
 def _pair_solver(N: int, L: int, n2: int, m2: int, itemsize: int) -> str:
     """Choose how to solve the projected pair system.
 
@@ -1052,12 +1068,15 @@ def _pair_solver(N: int, L: int, n2: int, m2: int, itemsize: int) -> str:
     residual and weights for ``"dual"``. ``"cg"`` is
     the matrix-free fallback.
 
-    Direct solves run only in float64. In float32 the projected pair system
-    carries round-off (in the projection and the right-hand side) in
-    near-null directions. An exact solve fits them; CG from the per-term
-    start stops before it does. Measured at D = 8, N = 1024 with one input
-    on (0.5, 0.8): spurious S2 up to 0.0067 with a float32 factored solve,
-    0.0002 with CG. At D = 15, N = 1024, test NRMSE was 1.7 with a float32
+    Those two run only in float64. In float32 the projected system they form
+    by subtraction carries round-off in near-null directions, and may not be
+    positive definite. ``"factored"`` forms the smaller of the two from the
+    projected basis itself, which has neither fault. It holds three ``N x K``
+    arrays. CG from the per-term start serves larger float32 fits: it stops
+    before it fits the round-off.
+    Measured at D = 8, N = 1024 with one input on (0.5, 0.8): spurious S2 up
+    to 0.0067 with a float32 Cholesky solve of the normal equations, 0.0002
+    with CG. At D = 15, N = 1024, test NRMSE was 1.7 with a float32
     direct solve against 0.17 with CG.
 
     Args:
@@ -1068,12 +1087,15 @@ def _pair_solver(N: int, L: int, n2: int, m2: int, itemsize: int) -> str:
         itemsize: Bytes per element of the working dtype.
 
     Returns:
-        ``"dense"``, ``"dual"`` or ``"cg"``.
+        ``"dense"``, ``"dual"``, ``"factored"`` or ``"cg"``.
     """
     K = n2 * m2
     budget = get_memory_budget()
     if itemsize < 8:
-        return "cg"
+        if min(N, K) > _FACTORED_MAX_SIZE:
+            return "cg"
+        fits = (3 * N * K + 2 * min(N, K) ** 2 + 2 * N * L) * itemsize <= budget
+        return "factored" if fits else "cg"
     dense_ok = 3 * K * K * itemsize <= budget
     # 10 % margin for the tile work and the tile padding.
     dual_ok = 1.1 * (2 * N * N + 2 * N * L) * itemsize <= budget
@@ -1273,8 +1295,64 @@ def _dual_pair_solve(
 
 
 @jax.jit
+def _factored_pair_solve(
+    B1: Array,
+    B2: Array,
+    A: Array,
+    BtB: Array,
+    Y_res: Array,
+    ridge: Array,
+    raw_scale: Array,
+) -> Array:
+    """Solve all pair terms jointly, from the projected basis.
+
+    With ``F = Bt Lam^-1/2`` it solves ``F F^T + I`` in sample space, the
+    system of :func:`_dual_pair_solve`, or ``F^T F + I``, the one of
+    :func:`_dense_pair_solve`, whichever is smaller. No large parts cancel, so
+    the matrix stays positive definite in float32. Against float64, with 15 inputs and
+    N = 300, the ``S`` of a strong pair is off by 1e-4, and by 0.17 with CG.
+
+    Args:
+        B1: First-order basis of the real rows, shape ``(N, m1, n1)``.
+        B2: Pair basis of the real rows, shape ``(N, m2, n2)``.
+        A: Projection of the pair basis onto the first-order space,
+            ``(P, m2, n2)``.
+        BtB: Projected per-term Gram blocks, ``(n2, m2, m2)``, for the ridge
+            scale.
+        Y_res: First-order residuals of the real rows, shape ``(N, L)``.
+        ridge: Relative ridge, a scalar.
+        raw_scale: Mean diagonal of the unprojected blocks, ``(n2,)``.
+
+    Returns:
+        The pair coefficients, shape ``(L, m2, n2)``.
+    """
+    N = B2.shape[0]
+    # Each pair adds up to 1 / ridge to the largest eigenvalue of the kernel,
+    # and the identity must stay above its round-off. With 300 pairs a ridge
+    # of 1e-5 gave NaN, and 5e-5 did not.
+    ridge = jnp.maximum(ridge, 10 * jnp.finfo(B2.dtype).eps * BtB.shape[0])
+    lam, live = _live_pairs(BtB, ridge, raw_scale)  # (n2,)
+    root = jnp.where(live, 1.0 / jnp.sqrt(jnp.where(live, lam, 1.0)), 0.0)
+    F = (_project_pair_basis([B1, B2], A)[1] * root).reshape(N, -1)
+    K = F.shape[1]
+    if N < K:
+        factor = jnp.linalg.cholesky(F @ F.T + jnp.eye(N, dtype=F.dtype))
+        c = F.T @ jax.scipy.linalg.cho_solve((factor, True), Y_res)
+    else:
+        factor = jnp.linalg.cholesky(F.T @ F + jnp.eye(K, dtype=F.dtype))
+        c = jax.scipy.linalg.cho_solve((factor, True), F.T @ Y_res)
+    return c.T.reshape(-1, *B2.shape[1:]) * root
+
+
+@jax.jit
 def _dense_pair_solve(
-    G22: Array, G12: Array, A: Array, BtB: Array, rhs: Array, ridge: Array, raw_scale: Array
+    G22: Array,
+    G12: Array,
+    A: Array,
+    BtB: Array,
+    rhs: Array,
+    ridge: Array,
+    raw_scale: Array,
 ) -> Array:
     """Solve all pair terms jointly by one direct solve.
 
@@ -1993,6 +2071,12 @@ def _projected_pair_system(
     """
     raw_scale = _ridge_scale(BtB)
     BtB = BtB - jnp.einsum("pmj,pnj->jmn", A, G12)
+    if BtB.dtype != jnp.float64:
+        # The line above is exact for an exact A only. In float32 its error
+        # made eigenvalues of -9e-4 of the block's scale, below the ridge
+        # floor of sqrt(eps). With this term the error of A enters squared.
+        left = G12 - jnp.einsum("pq,qmj->pmj", G1_flat, A)
+        BtB = BtB - jnp.einsum("pmj,pnj->jmn", A, left)
     BtB = (BtB + BtB.transpose(0, 2, 1)) / 2
     rhs = []
     for moments, first, C in zip(BtY, b1res, C1, strict=True):
@@ -2241,7 +2325,7 @@ def _fit_hdmr(
                 G12 = _acc_cross_gram12(B_all[0], B_new, G12)
                 if dense:
                     G22 = _acc_gram22(B_new, G22)
-                if kind == "dual":
+                if kind in ("dual", "factored"):
                     res_rows.append(
                         jnp.concatenate(
                             [
@@ -2316,6 +2400,24 @@ def _fit_hdmr(
                     raw_scale,
                 )
                 del res_rows
+            elif kind == "factored":
+                B1, B2 = _pair_bases(
+                    rows,
+                    X_p,
+                    w_full,
+                    _get_build_bases(n_intervals, True, False),
+                    (c2_idx, c3_idx, beta2, beta3),
+                )
+                C2_stack = _factored_pair_solve(
+                    B1[:N],
+                    B2[:N],
+                    A,
+                    BtB,
+                    jnp.concatenate(res_rows)[:N],
+                    np.asarray(term_ridge, dtype=dtype),
+                    raw_scale,
+                ).reshape(n_chunks, cs, m_basis, n_terms)
+                del res_rows, B1, B2
             rel = None
             if C2_stack is None:
                 # Hold the bases when they fit half the budget: a CG step is

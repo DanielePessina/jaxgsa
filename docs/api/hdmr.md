@@ -102,7 +102,7 @@ silent run.
 | `order` | `2` | Largest interaction size modelled, 1 or 2. Order 2 captures pairwise interactions. `order=3` raises `ValueError`: third-order terms were fitted one at a time and double-counted variance. Clamped to `D` with a warning when `D < order`. |
 | `max_iter` | `100` | Backfitting iterations for the first-order terms. It rarely needs raising, because iteration stops early once the coefficients stop moving. |
 | `n_intervals` | `2` | B-spline intervals per dimension, giving a basis of size `n_intervals + 3`. A larger value resolves sharper features in the component functions. It also multiplies the coefficient count, since a per-term basis grows as `(n_intervals+3)^order`, and it needs more samples to avoid overfitting. |
-| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. With a `ridge` above the default, `analyze` estimates how much of `Var(Y)` it takes from each term. It warns when the estimate is 3% or more for a term, and names the terms. The estimate is on the low side, and it leaves out correlation between inputs, so no warning does not prove that the ridge is harmless. `jaxgsa.hdmr.indices` never warns. A fit that runs in float32 gives other values. See [Precision](#precision). |
+| `ridge` | `1e-6` | Tikhonov regularization strength, relative to the mean diagonal of each term's Gram matrix. Raise it for noisy `Y` or small `N`, which smooths and stabilises the components. Lower it when genuine sharp features are being flattened. A large value removes effects that change direction many times over the range: on Ishigami (`N = 2000`), `ridge=0.01` lowers `ST` of `x2` from 0.37 to 0.01. With a `ridge` above the default, `analyze` estimates how much of `Var(Y)` it takes from each term. It warns when the estimate is 3% or more for a term, and names the terms. The estimate is on the low side, and it leaves out correlation between inputs, so no warning does not prove that the ridge is harmless. `jaxgsa.hdmr.indices` never warns. A fit that runs in float32 gives slightly different values. See [Precision](#precision). |
 | `slice_chunk_size` | `None` | Maximum `(T, K)` output slices fitted per vmap. It bounds the per-slice statistics transient, about `batch_size * slice_chunk_size * n_terms`. `None` derives it from the memory budget. |
 | `batch_size` | `None` | Rows per batch during the fit. It bounds the B-spline basis tensors, roughly `batch_size * (n_intervals+3)^2 * n2` floats at order 2, where `n2` counts parameter pairs. `None` derives it from the memory budget, which resolves to a single batch whenever the whole fit fits. |
 | `n_bootstrap` | `0` | Row resamples on `Sa`, `Sb`, `S` and `ST`. See below. |
@@ -140,9 +140,13 @@ same plain call by the float32 error of the fit:
 
 | Data | `ridge` | Largest difference in `S` | Largest difference in `ST` |
 |---|---|---|---|
-| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.03 | 0.03 |
-| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.14 | 0.18 |
-| Ishigami, 3 inputs, `N = 2000` | `0.01` | 0.14 | 0.32 |
+| Ishigami, 3 inputs, `N = 2000` | `1e-6` (default) | 0.02 | 0.02 |
+| Ishigami plus a product term and noise, 8 inputs, `N = 1024` | `1e-6` (default) | 0.02 | 0.02 |
+| Ishigami, 3 inputs, `N = 2000` | `0.01` | below 1e-4 | below 1e-4 |
+
+The difference is larger when the inputs do not fill their bounds. With 25
+inputs, `N = 250` and `n_intervals=1` it was up to 0.13 when one input filled
+30% of its bounds. It was up to 0.9 when every input filled only 2% of them.
 
 Gradients have the same error, and it can change their sign. An output with a
 standard deviation below about 1e-19 gives NaN there, because its variance

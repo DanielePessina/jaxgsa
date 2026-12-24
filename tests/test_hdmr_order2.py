@@ -236,11 +236,14 @@ def test_dual_pair_solve_survives_a_near_constant_input(x64):
     np.testing.assert_allclose(S.sum(axis=-1), 1.0, atol=0.15)
 
 
-def test_float32_never_takes_a_direct_pair_solve():
+def test_float32_takes_no_solve_that_forms_the_projected_gram():
+    """Float32 uses the projected basis itself, or CG, and only within the budget."""
     from jaxgsa.hdmr import _fit
 
-    assert _fit._pair_solver(500, 4, 10, 1000, 4) == "cg"
-    assert _fit._pair_solver(500, 4, 10, 25, 4) == "cg"
+    assert _fit._pair_solver(500, 4, 10, 25, 4) == "factored"
+    assert _fit._pair_solver(500, 4, 10, 1000, 4) == "factored"
+    assert _fit._pair_solver(8000, 4, 300, 25, 4) == "cg"
+    assert _fit._pair_solver(200_000, 4, 100, 25, 4) == "cg"
 
 
 @pytest.mark.parametrize("on_cpu", [True, False], ids=["float64-fit", "float32-fit"])
