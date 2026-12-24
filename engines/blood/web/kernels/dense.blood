@@ -1,0 +1,171 @@
+/// The dense algebra that the browser version needs. There is no BLAS for WebAssembly here, so these
+/// loops do its work: products of rows in tiles of two by two, and a Cholesky factorization on top.
+namespace gsawasm
+
+/// Columns that [[cholesky]] eliminates at a time.
+const PANEL: u64 = 32
+
+/// The dot products of rows `a`, `b` with rows `c`, `d`: `ac`, `ad`, `bc`, `bd`.
+@inline
+fn dots(a: [f64], b: [f64], c: [f64], d: [f64]) -> (f64, f64, f64, f64) {
+    let n = a.len()
+    let v = n / 4 * 4
+    let zero = std.simd.f64x4.splat(0.0)
+    let (ac, ad, bc, bd) = (zero, zero, zero, zero)
+    let s: u64 = 0
+    while s < v {
+        let (x, y) = (std.simd.f64x4.load_slice(a, s), std.simd.f64x4.load_slice(b, s))
+        let (p, q) = (std.simd.f64x4.load_slice(c, s), std.simd.f64x4.load_slice(d, s))
+        ac = ac + x * p
+        ad = ad + x * q
+        bc = bc + y * p
+        bd = bd + y * q
+        s += 4
+    }
+    let (w, x, y, z) = (std.simd.f64x4.reduce_add(ac), std.simd.f64x4.reduce_add(ad), std.simd.f64x4.reduce_add(bc), std.simd.f64x4.reduce_add(bd))
+    while s < n {
+        w += a[s] * c[s]
+        x += a[s] * d[s]
+        y += b[s] * c[s]
+        z += b[s] * d[s]
+        s += 1
+    }
+    (w, x, y, z)
+}
+
+fn dot(x: [f64], y: [f64]) -> f64 {
+    let v = x.len() / 4 * 4
+    let total = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        total = total + std.simd.f64x4.load_slice(x, s) * std.simd.f64x4.load_slice(y, s)
+        s += 4
+    }
+    let sum = std.simd.f64x4.reduce_add(total)
+    while s < x.len() {
+        sum += x[s] * y[s]
+        s += 1
+    }
+    sum
+}
+
+/// `to += scale * from`
+@inline
+fn add_scaled(scale: f64, from: [f64], mut to: [f64]) {
+    for i in 0..to.len() { to[i] += scale * from[i] }
+}
+
+/// `C = A B` for `a` `(r, n)` and `b` `(n, k)`, with the arguments of `dgemm` that boot.blood passes.
+/// A row of `a` holds how often a resample drew each design group, so about a third of it is zero.
+fn weighted_sums(r: i32, k: i32, n: i32, _alpha: f64, a: [f64], _lda: i32, b: [f64], _ldb: i32, _beta: f64, mut c: [f64], _ldc: i32) {
+    let (wide, long) = (k.to_u64(), n.to_u64())
+    for i in 0..r.to_u64() {
+        let own = i * wide
+        for s in 0..wide { c[own + s] = 0.0 }
+        for g in 0..long {
+            let count = a[i * long + g]
+            if count != 0.0 { add_scaled(count, b[g * wide..(g + 1) * wide], mut c[own..own + wide]) }
+        }
+    }
+}
+
+/// `C += scale X X'` on and below the diagonal. `x` has `m` rows of length `k`, and row `i` of `C`
+/// starts at `c[at + i * gap]`. The entry right of an odd diagonal is overwritten too.
+fn add_gram(x: [f64], m: u64, k: u64, scale: f64, mut c: [f64], at: u64, gap: u64) {
+    let i: u64 = 0
+    while i < m {
+        // With an odd number of rows, the last one is its own partner and the partner is ignored.
+        let pair = i + 1 < m
+        let below = if pair { i + 1 } else { i }
+        let (a, b) = (x[i * k..(i + 1) * k], x[below * k..(below + 1) * k])
+        let j: u64 = 0
+        while j <= i {
+            let next = std.num.min(j + 1, m - 1)
+            let (w, r, y, z) = dots(a, b, x[j * k..(j + 1) * k], x[next * k..(next + 1) * k])
+            c[at + i * gap + j] += scale * w
+            if next > j && next <= i { c[at + i * gap + next] += scale * r }
+            if pair {
+                c[at + below * gap + j] += scale * y
+                if next > j { c[at + below * gap + next] += scale * z }
+            }
+            j += 2
+        }
+        i += 2
+    }
+}
+
+/// `to -= a x0 + b x1 + c x2 + d x3`
+@inline
+fn take_four(mut to: [f64], a: f64, x0: [f64], b: f64, x1: [f64], c: f64, x2: [f64], d: f64, x3: [f64]) {
+    let n = to.len()
+    let v = n / 4 * 4
+    let (va, vb, vc, vd) = (std.simd.f64x4.splat(a), std.simd.f64x4.splat(b), std.simd.f64x4.splat(c), std.simd.f64x4.splat(d))
+    let s: u64 = 0
+    while s < v {
+        let t = va * std.simd.f64x4.load_slice(x0, s) + vb * std.simd.f64x4.load_slice(x1, s)
+        t = t + vc * std.simd.f64x4.load_slice(x2, s) + vd * std.simd.f64x4.load_slice(x3, s)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(to, s) - t, mut to, s)
+        s += 4
+    }
+    while s < n {
+        to[s] -= a * x0[s] + b * x1[s] + c * x2[s] + d * x3[s]
+        s += 1
+    }
+}
+
+/// Overwrites the lower triangle of `a`, `(p, p)`, with its Cholesky factor. False if `a` is not
+/// positive definite.
+fn cholesky(mut a: [f64], p: u64) -> bool {
+    let panel: Vec<f64> = Vec.filled(p * PANEL, 0.0)
+    let from: u64 = 0
+    while from < p {
+        let to = std.num.min(from + PANEL, p)
+        for i in from..p {
+            for j in from..std.num.min(i + 1, to) {
+                let t = a[i * p + j]
+                for k in from..j { t -= a[i * p + k] * a[j * p + k] }
+                if i == j {
+                    if !(t > 0.0) || t == std.f64.INFINITY { return false }
+                    a[i * p + i] = t.sqrt()
+                } else {
+                    a[i * p + j] = t / a[j * p + j]
+                }
+            }
+        }
+        let (rows, wide) = (p - to, to - from)
+        for i in 0..rows { for k in 0..wide { panel[i * wide + k] = a[(to + i) * p + from + k] } }
+        if rows > 0 { add_gram(panel.view_of()[0..rows * wide], rows, wide, -1.0, mut a, to * p + to, p) }
+        from = to
+    }
+    true
+}
+
+/// `X <- L^-1 X` for `x` with `p` rows of length `k`.
+fn solve_lower(l: [f64], p: u64, mut x: [f64], k: u64) {
+    let own: Vec<f64> = Vec.filled(k, 0.0)
+    for i in 0..p {
+        for s in 0..k { own[s] = x[i * k + s] }
+        let j: u64 = 0
+        while j + 4 <= i {
+            let r = i * p + j
+            take_four(mut own.view_of_mut(), l[r], x[j * k..(j + 1) * k], l[r + 1], x[(j + 1) * k..(j + 2) * k], l[r + 2], x[(j + 2) * k..(j + 3) * k], l[r + 3], x[(j + 3) * k..(j + 4) * k])
+            j += 4
+        }
+        while j < i {
+            for s in 0..k { own[s] -= l[i * p + j] * x[j * k + s] }
+            j += 1
+        }
+        let pivot = 1.0 / l[i * p + i]
+        for s in 0..k { x[i * k + s] = own[s] * pivot }
+    }
+}
+
+/// `x <- L'^-1 x` for one vector.
+fn solve_upper(l: [f64], mut x: [f64]) {
+    let p = x.len()
+    for back in 0..p {
+        let i = p - 1 - back
+        x[i] /= l[i * p + i]
+        for j in 0..i { x[j] -= l[i * p + j] * x[i] }
+    }
+}
