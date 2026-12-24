@@ -23,8 +23,8 @@ async function use(studio: Studio, engine: string): Promise<void> {
 
 test("intervals: both engines give an interval for every index, and they agree", async ({ studio, page }) => {
   await studio.done();
-  await expect(page.getByText("95% intervals from 1,000 resamples")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole("columnheader", { name: "ST low" })).toBeVisible();
+  await expect(page.getByText("95% intervals (1,000 resamples")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("columnheader", { name: "ST 95% interval" })).toBeVisible();
   const jax = await exported(studio);
   await use(studio, "Blood");
   const blood = await exported(studio);
@@ -53,10 +53,13 @@ for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
 
     if (method === "eFAST") {
       await expect(page.getByText("eFAST has no interval")).toBeVisible();
-      await expect(page.getByRole("columnheader", { name: "low" })).toHaveCount(0);
+      await expect(page.getByRole("columnheader", { name: "95% interval" })).toHaveCount(0);
     } else {
-      await expect(page.getByText("95% intervals from 1,000 resamples")).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByRole("columnheader", { name: "low" })).not.toHaveCount(0);
+      await expect(page.getByText("95% intervals (1,000 resamples")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("columnheader", { name: "95% interval" })).not.toHaveCount(0);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const table = page.getByRole("region", { name: `Values of ${method}` });
+      expect(await table.evaluate((e) => e.scrollWidth - e.clientWidth), "all columns fit in a laptop window").toBeLessThanOrEqual(0);
     }
   });
 }
@@ -69,7 +72,7 @@ test("intervals: the number of resamples is a setting, and a wrong one says so",
   await expect(page.getByText("Enter a whole number from 100 to 10,000.")).toBeVisible();
   await box.fill("300");
   await studio.closePopover();
-  await expect(page.getByText("95% intervals from 300 resamples")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("95% intervals (300 resamples")).toBeVisible({ timeout: 30_000 });
 });
 
 test("intervals: slow ones wait for a click, count, and stop", async ({ studio, page }) => {
@@ -88,6 +91,7 @@ test("intervals: slow ones wait for a click, count, and stop", async ({ studio, 
   await studio.done();
   await studio.tab("PCE");
   await expect(page.getByText(/intervals take about \d+ (?:seconds|minutes?)/)).toBeVisible();
+  await expect(studio.button("Compute the intervals"), "in view without scrolling").toBeInViewport({ ratio: 1 });
   await studio.button("Compute the intervals").click();
   await expect(page.getByText(/Computing the 95% intervals, [1-9]\d*%/)).toBeVisible({ timeout: 30_000 });
   await studio.button("Stop").click();

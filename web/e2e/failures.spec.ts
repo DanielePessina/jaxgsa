@@ -28,7 +28,7 @@ async function sabotage(page: Page, method: string, trouble: Trouble): Promise<v
   await page.reload();
 }
 
-const intervals = (page: Page) => page.getByText("95% intervals from 1,000 resamples").filter({ visible: true });
+const intervals = (page: Page) => page.getByText("95% intervals (1,000 resamples").filter({ visible: true });
 
 test("failures: one method fails, and the others finish with their intervals", async ({ studio, page }) => {
   await sabotage(page, "borgonovo", "fails");

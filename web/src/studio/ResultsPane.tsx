@@ -1,6 +1,6 @@
 /** The right side: the results of every method that fits, or the next step of a study. */
 
-import { Fragment, lazy, Suspense, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -89,8 +89,8 @@ function fitText({ fit }: ResultSlice): string {
 /** Edge-to-edge cells, so that the numbers line up with the text around the table. */
 const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:last:pr-0 **:data-[slot=table-head]:first:pl-0 **:data-[slot=table-head]:last:pr-0";
 
-/** The ends of an interval stand close to their value, and quieter. */
-const BOUND = "pl-0 text-right font-normal text-muted-foreground tabular-nums";
+/** An interval stands under its value, small and quiet, so that three indices fit side by side. */
+const UNDER = "block text-xs font-normal text-muted-foreground";
 
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
   const main = slice.columns.find((c) => c.key === factsOf(result.method)?.main) ?? slice.columns[0];
@@ -104,11 +104,7 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
         <TableRow>
           <TableHead>Input</TableHead>
           {slice.columns.map((c) => (
-            <Fragment key={c.key}>
-              <TableHead className="text-right">{c.label}</TableHead>
-              {c.low && <TableHead className={BOUND}><span className="sr-only">{c.label} </span>low</TableHead>}
-              {c.high && <TableHead className={BOUND}><span className="sr-only">{c.label} </span>high</TableHead>}
-            </Fragment>
+            <TableHead key={c.key} className={c.low ? "h-auto py-2 text-right" : "text-right"}>{c.label}{c.low && <span className={UNDER}>95% interval</span>}</TableHead>
           ))}
         </TableRow>
       </TableHeader>
@@ -117,11 +113,10 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
           <TableRow key={result.parameters[i]}>
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
             {slice.columns.map((c) => (
-              <Fragment key={c.key}>
-                <TableCell className="text-right tabular-nums">{indexText(c.values[i], digits)}</TableCell>
-                {c.low && <TableCell className={BOUND}>{indexText(c.low[i], digits)}</TableCell>}
-                {c.high && <TableCell className={BOUND}>{indexText(c.high[i], digits)}</TableCell>}
-              </Fragment>
+              <TableCell key={c.key} className="text-right tabular-nums">
+                {indexText(c.values[i], digits)}
+                {c.low && c.high && <span className={UNDER}>{indexText(c.low[i], digits)} to {indexText(c.high[i], digits)}</span>}
+              </TableCell>
             ))}
           </TableRow>
         ))}
@@ -178,8 +173,11 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
   return <Waiting>Computing {state.title}{state.late && ". It takes longer than expected."}</Waiting>;
 }
 
-/** The line under the chart about the intervals. They come after the result. */
-function IntervalLine({ study, state, result }: { study: Study; state: MethodState; result: TimedResult }) {
+/** One height for every state, so that the chart stays in its place. */
+const INTERVAL_LINE = `flex min-h-8 flex-wrap items-center gap-2 ${QUIET}`;
+
+/** The line above the chart about the intervals. They come after the result. */
+function IntervalLine({ state, result }: { state: MethodState; result: TimedResult }) {
   const { intervals } = state;
   const stopButton = intervals.canStop && <Button variant="outline" size="sm" onClick={intervals.stop}>Stop</Button>;
 
@@ -188,7 +186,7 @@ function IntervalLine({ study, state, result }: { study: Study; state: MethodSta
       return null;
     case "computing":
       return (
-        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+        <p className={INTERVAL_LINE}>
           <LoaderCircle aria-hidden className="size-4 animate-spin" />
           Computing the 95% intervals{intervals.share !== null && `, ${Math.floor(100 * intervals.share)}%`}
           {intervals.late && ". It takes longer than expected."}
@@ -197,34 +195,45 @@ function IntervalLine({ study, state, result }: { study: Study; state: MethodSta
       );
     case "stopped":
       return (
-        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+        <p className={INTERVAL_LINE}>
           The 95% intervals are stopped.
           <Button variant="outline" size="sm" onClick={intervals.start}>Compute the intervals</Button>
         </p>
       );
     case "offered":
       return (
-        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
-          The 95% intervals take about {timeText(intervals.seconds)} on this table.
+        <p className={INTERVAL_LINE}>
+          The 95% intervals take about {timeText(intervals.seconds)}.
           <Button variant="outline" size="sm" onClick={intervals.start}>Compute the intervals</Button>
         </p>
       );
     case "failed":
       return (
-        <p className={`flex flex-wrap items-center gap-2 ${QUIET}`}>
+        <p className={INTERVAL_LINE}>
           {intervals.error}
           <Button variant="outline" size="sm" onClick={intervals.start}>Try again</Button>
         </p>
       );
     case "done":
       return result.intervals ? (
-        <p className={QUIET}>
-          The thin lines are 95% intervals from {plural(result.intervals.resamples, "resample")}. {study.engine} computed them in {durationText(result.intervals.milliseconds)}.
-          {result.intervals.droppedDraws > 0 && ` ${plural(result.intervals.droppedDraws, "draw")} gave no number and ${result.intervals.droppedDraws === 1 ? "is" : "are"} left out.`}
-          {result.intervals.weakDraws > 0 && ` ${result.intervals.weakDraws.toLocaleString("en")} of ${plural(result.intervals.resamples * result.intervals.outputs, "fit")} had too little information in the drawn rows, so these intervals are less certain.`}
+        <p className={INTERVAL_LINE}>
+          The thin lines are 95% intervals ({plural(result.intervals.resamples, "resample")}, {durationText(result.intervals.milliseconds)}).
         </p>
       ) : null;
   }
+}
+
+/** Resamples that the intervals leave out, or that say little. */
+function DrawNotes({ intervals }: { intervals: TimedResult["intervals"] }) {
+  if (!intervals || intervals.droppedDraws + intervals.weakDraws === 0) return null;
+  const { droppedDraws: dropped, weakDraws: weak, resamples, outputs } = intervals;
+
+  return (
+    <p className={QUIET}>
+      {dropped > 0 && `${plural(dropped, "draw")} gave no number and ${dropped === 1 ? "is" : "are"} left out of the intervals. `}
+      {weak > 0 && `${weak.toLocaleString("en")} of ${plural(resamples * outputs, "fit")} for the intervals had too little information in the drawn rows, so the intervals are less certain.`}
+    </p>
+  );
 }
 
 const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
@@ -248,9 +257,10 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           <AlertDescription className="text-foreground/80">{(result.warnings ?? []).slice(0, 3).map((w) => <p key={w}>{w}</p>)}</AlertDescription>
         </Alert>
       )}
+      <IntervalLine state={state} result={result} />
       <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
       {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
-      <IntervalLine study={study} state={state} result={result} />
+      <DrawNotes intervals={result.intervals} />
       {slice.fit && <p className={QUIET}>{fitText(slice)}</p>}
       {usesRanges && guessed > 0 && (
         <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
