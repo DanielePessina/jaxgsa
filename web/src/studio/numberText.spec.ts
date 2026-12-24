@@ -42,6 +42,8 @@ describe("estimateParts", () => {
     ["one power of ten for all parts", 1.7e-4, 1.5e-4, 1.9e-4, "(1.7 ± 0.2) e-4"],
     ["the power of the largest part", 3e-5, -1.7e-4, 2.3e-4, "(0.3 ± 2.0) e-4"],
     ["one more digit for a narrow interval", 0.5321, 0.5319, 0.5323, "0.5321 ± 0.0002"],
+    ["never an estimate of zero that is not zero", 0.00002, -0.01, 0.3, "<0.0001 +0.3000 −0.0100"],
+    ["the same below zero", -0.00002, -0.01, 0.3, ">−0.0001 +0.3000 −0.0100"],
     ["never a distance of zero that is not zero", 0.5, 0.499999, 0.500001, "0.5000 ± <0.0001"],
     ["a true zero", 0, 0, 0, "0 ± 0"],
     ["a small value in a wide interval", 0.0004, -0.0016, 0.0024, "0.0004 ± 0.0020"],
@@ -55,6 +57,17 @@ describe("estimateParts", () => {
 });
 
 describe("axisText", () => {
+  it.each([
+    [[1000000, 1000000.0005, 1000000.001], ["1000000", "1000000.0005", "1000000.001"]],
+    [[101300, 101310, 101320], ["101300", "101310", "101320"]],
+    [[298.1, 298.11, 298.12], ["298.1", "298.11", "298.12"]],
+    [[298.1, 298.1025, 298.105], ["298.1", "298.1025", "298.105"]],
+    [[2e9, 2.00001e9, 2.00002e9], ["2×10⁹", "2.00001×10⁹", "2.00002×10⁹"]],
+    [[-0.00020001, -0.0002], ["−2.0001×10⁻⁴", "−2×10⁻⁴"]],
+  ])("gives neighbours different labels: %j", (ticks, want) => {
+    expect(ticks.map(axisText(ticks))).toEqual(want);
+  });
+
   it("is plain when it can be", () => {
     expect([0, 0.2, 0.4].map(axisText([0, 0.2, 0.4]))).toEqual(["0", "0.2", "0.4"]);
   });

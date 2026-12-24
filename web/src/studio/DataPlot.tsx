@@ -31,7 +31,9 @@ function axis(values: Float64Array, count: number) {
 
   const shown = ticks.filter((t) => t >= low - room && t <= high + room);
 
-  return { tickFormatter: axisText(shown), domain: [Math.max(ticks[0], low - room), Math.min(ticks[ticks.length - 1], high + room)].map((v, i) => (ticks.length > 1 ? v : v + (i ? 1 : -1) * room)), ticks: shown, allowDataOverflow: true };
+  const text = axisText(shown);
+
+  return { tickFormatter: text, domain: [Math.max(ticks[0], low - room), Math.min(ticks[ticks.length - 1], high + room)].map((v, i) => (ticks.length > 1 ? v : v + (i ? 1 : -1) * room)), ticks: shown, allowDataOverflow: true };
 }
 
 export default function DataPlot({ x, y, input, output, colour, unit, total }: { x: Float64Array; y: Float64Array; input: string; output: string; colour: string; unit: string; total: number }) {
@@ -46,7 +48,7 @@ export default function DataPlot({ x, y, input, output, colour, unit, total }: {
         <LineChart data={middle.points} margin={{ left: 0, right: 12, top: 8, bottom: 0 }} accessibilityLayer={false}>
           <CartesianGrid vertical={false} />
           <XAxis type="number" dataKey="x" {...across} tickLine={false} tickMargin={6} height={24} />
-          <YAxis type="number" dataKey="y" {...up} tickLine={false} axisLine={false} width={60} />
+          <YAxis type="number" dataKey="y" {...up} tickLine={false} axisLine={false} width={Math.max(60, 12 + 8 * Math.max(...up.ticks.map((t) => up.tickFormatter(t).length)))} />
           <Dots points={points} colour={colour} />
           <Line dataKey="y" stroke="var(--foreground)" strokeWidth={2} dot={{ r: 3.5, fill: "var(--card)", stroke: "var(--foreground)", strokeWidth: 2 }} isAnimationActive={false} />
         </LineChart>

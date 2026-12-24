@@ -74,7 +74,7 @@ export interface EstimateParts {
 /**
  * Write `value` with the distances to `low` and `high`. All parts share their
  * decimals and their power of ten. A distance that is too small for the
- * decimals reads "<0.0001" and never 0. The value can lie outside the
+ * decimals reads "<0.0001" and never 0, and so does the estimate. The value can lie outside the
  * interval. Then both distances have the same sign.
  */
 export function estimateParts(value: number, low: number, high: number, decimals = 3): EstimateParts | null {
@@ -99,7 +99,8 @@ export function estimateParts(value: number, low: number, high: number, decimals
   const [above, below] = [size(u), size(d)];
 
   return {
-    centre: value === 0 ? "0" : signed(v.toFixed(places)),
+    // An estimate that is too small for the decimals has a size, like a distance. It never reads 0.
+    centre: v < 0 ? `${size(v).startsWith("<") ? ">" : ""}${MINUS}${size(v).replace("<", "")}` : size(v),
     same: u >= 0 && d <= 0 && above === below ? above : null,
     up: `${u < 0 ? MINUS : "+"}${above}`,
     down: `${d > 0 ? "+" : MINUS}${below}`,
@@ -107,14 +108,18 @@ export function estimateParts(value: number, low: number, high: number, decimals
   };
 }
 
-/** The labels of one axis. When one needs a power of ten, all share the same one, so that they compare at a glance. */
+/**
+ * The labels of one axis. When one needs a power of ten, all share the same
+ * one, so that they compare at a glance. The step between the ticks sets the
+ * digits, so that two labels never read the same. A narrow axis far from zero
+ * stays plain: 101,310 and 101,320 need all their digits.
+ */
 export function axisText(ticks: number[]): (v: number) => string {
   const largest = Math.max(0, ...ticks.map(Math.abs));
-  const exponent = ticks.some(needsPower) && largest > 0 ? exponentOf(largest, 3) : null;
+  const step = ticks.slice(1).reduce((least, t, i) => (t === ticks[i] ? least : Math.min(least, Math.abs(t - ticks[i]))), largest);
+  const digits = largest > 0 ? Math.min(17, Math.max(4, Math.floor(Math.log10(largest)) - Math.floor(Math.log10(step)) + 2)) : 4;
+  const exponent = ticks.some(needsPower) && largest > 0 && (digits === 4 || largest < SMALL || largest >= 1e9) ? exponentOf(largest, 3) : null;
+  const write = (v: number) => signed(String(Number(v.toPrecision(digits))));
 
-  return (v) => {
-    if (v === 0 || exponent === null) return signed(String(Number(v.toPrecision(4))));
-
-    return `${signed(String(Number((v / 10 ** exponent).toPrecision(4))))}×10${raised(exponent)}`;
-  };
+  return (v) => (v === 0 || exponent === null ? write(v) : `${write(v / 10 ** exponent)}×10${raised(exponent)}`);
 }

@@ -43,13 +43,13 @@ export function StartPane({ study, onOpen, onGenerate }: { study: Study; onOpen:
         <h1 className="text-lg font-medium">No table yet</h1>
         <ul className="mt-3 divide-y border-y">
           <Way title="You have inputs and results" action={<Button onClick={onOpen}><FolderOpen aria-hidden /> Open your file</Button>}>
-            Excel, CSV, TSV or Parquet, one row per run. You can also drop the file here, or paste cells.
+            Excel, CSV, TSV or Parquet, one row per run. Or drop it here, or paste cells.
           </Way>
           <Way title="You want to see how it works" action={<ExampleMenu study={study} />}>
             A table with inputs and outputs. The results appear at once.
           </Way>
           <Way title="You still have to run your model" action={<Button variant="outline" onClick={onGenerate}><TableProperties aria-hidden /> Generate a sampling design</Button>}>
-            The studio plans the runs. You fill in the outputs and bring the table back.
+            The studio plans the runs. You fill in the outputs and bring it back.
           </Way>
         </ul>
       </div>

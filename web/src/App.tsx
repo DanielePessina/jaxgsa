@@ -70,7 +70,7 @@ function Page() {
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
-        <Separator orientation="vertical" className="my-4" />
+        {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
           <span className="flex min-w-0 items-center gap-2 text-sm">
             <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
