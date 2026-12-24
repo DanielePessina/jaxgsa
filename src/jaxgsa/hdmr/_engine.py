@@ -158,12 +158,9 @@ def _compute_f_crits(
 ) -> tuple[float, float, float]:
     """Precompute F critical values for each order (outside JIT).
 
-    Cached because it is expensive and it is pure. Each of the three values
-    costs up to 100 bisection steps, and every step reads a
-    ``jax.scipy.special.betainc`` back on the host, so the call takes about
-    9 ms -- for a small fit that was the single largest fixed cost of
-    ``analyze``, paid again on every call and on every bootstrap replicate
-    with the same arguments.
+    Each value is one SciPy quantile on the host (:func:`_f_ppf`). The cache
+    saves the repeat for calls and bootstrap replicates with the same
+    arguments.
 
     The cache key is five Python scalars and nothing else, which is what ADR
     0018 requires of anything reachable from a compilation cache: no array,
