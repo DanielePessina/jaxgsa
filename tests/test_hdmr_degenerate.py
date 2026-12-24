@@ -17,6 +17,7 @@ whose variance is below the smallest normal float, which the CPU flushes to
 from __future__ import annotations
 
 import warnings
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -309,3 +310,44 @@ def test_a_non_finite_input_gives_nan_indices(bad):
             problem, jnp.asarray(X), jnp.asarray(Y), on_invalid="propagate", verbose=False
         )
     assert np.all(np.isnan(np.asarray(result.ST)))
+
+
+@pytest.mark.parametrize("dtype", ["bool", "uint8", "int8", "uint16", "uint32", "int32"])
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("x64", [False, True])
+def test_integer_outputs_give_the_indices_of_the_same_floats(dtype, order, x64):
+    """Unsigned differences wrap around below 0. A uint8 output gave ``S1 = 296``.
+
+    The first value is the largest one, so each ``Y - Y[0]`` is 0 or negative.
+    The int32 output uses most of the range of its dtype, so a difference overflows too.
+    """
+    X = np.random.default_rng(0).random((400, 3))
+    y = np.round(20 * X[:, 0] + 10 * X[:, 1] * X[:, 2])
+    order_of_rows = np.argsort(-y)
+    X, y = X[order_of_rows], y[order_of_rows]
+    if dtype == "bool":
+        y = y > 12
+    elif dtype == "int32":
+        y = (y - 14) * 1.4e8
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    kwargs: dict[str, Any] = {"n_bootstrap": 5, "key": jax.random.key(0), "verbose": False}
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_j, exact = jnp.asarray(X, _dtype(x64)), jnp.asarray(y, _dtype(x64))
+        outputs = (jnp.asarray(y.astype(dtype)), exact)
+        got, ref = (hdmr.analyze(problem, X_j, Y, order=order, **kwargs) for Y in outputs)
+        sh, sh_ref = (
+            shapley.analyze(problem, X_j, Y, backend="hdmr", order=order, **kwargs)
+            for Y in outputs
+        )
+        core = hdmr.indices(problem, X_j, outputs[0], order=order)
+        core_ref = hdmr.indices(problem, X_j, exact, order=order)
+    for a, b in [
+        (got.S, ref.S),
+        (got.ST_conf, ref.ST_conf),
+        (sh.Sh, sh_ref.Sh),
+        (sh.Sh_conf, sh_ref.Sh_conf),
+        (jax.tree.leaves(core)[0], jax.tree.leaves(core_ref)[0]),
+    ]:
+        assert a.dtype == b.dtype
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-10 if x64 else 1e-4)
