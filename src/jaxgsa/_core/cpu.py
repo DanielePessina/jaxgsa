@@ -15,7 +15,7 @@ device, and the caller then uses its JAX version.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Literal
 
 import jax
@@ -231,9 +231,24 @@ def interval_ends(
         return ends.astype(draws.dtype)
 
 
+# Columns that one thread orders at a time. They stay in the cache for 200 draws.
+_QUANTILE_COLUMNS = 512
+
+
 def _quantiles(draws: np.ndarray, levels: np.ndarray) -> np.ndarray:
     """Return ``np.nanquantile(draws, levels, axis=0)`` in float64, without its slow NaN path."""
+    from jaxgsa._core.threads import run_tasks, worker_count  # noqa: PLC0415 (it uses this module)
+
     flat = draws.reshape(draws.shape[0], -1)
+    step = _QUANTILE_COLUMNS
+    blocks = [flat[:, start : start + step] for start in range(0, max(flat.shape[1], 1), step)]
+    workers = worker_count(2 * blocks[0].nbytes, len(blocks))
+    found = run_tasks(partial(_block_quantiles, levels=levels), blocks, workers)
+    return np.concatenate(found, axis=1).reshape(len(levels), *draws.shape[1:])
+
+
+def _block_quantiles(flat: np.ndarray, levels: np.ndarray) -> np.ndarray:
+    """Return the quantiles of :func:`_quantiles` for one block of columns."""
     n = flat.shape[0]
     # A NaN sorts to the end, so the highest place shows whether a column has one.
     place = levels * (n - 1)
@@ -250,8 +265,8 @@ def _quantiles(draws: np.ndarray, levels: np.ndarray) -> np.ndarray:
         below, above, weight = ordered[low], ordered[high], (place - low)[:, None]
     below, above = below.astype(np.float64), above.astype(np.float64)
     # Equal ends need no weights, and an infinite end times 0 would give NaN.
-    found = np.where(below == above, below, below * (1.0 - weight) + above * weight)
-    return found.reshape(len(levels), *draws.shape[1:])
+    with np.errstate(all="ignore"):  # a new thread does not have the state of the caller
+        return np.where(below == above, below, below * (1.0 - weight) + above * weight)
 
 
 def dropped_draws(draws: np.ndarray, *, pairs: bool = False) -> tuple[int, np.ndarray]:
