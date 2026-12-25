@@ -1,6 +1,6 @@
 """Sobol indices are NaN exactly where their denominator is zero in exact arithmetic.
 
-The rule is Lean's ``JaxgsaLean.isDefined``: an index is NaN when the
+The rule: an index is NaN when the
 denominator its estimator divides by is 0 in exact arithmetic, and only
 then. The outputs here are a 0/1 failure flag ``(x1 > 0.8) & (x2 > 0.8)``
 on 16 base points. Every A and B output is 0 and one AB row is 1, so the
@@ -48,7 +48,7 @@ ROUTES = (
 
 
 def _exact_rule(Y_expanded: np.ndarray, D: int, second: bool, estimator: str):
-    """Lean's ``isDefined`` on the raw outputs: True where the index is a number.
+    """The exact rule on the raw outputs: True where the index is a number.
 
     The rule does not change under the standardization ``analyze`` applies,
     so it is read off the raw outputs, with exact float equality.

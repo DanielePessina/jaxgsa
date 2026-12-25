@@ -96,8 +96,7 @@ What is non-negative, exactly and on every sample:
 
 * the total order of ``saltelli-jansen`` and ``jansen``, both Jansen's
   mean of squares. In floating point it is non-negative or NaN, in every
-  order in which XLA can compile it (Lean:
-  ``JaxgsaLean.Float.zero_le_jansenTotal_of_productTree``). NaN comes from a
+  order in which XLA can compile it. NaN comes from a
   NaN input, a pooled variance that is zero in exact arithmetic (every A
   and B output is the same value) or not above zero after rounding, or
   overflow.
@@ -193,7 +192,7 @@ def requires_second_order_design(estimator: str) -> bool:
 
 #
 # An index is NaN exactly where its denominator is zero in exact arithmetic
-# (Lean: ``JaxgsaLean.isDefined``, ``firstDen`` and ``totalDen``). A rounded
+# (see :func:`_test_features`). A rounded
 # variance cannot answer that question. It is centred on a rounded mean, so
 # for outputs that are all one value it comes out tiny and positive, not 0.
 # Its reciprocal is then huge, and so is the index, with no warning: Jansen's
@@ -412,10 +411,8 @@ def _jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     ``E[(A - AB_j)^2] / 2 = V_Tj``. An inert input reads ``ST = 0``
     exactly, not merely on average, because the model then returns the same
     value for ``A`` and for ``AB_j``, so every squared difference is zero.
-    In floating point this holds if and only if ``1 / Var(Y)`` is finite
-    (Lean: ``JaxgsaLean.Float.jansenTotal_eq_zero_iff_of_inert``, and
-    ``jansenTotalScaledInvVar_eq_zero_iff_of_flush`` for the order XLA
-    compiles, with subnormals flushed), on the
+    In floating point this holds if and only if ``1 / Var(Y)`` is finite,
+    also in the order XLA compiles, with subnormals flushed, on the
     routes where this function receives the standardized outputs as finished
     arrays: the default ``analyze``, ``analyze(on_invalid="skip")`` with a
     multi-output ``Y``, ``indices`` and ``vmap(indices)`` without ``jit``,
@@ -559,9 +556,8 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     after rounding, a NaN input, or quotients that
     overflow (``S1_j = -inf`` from a tiny denominator, or both sums
     ``+inf``, which gives a finite ``S1_j`` and ``ST_j = 0 + inf / inf``).
-    Lean proves this, for any summation order and with or without flush to
-    zero: ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_squares`` and
-    ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_flush``. (Summing
+    This holds for any summation order, with or without flush to zero.
+    (Summing
     ``u^2 + v^2`` directly rounds ``2 sum(uv)`` and ``sum(u^2 + v^2)``
     separately and breaks the bound by an ulp on some samples.) First order can still go negative,
     when the cross term is negative. The shared denominator also makes both
@@ -728,7 +724,7 @@ def second_order_kernel(
 # difference ``E[x^2] - E[x]^2`` would lose digits for large output means.
 # Where an estimator can use a difference feature (``B (AB_j - A)``,
 # ``(A - AB_j)^2``), it does, so an inert input reads exactly 0 wherever
-# ``inv_var`` is finite (Lean: ``JaxgsaLean.Float.isZero_mul_div_iff``). The
+# ``inv_var`` is finite. The
 # resample kernel receives the standardized outputs as finished arrays, so
 # no fused rewrite reaches these differences (measured: 1200 of 1200 inert
 # Jansen ``ST`` draws were exactly 0, in float32 and in float64).
@@ -742,9 +738,7 @@ def second_order_kernel(
 #
 # * A variance that divides is used only where it is above zero. A zero, a
 #   negative value or a NaN gives a NaN index. So a bootstrap draw of the
-#   Jansen total order is at least 0 or NaN, like the point estimate (Lean:
-#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment`` and
-#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment_flush``).
+#   Jansen total order is at least 0 or NaN, like the point estimate.
 # * An exact test finds the resamples whose denominator is zero in exact
 #   arithmetic, and gives them a NaN index. The test is part of the same
 #   matrix product, see :func:`_test_features`.
@@ -839,8 +833,7 @@ def _blocks_azzini_rosati(A: Array, AB: Array, B: Array, BA: Array | None) -> li
     u = AB - A[:, None]
     v = B[:, None] - BA
     # (u - v)^2, not u^2 + v^2: ST = S1 + mean((u - v)^2) / den keeps S1 <= ST
-    # in floating point wherever ST is not NaN, as in _azzini_rosati (Lean:
-    # JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_weighted).
+    # in floating point wherever ST is not NaN, as in _azzini_rosati.
     return [u * v, (u - v) ** 2, (A - B)[:, None] ** 2 + (BA - AB) ** 2]
 
 
@@ -1234,7 +1227,7 @@ def moment_form(
 
     The last columns of ``F`` are the exact tests of :func:`_test_features`.
     A resample whose denominator is zero in exact arithmetic gives NaN, as
-    the point estimate does (Lean: ``JaxgsaLean.isDefined``). With ``C`` all
+    the point estimate does. With ``C`` all
     ones this reproduces the point kernel.
 
     Args:

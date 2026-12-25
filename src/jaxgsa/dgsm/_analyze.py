@@ -607,7 +607,7 @@ def analyze(
       differentiable in ``x_i`` and whose derivative ``df/dx_i`` is
       square-integrable. A model with a jump, such as a threshold or a 0/1
       flag, does not meet this condition, and the bound can fall below
-      ``ST_i``. With these ``C_i`` it is proved in Lean for uniform and
+      ``ST_i``. With these ``C_i`` it is proved for uniform and
       Gaussian marginals; a truncated Gaussian's ``C_i`` is a
       finite-element value. The reported bound uses sample
       estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
