@@ -1446,6 +1446,9 @@ def indices(
             times the mean diagonal instead: the minimum-norm fit. The ridge
             varies smoothly between the two. See
             :func:`jaxgsa.pce._engine.resolve_ridge`.
+            The ridge also shrinks the constant term. With few rows and an
+            output whose mean is large compared with its spread, this moves
+            the indices. Subtract the mean from ``Y`` first to avoid it.
         fit_ratio: Maximum ratio of terms to samples before ``order`` is
             reduced. Must be at most 1, and must leave room for the order-1
             expansion: ``D + 1 <= int(fit_ratio * N)``.
@@ -1560,6 +1563,9 @@ def analyze(
             times the mean diagonal instead: the minimum-norm fit. The ridge
             varies smoothly between the two. See
             :func:`jaxgsa.pce._engine.resolve_ridge`.
+            The ridge also shrinks the constant term. With few rows and an
+            output whose mean is large compared with its spread, this moves
+            the indices. Subtract the mean from ``Y`` first to avoid it.
             Increase it if coefficients look unstable (noisy Y,
             near-duplicate rows). In float64, a ridge whose doubling moves
             ``ST`` by more than 1e-3 warns: it then sets the indices.
