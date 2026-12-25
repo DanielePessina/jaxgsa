@@ -53,7 +53,7 @@ fn pivot_share(r: [f64], p: u64, empty: f64) -> f64 {
 }
 
 /// Buffers of one task.
-struct Bench { count: Vec<f64>, a: Vec<f64>, b: Vec<f64>, l: Vec<f64>, r: Vec<f64>, s: Vec<f64>, x: Vec<f64>, z: Vec<f64>, c: Vec<f64>, c2: Vec<f64>, total: Vec<f64>, st: Vec<f64>, st2: Vec<f64>, same: Vec<f64> }
+struct Bench { count: Vec<f64>, a: Vec<f64>, b: Vec<f64>, l: Vec<f64>, r: Vec<f64>, s: Vec<f64>, x: Vec<f64>, z: Vec<f64>, c: Vec<f64>, c2: Vec<f64>, total: Vec<f64>, st: Vec<f64>, st2: Vec<f64>, same: Vec<f64>, mean: Vec<f64> }
 
 fn bench(g: Fit) -> Bench {
     let pp = g.p * g.p
@@ -64,6 +64,7 @@ fn bench(g: Fit) -> Bench {
         l: Vec.filled(pp, 0.0), r: Vec.filled(pp, 0.0), s: Vec.filled(pp, 0.0), x: Vec.filled(pp, 0.0),
         z: Vec.filled(pm, 0.0), c: Vec.filled(pm, 0.0), c2: Vec.filled(pm, 0.0),
         total: Vec.filled(g.m, 0.0), st: Vec.filled(dm, 0.0), st2: Vec.filled(dm, 0.0), same: Vec.filled(g.m, 0.0),
+        mean: Vec.filled(g.m, 0.0),
     }
 }
 
@@ -74,7 +75,7 @@ fn copy_scaled(from: [f64], scale: f64, mut to: [f64]) {
 }
 
 /// Loads the next [[ROWS]] drawn rows from row `at` on into `w.a` and `w.b`, each scaled by the root of
-/// its count, and returns how many it found and where to go on.
+/// its count, the outputs without `w.mean`, and returns how many it found and where to go on.
 fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
     let k: u64 = 0
     let i = at
@@ -83,7 +84,7 @@ fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
         if w.count[i] > 0.0 {
             let s = w.count[i].sqrt()
             copy_scaled(q[i * g.p..(i + 1) * g.p], s, mut w.a[k * g.p..(k + 1) * g.p])
-            copy_scaled(y[i * g.m..(i + 1) * g.m], s, mut w.b[k * g.m..(k + 1) * g.m])
+            for j in 0..g.m { w.b[k * g.m + j] = s * (y[i * g.m + j] - w.mean[j]) }
             k += 1
         }
         i += 1
@@ -91,20 +92,27 @@ fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
     (k, i)
 }
 
-/// Fills `w.count`, and `w.same` with 1 for each output that has one value in the whole resample.
+/// Fills `w.count`, `w.mean` with the mean of each output in the resample, and `w.same` with 1 for each
+/// output that has one value in the whole resample.
 fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
     fill(mut w.count.view_of_mut(), 0.0)
     fill(mut w.same.view_of_mut(), 1.0)
+    fill(mut w.mean.view_of_mut(), 0.0)
     let first = rows[0].to_u64() * g.m
     for r in rows { w.count[r.to_u64()] += 1.0 }
     for i in 0..g.n {
         if w.count[i] > 0.0 {
-            for j in 0..g.m { if y[i * g.m + j] != y[first + j] { w.same[j] = 0.0 } }
+            let share = w.count[i] / g.n.to_f64()
+            for j in 0..g.m {
+                let v = y[i * g.m + j]
+                if v != y[first + j] { w.same[j] = 0.0 }
+                w.mean[j] += share * v
+            }
         }
     }
 }
 
-/// Fills `w.l` with the lower triangle of `G` and `w.z` with `Q' diag(count) Y`.
+/// Fills `w.l` with the lower triangle of `G` and `w.z` with `Q' diag(count) (Y - mean)`.
 fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
     fill(mut w.l.view_of_mut(), 0.0)
     fill(mut w.z.view_of_mut(), 0.0)
@@ -119,7 +127,7 @@ fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
     }
 }
 
-/// `z += L^-1 Q' diag(count) (Y - Q L^-T z)`
+/// `z += L^-1 Q' diag(count) (Y - mean - Q L^-T z)`
 fn refine(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
     let (p, m) = (g.p, g.m)
     copy(w.z, mut w.c.view_of_mut())
@@ -257,6 +265,9 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     if safe < REFINE_BELOW { refine(q, y, g, mut w) }
     copy(r0, mut w.r.view_of_mut())
     lift(w.l, mut w.r.view_of_mut(), p)
+    // The rounding error of `L` is multiplied by the size of the outputs, so they had their mean removed.
+    // It comes back without that error: term 0 is 1, so `Y = mean` has the right-hand side `mean R[:, 0]`.
+    for j in 0..g.m { w.z[j] += w.mean[j] * w.r[0] }
 
     let lam = g.ridge
     let share = std.f64.NAN
