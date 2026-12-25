@@ -62,7 +62,7 @@ SINGLE_RULES = [
     ("FIXED_RIDGE: f64 = 0.0", "FIXED_RIDGE: f64 = 1e-8"),
     ("RIDGE_LIMIT: f64 = 1e5", "RIDGE_LIMIT: f64 = 100.0"),
     ("f64", "f32"),
-    *[(f"d{name}", f"s{name}") for name in ("gemm", "syrk", "trsm", "trmm", "symm", "potrf", "syev")],
+    *[(f"d{name}", f"s{name}") for name in ("gemm", "gemv", "syrk", "trsm", "trmm", "symm", "potrf", "syev")],
     ('"gsa_', '"gsa32_'),
     ("namespace gsablood", "namespace gsablood.single"),
     # Rounding is 2^29 times larger, so the exact constant test starts earlier.
@@ -129,7 +129,9 @@ def run(*command: str, folder: Path = HERE, **env: str) -> None:
         folder: Folder to run it in.
         **env: Variables to add to the environment.
     """
-    subprocess.run(command, check=True, cwd=folder, env=os.environ | env)
+    # Without this setting, Blood 0.0.19 may reuse results of older sources.
+    cold = {"BLOOD_QUERY_V2_COLD": "1"}
+    subprocess.run(command, check=True, cwd=folder, env=os.environ | cold | env)
 
 
 def main(name: str) -> None:

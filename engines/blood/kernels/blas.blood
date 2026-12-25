@@ -21,6 +21,28 @@ const LOWER: i32 = 122
 const NON_UNIT: i32 = 131
 const LEFT: i32 = 141
 
+/// `c = alpha op(a) op(b) + beta c` for row-major matrices. `op(a)` is `(m, k)`, `op(b)` is `(k, n)`,
+/// and a row of `a`, `b` and `c` starts every `lda`, `ldb` and `ldc` values.
+fn multiply(ta: i32, tb: i32, m: u64, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, b: [f64], ldb: u64, beta: f64, mut c: [f64], ldc: u64) needs { Cblas } {
+    Cblas.dgemm(ROW_MAJOR, ta, tb, m.to_i32(), n.to_i32(), k.to_i32(), alpha, a, lda.to_i32(), b, ldb.to_i32(), beta, mut c, ldc.to_i32())
+}
+
+/// `y = op(a) x` for a row-major `(m, n)` matrix `a`.
+fn times_vector(trans: i32, m: u64, n: u64, a: [f64], x: [f64], mut y: [f64]) needs { Cblas } {
+    Cblas.dgemv(ROW_MAJOR, trans, m.to_i32(), n.to_i32(), 1.0, a, n.to_i32(), x, 1, 0.0, mut y, 1)
+}
+
+/// `c = alpha op(a) op(a)' + beta c` on and below the diagonal of `c`, `(n, n)`. `op(a)` is `(n, k)`.
+fn gram(trans: i32, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, beta: f64, mut c: [f64], ldc: u64) needs { Cblas } {
+    Cblas.dsyrk(ROW_MAJOR, LOWER, trans, n.to_i32(), k.to_i32(), alpha, a, lda.to_i32(), beta, mut c, ldc.to_i32())
+}
+
+/// `c = a b` for a symmetric `(p, p)` matrix `a`, of which only the lower triangle is read, and `b` and
+/// `c` with `p` rows of length `m`.
+fn symmetric_product(a: [f64], p: u64, b: [f64], m: u64, mut c: [f64]) needs { Cblas } {
+    Cblas.dsymm(ROW_MAJOR, LEFT, LOWER, p.to_i32(), m.to_i32(), 1.0, a, p.to_i32(), b, m.to_i32(), 0.0, mut c, m.to_i32())
+}
+
 /// Replaces the lower triangle of the row-major `(p, p)` matrix `a` by its Cholesky factor. Returns
 /// false when `a` is not positive definite.
 fn cholesky(mut a: [f64], p: u64) -> bool needs { Cblas } {

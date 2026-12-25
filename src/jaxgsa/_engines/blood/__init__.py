@@ -44,55 +44,45 @@ _LIB = ct.CDLL(str(_LIBRARY))
 # makes them up to five times slower. This does not touch the OpenBLAS of numpy or SciPy.
 if hasattr(_LIB, "scipy_openblas_set_num_threads"):
     _LIB.scipy_openblas_set_num_threads(1)
-_Z, _U = ct.c_size_t, ct.c_uint64
-_REAL = {"gsa": ct.c_double, "gsa32": ct.c_float}
-for _name, _r in _REAL.items():
-    _p, _design_args = ct.POINTER(_r), [ct.POINTER(_r), _Z, _U, _U, _U, ct.c_uint32]
-    getattr(_LIB, f"{_name}_point").argtypes = [*_design_args, _p, _Z]
-    getattr(_LIB, f"{_name}_bootstrap").argtypes = [*_design_args, _U, _U, _r, _p, _Z, _p, _Z]
-    getattr(_LIB, f"{_name}_draws").argtypes = [*_design_args, _p, _Z, _p, _Z]
-    _ints = [a for c in (ct.c_int32, _U, ct.c_int32, ct.c_int64) for a in (ct.POINTER(c), _Z)]
-    getattr(_LIB, f"{_name}_borgonovo").argtypes = [
-        _p,
-        _Z,
-        _U,
-        _U,
-        _U,
-        _U,
-        *_ints,
-        _U,
-        _r,
-        _r,
-        _r,
-        _p,
-        _Z,
-    ]
-    _arrays = [a for c in (_r, _r, _r, ct.c_int32, ct.c_uint8) for a in (ct.POINTER(c), _Z)]
-    getattr(_LIB, f"{_name}_pce").argtypes = [*_arrays, _U, _U, _U, _U, _r, _p, _Z]
-_arrays = [a for c in (ct.c_double, ct.c_double, ct.c_int32) for a in (ct.POINTER(c), _Z)]
-_LIB.gsa_hsic.argtypes = [*_arrays, _U, _U, _U, _U, ct.c_double, ct.POINTER(ct.c_double), _Z]
-_D, _F = [ct.POINTER(ct.c_double), _Z], ct.c_double
-_LIB.gsa_vkoga_cv.argtypes = [
-    *_D,
-    *_D,
-    ct.POINTER(ct.c_int32),
-    _Z,
-    *_D,
-    *_D,
-    _U,
-    _U,
-    _U,
-    _F,
-    _F,
-    *_D,
-]
-_LIB.gsa_vkoga_fit.argtypes = [*_D, *_D, _U, _F, _F, _F, _F, ct.POINTER(ct.c_int32), _Z, *_D]
-_LIB.gsa_vkoga_eval.argtypes = [*_D, *_D, *_D, *_D, _U, _U, _F, *_D]
-_I = [ct.POINTER(ct.c_int32), _Z]
-_LIB.gsa_pawn.argtypes = [*_D, *_I, *_I, _U, _U, _U, *_D]
-_LIB.gsa_rank.argtypes = [*_D, *_D, *_I, _U, _U, _F, *_D]
-_LIB.gsa_ot.argtypes = [*_D, *_I, *_I, *_I, _U, _U, _U, _F, _F, *_D, *_D]
-_LIB.gsa_hdmr.argtypes = [*_arrays, _U, _U, _U, _U, _U, ct.c_double, ct.POINTER(ct.c_double), _Z]
+
+
+def _array(kind):
+    """Return the C types of an array argument: a pointer and a length."""
+    return [ct.POINTER(kind), ct.c_size_t]
+
+
+def _declare(prefix, real, signatures):
+    """Set the argument types of the kernels ``prefix_name``, whose numbers are ``real``."""
+    kinds = {
+        **{"F": _array(real), "I": _array(ct.c_int32), "L": _array(ct.c_int64)},
+        **{"U": _array(ct.c_uint64), "B": _array(ct.c_uint8)},
+        **{"f": [real], "u": [ct.c_uint64], "w": [ct.c_uint32]},
+    }
+    for name, signature in signatures.items():
+        getattr(_LIB, f"{prefix}_{name}").argtypes = [t for key in signature for t in kinds[key]]
+
+
+# One letter per argument. Arrays: F real, I int32, L int64, U uint64, B uint8. Numbers: f real,
+# u uint64, w uint32.
+_BOTH = {
+    "point": "FuuuwF",
+    "bootstrap": "FuuuwuufFF",
+    "draws": "FuuuwFF",
+    "borgonovo": "FuuuuIUILufffF",
+    "pce": "FFFIBuuuufF",
+}
+_DOUBLE = {
+    "hdmr": "FFIuuuuufF",
+    "hsic": "FFIuuuufF",
+    "ot": "FIIIuuuffFF",
+    "pawn": "FIIuuuF",
+    "rank": "FFIuufF",
+    "vkoga_cv": "FFIFFuuuffF",
+    "vkoga_eval": "FFFFuufF",
+    "vkoga_fit": "FFuffffIF",
+}
+_declare("gsa", ct.c_double, _BOTH | _DOUBLE)
+_declare("gsa32", ct.c_float, _BOTH)
 
 
 def _run(name, Y, d, second, *args):

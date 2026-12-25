@@ -95,9 +95,9 @@ fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
 /// Fills `w.count`, `w.mean` with the mean of each output in the resample, and `w.same` with 1 for each
 /// output that has one value in the whole resample.
 fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
-    for v in mut w.count { v = 0.0 }
-    for v in mut w.same { v = 1.0 }
-    for v in mut w.mean { v = 0.0 }
+    fill(mut w.count.view_of_mut(), 0.0)
+    fill(mut w.same.view_of_mut(), 1.0)
+    fill(mut w.mean.view_of_mut(), 0.0)
     let first = rows[0].to_u64() * g.m
     for r in rows { w.count[r.to_u64()] += 1.0 }
     for i in 0..g.n {
@@ -114,34 +114,32 @@ fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
 
 /// Fills `w.l` with the lower triangle of `G` and `w.z` with `Q' diag(count) (Y - mean)`.
 fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
-    for v in mut w.l { v = 0.0 }
-    for v in mut w.z { v = 0.0 }
-    let p = g.p.to_i32()
-    let m = g.m.to_i32()
+    fill(mut w.l.view_of_mut(), 0.0)
+    fill(mut w.z.view_of_mut(), 0.0)
+    let (p, m) = (g.p, g.m)
     let at: u64 = 0
     while at < g.n {
         let (k, next) = load_rows(q, y, g, at, mut w)
         at = next
         if k == 0 { continue }
-        Cblas.dsyrk(ROW_MAJOR, LOWER, TRANS, p, k.to_i32(), 1.0, w.a, p, 1.0, mut w.l.view_of_mut(), p)
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, p, m, k.to_i32(), 1.0, w.a, p, w.b, m, 1.0, mut w.z.view_of_mut(), m)
+        gram(TRANS, p, k, 1.0, w.a, p, 1.0, mut w.l.view_of_mut(), p)
+        multiply(TRANS, NO_TRANS, p, m, k, 1.0, w.a, p, w.b, m, 1.0, mut w.z.view_of_mut(), m)
     }
 }
 
 /// `z += L^-1 Q' diag(count) (Y - mean - Q L^-T z)`
 fn refine(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
-    let p = g.p.to_i32()
-    let m = g.m.to_i32()
-    copy_scaled(w.z, 1.0, mut w.c.view_of_mut())
+    let (p, m) = (g.p, g.m)
+    copy(w.z, mut w.c.view_of_mut())
     solve(LOWER, TRANS, w.l, g.p, mut w.c.view_of_mut(), g.m)
-    for v in mut w.c2 { v = 0.0 }
+    fill(mut w.c2.view_of_mut(), 0.0)
     let at: u64 = 0
     while at < g.n {
         let (k, next) = load_rows(q, y, g, at, mut w)
         at = next
         if k == 0 { continue }
-        Cblas.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k.to_i32(), m, p, -1.0, w.a, p, w.c, m, 1.0, mut w.b.view_of_mut(), m)
-        Cblas.dgemm(ROW_MAJOR, TRANS, NO_TRANS, p, m, k.to_i32(), 1.0, w.a, p, w.b, m, 1.0, mut w.c2.view_of_mut(), m)
+        multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.a, p, w.c, m, 1.0, mut w.b.view_of_mut(), m)
+        multiply(TRANS, NO_TRANS, p, m, k, 1.0, w.a, p, w.b, m, 1.0, mut w.c2.view_of_mut(), m)
     }
     solve(LOWER, NO_TRANS, w.l, g.p, mut w.c2.view_of_mut(), g.m)
     for i in 0..w.z.len() { w.z[i] += w.c2[i] }
@@ -169,7 +167,7 @@ fn margin(p: u64, mut w: Bench) -> f64 needs { Cblas } {
 }
 
 fn identity(p: u64, mut x: [f64]) {
-    for v in mut x { v = 0.0 }
+    x.fill(0.0)
     for i in 0..p { x[i * p + i] = 1.0 }
 }
 
@@ -178,7 +176,7 @@ fn coefficients(g: Fit, lam: f64, mut w: Bench) -> bool needs { Cblas } {
     copy_scaled(w.s, lam, mut w.x.view_of_mut())
     for i in 0..g.p { w.x[i * g.p + i] += 1.0 }
     if !cholesky(mut w.x.view_of_mut(), g.p) { return false }
-    copy_scaled(w.z, 1.0, mut w.c.view_of_mut())
+    copy(w.z, mut w.c.view_of_mut())
     solve(LOWER, NO_TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
     solve(LOWER, TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
     solve(UPPER, NO_TRANS, w.r, g.p, mut w.c.view_of_mut(), g.m)
@@ -201,8 +199,8 @@ fn add_row(from: [f64], mut to: [f64]) {
 /// input, over the terms that hold the input into `w.st`, `(d, m)`.
 fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
     for i in 0..w.c.len() { w.c2[i] = w.c[i] * w.c[i] }
-    for v in mut w.total { v = 0.0 }
-    for v in mut w.st { v = 0.0 }
+    fill(mut w.total.view_of_mut(), 0.0)
+    fill(mut w.st.view_of_mut(), 0.0)
     for k in 1..g.p {
         let own = w.c2.view_of()[k * g.m..(k + 1) * g.m]
         add_row(own, mut w.total.view_of_mut())
@@ -258,14 +256,14 @@ fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
 fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w: Bench, mut out: [f64]) needs { Cblas } {
     let p = g.p
     let last = out.len()
-    for v in mut out { v = std.f64.NAN }
+    out.fill(std.f64.NAN)
     count_rows(y, rows, g, mut w)
     cross_products(q, y, g, mut w)
     if !cholesky(mut w.l.view_of_mut(), p) { return }
     let safe = margin(p, mut w)
     solve(LOWER, NO_TRANS, w.l, p, mut w.z.view_of_mut(), g.m)
     if safe < REFINE_BELOW { refine(q, y, g, mut w) }
-    copy_scaled(r0, 1.0, mut w.r.view_of_mut())
+    copy(r0, mut w.r.view_of_mut())
     lift(w.l, mut w.r.view_of_mut(), p)
     // The rounding error of `L` is multiplied by the size of the outputs, so they had their mean removed.
     // It comes back without that error: term 0 is 1, so `Y = mean` has the right-hand side `mean R[:, 0]`.
@@ -282,7 +280,7 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     // S = X X' with X = R^-T.
     identity(p, mut w.x.view_of_mut())
     solve(UPPER, TRANS, w.r, p, mut w.x.view_of_mut(), p)
-    Cblas.dsyrk(ROW_MAJOR, LOWER, NO_TRANS, p.to_i32(), p.to_i32(), 1.0, w.x, p.to_i32(), 0.0, mut w.s.view_of_mut(), p.to_i32())
+    gram(NO_TRANS, p, p, 1.0, w.x, p, 0.0, mut w.s.view_of_mut(), p)
     let trace: f64 = 0.0
     for i in 0..p { trace += w.s[i * p + i] }
     // The eigenvalues of S lie between 1 / |R|^2 and its trace.
