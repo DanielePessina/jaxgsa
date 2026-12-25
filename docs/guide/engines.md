@@ -1,6 +1,6 @@
 # Compiled engine (experimental)
 
-jaxgsa runs its kernels in JAX. Ten methods can also use compiled CPU kernels,
+jaxgsa runs its kernels in JAX. Twelve methods can also use compiled CPU kernels,
 written in [Blood](https://github.com/anomalyco/blood). You change one keyword.
 The data, the checks and the result object stay the same.
 
@@ -47,6 +47,8 @@ almost as fast as the next one.
 | Method | Not supported |
 |---|---|
 | `sobol` | Estimators other than `"saltelli-jansen"`, `ci_method="gaussian"`, `keep_replicates`, `slice_chunk_size` |
+| `morris` | `slice_chunk_size`, `resample_chunk_size` |
+| `efast` | `slice_chunk_size` |
 | `borgonovo` | `slice_chunk_size` |
 | `pce` | `batch_size`, and fits that need row batches to stay in the memory budget |
 | `hdmr` | `batch_size`, `slice_chunk_size`. With `order=2`: fewer rows than `(n_intervals + 3)**2` per pair, and fits above a quarter of the memory budget |
@@ -73,7 +75,7 @@ solvers stop at `tol`, so converged indices agree to about `tol`. The engine can
 converge where the JAX solver reaches `max_iter`.
 
 Each engine has its own random generator. For one `key`, the two engines draw
-different resamples and permutations. So confidence intervals, the p-values of
+different resamples and permutations. `efast` draws nothing. So confidence intervals, the p-values of
 `hsic` and `ot_dummy` agree statistically, not digit by digit. With one engine,
 the same `key` always gives the same result.
 

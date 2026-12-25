@@ -1,0 +1,181 @@
+/// The eFAST kernel: the share of the power of each search curve at the frequencies of its own input, and
+/// at the low frequencies of the others.
+///
+/// It needs few frequencies, and Parseval's theorem gives the variance, so there is no full Fourier
+/// transform. The points split into `split` interleaved parts. One sum over the parts and then one along
+/// a part give each frequency, for a curve of any length.
+namespace gsablood
+
+/// Search curves side by side, two vectors wide.
+const CURVES: u64 = 8
+/// Outputs per task.
+const SWEEP: u64 = 32768
+
+/// What to read from curves of `n` points: the frequencies `wanted`, of which the first `low` are the
+/// low ones. `cosine` and `sine` hold one turn in `n` steps.
+struct Spectrum { n: u64, split: u64, low: u64, wanted: Vec<u64>, cosine: Vec<f64>, sine: Vec<f64> }
+
+fn spectrum_of(n: u64, omega: u64, harmonics: u64, low: u64) -> Spectrum {
+    let wanted: Vec<u64> = []
+    for k in 1..low + 1 { wanted.push(k) }
+    for p in 1..harmonics + 1 { wanted.push(p * omega) }
+    // The two sums take about this many steps per point, the least near the root of the count.
+    let split: u64 = 1
+    for p in 2..std.num.min(n, wanted.len()) + 1 {
+        if n % p == 0 && p / 2 + wanted.len() / p < split / 2 + wanted.len() / split { split = p }
+    }
+    let cosine: Vec<f64> = Vec.filled(n, 0.0)
+    let sine: Vec<f64> = Vec.filled(n, 0.0)
+    for r in 0..n {
+        let angle = 2.0 * std.f64.PI * r.to_f64() / n.to_f64()
+        cosine[r] = angle.cos()
+        sine[r] = angle.sin()
+    }
+    Spectrum { n, split, low, wanted, cosine, sine }
+}
+
+/// Buffers for [[CURVES]] curves, which are the columns of every array.
+struct SweepRoom { y: Vec<f64>, column: Vec<f64>, none: Vec<f64>, re: Vec<f64>, im: Vec<f64> }
+
+fn sweep_room(t: Spectrum) -> SweepRoom {
+    let sums = (t.split / 2 + 1) * (t.n / t.split) * CURVES
+    SweepRoom { y: Vec.filled(t.n * CURVES, 0.0), column: Vec.filled(t.split * CURVES, 0.0), none: Vec.filled(t.split * CURVES, 0.0), re: Vec.filled(sums, 0.0), im: Vec.filled(sums, 0.0) }
+}
+
+/// Changes column `l` of `y` to its distance from the mean, over its spread. Returns its variance in
+/// that unit: 0 for a spread below `least`, and NaN when a value is not finite.
+fn centre_curve(mut y: [f64], l: u64, least: f64) -> f64 {
+    let n = y.len() / CURVES
+    let (low, high, odd): (f64, f64, f64) = (std.f64.INFINITY, std.f64.NEG_INFINITY, 0.0)
+    for i in 0..n {
+        let v = y[i * CURVES + l]
+        low = if v < low { v } else { low }
+        high = if v > high { v } else { high }
+        // The sum of `v - v` is 0 for finite values only.
+        odd += v - v
+    }
+    if odd != 0.0 { return std.f64.NAN }
+    // The spread of finite values can overflow. Half of it does not.
+    let half = if high - low < std.f64.INFINITY { 1.0 } else { 0.5 }
+    let spread = high * half - low * half
+    if spread < least { return 0.0 }
+    let mean: f64 = 0.0
+    for i in 0..n {
+        let v = (y[i * CURVES + l] * half - low * half) / spread
+        y[i * CURVES + l] = v
+        mean += v / n.to_f64()
+    }
+    let variance: f64 = 0.0
+    for i in 0..n {
+        let v = y[i * CURVES + l] - mean
+        y[i * CURVES + l] = v
+        variance += v * v / n.to_f64()
+    }
+    variance
+}
+
+/// For each curve, `sum (re[i] + j im[i]) exp(-2 pi j i step / n)` over the rows `i`.
+fn turned_sum(t: Spectrum, re: [f64], im: [f64], step: u64, mut to_re: [f64], mut to_im: [f64]) {
+    let zero = std.simd.f64x4.splat(0.0)
+    let a0 = zero
+    let a1 = zero
+    let b0 = zero
+    let b1 = zero
+    let c0 = zero
+    let c1 = zero
+    let d0 = zero
+    let d1 = zero
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < re.len() {
+        let x0 = std.simd.f64x4.load_slice(re, i)
+        let x1 = std.simd.f64x4.load_slice(re, i + 4)
+        let u0 = std.simd.f64x4.load_slice(im, i)
+        let u1 = std.simd.f64x4.load_slice(im, i + 4)
+        let cosine = std.simd.f64x4.splat(t.cosine[at])
+        let sine = std.simd.f64x4.splat(t.sine[at])
+        a0 = x0.fma(cosine, a0)
+        a1 = x1.fma(cosine, a1)
+        b0 = u0.fma(sine, b0)
+        b1 = u1.fma(sine, b1)
+        c0 = u0.fma(cosine, c0)
+        c1 = u1.fma(cosine, c1)
+        d0 = x0.fma(sine, d0)
+        d1 = x1.fma(sine, d1)
+        at += step
+        if at >= t.n { at -= t.n }
+        i += CURVES
+    }
+    std.simd.f64x4.store_slice(a0 + b0, mut to_re, 0)
+    std.simd.f64x4.store_slice(a1 + b1, mut to_re, 4)
+    std.simd.f64x4.store_slice(c0 - d0, mut to_im, 0)
+    std.simd.f64x4.store_slice(c1 - d1, mut to_im, 4)
+}
+
+/// The power of each column of `w.y` at the low frequencies, and then at the others.
+fn band_power(t: Spectrum, mut w: SweepRoom) -> Vec<f64> {
+    let gap = t.n / t.split
+    for q in 0..gap {
+        for p in 0..t.split { for l in 0..CURVES { w.column[p * CURVES + l] = w.y[(p * gap + q) * CURVES + l] } }
+        for j in 0..t.split / 2 + 1 {
+            let at = (j * gap + q) * CURVES
+            turned_sum(t, w.column, w.none, j * gap, mut w.re[at..at + CURVES], mut w.im[at..at + CURVES])
+        }
+    }
+    let power: Vec<f64> = Vec.filled(2 * CURVES, 0.0)
+    let re: Vec<f64> = Vec.filled(CURVES, 0.0)
+    let im: Vec<f64> = Vec.filled(CURVES, 0.0)
+    for i in 0..t.wanted.len() {
+        let k = t.wanted[i]
+        let j = k % t.split
+        // The sums `split - j` are the conjugates of the sums `j`, and the other way round gives the
+        // same power.
+        let (row, step) = if 2 * j <= t.split { (j, k) } else { (t.split - j, t.n - k) }
+        let (from, to) = (row * gap * CURVES, (row + 1) * gap * CURVES)
+        turned_sum(t, w.re[from..to], w.im[from..to], step, mut re.view_of_mut(), mut im.view_of_mut())
+        let band = if i < t.low { 0 } else { CURVES }
+        for l in 0..CURVES { power[band + l] += re[l] * re[l] + im[l] * im[l] }
+    }
+    power
+}
+
+/// `y`, `(d n, s)`, holds one search curve of `n` rows per input. The input of a curve moves at the
+/// frequency `omega`, and the others at `low` or less. `out`, `(d, s, 3)`, receives S1, the share of the
+/// variance at `omega` and its first `harmonics` multiples, then ST, the share above `low`, then 1 for a
+/// curve without variance and 0 otherwise. A curve whose spread is below `least` has none. Its indices,
+/// and those of a curve with a non-finite value, are NaN. Returns 0, or 1 when a size does not match.
+@export("gsa_efast")
+pub fn efast(y: [f64], n: u64, d: u64, omega: u64, harmonics: u64, low: u64, least: f64, mut out: [f64]) -> i32 {
+    if n == 0 || d == 0 || y.len() == 0 || y.len() % (n * d) != 0 || omega == 0 || omega * harmonics >= n || low >= n { return 1 }
+    let s = y.len() / (n * d)
+    if out.len() != 3 * d * s { return 1 }
+    let t = spectrum_of(n, omega, harmonics, low)
+    let per = std.num.max(SWEEP / (n * CURVES), 1) * CURVES
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, 3 * per, |task: u64, mut part: [f64]| -> () {
+            let w = sweep_room(t)
+            let variance: Vec<f64> = Vec.filled(CURVES, 0.0)
+            let start: Vec<u64> = Vec.filled(CURVES, 0)
+            let at: u64 = 0
+            while at < part.len() / 3 {
+                let some = std.num.min(CURVES, part.len() / 3 - at)
+                for l in 0..some {
+                    let c = task * per + at + l
+                    start[l] = c / s * n * s + c % s
+                }
+                for i in 0..n { for l in 0..some { w.y[i * CURVES + l] = y[start[l] + i * s] } }
+                for l in 0..some { variance[l] = centre_curve(mut w.y.view_of_mut(), l, least) }
+                let power = band_power(t, mut w)
+                for l in 0..some {
+                    let v = variance[l]
+                    let share = if v == 0.0 { std.f64.NAN } else { 2.0 / (n.to_f64() * n.to_f64() * v) }
+                    part[3 * (at + l)] = power[CURVES + l] * share
+                    part[3 * (at + l) + 1] = 1.0 - power[l] * share
+                    part[3 * (at + l) + 2] = if v == 0.0 { 1.0 } else { 0.0 }
+                }
+                at += CURVES
+            }
+        })
+    }
+    0
+}

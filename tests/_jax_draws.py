@@ -31,6 +31,7 @@ _METHODS: dict[str, dict[str, Any]] = {
     "borgonovo": {"rows": draw_row_matrix},
     "hdmr": {"rows": replicate_row_matrix},
     "hsic": {"split": _fold},
+    "morris": {"rows": draw_row_matrix},
     "optimal_transport": {"rows": draw_row_matrix},
     "pawn": {"rows": replicate_row_matrix},
     "pce": {"rows": replicate_row_matrix},

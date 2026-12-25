@@ -17,7 +17,7 @@ Array shape conventions used throughout:
 import warnings
 from collections.abc import Callable
 from functools import lru_cache, partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -27,19 +27,17 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import (
-    _bootstrap_ci_endpoints,
-    draw_row_matrix,
-    report_dropped_draws,
-    resample_counts,
-)
+from jaxgsa._core.bootstrap import draw_row_matrix, resample_counts
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    one_of,
     positive_int,
     prepare,
+    require,
 )
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -55,9 +53,10 @@ from jaxgsa._core.validation import (
     _prepare_Y,
     _standardize_outputs,
     _validate_output,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.morris import _blood
 from jaxgsa.morris._result import MorrisResult
 from jaxgsa.morris._sampling import MorrisSamples
 
@@ -74,6 +73,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Why a Morris draw is NaN, for the shared dropped-draw warning. A constant
@@ -681,7 +681,9 @@ def indices(
     return MorrisIndices(layout.squeeze(mu), layout.squeeze(mu_star), layout.squeeze(sigma))
 
 
-def _reindex_after_drop(samples: MorrisSamples, keep: np.ndarray) -> tuple[Array, Array, Array]:
+def _reindex_after_drop(
+    samples: MorrisSamples, keep: np.ndarray, xp: Any = jnp
+) -> tuple[Any, Any, Any]:
     """Rebuild the elementary-effect bookkeeping against the compacted layout.
 
     Removing whole trajectories shifts every later block down, so the global
@@ -692,6 +694,7 @@ def _reindex_after_drop(samples: MorrisSamples, keep: np.ndarray) -> tuple[Array
     Args:
         samples: Sampling metadata with the original bookkeeping.
         keep: Boolean mask of shape ``(r,)``, True for surviving trajectories.
+        xp: ``jax.numpy``, or ``numpy`` for NumPy arrays.
 
     Returns:
         ``(idx_after, idx_before, delta)``, re-indexed and restricted to the
@@ -700,9 +703,9 @@ def _reindex_after_drop(samples: MorrisSamples, keep: np.ndarray) -> tuple[Array
     """
     if keep.all():
         return (
-            jnp.asarray(samples.ee_idx_after),
-            jnp.asarray(samples.ee_idx_before),
-            jnp.asarray(samples.ee_delta),
+            xp.asarray(samples.ee_idx_after),
+            xp.asarray(samples.ee_idx_before),
+            xp.asarray(samples.ee_delta),
         )
 
     idx_after = np.asarray(samples.ee_idx_after)
@@ -715,9 +718,9 @@ def _reindex_after_drop(samples: MorrisSamples, keep: np.ndarray) -> tuple[Array
     local_before = idx_before - old_offsets
     new_offsets = np.arange(len(kept))[:, None] * rows_per_traj
     return (
-        jnp.asarray(local_after[kept] + new_offsets),
-        jnp.asarray(local_before[kept] + new_offsets),
-        jnp.asarray(delta[kept]),
+        xp.asarray(local_after[kept] + new_offsets),
+        xp.asarray(local_before[kept] + new_offsets),
+        xp.asarray(delta[kept]),
     )
 
 
@@ -735,6 +738,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> MorrisResult | IrregularResult:
     """Compute Morris elementary-effects screening measures using JAX.
 
@@ -818,6 +822,14 @@ def analyze(
             large: ``n_bootstrap`` copies of all three measure arrays. Turn
             it on to recompute an interval at another level without
             re-running the analysis.
+        engine: Experimental; this keyword can still change. ``"jax"`` (default)
+            runs the JAX kernels. ``"blood"`` runs a compiled CPU kernel. The
+            measures agree to rounding. The bootstrap uses another random
+            generator, so the same ``key`` gives different draws, and the
+            intervals agree statistically, not digit by digit. It has no
+            batches, so it refuses ``slice_chunk_size`` and
+            ``resample_chunk_size``. It works in float64 for float32 outputs
+            too. :func:`jaxgsa.morris.indices` always uses JAX.
 
     Returns:
         A :class:`MorrisResult` holding:
@@ -830,15 +842,19 @@ def analyze(
             invalid  — what the non-finite check found, and what it did
 
     Raises:
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``Y`` does not have 1, 2, or 3 dimensions; if ``Y``'s
             first axis does not match ``samples.n_runs``; if
             ``on_invalid`` is not one of the three policies; if the sample
             holds a non-finite value under ``on_invalid="raise"``; if fewer
             than 2 trajectories survive; if ``ci_method`` is invalid; if
             ``n_bootstrap`` is negative; if ``conf_level`` is not in
-            ``(0, 1)``; if ``n_bootstrap > 0`` but ``key`` is ``None``; or
-            if ``resample_chunk_size`` is given and below 1; or if
-            ``slice_chunk_size`` is given and is not an integer of at least 1.
+            ``(0, 1)``; if ``n_bootstrap > 0`` but ``key`` is ``None``; if
+            ``resample_chunk_size`` is given and below 1; if
+            ``slice_chunk_size`` is given and is not an integer of at least 1;
+            or if ``engine`` is not a known name, or is ``"blood"`` with one of
+            these two sizes.
 
     Warns:
         JaxgsaWarning: If a derived design already lost blocks with no
@@ -853,7 +869,7 @@ def analyze(
             warning runs under every ``on_invalid`` policy.
     """
     require_design(samples, MorrisSamples, "jaxgsa.morris.analyze", "jaxgsa.morris.sample")
-    key = as_key(key, "morris")
+    key = resolve_key(key, "morris", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -884,9 +900,15 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("resample_chunk_size", resample_chunk_size),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or (slice_chunk_size is None and resample_chunk_size is None),
+                "engine='blood' does not support slice_chunk_size or resample_chunk_size; "
+                "it has no batches",
+            ),
         ),
         n_expected=int(samples.samples.shape[0]),
-        expand=samples.expand_outputs,
+        expand=samples.expand_outputs if engine == "jax" else samples._expand_on_host,
         n_units=r,
         # Under on_invalid='skip' the check never reads the row map
         # (measured ~0.3 ms at r=16384), so it is built only where it is used.
@@ -902,16 +924,20 @@ def analyze(
         # A constant slice gives elementary effects of exactly 0 (0/delta), so
         # the measures come out 0, not NaN as in the variance-based methods.
         zero_variance_outcome="morris",
+        engine=engine,
     )
     Y = ctx.Y3
     keep, invalid = ctx.keep, ctx.invalid
 
-    idx_after, idx_before, delta = _reindex_after_drop(samples, keep)
+    idx_after, idx_before, delta = _reindex_after_drop(samples, keep, ctx.xp)
     if not keep.all():
         trailing = Y.shape[1:]
-        kept_rows = np.flatnonzero(np.asarray(keep))
-        Y = jnp.take(Y.reshape(r, rows_per_traj, *trailing), jnp.asarray(kept_rows), axis=0)
-        Y = Y.reshape(len(kept_rows) * rows_per_traj, *trailing)
+        grouped = Y.reshape(r, rows_per_traj, *trailing)
+        if engine == "blood":
+            Y = grouped[keep]
+        else:
+            Y = jnp.take(grouped, jnp.asarray(np.flatnonzero(np.asarray(keep))), axis=0)
+        Y = Y.reshape(-1, *trailing)
     remaining = int(keep.sum())
 
     # Warn on the cause of the thinning, not on the surviving count. A small r
@@ -938,159 +964,154 @@ def analyze(
 
     t0 = _verbose.tic()
     _, T, K = ctx.Y3.shape
-    # Sized on the expanded design whichever path runs below, so the width
-    # does not depend on whether the expansion was deferred.
-    width = _slice_width(
-        len(idx_after) * rows_per_traj,
-        T * K,
-        ctx.Y3.dtype,
-        slice_chunk_size,
-        bootstrap=n_bootstrap > 0,
-    )
-    resample_idx = None
-    if n_bootstrap > 0:
-        assert key is not None  # a missing key was refused right after prepare
-        # Pre-generate all R bootstrap index sets, sampling with replacement.
-        # Named resample_idx, not indices: `indices` is this module's public
-        # transformable entry point. The same sets serve every slice chunk.
-        resample_idx = draw_row_matrix(key, n_bootstrap, len(idx_after))
-
-    draws: tuple[Array, Array, Array] | None = None
-    if width < T * K:
-        # More slices than one chunk holds: never form all of the
-        # (r, D, T, K) effects. The bootstrap runs on each chunk's effects
-        # with the same resample sets, so its draws equal the unchunked ones.
-        if ctx.deferred_expand is not None:
-            Y = ctx.deferred_expand(Y)
-        boot_parts: list[tuple[Array, Array, Array]] = []
-
-        def _boot_chunk(ee_chunk: Array) -> None:
-            if resample_idx is not None:
-                boot_parts.append(_bootstrap_draws(ee_chunk, resample_idx, resample_chunk_size))
-
-        mu, mu_star, sigma = _chunked_measures(
-            Y, idx_after, idx_before, delta, standardize_outputs, width, _boot_chunk
-        )
-        if boot_parts:
-            # Each part is (R, actual, 1, D); join the slices, then restore (T, K).
-            draws = (
-                jnp.concatenate([p[0] for p in boot_parts], axis=1).reshape(n_bootstrap, T, K, -1),
-                jnp.concatenate([p[1] for p in boot_parts], axis=1).reshape(n_bootstrap, T, K, -1),
-                jnp.concatenate([p[2] for p in boot_parts], axis=1).reshape(n_bootstrap, T, K, -1),
-            )
+    draws: tuple[Any, ...] | None = None
+    if engine == "blood":
+        run = _blood.measures(ctx, Y, idx_after, idx_before, delta, standardize_outputs)
+        mu, mu_star, sigma = _blood.point_estimates(run, remaining)
+        if n_bootstrap > 0:
+            assert key is not None  # a missing key was refused by prepare
+            draws = _blood.bootstrap_draws(ctx, key, n_bootstrap, remaining, run)
     else:
-        if (
-            ctx.deferred_expand is not None
-            and n_bootstrap == 0
-            and keep.all()
-            and ctx.layout is YLayout.SCALAR
-        ):
-            # on_invalid='skip' held the expansion back (see
-            # Context.deferred_expand). The scalar no-bootstrap path fuses the
-            # gather into the estimator -- one executable, measured ~1.3x
-            # faster than the eager expansion on a half-million-row design.
-            # Wide layouts run slower fused, and the bootstrap resamples from
-            # the expanded rows, so both expand eagerly below.
-            fused = _get_morris_fused_measures(samples.n_params, standardize_outputs)
-            ee, mu, mu_star, sigma = fused(
-                ctx.Y,
-                samples._expanded_to_unique_jax,
-                idx_after,
-                idx_before,
-                delta,
-            )
-        else:
+        # Sized on the expanded design whichever path runs below, so the width
+        # does not depend on whether the expansion was deferred.
+        width = _slice_width(
+            len(idx_after) * rows_per_traj,
+            T * K,
+            ctx.Y3.dtype,
+            slice_chunk_size,
+            bootstrap=n_bootstrap > 0,
+        )
+        resample_idx = None
+        if n_bootstrap > 0:
+            assert key is not None  # a missing key was refused right after prepare
+            # Pre-generate all R bootstrap index sets, sampling with replacement.
+            # Named resample_idx, not indices: `indices` is this module's public
+            # transformable entry point. The same sets serve every slice chunk.
+            resample_idx = draw_row_matrix(key, n_bootstrap, len(idx_after))
+
+        if width < T * K:
+            # More slices than one chunk holds: never form all of the
+            # (r, D, T, K) effects. The bootstrap runs on each chunk's effects
+            # with the same resample sets, so its draws equal the unchunked ones.
             if ctx.deferred_expand is not None:
-                # Deferral only happens under on_invalid='skip', where keep
-                # is all-True, so the compaction above never ran and Y is
-                # still the raw promoted rows; expanding here is exactly what
-                # prepare would have done under any other policy.
                 Y = ctx.deferred_expand(Y)
-            ee, mu, mu_star, sigma = _measures(
-                Y, idx_after, idx_before, delta, standardize_outputs
-            )
-        if resample_idx is not None:
-            draws = _bootstrap_draws(ee, resample_idx, resample_chunk_size)
+            boot_parts: list[tuple[Array, Array, Array]] = []
 
-    # One value for all three intervals: they are produced together or not at
-    # all, so a single name keeps that fact checkable instead of implied.
-    conf_triple: tuple[Array, Array, Array] | None = None
-    replicates: dict[str, Array] | None = {} if keep_replicates else None
+            def _boot_chunk(ee_chunk: Array) -> None:
+                if resample_idx is not None:
+                    boot_parts.append(
+                        _bootstrap_draws(ee_chunk, resample_idx, resample_chunk_size)
+                    )
+
+            mu, mu_star, sigma = _chunked_measures(
+                Y, idx_after, idx_before, delta, standardize_outputs, width, _boot_chunk
+            )
+            if boot_parts:
+                # Each part is (R, actual, 1, D); join the slices, then restore (T, K).
+                draws = (
+                    jnp.concatenate([p[0] for p in boot_parts], axis=1).reshape(
+                        n_bootstrap, T, K, -1
+                    ),
+                    jnp.concatenate([p[1] for p in boot_parts], axis=1).reshape(
+                        n_bootstrap, T, K, -1
+                    ),
+                    jnp.concatenate([p[2] for p in boot_parts], axis=1).reshape(
+                        n_bootstrap, T, K, -1
+                    ),
+                )
+        else:
+            if (
+                ctx.deferred_expand is not None
+                and n_bootstrap == 0
+                and keep.all()
+                and ctx.layout is YLayout.SCALAR
+            ):
+                # on_invalid='skip' held the expansion back (see
+                # Context.deferred_expand). The scalar no-bootstrap path fuses the
+                # gather into the estimator -- one executable, measured ~1.3x
+                # faster than the eager expansion on a half-million-row design.
+                # Wide layouts run slower fused, and the bootstrap resamples from
+                # the expanded rows, so both expand eagerly below.
+                fused = _get_morris_fused_measures(samples.n_params, standardize_outputs)
+                ee, mu, mu_star, sigma = fused(
+                    ctx.Y,
+                    samples._expanded_to_unique_jax,
+                    idx_after,
+                    idx_before,
+                    delta,
+                )
+            else:
+                if ctx.deferred_expand is not None:
+                    # Deferral only happens under on_invalid='skip', where keep
+                    # is all-True, so the compaction above never ran and Y is
+                    # still the raw promoted rows; expanding here is exactly what
+                    # prepare would have done under any other policy.
+                    Y = ctx.deferred_expand(Y)
+                ee, mu, mu_star, sigma = _measures(
+                    Y, idx_after, idx_before, delta, standardize_outputs
+                )
+            if resample_idx is not None:
+                draws = _bootstrap_draws(ee, resample_idx, resample_chunk_size)
+
+    points: dict[str, Any] = {"mu": mu, "mu_star": mu_star, "sigma": sigma}
+    points = {name: ctx.squeeze(value) for name, value in points.items()}
+    confs: dict[str, Array | None] = dict.fromkeys(points)
+    ci: CIInfo | None = None
     if draws is not None:
-        conf_pairs = []
-        for name, estimate, name_draws in [
-            ("mu", mu, draws[0]),
-            ("mu_star", mu_star, draws[1]),
-            ("sigma", sigma, draws[2]),
-        ]:
-            lower, upper = _bootstrap_ci_endpoints(
-                estimate, name_draws, conf_level=conf_level, ci_method=ci_method
-            )
-            conf_pairs.append(jnp.stack([lower, upper]))
-            if replicates is not None:
-                # The leading resample axis survives the squeeze, which
-                # addresses the inserted T/K axes from the end.
-                replicates[name] = ctx.squeeze(name_draws)
-        conf_triple = (conf_pairs[0], conf_pairs[1], conf_pairs[2])
-        report_dropped_draws(
-            "jaxgsa.morris.analyze",
-            {"mu": draws[0], "mu_star": draws[1], "sigma": draws[2]},
-            n_bootstrap,
-            cause=_DROPPED_DRAW_CAUSE,
-        )
-
-    mu = ctx.squeeze(mu)
-    mu_star = ctx.squeeze(mu_star)
-    sigma = ctx.squeeze(sigma)
-    if conf_triple is None:
-        mu_conf = mu_star_conf = sigma_conf = None
-    else:
-        mu_conf, mu_star_conf, sigma_conf = (ctx.squeeze(arr) for arr in conf_triple)
-
-    ci = (
-        CIInfo(
+        # The leading resample axis survives the squeeze, which addresses the
+        # inserted T/K axes from the end.
+        named_draws = {name: ctx.squeeze(value) for name, value in zip(points, draws, strict=True)}
+        ends, ci = ctx.interval(
+            points,
+            named_draws,
             level=conf_level,
             method=ci_method,
             n_bootstrap=n_bootstrap,
-            replicates=replicates,
+            keep_replicates=keep_replicates,
         )
-        if n_bootstrap > 0
-        else None
-    )
+        confs = {name: to_device(value) for name, value in ends.items()}
+        ctx.report_dropped_draws(named_draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
 
     result = MorrisResult(
-        mu=mu,
-        mu_star=mu_star,
-        sigma=sigma,
+        mu=to_device(points["mu"]),
+        mu_star=to_device(points["mu_star"]),
+        sigma=to_device(points["sigma"]),
         problem=samples.problem,
         invalid=invalid,
-        mu_conf=mu_conf,
-        mu_star_conf=mu_star_conf,
-        sigma_conf=sigma_conf,
+        mu_conf=confs["mu"],
+        mu_star_conf=confs["mu_star"],
+        sigma_conf=confs["sigma"],
         space="unit",
         ci=ci,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.mu, result.mu_star, result.sigma)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        notes = [f"slice_chunk_size: {width} ({origin})"]
-        # The resample width only exists when bootstrapping ran.
-        if n_bootstrap > 0:
-            # The effects one bootstrap call sees: one slice chunk of
-            # (r, D, width, 1) when chunked, else the whole (r, D, T, K).
-            ee_shape = (
-                (len(idx_after), samples.n_params, width, 1)
-                if width < T * K
-                else (len(idx_after), samples.n_params, T, K)
+        if engine == "blood":
+            notes = ["engine: blood"]
+        else:
+            origin = (
+                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
             )
-            rs = _resample_width(ee_shape, ctx.Y3.dtype.itemsize, n_bootstrap, resample_chunk_size)
-            rs_origin = (
-                "user-set"
-                if resample_chunk_size is not None
-                else "resolved from the memory budget"
-            )
-            notes.append(f"resample_chunk_size: {rs} ({rs_origin})")
+            notes = [f"slice_chunk_size: {width} ({origin})"]
+            # The resample width only exists when bootstrapping ran.
+            if n_bootstrap > 0:
+                # The effects one bootstrap call sees: one slice chunk of
+                # (r, D, width, 1) when chunked, else the whole (r, D, T, K).
+                ee_shape = (
+                    (len(idx_after), samples.n_params, width, 1)
+                    if width < T * K
+                    else (len(idx_after), samples.n_params, T, K)
+                )
+                rs = _resample_width(
+                    ee_shape, ctx.Y3.dtype.itemsize, n_bootstrap, resample_chunk_size
+                )
+                rs_origin = (
+                    "user-set"
+                    if resample_chunk_size is not None
+                    else "resolved from the memory budget"
+                )
+                notes.append(f"resample_chunk_size: {rs} ({rs_origin})")
         _verbose.analysis_summary(
             method="jaxgsa.morris.analyze",
             problem=samples.problem,
