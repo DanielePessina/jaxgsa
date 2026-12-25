@@ -75,7 +75,9 @@ from jaxgsa.hdmr._fit import (
 from jaxgsa.hdmr._resample import (
     build_basis,
     can_resample,
+    first_order_bytes,
     refit,
+    refit_first_order,
 )
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
 from jaxgsa.problem import Problem
@@ -1261,7 +1263,7 @@ def _bootstrap_basis(
 
     Returns:
         ``(B,)``, the bases of the sample, when
-        :func:`jaxgsa.hdmr._resample.refit` serves the fit. Otherwise ``()``:
+        :mod:`jaxgsa.hdmr._resample` serves the fit. Otherwise ``()``:
         each resample is then a fit from the rows, as the point estimate is.
         A caller's own row batch or slice chunk also gives ``()``.
     """
@@ -1278,9 +1280,11 @@ def _bootstrap_basis(
     return (build_basis(X_n, c2, beta2, n_intervals=n_intervals),)
 
 
-def _pair_totals(S: Array, D: int, n_intervals: int) -> Array:
-    """Return ``ST`` from the order-2 ``S``, over any leading axes."""
-    c2 = jnp.asarray(_get_hdmr_static_data(D, 2, n_intervals).c2, dtype=int)
+def _totals(S: Array, D: int, order: int, n_intervals: int) -> Array:
+    """Return ``ST`` from an ``S`` of order 1 or 2, over any leading axes."""
+    if order == 1:
+        return S
+    c2 = jnp.asarray(_get_hdmr_static_data(D, order, n_intervals).c2, dtype=int)
     return _compute_ST(S, c2, jnp.zeros((0, 3), dtype=int), D)
 
 
@@ -1308,7 +1312,7 @@ def _hdmr_replicate(
         N, T, K = Y_3d.shape
         Sa, Sb, S = (
             a.reshape(T, K, -1)
-            for a in refit(
+            for a in (refit_first_order if min(order, D) == 1 else refit)(
                 rows,
                 B,
                 Y_3d.reshape(N, T * K),
@@ -1318,7 +1322,7 @@ def _hdmr_replicate(
                 ridge=float(ridge),
             )
         )
-        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _pair_totals(S, D, n_intervals)}
+        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _totals(S, D, min(order, D), n_intervals)}
     core = _hdmr_core(
         problem,
         X[rows],
@@ -1410,9 +1414,9 @@ def _bootstrap_indices(
 
     One replicate is a full refit: the rows are drawn with replacement and
     the expansion is fitted again. The cost is ``n_bootstrap`` fits. An
-    order-2 float64 fit that uses the dense pair solve refits from one
-    weighted Gram matrix per resample (:mod:`jaxgsa.hdmr._resample`), in one
-    jitted ``lax.map``. The rest of this text is about the other fits.
+    order-1 fit, and an order-2 float64 fit that uses the dense pair solve,
+    refit from one Gram matrix per resample (:mod:`jaxgsa.hdmr._resample`), in
+    one jitted ``lax.map``. The rest of this text is about the other fits.
 
     How the replicates run depends on the fit's size; the row draws are the
     same either way (see :func:`_jit_replicates`). A small fit runs all
@@ -1490,8 +1494,17 @@ def _bootstrap_indices(
         "slice_chunk_size": slice_chunk_size,
         "batch_size": batch_size,
     }
-    return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
-        key, n_bootstrap, _hdmr_replicate, (X, Y, *basis), static=tuple(static.items())
+    operands, options = (X, Y, *basis), tuple(static.items())
+    if not basis and not jit_ok:
+        return bootstrap_draws_host(key, n_bootstrap, _hdmr_replicate, operands, static=options)
+    size = first_order_bytes(N, D, L, n_intervals, Y.dtype) if min(order, D) == 1 else None
+    return bootstrap_draws(
+        key,
+        n_bootstrap,
+        _hdmr_replicate,
+        operands,
+        static=options,
+        bytes_per_task=size if basis else None,
     )
 
 
