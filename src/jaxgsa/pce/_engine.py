@@ -571,23 +571,6 @@ def sobol_from_coefficients(
     return S1, ST, S2
 
 
-def gram_cholesky(Phi: Array, ridge: float = 0.0) -> Array:
-    """Factor the (regularized) Gram matrix of a design block.
-
-    Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
-        ridge: Tikhonov parameter added to the diagonal.
-
-    Returns:
-        Lower-triangular Cholesky factor ``L`` of ``Phi^T Phi + ridge*I``,
-        shape ``(n_terms, n_terms)``.
-    """
-    gram = Phi.T @ Phi
-    if ridge > 0:
-        gram = gram + ridge * jnp.eye(gram.shape[0], dtype=gram.dtype)
-    return jnp.linalg.cholesky(gram)
-
-
 # Default Tikhonov parameter in float32, absolute. See resolve_ridge.
 DEFAULT_RIDGE_F32 = 1e-8
 
@@ -1123,54 +1106,3 @@ def _raw_leverage(Phi: Array, gram_chol: Array) -> Array:
     L_inv = solve_triangular(gram_chol, eye, lower=True)
     Z = Phi @ L_inv.T
     return jnp.sum(Z * Z, axis=1)
-
-
-def loo_error(
-    Phi: Array,
-    Y: Array,
-    coefficients: Array,
-    ridge: float = 0.0,
-    gram_chol: Array | None = None,
-    n_rows: Array | int | None = None,
-) -> Array:
-    """Efficient leave-one-out cross-validation error from the hat matrix.
-
-    Uses the identity: ``e_LOO_i = (Y_i - Phi_i @ c) / (1 - H_ii)``
-    where ``H = Phi @ (Phi^T Phi + ridge*I)^{-1} @ Phi^T``.
-
-    The leverage ``H_ii`` depends only on ``Phi``, so a single hat-matrix
-    diagonal serves every output slice; residuals broadcast over trailing
-    slice columns. :func:`hat_diagonal` computes it.
-
-    Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
-        Y: Outputs, shape ``(N,)``, or ``(N, M)`` with one column per output
-            slice.
-        coefficients: Fitted coefficients, shape ``(n_terms,)`` or
-            ``(n_terms, M)``.
-        ridge: Tikhonov parameter used during fitting.
-        gram_chol: Pre-computed lower-triangular Cholesky factor of
-            ``Phi^T Phi + ridge*I``, shape ``(n_terms, n_terms)``. Pass it to
-            reuse a factorization the caller already holds. It is the small
-            factor, not an ``(n_terms, N)`` product, so reuse costs no memory
-            that scales with ``N``.
-        n_rows: Number of real rows, when ``Phi`` and ``Y`` carry zero rows
-            after them (a padded fit). The sum of squared leave-one-out
-            residuals divides by this count. A zero row has leverage 0 and
-            residual 0, so it adds nothing to the sum. ``None`` means every
-            row is real, and the mean runs over all of them.
-
-    Returns:
-        Scalar LOO RMSE for 1-D ``Y``, or per-slice LOO RMSE of shape
-        ``(M,)`` for 2-D ``Y``.
-    """
-    residuals = Y - Phi @ coefficients  # (N,) or (N, M)
-    if gram_chol is None:
-        gram_chol = gram_cholesky(Phi, ridge)
-    denom = 1.0 - hat_diagonal(Phi, gram_chol)
-    if residuals.ndim == 2:
-        denom = denom[:, None]  # broadcast the shared leverage over slices
-    loo_residuals = residuals / denom
-    if n_rows is None:
-        return jnp.sqrt(jnp.mean(loo_residuals**2, axis=0))
-    return jnp.sqrt(jnp.sum(loo_residuals**2, axis=0) / n_rows)

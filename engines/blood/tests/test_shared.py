@@ -1,5 +1,6 @@
 """The kernels that all methods share: checks, draws, classes and interval summaries."""
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from jaxgsa._engines import blood
@@ -98,3 +99,22 @@ def test_the_intervals_are_those_of_numpy(dtype):
         np.testing.assert_allclose(ends[:, q], np.quantile(own, [0.05, 0.95]), rtol=1e-5)
         np.testing.assert_allclose(mean[q], own.mean(), atol=1e-6)
         assert np.isclose(spread[0, q], own.std(ddof=1), rtol=1e-5)
+
+
+def test_the_intervals_of_infinite_draws_stay_infinite():
+    inf = np.inf
+    columns = [
+        [1, 2, 3, inf, inf, inf],
+        [-inf, -inf, -inf, 1, 2, 3],
+        [-inf, -inf, 1, 2, inf, inf],
+        [1, 2, 3, 4, 5, inf],
+        [inf] * 6,
+    ]
+    draws = np.array(columns).T
+    for level in (0.5, 0.9):  # these percentiles lie between two draws
+        tails = jnp.array([0.5 - level / 2, 0.5 + level / 2])
+        want = jnp.quantile(jnp.asarray(draws), tails, axis=0)
+        np.testing.assert_allclose(blood.intervals(draws, level=level)[0], want, rtol=1e-12)
+    # A percentile on a draw is that draw. JAX gives NaN here, from 0 times infinity.
+    ends = blood.intervals(draws, level=1.0)[0]
+    np.testing.assert_array_equal(ends, [draws.min(axis=0), draws.max(axis=0)])

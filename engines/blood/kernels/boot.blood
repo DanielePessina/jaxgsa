@@ -174,7 +174,8 @@ fn select(mut xs: [f64], k: u64) {
     }
 }
 
-/// The linear-interpolation quantile, NumPy's default. Reorders `xs`.
+/// The linear-interpolation quantile, NumPy's default. An infinite value stays infinite, except between
+/// two infinities of different sign, which give NaN. Reorders `xs`.
 fn quantile(mut xs: [f64], p: f64) -> f64 {
     if xs.len() == 0 { return std.f64.NAN }
     let at = p * (xs.len() - 1).to_f64()
@@ -184,7 +185,9 @@ fn quantile(mut xs: [f64], p: f64) -> f64 {
     if k + 1 == xs.len() { return low }
     let next = xs[k + 1]
     for i in k + 2..xs.len() { if xs[i] < next { next = xs[i] } }
-    low + (at - k.to_f64()) * (next - low)
+    let part = at - k.to_f64()
+    if part == 0.0 || next == low || low == -std.f64.INFINITY && next < std.f64.INFINITY { return low }
+    low + part * (next - low)
 }
 
 /// Writes the lower and upper endpoint of `draws` without its NaNs, then how many NaNs an index
