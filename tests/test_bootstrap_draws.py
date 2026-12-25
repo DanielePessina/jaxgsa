@@ -23,7 +23,7 @@ def test_the_budget_changes_no_draw(budget, impl, monkeypatch):
 
 
 def test_the_width_follows_the_budget(monkeypatch):
-    for budget, width in ((1, 1), (6400 * 5, 5), (float("inf"), 1000)):
+    for budget, width in ((1, 1), (9600 * 5, 5), (float("inf"), 1000)):
         monkeypatch.setattr(bootstrap, "get_memory_budget", lambda b=budget: b)
         assert draw_width(jax.random.key(0), 1000, 100) == width
 
@@ -31,7 +31,7 @@ def test_the_width_follows_the_budget(monkeypatch):
 @pytest.mark.parametrize("width", [16, 64, 1000])
 def test_a_block_stays_within_its_memory_estimate(width):
     n = 20_000
-    lowered = bootstrap._draw_row_matrix.lower(jax.random.key(0), 1000, n, width)
+    lowered = bootstrap._draw_row_matrix.lower(resample_keys(jax.random.key(0), 1000), n, width)
     temp = lowered.compile().memory_analysis().temp_size_in_bytes
     matrix = 1000 * n * jnp.dtype(jnp.int32).itemsize
     assert temp <= bootstrap._DRAW_BYTES_PER_INDEX * width * n + 1.1 * matrix

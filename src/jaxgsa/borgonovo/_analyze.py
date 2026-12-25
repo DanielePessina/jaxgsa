@@ -63,6 +63,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
@@ -1324,7 +1325,7 @@ def analyze(
     # The remaining rows are the bootstrap resamples. Building them together
     # means the point estimate and its interval share one code path.
     all_idx: Any
-    identity = xp.arange(N, dtype=xp.int32)[None, :]
+    identity = np.arange(N, dtype=np.int32)[None, :]
     apply_bias_correction = bias_correct
 
     if n_bootstrap > 0:
@@ -1335,7 +1336,7 @@ def analyze(
             boot = draw_row_matrix(key, n_bootstrap, N)
         else:
             boot = ctx.blood.draw_rows(key, n_bootstrap, N)
-        all_idx = xp.concatenate([identity, boot], axis=0)
+        all_idx = cpu.concatenate([identity, cpu.readable(boot)])
     else:
         all_idx = identity
     R = all_idx.shape[0]
@@ -1379,9 +1380,11 @@ def analyze(
         del groups_block, idx_block
     if floored_cols is None:
         raise RuntimeError("jaxgsa.borgonovo: no replicate block was processed.")
-    d_all = xp.concatenate(d_parts, axis=0) if len(d_parts) > 1 else d_parts[0]
-    s1_all = xp.concatenate(s1_parts, axis=0) if len(s1_parts) > 1 else s1_parts[0]
-    degen_all = xp.concatenate(degen_parts, axis=0) if len(degen_parts) > 1 else degen_parts[0]
+    d_all, s1_all, degen_all = (
+        cpu.concatenate([cpu.readable(a) for a in parts])
+        for parts in (d_parts, s1_parts, degen_parts)
+    )
+    xp = np if isinstance(d_all, np.ndarray) else jnp
     if bool(floored_cols.any()):
         warnings.warn(
             "jaxgsa.borgonovo: at least one conditioning class is too narrow for the "
@@ -1422,7 +1425,7 @@ def analyze(
         if apply_bias_correction:
             # Plischke eqn 30 with d_hat on the original sample.
             d_reps = 2.0 * d_hat[None] - d_boot
-            delta = ctx.mean_of_draws(d_reps)
+            delta = cpu.readable(ctx.mean_of_draws(d_reps))
         else:
             d_reps = d_boot
             delta = d_hat

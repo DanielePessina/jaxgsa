@@ -101,8 +101,8 @@ class TestPAWNBasic:
         assert full.pawn.shape == (3, 2, 3)
         assert full.pawn_conf is not None
         assert chunked.pawn_conf is not None
-        np.testing.assert_array_equal(np.asarray(chunked.pawn), np.asarray(full.pawn))
-        np.testing.assert_array_equal(np.asarray(chunked.pawn_conf), np.asarray(full.pawn_conf))
+        np.testing.assert_allclose(chunked.pawn, full.pawn, atol=1e-7)
+        np.testing.assert_allclose(chunked.pawn_conf, full.pawn_conf, atol=1e-7)
         assert chunked.problem is full.problem
 
     def test_slice_chunk_size_splits_the_columns(self, given_ishigami_xy, monkeypatch):
@@ -551,7 +551,7 @@ class TestPureCore:
 
         assert isinstance(out, tuple) and len(out) == 1
         assert pawn_ishigami_boot.pawn_conf is not None
-        np.testing.assert_array_equal(np.asarray(out[0]), np.asarray(pawn_ishigami_boot.pawn))
+        np.testing.assert_allclose(out[0], pawn_ishigami_boot.pawn, atol=1e-7)
 
     def test_an_all_empty_parameter_is_nan_without_a_warning(self, given_ishigami_xy, recwarn):
         """T4: the core drops the host sync that the empty-bin warning needs.

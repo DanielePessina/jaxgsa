@@ -27,7 +27,6 @@ import numpy.typing as npt
 from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.bootstrap import DROPPED_DRAW_CAUSE, warn_dropped_draws
 from jaxgsa._core.moments import scale_down
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
@@ -266,27 +265,3 @@ def mean_of_draws(blood: ModuleType, draws: np.ndarray) -> np.ndarray:
     """Return the mean over the resamples, the first axis, without the NaN draws."""
     flat = draws.reshape(draws.shape[0], -1)
     return blood.intervals(flat, level=0.5, normal=True)[1].reshape(draws.shape[1:])
-
-
-def report_dropped_draws(
-    method: str,
-    draws: Mapping[str, np.ndarray],
-    n_bootstrap: int,
-    *,
-    cause: str = DROPPED_DRAW_CAUSE,
-    pairs: tuple[str, ...] = (),
-) -> None:
-    """Do the work of :func:`jaxgsa._core.bootstrap.report_dropped_draws` on NumPy arrays."""
-    counts, hit = {}, np.zeros(n_bootstrap, dtype=bool)
-    for name, value in draws.items():
-        nan = np.isnan(value.reshape(n_bootstrap, -1))
-        if not nan.any():
-            counts[name] = 0
-            continue
-        dropped = nan & ~nan.all(axis=0)
-        if name in pairs:
-            D = value.shape[-1]
-            dropped &= np.broadcast_to(np.triu(np.ones((D, D), bool), 1), value.shape[1:]).ravel()
-        counts[name] = int(dropped.sum())
-        hit |= dropped.any(axis=1)
-    warn_dropped_draws(method, counts, int(hit.sum()), n_bootstrap, cause=cause)

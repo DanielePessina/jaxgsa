@@ -60,10 +60,11 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import draw_row_matrix
+from jaxgsa._core.bootstrap import draw_row_matrix, split_key
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
     _user_stacklevel,
@@ -1758,7 +1759,7 @@ def analyze(
     # randomness, so each gets its own child key rather than sharing one.
     # Both are optional, so a caller who asks for neither needs no key.
     # With the compiled engine they are integer seeds.
-    split = jax.random.split if blood is None else blood.split_seed
+    split = split_key if blood is None else blood.split_seed
     key_boot: Any = None
     key_dummy: Any = None
     if key is not None:
@@ -1767,11 +1768,11 @@ def analyze(
     # Replicate 0 is the identity permutation (the original sample); the
     # remaining rows are the bootstrap resamples. Building them together
     # means the point estimate and its interval share one code path.
-    identity = xp.arange(N, dtype=xp.int32)[None, :]
+    identity = np.arange(N, dtype=np.int32)[None, :]
     if n_bootstrap > 0:
         assert key_boot is not None  # a missing key was refused above
         draw = draw_row_matrix if blood is None else blood.draw_rows
-        all_idx = xp.concatenate([identity, draw(key_boot, n_bootstrap, N)], axis=0)
+        all_idx = cpu.concatenate([identity, cpu.readable(draw(key_boot, n_bootstrap, N))])
     else:
         all_idx = identity
 
@@ -1930,7 +1931,7 @@ def analyze(
         n_solves_parts.append(solves_b)
         del groups_block  # free this block's class tensors before the next
     ot_all, adv_all, diff_all, degen_all = (
-        xp.concatenate(parts, axis=0) if len(parts) > 1 else parts[0] for parts in zip(*block_outs)
+        cpu.concatenate([cpu.readable(a) for a in parts]) for parts in zip(*block_outs)
     )
 
     ot_dummy: Array | None = None
@@ -1983,7 +1984,8 @@ def analyze(
     confs: dict[str, Array | None] = dict.fromkeys(hats, None)
     ci_info: CIInfo | None = None
     if n_bootstrap > 0:
-        replicates = _boot_replicates if blood is None else _blood.boot_replicates
+        on_host = isinstance(ot_all, np.ndarray)
+        replicates = _blood.boot_replicates if on_host else _boot_replicates
         raw_draws = {
             "ot": replicates(ot_all, hats_raw["ot"], degen_all),
             "advective": replicates(adv_all, hats_raw["advective"], degen_all),

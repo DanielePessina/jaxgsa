@@ -60,6 +60,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
+
 __all__ = [
     "centre",
     "overflow_scale",
@@ -194,10 +196,16 @@ def overflow_scale(x: Array, axis: int = 0) -> Array:
 
     Returns:
         The scale, with ``axis`` removed. Undo it with :func:`undo_scale`. It is
-        a NumPy array for a NumPy array of floats.
+        a NumPy array for a NumPy array of floats, and for finite floats in the
+        CPU's memory.
     """
     if isinstance(x, np.ndarray) and np.issubdtype(x.dtype, np.floating):
         return scale_down(np, np.max(np.abs(x), axis=axis, initial=0.0, where=np.isfinite(x)))
+    if axis == 0 and jnp.issubdtype(x.dtype, jnp.floating):
+        found = cpu.column_range(x)
+        if found is not None and found.finite:
+            largest = np.maximum(np.abs(found.low), np.abs(found.high))
+            return scale_down(np, largest.reshape(x.shape[1:]))
     return _overflow_scale(x, axis)
 
 

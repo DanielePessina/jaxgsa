@@ -71,8 +71,10 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import cpu
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
+from jaxgsa._core.bootstrap import chain_keys, draw_rows
 from jaxgsa._core.column_chunks import map_column_chunks
 from jaxgsa._core.entry import (
     at_least,
@@ -97,7 +99,7 @@ from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, _validate_output, to_device
+from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
@@ -188,6 +190,12 @@ def _warn_sparse_bins(problem: Problem, n_valid: np.ndarray, n_classes: int) -> 
         )
 
 
+# Most classes for which every class edge is compared with every input. That compiles
+# in half the time of a binary search, and runs 8x faster for 10 classes.
+_MAX_COMPARED_CLASSES = 32
+
+
+@partial(jax.jit, static_argnames=("n_classes",))
 def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
     """Assign each sample to an equal-width bin in ``[0, 1]``.
 
@@ -219,7 +227,13 @@ def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
         for out-of-range or ``NaN`` samples.
     """
     bin_edges = jnp.asarray(np.arange(n_classes + 1) / n_classes, dtype=X_u01.dtype)
-    idx = jnp.clip(jnp.searchsorted(bin_edges, X_u01, side="right") - 1, 0, n_classes - 1)
+    if n_classes <= _MAX_COMPARED_CLASSES:
+        # The interior edges at or below a value are its bin.
+        idx = jnp.zeros(X_u01.shape, dtype=jnp.int32)
+        for k in range(1, n_classes):
+            idx = idx + (X_u01 >= bin_edges[k])
+    else:
+        idx = jnp.clip(jnp.searchsorted(bin_edges, X_u01, side="right") - 1, 0, n_classes - 1)
     in_range = (X_u01 >= 0.0) & (X_u01 <= 1.0)
     return jnp.where(in_range, idx, -1)
 
@@ -490,40 +504,6 @@ def _pawn_columns(
     return pawn.reshape(T, K, bin_idx.shape[1])
 
 
-@partial(jax.jit, static_argnames=("n_bootstrap",))
-def _bootstrap_subkeys(key: Array, n_bootstrap: int) -> Array:
-    """Return the per-replicate keys of the sequential ``split`` chain.
-
-    Replicate ``i`` draws its rows from the second key of the ``i``-th
-    ``jax.random.split`` applied to the running key. A ``lax.scan`` builds
-    this chain. It is the same chain that
-    :func:`jaxgsa._core.bootstrap.bootstrap_draws` uses, but pawn does not
-    call that function.
-
-    Args:
-        key: PRNG key.
-        n_bootstrap: Number of replicates.
-
-    Returns:
-        Stacked keys, leading axis of length ``n_bootstrap``.
-    """
-
-    # Jitted at module level: a lax.scan outside jit traces and compiles
-    # again on every call, because its body is a new function each time.
-    def step(k, _):
-        k, sub = jax.random.split(k)
-        return k, sub
-
-    _, subkeys = jax.lax.scan(step, key, None, length=n_bootstrap)
-    return subkeys
-
-
-def _resample_rows(key: Array, n: int) -> Array:
-    """Draw the rows of one replicate, shape ``(n,)``."""
-    # int32 keeps the draw identical with x64 on and off.
-    return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
-
-
 class _ClassOrder(NamedTuple):
     """One output column sorted by class, then by value, for one input.
 
@@ -652,7 +632,8 @@ def _column_orders(bin_idx: Array, Y_cols: Array, n_classes: int) -> tuple[Array
 @partial(jax.jit, static_argnames=("n_classes", "statistic", "dtype"))
 def _boot_from_orders(
     orders: tuple[Array, _ClassOrder],
-    subkeys: Array,
+    subkeys: Any,
+    whole: Any,
     n_classes: int,
     statistic: Literal["median", "max", "mean"],
     dtype: DTypeLike,
@@ -661,7 +642,10 @@ def _boot_from_orders(
 
     Args:
         orders: From :func:`_column_orders`.
-        subkeys: One PRNG key per replicate, shape ``(R,)``.
+        subkeys: One entry per replicate, from
+            :func:`jaxgsa._core.bootstrap.chain_keys`.
+        whole: True for a replicate that is the sample itself, shape ``(R,)``.
+            It ignores its key.
         n_classes: Number of bins (static).
         statistic: Aggregation across bins (static).
         dtype: Dtype of the KS values (static).
@@ -671,13 +655,15 @@ def _boot_from_orders(
     """
     N = orders[0].shape[1]
 
-    def one(subkey: Array) -> Array:
-        draws = jnp.zeros(N, dtype=jnp.int32).at[_resample_rows(subkey, N)].add(1)
+    def one(item: tuple[Any, Array]) -> Array:
+        subkey, is_whole = item
+        draws = jnp.zeros(N, dtype=jnp.int32).at[draw_rows(subkey, N)].add(1)
+        draws = jnp.where(is_whole, 1, draws)
         one_input = jax.vmap(_ks_from_counts, in_axes=(None, 0, None))
         ks = jax.vmap(lambda o, c: one_input(draws[o], c, n_classes))(*orders)
         return _aggregate_ks(ks.astype(dtype), statistic)
 
-    return jax.lax.map(one, subkeys)
+    return jax.lax.map(one, (subkeys, whole))
 
 
 def _boot_columns(
@@ -713,7 +699,8 @@ def _boot_columns(
     if _counts_fit(N):
         orders = _column_orders(bin_idx, Y_cols, n_classes)
         dtype = jnp.result_type(Y_cols.dtype, jnp.float32)
-        return _boot_from_orders(orders, subkeys, n_classes, statistic, dtype)
+        whole = np.zeros(subkeys.shape[0], dtype=bool)
+        return _boot_from_orders(orders, subkeys, whole, n_classes, statistic, dtype)
 
     order = jnp.argsort(Y_cols, axis=0, stable=False)
     y_full = jnp.take_along_axis(Y_cols, order, axis=0)
@@ -724,7 +711,7 @@ def _boot_columns(
     )
 
     def _from_ranks(subkey: Array) -> Array:
-        rows = _resample_rows(subkey, N)
+        rows = draw_rows(subkey, N)
         bins_rep = bin_idx[rows]
 
         def _ks_one_col(rank_c: Array, y_c: Array) -> Array:
@@ -812,7 +799,7 @@ def _pawn_core(
     (column, parameter) pair. The columns are processed in chunks of at most
     ``slice_chunk_size`` so those arrays stay bounded when ``T*K`` is large.
     Each column is independent of every other, so the chunked result is
-    bit-for-bit the unchunked one.
+    the unchunked one to rounding.
 
     Args:
         bin_idx: Conditioning-bin indices from :func:`_bin_indices`, shape
@@ -853,10 +840,10 @@ def _pawn_bootstrap(
     slice_chunk_size: int | None,
     key: Array,
     n_bootstrap: int,
-) -> Array:
-    """Compute PAWN indices on ``n_bootstrap`` row-resamples.
+) -> tuple[Array, Any]:
+    """Compute PAWN indices on the sample and on ``n_bootstrap`` row-resamples.
 
-    :func:`_bootstrap_subkeys` makes one key per replicate from ``key``.
+    :func:`~jaxgsa._core.bootstrap.chain_keys` makes one key per replicate from ``key``.
     Inside the jitted kernel, ``lax.map`` runs the replicates one after
     another. Each replicate draws ``N`` row indices with replacement by
     ``jax.random.choice``. The same row indices apply to every output column
@@ -877,24 +864,35 @@ def _pawn_bootstrap(
         n_bootstrap: Number of replicates, at least 1.
 
     Returns:
-        PAWN indices per replicate, shape ``(n_bootstrap, T, K, D)``.
+        PAWN indices of the sample, shape ``(T, K, D)``, and per replicate,
+        shape ``(n_bootstrap, T, K, D)``.
     """
     N, T, K = Y_3d.shape
     D = bin_idx.shape[1]
     total = T * K
     itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
     cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
-    subkeys = _bootstrap_subkeys(key, n_bootstrap)
+    subkeys = chain_keys(key, n_bootstrap)
     if cs < total or not _counts_fit(N):
-        return _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
+        point = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
+        return point, _pawn_boot_columns(bin_idx, Y_3d, subkeys, n_eff, statistic, cs)
     dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
+    # The sample runs as one more replicate, the last one, so that its indices need no
+    # program of their own. Its KS values are the same exact integer ratios.
+    items = (
+        jnp.concatenate([subkeys, subkeys[:1]])
+        if isinstance(subkeys, Array)
+        else np.concatenate([subkeys, subkeys[:1]]),
+        np.arange(n_bootstrap + 1) == n_bootstrap,
+    )
     boot = map_blocks(
-        lambda orders, keys: _boot_from_orders(orders, keys, n_eff, statistic, dtype),
-        (_column_orders(bin_idx, Y_3d.reshape(N, total), n_eff),),
-        subkeys,
+        lambda orders, item: _boot_from_orders(orders, *item, n_eff, statistic, dtype),
+        (_column_orders(bin_idx, _reshape_without_copy(Y_3d, (N, total)), n_eff),),
+        items,
         bytes_per_task=16 * total * D * N * itemsize,
-    )  # (R, T*K, D)
-    return boot.reshape(n_bootstrap, T, K, D)
+    )  # (R + 1, T*K, D)
+    boot = cpu.readable(boot).reshape(n_bootstrap + 1, T, K, D)
+    return boot[-1], boot[:-1]
 
 
 def _nan_where_output_is_not_finite(pawn: Any, Y_3d: Any) -> Array:
@@ -1260,7 +1258,13 @@ def analyze(
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
     run: Any = None
-    if ctx.blood is None:
+    boot_stack: Any = None
+    if ctx.blood is None and n_bootstrap > 0:
+        assert key is not None  # checked above
+        pawn_3d, boot_stack = _pawn_bootstrap(
+            bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
+        )
+    elif ctx.blood is None:
         pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
     else:
         run = _blood.kernel(ctx, bin_idx, n_eff, statistic)
@@ -1277,11 +1281,7 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        if ctx.blood is None:
-            boot_stack = _pawn_bootstrap(
-                bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
-            )
-        else:
+        if ctx.blood is not None:
             boot_stack = over_resamples(ctx.blood, key, n_bootstrap, len(bin_idx), run)
         if bad_output:
             boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
@@ -1293,7 +1293,8 @@ def analyze(
         if ci_method == "quantile":
             # Mean-centre the draws: the bootstrap excess over the point
             # estimate is bias, not sampling spread. NaN draws are skipped.
-            draws_used = draws_sq - (ctx.mean_of_draws(draws_sq) - point_sq)
+            bias = cpu.readable(ctx.mean_of_draws(draws_sq)) - point_sq
+            draws_used = draws_sq - bias
         else:
             draws_used = draws_sq
         confs, ci = ctx.interval(
@@ -1315,9 +1316,7 @@ def analyze(
         pawn_conf=pawn_conf,
         # Constant across the output axes (bin occupancy never reads Y);
         # broadcast to pawn's shape so the exported dataset aligns the two.
-        n_valid_classes=to_device(
-            ctx.xp.broadcast_to(ctx.xp.asarray(n_valid_classes_per_param), pawn_out.shape)
-        ),
+        n_valid_classes=to_device(np.broadcast_to(n_valid_classes_per_param, pawn_out.shape)),
         problem=problem,
         invalid=invalid,
         ci=ci,

@@ -1,5 +1,7 @@
 """The Sobol bootstrap uses count-weighted moment forms of the estimators."""
 
+import warnings
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -483,3 +485,71 @@ def test_an_ordinary_output_skips_the_exact_test(monkeypatch, estimator):
     keys = resample_keys(jax.random.key(1), 50)
     _bootstrap_indices(keys, A, AB, BA, B, 2, estimator, near_constant=False)
     assert asked == [False]
+
+
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("second_order", [False, True])
+@pytest.mark.parametrize("estimator", ["saltelli-jansen", "janon-monod"])
+def test_one_program_gives_what_the_separate_programs_give(
+    x64, second_order, estimator, monkeypatch
+):
+    """The first output is constant in most resamples, which needs the exact test.
+
+    The fused program covers all resamples at once. With little memory the resamples
+    run in blocks, one program per step.
+    """
+    from jaxgsa.sobol import _analyze
+
+    used = []
+    for name in ("_bootstrap_chunk", "_bootstrap_chunk_in_blocks"):
+        real = getattr(_analyze, name)
+        monkeypatch.setattr(
+            _analyze,
+            name,
+            lambda *a, real=real, name=name, **k: used.append(name) or real(*a, **k),
+        )
+    with jax.enable_x64(x64):
+        problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+        design = jaxgsa.sobol.sample(
+            problem, base_n=64, seed=0, calc_second_order=second_order, verbose=False
+        )
+        X = np.asarray(design.samples)
+        smooth = np.sin(3 * X[:, 0]) + X[:, 1] * X[:, 2]
+        Y = np.stack([X[:, 0] > 0.99, smooth, X[:, 1], 1e3 * smooth + 7, X[:, 2] ** 2], axis=1)
+        Y = jnp.asarray(Y, jnp.float64 if x64 else jnp.float32)
+
+        def run():
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                result = jaxgsa.sobol.analyze(
+                    design,
+                    Y,
+                    estimator=estimator,
+                    n_bootstrap=60,
+                    key=1,
+                    slice_chunk_size=3,  # the second chunk is a short one
+                    keep_replicates=True,
+                    verbose=False,
+                )
+            return result, sorted(str(w.message) for w in caught)
+
+        one, warned = run()
+        before = jaxgsa.config.get_memory_budget(unit="bytes")
+        try:
+            jaxgsa.config.set_memory_budget(50_000, unit="bytes")
+            many, warned_too = run()
+        finally:
+            jaxgsa.config.set_memory_budget(before, unit="bytes")
+    assert set(used) == {"_bootstrap_chunk", "_bootstrap_chunk_in_blocks"}
+    assert warned == warned_too
+    tolerance = 1e-10 if x64 else 2e-5
+    names = ["S1", "ST", *(["S2"] if second_order else [])]
+    for name in names:
+        draws = one.ci.replicates[name]
+        assert name == "S2" or bool(jnp.isnan(draws[:, 0]).any())
+        for a, b in (
+            (getattr(one, name), getattr(many, name)),
+            (getattr(one, f"{name}_conf"), getattr(many, f"{name}_conf")),
+            (draws, many.ci.replicates[name]),
+        ):
+            np.testing.assert_allclose(a, b, rtol=tolerance, atol=tolerance)
