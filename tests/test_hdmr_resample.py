@@ -1,4 +1,4 @@
-"""The order-2 HDMR refit of a resample from one Gram matrix, against a full fit."""
+"""The HDMR refit of a resample from one Gram matrix, against a full fit."""
 
 from typing import Any
 
@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import jaxgsa
-from jaxgsa.hdmr import _analyze
+from jaxgsa.hdmr import _analyze, _resample
 
 FIELDS = ("Sa", "Sb", "S", "ST")
 
@@ -25,7 +25,8 @@ def _data(D: int = 3, N: int = 400, shape: tuple[int, ...] = (2,), low: float = 
 
 def _both(problem, X, Y, **options: Any):
     """Return the refit from the Gram matrix and the full fit, for three resamples."""
-    basis = _analyze._bootstrap_basis(problem, X, Y, n_intervals=options.get("n_intervals", 2))
+    fit = {k: options[k] for k in ("order", "n_intervals") if k in options}
+    basis = _analyze._bootstrap_basis(problem, X, Y, **fit)
     assert basis
     kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
     kwargs |= {"slice_chunk_size": None, "batch_size": None, "problem": problem} | options
@@ -49,6 +50,54 @@ def test_refit_equals_a_full_fit(shape, options):
             for name in FIELDS:
                 assert got[name].shape == want[name].shape
                 np.testing.assert_allclose(got[name], want[name], atol=1e-7, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"n_intervals": 1}, {"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01}, {"max_iter": 1}],
+    ids=str,
+)
+@pytest.mark.parametrize("shape", [(), (2,), (3, 3)])
+def test_first_order_refit_equals_a_full_fit(shape, options, dtype, monkeypatch):
+    monkeypatch.setattr(_resample, "_SLICES", 4)  # blocks of outputs, and a short last one
+    with jax.enable_x64(dtype == "float64"):
+        problem, X, Y = _data(D=4, N=700, shape=shape, low=0.5)
+        X, Y = X.astype(dtype), Y.astype(dtype)
+        for got, want in _both(problem, X, Y, order=1, **options):
+            for name in FIELDS:
+                assert got[name].shape == want[name].shape and got[name].dtype == dtype
+                tol = 2e-5 if dtype == "float32" else 1e-10
+                np.testing.assert_allclose(got[name], want[name], atol=tol, err_msg=name)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_first_order_refit_next_to_extreme_values(dtype):
+    """One extreme output that a resample misses, a large offset, and heavy tails."""
+    with jax.enable_x64(dtype == "float64"):
+        problem, X, Y = _data(shape=(4,))
+        noise = np.random.default_rng(1).standard_cauchy(len(X))
+        Y = Y.at[7, 0].set(1e6).at[:, 1].add(1e3).at[:, 2].add(noise).at[:, 3].multiply(1e15)
+        for got, want in _both(problem, X.astype(dtype), Y.astype(dtype), order=1):
+            for name in FIELDS:
+                tol = 2e-3 if dtype == "float32" else 1e-9
+                np.testing.assert_allclose(got[name], want[name], atol=tol, err_msg=name)
+
+
+def test_the_intervals_of_an_order_1_fit_do_not_change(monkeypatch):
+    with jax.enable_x64(True):
+        problem, X, Y = _data()
+
+        def run():
+            fit = {"order": 1, "n_bootstrap": 12, "key": 0, "verbose": False}
+            hdmr = jaxgsa.hdmr.analyze(problem, X, Y, **fit)
+            shapley = jaxgsa.shapley.analyze(problem, X, Y, backend="hdmr", **fit)
+            return hdmr.S_conf, hdmr.ST_conf, shapley.Sh_conf, shapley.ST_conf
+
+        new = run()
+        monkeypatch.setattr(_analyze, "_bootstrap_basis", lambda *a, **k: ())
+        for got, want in zip(new, run(), strict=True):
+            np.testing.assert_allclose(got, want, atol=1e-10)
 
 
 @pytest.mark.parametrize("low", [0.5, 0.999])
@@ -81,12 +130,13 @@ def test_the_units_of_the_output_do_not_matter(scale):
                 np.testing.assert_allclose(small[name], one[name], atol=1e-7, err_msg=name)
 
 
-def test_constant_and_missing_outputs():
+@pytest.mark.parametrize("order", [1, 2])
+def test_constant_and_missing_outputs(order):
     with jax.enable_x64(True):
         problem, X, Y = _data(shape=(3,))
         Y = Y.at[:, 0].set(0.1).at[7, 0].set(0.3).at[7, 1].set(jnp.nan)
         kinds = set()
-        for got, want in _both(problem, X, Y):
+        for got, want in _both(problem, X, Y, order=order):
             nan = np.isnan(np.asarray(got["S"])).all(axis=-1)[0]
             np.testing.assert_array_equal(np.isnan(got["S"]), np.isnan(want["S"]))
             np.testing.assert_allclose(got["S"], want["S"], atol=1e-7)
@@ -124,7 +174,10 @@ def test_which_fits_use_it():
     with jax.enable_x64(True):
         problem, X, Y = _data()
         assert _analyze._bootstrap_basis(problem, X, Y)
-        assert not _analyze._bootstrap_basis(problem, X, Y, order=1)
+        assert _analyze._bootstrap_basis(problem, X, Y, order=1)
+        assert _analyze._bootstrap_basis(
+            problem, X.astype("float32"), Y.astype("float32"), order=1
+        )
         assert not _analyze._bootstrap_basis(problem, X, Y, batch_size=100)
         assert not _analyze._bootstrap_basis(problem, X, Y, slice_chunk_size=1)
         assert not _analyze._bootstrap_basis(problem, X[:60], Y[:60])  # more columns than rows

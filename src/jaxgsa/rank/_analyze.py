@@ -82,6 +82,7 @@ from jaxgsa._core.irregular import (
     analyze_irregular,
 )
 from jaxgsa._core.partition import _MAX_PACKED_ROWS
+from jaxgsa._core.precision import runs_on_cpu
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.validation import (
@@ -256,12 +257,58 @@ def _subsample_order(X: Array, full: _FullOrder, rows: Array) -> Array:
     return skip() if full.ranks is None else sort()
 
 
+# Pairs of neighbours in one step of :func:`_sum_of_neighbours`, and the largest size of a
+# row it reads. The outputs of one block then fit the cache of the CPU.
+_PAIRS_PER_STEP = 4
+_STEPS_PER_SUM = 64
+_MAX_ROW_BYTES = 2048
+
+
+def _sum_of_neighbours(y: Array, order: Array) -> Array:
+    """Sum the products of neighbours in ``order``, where the last pairs with the first.
+
+    The rows are read in place, a few pairs per step. For many outputs on the CPU that
+    is faster than a sum over a sorted copy of ``y``, which does not fit the cache. The
+    total is a sum of short sums, because one long sum loses digits in float32.
+
+    Args:
+        y: Values, shape ``(m, width)``.
+        order: Row order, shape ``(m,)``.
+
+    Returns:
+        One sum per column, shape ``(width,)``.
+    """
+
+    zero = jnp.zeros_like(y[0])
+
+    def add(total: Array, places: Array) -> tuple[Array, None]:
+        values = [y[place] for place in places]
+        for first, second in zip(values[:-1], values[1:], strict=True):
+            total = total + first * second
+        return total, None
+
+    def add_sum(total: Array, steps: Array) -> tuple[Array, None]:
+        return total + jax.lax.scan(add, zero, steps)[0], None
+
+    m = order.shape[0]
+    ring = jnp.append(order, order[0])
+    rest = m % _PAIRS_PER_STEP
+    total, _ = add(zero, ring[: rest + 1])
+    starts = jnp.arange(rest, m, _PAIRS_PER_STEP)
+    steps = ring[starts[:, None] + jnp.arange(_PAIRS_PER_STEP + 1)]
+    head = len(steps) % _STEPS_PER_SUM
+    total, _ = add_sum(total, steps[:head])
+    sums = steps[head:].reshape(-1, _STEPS_PER_SUM, _PAIRS_PER_STEP + 1)
+    return jax.lax.scan(add_sum, total, sums)[0]
+
+
 def _rank_columns(
     X: Array,
     Y_cols: Array,
     width: int,
     rows: Array | None = None,
     full: _FullOrder | None = None,
+    in_place: bool = False,
 ) -> Array:
     """Compute rank-based first-order indices for every output column.
 
@@ -279,6 +326,7 @@ def _rank_columns(
         full: The order of ``X``, from :func:`_full_order`. Needed with
             ``rows``, for :func:`_subsample_order`. Without it, ``X`` is sorted
             here.
+        in_place: Whether to use :func:`_sum_of_neighbours`.
 
     Returns:
         Indices, shape ``(T * K, D)``. A column with zero variance gives
@@ -325,6 +373,9 @@ def _rank_columns(
         @jax.checkpoint
         def one_param(param_rows: Array) -> Array:
             """Lag-one autocovariance of the output sorted by one input column."""
+            if in_place:
+                ratio = _sum_of_neighbours(centred, param_rows) / len(param_rows) / safe_variance
+                return jnp.where(zero, jnp.nan, ratio)
             sorted_y = centred[param_rows]  # (N, width)
             # Rank j pairs with rank j + 1. The largest rank wraps to rank 1.
             neighbour_y = jnp.roll(sorted_y, -1, axis=0)
@@ -363,9 +414,16 @@ def _subsample_rows(key: Any, n: int) -> Array:
     return draw_order(key, n)[: _subsample_size(n)]
 
 
-@partial(jax.jit, static_argnames=("m", "width", "draw_together"))
+@partial(jax.jit, static_argnames=("m", "width", "draw_together", "in_place"))
 def _subsample_estimates(
-    X: Array, Y_3d: Array, full: _FullOrder, keys: Any, m: int, width: int, draw_together: bool
+    X: Array,
+    Y_3d: Array,
+    full: _FullOrder,
+    keys: Any,
+    m: int,
+    width: int,
+    draw_together: bool,
+    in_place: bool,
 ) -> Array:
     """Compute the index on one subsample of ``m`` distinct rows per key.
 
@@ -384,6 +442,7 @@ def _subsample_estimates(
         draw_together: Draw the rows of every subsample first, in one batch.
             That is 5x faster than one at a time, but holds all the rows at
             once. The rows are the same.
+        in_place: As in :func:`_rank_columns`.
 
     Returns:
         Indices per resample, shape ``(n_resamples, T, K, D)``.
@@ -392,7 +451,7 @@ def _subsample_estimates(
     Y_cols = Y_3d.reshape(n, T * K)
 
     def estimate(rows: Array) -> Array:
-        return _rank_columns(X, Y_cols, width, rows, full).reshape(T, K, -1)
+        return _rank_columns(X, Y_cols, width, rows, full, in_place).reshape(T, K, -1)
 
     if draw_together:
         return jax.lax.map(estimate, jax.vmap(lambda subkey: _subsample_rows(subkey, n))(keys))
@@ -470,12 +529,16 @@ def _subsample_draws(
         assert full is not None
         keys = shuffle_keys(key, n_resamples, n)
         n_slices = Y_3d.shape[1] * Y_3d.shape[2]
+        in_place = n_slices > 1 and runs_on_cpu(X, Y_3d)
+        if in_place:
+            width = min(width, _MAX_ROW_BYTES // Y_3d.dtype.itemsize)
         stacked = map_blocks(
             partial(
                 _subsample_estimates,
                 m=m,
                 width=width,
                 draw_together=draw_width(key, n_resamples, n) >= n_resamples,
+                in_place=in_place,
             ),
             (X, Y_3d, full),
             keys,

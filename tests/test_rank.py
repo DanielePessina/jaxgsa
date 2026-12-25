@@ -494,3 +494,41 @@ def test_subsample_order_matches_a_stable_argsort(ties, packed, monkeypatch):
     np.testing.assert_array_equal(
         _analyze._subsample_order(X, full, rows), jnp.argsort(X[rows], axis=0, stable=True)
     )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("m", [3, 4, 5, 255, 260, 263, 800])
+def test_the_sum_of_neighbours_in_place(m, dtype):
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    y, order = rng.normal(size=(m, 3)) + 1, rng.permutation(m)
+    want = (y[order] * y[np.roll(order, -1)]).sum(axis=0)
+    with jax.enable_x64(dtype == "float64"):
+        got = _analyze._sum_of_neighbours(jnp.asarray(y, dtype), jnp.asarray(order))
+        assert got.dtype == dtype
+    np.testing.assert_allclose(got, want, rtol=1e-6 if dtype == "float32" else 1e-13)
+
+
+def test_the_two_sums_give_the_same_intervals(monkeypatch):
+    """Several outputs on the CPU read the rows in place, in blocks of outputs."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 8) + X[:, 1:2] + 0.1 * rng.normal(size=(300, 7))
+    Y[:, 2] = np.arange(300) == 5  # constant in some subsamples
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+    monkeypatch.setattr(_analyze, "_MAX_ROW_BYTES", 12)
+
+    def draws():
+        with pytest.warns(jaxgsa.JaxgsaWarning, match="draws were NaN"):
+            result = rank.analyze(
+                problem, X, Y, n_bootstrap=30, key=0, verbose=False, keep_replicates=True
+            )
+        return result.ci.replicates["S1"], result.S1_conf
+
+    got = draws()
+    monkeypatch.setattr(_analyze, "runs_on_cpu", lambda *a: False)
+    for a, b in zip(got, draws(), strict=True):
+        np.testing.assert_allclose(a, b, atol=5e-6)

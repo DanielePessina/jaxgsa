@@ -1177,7 +1177,9 @@ def analyze(
             n_classes`` KS result is smaller by a factor of ``N`` and does not
             drive the peak. Lower it if a time-series output runs the device
             out of memory. It changes no index: every output column is
-            independent of every other.
+            independent of every other. A bootstrap of two or more outputs
+            on the CPU needs no such table: there it is the largest number
+            of outputs that run at the same time, one per thread.
         on_invalid: What to do about a row of ``X`` or ``Y`` that holds a
             non-finite value. ``"raise"`` (default) refuses the sample,
             ``"drop"`` removes those rows and analyzes the rest, and
