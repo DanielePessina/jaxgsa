@@ -890,6 +890,53 @@ def test_count_bootstrap_matches_gathered_resamples(dtype):
                 assert (np.abs(np.asarray(a) - np.asarray(b)) / scale).max() < tol
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_bootstrap_of_many_outputs_in_blocks(dtype, monkeypatch):
+    """Blocks of outputs, and extreme effects in some of them, give the gathered values."""
+    from jaxgsa.morris import _analyze as module
+
+    rng = np.random.default_rng(0)
+    ee = rng.normal(size=(64, 3, 5, 7))
+    ee[5, 1, 2, 3] = 1e5  # one large effect
+    ee[3:7, 0, 4] = 1e5 * rng.normal(size=(4, 7))  # a few of different size
+    ee[:, 2, 1] = rng.standard_cauchy((64, 7)) ** 3
+    ee[:, 0, 0] = np.where(np.arange(64) == 9, 1e6, 0.1)[:, None]  # equal but for one
+    idx = rng.integers(0, 64, size=(100, 64))
+    drawn = ee.astype(dtype).astype("float64")[idx]
+    want = (drawn.mean(1), np.abs(drawn).mean(1), drawn.std(1, ddof=1))
+    monkeypatch.setattr(module, "_COUNT_BLOCK_BYTES", 64 * 3 * 4 * 8)
+    repaired = []
+    repair = module._repair_cancelled
+    monkeypatch.setattr(
+        module, "_repair_cancelled", lambda *a: repaired.append(a[2].mean()) or repair(*a)
+    )
+    with jax.enable_x64(dtype == "float64"):
+        got = module._bootstrap_draws(jnp.asarray(ee, dtype=dtype), idx, 30)
+    assert 0 < np.mean(repaired) < 0.2
+    for values, reference in zip(got, want, strict=True):
+        assert values.dtype == dtype
+        np.testing.assert_allclose(
+            values,
+            np.moveaxis(reference, 1, -1),
+            rtol=1e-3 if dtype == "float32" else 1e-11,
+            atol=2e-6 if dtype == "float32" else 1e-13,
+        )
+
+
+def test_the_point_estimate_in_two_programs(monkeypatch):
+    """Many outputs use two programs. Both routes give the same measures."""
+    from jaxgsa.morris import _analyze as module
+
+    sr = sample(UNIT_PROBLEM, n_trajectories=40, seed=0, verbose=False)
+    X = np.asarray(sr.samples)
+    Y = jnp.asarray(np.stack([np.sin(6 * X[:, 0]), X[:, 1] ** 2 + X[:, 0] * X[:, 2]], axis=1))
+    one = cast(Any, analyze(sr, Y, n_bootstrap=50, key=0, verbose=False))
+    monkeypatch.setattr(module, "_TWO_PROGRAMS_BYTES", 0)
+    two = cast(Any, analyze(sr, Y, n_bootstrap=50, key=0, verbose=False))
+    for name in ("mu", "mu_star", "sigma", "mu_conf", "mu_star_conf", "sigma_conf"):
+        np.testing.assert_allclose(getattr(two, name), getattr(one, name), atol=1e-5)
+
+
 def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
     import jax
 

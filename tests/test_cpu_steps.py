@@ -140,6 +140,21 @@ def test_the_percentiles_by_hand(draws, want):
     np.testing.assert_allclose(got[:, 0], want, rtol=1e-12)
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("shape", [(50, 7), (50, 2, 3, 4), (50,)])
+def test_the_percentiles_of_many_columns(shape, dtype, monkeypatch):
+    """Several threads order the columns in blocks. Only one block holds NaN values."""
+    monkeypatch.setattr(cpu, "_QUANTILE_COLUMNS", 3)
+    draws = np.random.default_rng(0).normal(size=shape).astype(dtype)
+    if len(shape) > 1:
+        draws[::4, ..., 1] = np.nan
+        draws[0, ..., 2] = np.inf
+    got = cpu.interval_ends(draws[0], draws, conf_level=0.9, ci_method="quantile")
+    assert got.dtype == dtype and got.shape == (2, *shape[1:])
+    want = np.nanquantile(draws.astype(float), [0.05, 0.95], axis=0)
+    np.testing.assert_allclose(got, want, rtol=1e-6 if dtype == "float32" else 1e-13)
+
+
 def test_the_dropped_draws_of_pairs():
     draws = np.zeros((5, 2, 3, 3))
     draws[1, 0, 0, 1] = draws[1, 0, 1, 0] = np.nan  # one pair, once
