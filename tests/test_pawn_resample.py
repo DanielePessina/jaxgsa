@@ -142,6 +142,7 @@ def test_few_outputs_share_the_threads_only_with_enough_resamples(monkeypatch):
     assert _resample.layout(shape, 10, 200, 1) == (200, 4, 1, False)
 
 
+@pytest.mark.verbose_output
 @pytest.mark.parametrize(
     "chunk, text", [(2, "2 (user-set)"), (9, "3 (user-set)"), (None, "(one output per thread)")]
 )
