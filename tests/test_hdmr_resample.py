@@ -62,12 +62,15 @@ def test_refit_equals_a_full_fit(shape, options):
 def test_first_order_refit_equals_a_full_fit(shape, options, dtype, monkeypatch):
     monkeypatch.setattr(_resample, "_SLICES", 4)  # blocks of outputs, and a short last one
     with jax.enable_x64(dtype == "float64"):
-        problem, X, Y = _data(D=4, N=700, shape=shape, low=0.5)
+        # Without a ridge, an input that does not fill its bounds gives NaN.
+        problem, X, Y = _data(D=4, N=700, shape=shape, low=0.5 if options.get("ridge") != 0 else 0)
         X, Y = X.astype(dtype), Y.astype(dtype)
         for got, want in _both(problem, X, Y, order=1, **options):
             for name in FIELDS:
                 assert got[name].shape == want[name].shape and got[name].dtype == dtype
-                tol = 2e-5 if dtype == "float32" else 1e-10
+                assert np.isfinite(got[name]).all()
+                # Against float64, both float32 fits have errors of up to 1.6e-5.
+                tol = 5e-5 if dtype == "float32" else 1e-10
                 np.testing.assert_allclose(got[name], want[name], atol=tol, err_msg=name)
 
 
