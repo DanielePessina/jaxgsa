@@ -62,7 +62,8 @@ from __future__ import annotations
 
 import dataclasses
 import warnings
-from functools import partial
+from collections.abc import Callable
+from functools import lru_cache, partial
 from typing import Any, Literal, NamedTuple, cast
 
 import jax
@@ -101,7 +102,7 @@ from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.pawn import _blood
+from jaxgsa.pawn import _blood, _resample
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -832,6 +833,23 @@ def _pawn_core(
     return _pawn_columns(bin_idx, Y_3d, n_eff, statistic, cs)
 
 
+# Fewest outputs for which the CPU uses _resample. For one output, the kernel here takes
+# the same time.
+_MIN_HOST_OUTPUTS = 2
+
+
+def _runs_on_host(bin_idx: Any, Y_3d: Any) -> bool:
+    """Return whether the bootstrap runs in :mod:`jaxgsa.pawn._resample`."""
+    many = Y_3d.shape[1] * Y_3d.shape[2] >= _MIN_HOST_OUTPUTS
+    return many and _resample.fits(Y_3d.shape[0]) and cpu.views(bin_idx, Y_3d) is not None
+
+
+@lru_cache(maxsize=None)
+def _aggregator(statistic: Literal["median", "max", "mean"]) -> Callable[[Array], Array]:
+    """Return :func:`_aggregate_ks` for one statistic, always as the same object."""
+    return partial(_aggregate_ks, statistic=statistic)
+
+
 def _pawn_bootstrap(
     bin_idx: Array,
     Y_3d: Array,
@@ -842,6 +860,9 @@ def _pawn_bootstrap(
     n_bootstrap: int,
 ) -> tuple[Array, Any]:
     """Compute PAWN indices on the sample and on ``n_bootstrap`` row-resamples.
+
+    On the CPU, two or more outputs run in :mod:`jaxgsa.pawn._resample`. The rest of this
+    text is about the other cases.
 
     :func:`~jaxgsa._core.bootstrap.chain_keys` makes one key per replicate from ``key``.
     Inside the jitted kernel, ``lax.map`` runs the replicates one after
@@ -872,6 +893,19 @@ def _pawn_bootstrap(
     total = T * K
     itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
     cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
+    if _runs_on_host(bin_idx, Y_3d):
+        dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
+        boot = _resample.run(
+            np.asarray(bin_idx),
+            np.asarray(Y_3d).reshape(N, total),
+            key,
+            n_bootstrap,
+            n_eff,
+            _aggregator(statistic),
+            dtype,
+            slice_chunk_size,
+        ).reshape(n_bootstrap + 1, T, K, D)
+        return boot[0], boot[1:]
     subkeys = chain_keys(key, n_bootstrap)
     if cs < total or not _counts_fit(N):
         point = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
@@ -1328,9 +1362,13 @@ def analyze(
         # Same resolver and clamp _pawn_core ran, on the same shapes: cheap
         # arithmetic, reported rather than re-derived by hand.
         itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
-        cs = resolve_batch_size(
-            2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
-        )
+        if ctx.blood is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
+            shape = (N, problem.n_params, T * K)
+            cs = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size).outputs
+        else:
+            cs = resolve_batch_size(
+                2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
+            )
         origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",
