@@ -26,6 +26,8 @@ from __future__ import annotations
 import functools
 import warnings
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import jax
@@ -537,7 +539,7 @@ def analyze(
         greedy_update=greedy_update,
         n_folds=n_folds,
         seed=seed,
-        engine=engine,
+        blood=blood,
     )
     _warn_poor_surrogate(cv_rmse, Y_centered[:, fit_cols])
     # A constant training slice has no variance to decompose. Its surrogate
@@ -564,12 +566,12 @@ def analyze(
         entropy=seed,
         batch_size=batch_size,
         param_names=problem.names,
-        engine=engine,
+        blood=blood,
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
     exact_coefficients = None
-    if engine == "blood":
+    if blood is not None:
         # The kernel fits in float64. ``result.predict`` needs these digits at a small gamma.
         if fit_dtype != jnp.float64:
             exact_coefficients = _expand(state.coefficients, -1) / y_scale
@@ -633,7 +635,7 @@ def analyze(
             batch_size=batch_size,
             stacklevel=_user_stacklevel(),
             nan_by_design=constant[fit_cols],
-            engine=engine,
+            blood=blood,
         )
         # _shape_index already squeezes to the caller's own rank; interval()
         # reads a shape only to broadcast [lower, upper], so it works the
@@ -744,7 +746,7 @@ def _fit_and_estimate(
     entropy: int,
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
-    engine: Literal["jax", "blood"] = "jax",
+    blood: ModuleType | None = None,
 ):
     """Fit one surrogate to one training set and read the indices off it.
 
@@ -772,7 +774,7 @@ def _fit_and_estimate(
         batch_size: Sample rows per device call, or ``None`` for the budget.
         param_names: Parameter names for the clip warning, or ``None`` on a
             bootstrap replicate, where the warning is suppressed anyway.
-        engine: What fits and evaluates the surrogate; see :func:`analyze`.
+        blood: The compiled engine that fits and evaluates the surrogate, or ``None`` for JAX.
 
     Returns:
         ``(state, indices)``: the fitted surrogate, sliced down to the centres
@@ -783,9 +785,9 @@ def _fit_and_estimate(
     # be reconstructed by the kernel expansion itself. Centring removes that
     # burden and measurably improves the fit.
     y_mean = _output_mean(Y_flat)
-    if engine == "blood":
+    if blood is not None:
         state, predict, group_mean = _blood.fit(
-            U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
+            blood, U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
         )
     else:
         state = _fit_vkoga(
@@ -891,7 +893,7 @@ def _bootstrap_replicates(
     batch_size: int | None,
     stacklevel: int = 2,
     nan_by_design: np.ndarray | None = None,
-    engine: Literal["jax", "blood"] = "jax",
+    blood: ModuleType | None = None,
 ) -> dict[str, np.ndarray]:
     """Refit the surrogate on resampled training rows, once per replicate.
 
@@ -932,7 +934,7 @@ def _bootstrap_replicates(
         nan_by_design: Boolean mask over the slices, ``True`` for a slice
             whose indices are NaN anyway (a constant output). Those slices do
             not count towards the replicate warnings.
-        engine: What fits and evaluates the surrogates; see :func:`analyze`.
+        blood: The compiled engine that fits and evaluates the surrogates, or ``None`` for JAX.
 
     Returns:
         Mapping from index name to an ``(n_bootstrap, S, D)`` array.
@@ -946,17 +948,17 @@ def _bootstrap_replicates(
     n_rows = int(U.shape[0])
     draws: dict[str, list[np.ndarray]] = {name: [] for name in _INTERVAL_FIELDS}
     zero_slices: list[np.ndarray] = []
-    resamples = _resamples if engine == "jax" else _blood.resamples
+    resamples = _resamples if blood is None else partial(_blood.resamples, blood)
     for rows, entropy in resamples(cast(Any, key), n_bootstrap, n_rows):
         Y_rows = Y_flat[rows]
         # The exact test on the rows this replicate drew. A resample of equal
         # outputs has no variance even where the full sample has some: a
         # two-valued output (0.1 or 0.3) whose resample draws only 0.1, say.
         # Its surrogate variance is round-off, so the test decides, not that.
-        if engine == "jax":
+        if blood is None:
             zero_variance = np.asarray(_zero_variance_mask(Y_rows))
         else:
-            zero_variance = _blood.zero_variance(Y_rows)
+            zero_variance = Columns.of(blood, Y_rows).zero_variance()
         zero_slices.append(zero_variance)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", JaxgsaWarning)
@@ -975,7 +977,7 @@ def _bootstrap_replicates(
                 n_variance=n_variance,
                 entropy=entropy,
                 batch_size=batch_size,
-                engine=engine,
+                blood=blood,
             )
         for name in _INTERVAL_FIELDS:
             draws[name].append(np.asarray(getattr(indices, name)))
@@ -1184,7 +1186,7 @@ def _resolve_hyperparameters(
     greedy_update: GreedyUpdate = "exact",
     n_folds: int,
     seed: int,
-    engine: Literal["jax", "blood"] = "jax",
+    blood: ModuleType | None = None,
 ) -> tuple[float, float, np.ndarray | None]:
     """Return ``(gamma, ridge, cv_rmse)``, cross-validating what was not given.
 
@@ -1201,7 +1203,7 @@ def _resolve_hyperparameters(
         max_centers: Maximum kernel centres the greedy may select.
         n_folds: Folds for the cross-validation.
         seed: Seed for the fold assignment.
-        engine: What computes the scores; see :func:`analyze`.
+        blood: The compiled engine that computes the scores, or ``None`` for JAX.
 
     Returns:
         The chosen ``gamma`` and ``ridge``, plus the out-of-sample RMSE of the
@@ -1222,8 +1224,9 @@ def _resolve_hyperparameters(
     gammas = np.asarray([gamma]) if gamma is not None else _GAMMA_GRID
     default_ridges = _RIDGE_GRID_F64 if jnp.finfo(U.dtype).bits == 64 else _RIDGE_GRID
     ridges = np.asarray([ridge]) if ridge is not None else default_ridges
-    if engine == "blood":
+    if blood is not None:
         per_slice_jax, pooled_jax = _blood.cross_validate(
+            blood,
             U,
             Y,
             gammas=gammas,

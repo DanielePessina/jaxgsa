@@ -84,7 +84,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import resolve_key
+from jaxgsa._core.host import on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -1249,24 +1249,26 @@ def analyze(
     # Refusing a malformed categorical column needs concrete values, so it
     # runs here and not in the traceable binning it guards.
     _check_categorical_codes(problem, X)
-    if engine == "blood":
-        bin_idx, n_eff = cast(Any, _blood.bin_indices(ctx, n_classes))
-    else:
+    if ctx.blood is None:
         bin_idx, n_eff = cast(Any, _bin_indices(problem, X, n_classes))
+    else:
+        bin_idx, n_eff = cast(Any, _blood.bin_indices(ctx, n_classes))
 
     # The contributing-bin diagnostic depends on the binning alone, so it is
     # computed once here, from the same bin assignment the kernel uses.
     n_valid_classes_per_param = _count_valid_bins(bin_idx, n_eff)
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
-    if engine == "blood":
-        pawn_3d = _blood.point_estimates(ctx, bin_idx, n_eff, statistic)
-    else:
+    run: Any = None
+    if ctx.blood is None:
         pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
+    else:
+        run = _blood.kernel(ctx, bin_idx, n_eff, statistic)
+        pawn_3d = on_sample(run, len(bin_idx))
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
     # The Blood adapter takes care of a bad output itself.
-    bad_output = engine == "jax" and "Y" in invalid.sources and invalid.policy == "propagate"
+    bad_output = ctx.blood is None and "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
         pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
@@ -1275,14 +1277,12 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        if engine == "blood":
-            boot_stack = _blood.bootstrap_estimates(
-                ctx, key, n_bootstrap, bin_idx, n_eff, statistic
-            )
-        else:
+        if ctx.blood is None:
             boot_stack = _pawn_bootstrap(
                 bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
             )
+        else:
+            boot_stack = over_resamples(ctx.blood, key, n_bootstrap, len(bin_idx), run)
         if bad_output:
             boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
 

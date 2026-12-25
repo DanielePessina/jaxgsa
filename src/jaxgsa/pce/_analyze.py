@@ -502,8 +502,8 @@ def _fit_pce_streamed(
     2. When diagnostics are enabled, with ``R`` known, rebuild each design
        block, get its hat-matrix diagonal from
        :func:`jaxgsa.pce._engine.hat_diagonal` and its per-row residuals, and
-       accumulate the exact LOO sum of squares as defined by
-       :func:`jaxgsa.pce._engine.loo_error`. Both paths call the same leverage
+       accumulate the exact LOO sum of squares, from the residuals of
+       :func:`jaxgsa.pce._engine.loo_residuals`. Both paths call the same leverage
        function, so they cannot disagree about the clip or the formula; only
        the ``mean`` over rows is re-derived here, from the accumulated sum.
 
@@ -748,7 +748,8 @@ def _single_pass_fit_bytes(N: int, n_terms: int, M: int, itemsize: int) -> int:
     :func:`jaxgsa.pce._engine.hat_diagonal` are the two ``(N, n_terms)``
     arrays, which is fewer than the fit step holds.
 
-    Plus the (N, M) prediction and residual arrays ``loo_error`` materializes,
+    Plus the (N, M) prediction and residual arrays that
+    :func:`jaxgsa.pce._engine.loo_residuals` holds,
     for ``2 * N * M``.
 
     ``build_design_matrix`` also peaks at ~3 (N, n_terms) transients in an
@@ -1733,7 +1734,7 @@ def analyze(
     if blood is None:
         y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
     else:
-        columns = Columns.of(blood, ctx.Y3) if ctx.columns is None else ctx.columns
+        columns = ctx.scan()
         y_scale = columns.overflow_scale().reshape(T, K)
     scaled = bool((y_scale != 1).any())
     Y3 = ctx.Y3 * y_scale if scaled else ctx.Y3

@@ -1,4 +1,4 @@
-/// The HDMR fit on the full sample: the bases, and the steps of [[refit_hdmr]] with every row once.
+/// The HDMR fit on the full sample: the bases, and [[fit_sample]] with every row once.
 namespace gsablood
 
 /// The cubic B-spline over the knots 0 to 4.
@@ -144,15 +144,21 @@ fn term_gains(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     }
 }
 
+/// Copies the first-order coefficients `c`, one input after the other, to the column order of the bases.
+fn by_function(c: [f64], g: Hdmr, mut to: [f64]) {
+    let (d, m, m1) = (g.d, g.m, g.m1)
+    for j in 0..d {
+        for f in 0..m1 { copy(c[(j * m1 + f) * m..(j * m1 + f + 1) * m], mut to[(f * d + j) * m..(f * d + j + 1) * m]) }
+    }
+}
+
 /// Fills `sums`, `(3, m)`, with the sums of squares of the scaled outputs about their means, of what the
 /// first-order terms leave and of what all terms leave. `c`, `(q, m)`, holds the coefficients of all terms
 /// for the columns of `b`.
 fn sums_of_squares(b: [f64], y: [f64], c: [f64], g: Hdmr, mut w: Fitter, mut sums: [f64]) needs { Cblas } {
-    let (n, d, m, m1, p, q) = (g.n, g.d, g.m, g.m1, g.p, g.q)
+    let (n, m, p, q) = (g.n, g.m, g.p, g.q)
     let c1: Vec<f64> = Vec.filled(p * m, 0.0)
-    for j in 0..d {
-        for f in 0..m1 { copy(w.c1.view_of()[(j * m1 + f) * m..(j * m1 + f + 1) * m], mut c1[(f * d + j) * m..(f * d + j + 1) * m]) }
-    }
+    by_function(w.c1, g, mut c1.view_of_mut())
     let left: Vec<f64> = Vec.filled(HDMR_ROWS * m, 0.0)
     sums.fill(0.0)
     let i: u64 = 0
@@ -182,25 +188,15 @@ fn sums_of_squares(b: [f64], y: [f64], c: [f64], g: Hdmr, mut w: Fitter, mut sum
 @export("gsa_hdmr_fit")
 pub fn hdmr_fit(y: [f64], b: [f64], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, losses: u32, mut c: [f64], mut out: [f64]) -> i32 {
     if n == 0 || m == 0 || d == 0 || m1 == 0 || b.len() % n != 0 { return 1 }
-    let (p, m2) = (d * m1, m1 * m1)
-    let pairs = if b.len() == n * p { 0 } else { d * (d - 1) / 2 }
-    let k = pairs * m2
-    let g = Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
-    let terms = d + pairs
+    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge)
+    let (p, terms) = (g.p, d + g.pairs)
     if b.len() != n * g.q || y.len() != n * m || c.len() != g.q * m || out.len() != 4 * m * terms + 5 * m { return 1 }
     let rows: Vec<i32> = Vec.filled(n, 0)
     for i in 0..n { rows[i] = i.to_i32() }
     let w = fitter(g)
     provide { Cblas } {
-        output_moments(y, rows, g, mut w)
-        weighted_gram(b, y, g, mut w)
-        if !backfit(g, mut w) { return 2 }
-        take_first_order(g, mut w)
-        if pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return 2 }
-        write_ancova(g, mut w, mut out[0..2 * m * terms])
-        for j in 0..d {
-            for f in 0..m1 { copy(w.total.view_of()[(j * m1 + f) * m..(j * m1 + f + 1) * m], mut c[(f * d + j) * m..(f * d + j + 1) * m]) }
-        }
+        if !fit_sample(b, y, rows, g, mut w, mut out[0..2 * m * terms]) { return 2 }
+        by_function(w.total, g, mut c[0..p * m])
         copy(w.total.view_of()[p * m..], mut c[p * m..])
         term_gains(g, mut w, mut out[2 * m * terms..3 * m * terms])
         for i in 3 * m * terms..4 * m * terms { out[i] = 0.0 }

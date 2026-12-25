@@ -6,8 +6,10 @@ JAX arrays. This module is the Python side of the steps that all methods share. 
 JAX engine does not use it.
 
 :class:`Columns` answers what the shared checks ask about an array.
-:func:`resolve_key` and :func:`over_resamples` make the draws. :func:`interval` is
-:func:`jaxgsa._core.bootstrap.interval` on NumPy draws.
+:func:`kernel_outputs` and :func:`scaled_outputs` prepare the outputs for a kernel.
+:func:`resolve_key`, :func:`on_sample` and :func:`over_resamples` choose the rows of
+each estimate. :func:`interval` is :func:`jaxgsa._core.bootstrap.interval` on NumPy
+draws.
 """
 
 from __future__ import annotations
@@ -109,6 +111,48 @@ class Columns:
         return scale_down(np, self.largest)
 
 
+def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
+    """Return ``Y`` in a dtype that the kernels have. Integers become floats.
+
+    A non-finite value needs no care here. The kernels make every index of
+    its output NaN, as the JAX kernels do.
+
+    Args:
+        Y: Model outputs.
+        method: Name of the calling method, for the message.
+
+    Raises:
+        ValueError: If the dtype is float16 or another that the kernels lack.
+    """
+    if not jnp.issubdtype(Y.dtype, jnp.inexact):
+        Y = Y.astype(jnp.result_type(Y, float))
+    if Y.dtype not in (np.float32, np.float64):
+        raise ValueError(
+            f"{method}: engine='blood' needs float32 or float64 outputs, got {Y.dtype}"
+        )
+    return Y
+
+
+def scaled_outputs(
+    Y: np.ndarray, columns: Columns, method: str, *, only_down: bool = False
+) -> np.ndarray:
+    """Return :func:`kernel_outputs` with each column times a power of 2.
+
+    The spread of a column is then near 1, so its squares neither overflow nor
+    vanish. For an index that does not depend on the scale of the output.
+
+    Args:
+        Y: Model outputs, samples first.
+        columns: The scan of ``Y``.
+        method: Name of the calling method, for the message.
+        only_down: Leave columns with a small spread as they are.
+    """
+    values = kernel_outputs(Y, method)
+    scale = columns.power_of_two_scale().reshape(Y.shape[1:])
+    scale = np.minimum(scale, 1) if only_down else scale
+    return values if (scale == 1).all() else values * scale.astype(values.dtype)
+
+
 def resolve_key(key: object, method: str, engine: str) -> Any:
     """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
 
@@ -134,6 +178,12 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
     for i, word in enumerate(np.asarray(checked).ravel().tolist()):
         seed = (seed << 32 | word) if i < 2 else (seed * 0x9E3779B97F4A7C15 + word) & (2**64 - 1)
     return seed
+
+
+def on_sample(kernel: Callable[[np.ndarray], Any], n: int) -> Any:
+    """Return what a kernel of :func:`over_resamples` gives for the sample of ``n`` rows itself."""
+    found = kernel(np.arange(n, dtype=np.int32)[None])
+    return tuple(a[0] for a in found) if isinstance(found, tuple) else found[0]
 
 
 def over_resamples(

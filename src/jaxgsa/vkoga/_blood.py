@@ -9,6 +9,7 @@ estimators run in NumPy and SciPy for both engines.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from types import ModuleType
 from typing import Any
 
 import jax.numpy as jnp
@@ -16,8 +17,8 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.dependence import CustomDraws
-from jaxgsa._core.engines import host_outputs, load_engine
-from jaxgsa._core.host import Columns
+from jaxgsa._core.engines import load_engine
+from jaxgsa._core.host import kernel_outputs
 from jaxgsa._core.transforms import host_unit_interval
 from jaxgsa.vkoga._engine import _cv_workers, _fold_of, _VKOGAState
 
@@ -32,20 +33,17 @@ class HostCustomDraws(CustomDraws):
         return host_unit_interval(rows, self.problem.input_specs)
 
 
-def resamples(seed: int, n_bootstrap: int, n_rows: int) -> Iterator[tuple[np.ndarray, int]]:
+def resamples(
+    blood: ModuleType, seed: int, n_bootstrap: int, n_rows: int
+) -> Iterator[tuple[np.ndarray, int]]:
     """Yield the training rows ``(n_rows,)`` of each replicate and the entropy of its indices."""
-    blood = load_engine("blood", _METHOD)
     row_seed, index_seed = blood.split_seed(seed, 2)
     for replicate, entropy in enumerate(blood.split_seed(index_seed, n_bootstrap)):
         yield blood.draw_rows(row_seed, 1, n_rows, first=replicate)[0], entropy
 
 
-def zero_variance(Y: np.ndarray) -> np.ndarray:
-    """Return which columns of ``Y``, ``(n, S)``, are constant or have no variance."""
-    return Columns.of(load_engine("blood", _METHOD), Y).zero_variance()
-
-
 def cross_validate(
+    blood: ModuleType,
     U: np.ndarray,
     Y: np.ndarray,
     *,
@@ -58,6 +56,7 @@ def cross_validate(
     """Score the grid as :func:`jaxgsa.vkoga._engine._cross_validate` does.
 
     Args:
+        blood: The engine.
         U: Training inputs, shape ``(n, D)``.
         Y: Centred training outputs, shape ``(n, S)``.
         gammas: Candidate kernel shapes, ``(G,)``.
@@ -69,13 +68,12 @@ def cross_validate(
     Returns:
         The held-out RMSE per slice, ``(G, R, S)``, and over all slices, ``(G, R)``.
     """
-    kernels = load_engine("blood", _METHOD)
-    x, y = np.asarray(U), host_outputs(Y, _METHOD)
+    y = kernel_outputs(Y, _METHOD)
     n, n_slices = y.shape
     n_folds = min(n_folds, n)
     n_tasks = len(gammas) * n_folds
-    sse = kernels.vkoga_cv(
-        x,
+    sse = blood.vkoga_cv(
+        U,
         y,
         _fold_of(n, n_folds, seed),
         gammas,
@@ -90,6 +88,7 @@ def cross_validate(
 
 
 def fit(
+    blood: ModuleType,
     U: np.ndarray,
     Y: np.ndarray,
     y_mean: np.ndarray,
@@ -106,6 +105,7 @@ def fit(
     other fields have the dtype of ``U``.
 
     Args:
+        blood: The engine.
         U: Training inputs, shape ``(n, D)``.
         Y: Centred training outputs, shape ``(n, S)``.
         y_mean: Training mean the evaluators add back, shape ``(S,)``.
@@ -118,9 +118,8 @@ def fit(
         to ``(rows, S)`` outputs; ``group_mean(points, g)`` returns the means
         over consecutive groups of ``g`` rows.
     """
-    kernels = load_engine("blood", _METHOD)
-    x, y = np.asarray(U, dtype=np.float64), host_outputs(Y, _METHOD)
-    picks, coef = kernels.vkoga_fit(x, y, gamma, ridge, max_centers=max_centers)
+    x, y = np.asarray(U, dtype=np.float64), kernel_outputs(Y, _METHOD)
+    picks, coef = blood.vkoga_fit(x, y, gamma, ridge, max_centers=max_centers)
     centers = x[picks]
     if not len(picks):
         # An output of zeros selects no centre. One with coefficient 0 keeps
@@ -129,9 +128,9 @@ def fit(
     mean = np.asarray(y_mean, dtype=np.float64)
 
     def group_mean(points: np.ndarray, group: int) -> np.ndarray:
-        return kernels.vkoga_eval(points, centers, coef, mean, gamma, group=group)
+        return blood.vkoga_eval(points, centers, coef, mean, gamma, group=group)
 
-    error = kernels.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
+    error = blood.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
     fields: dict[str, Any] = dict(
         centers=centers.astype(U.dtype),
         coefficients=coef,
@@ -164,13 +163,13 @@ def exact_kernel(
     Raises:
         ImportError: If this installation has no Blood engine.
     """
-    kernels = load_engine("blood", "jaxgsa.vkoga.VKOGAResult.predict")
+    blood = load_engine("blood", "jaxgsa.vkoga.VKOGAResult.predict")
     dtype = state.centers.dtype
     centers = np.asarray(state.centers, dtype=np.float64)
 
     def kernel(U: Array) -> Array:
         with np.errstate(over="ignore"):  # a value that does not fit is infinite
-            values = kernels.vkoga_eval(np.asarray(U), centers, coefficients, y_mean, gamma)
+            values = blood.vkoga_eval(np.asarray(U), centers, coefficients, y_mean, gamma)
             return jnp.asarray(values.astype(dtype))
 
     return kernel

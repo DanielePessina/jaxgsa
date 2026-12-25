@@ -4,7 +4,6 @@ The compiled engine gets the bootstrap draws of the JAX engine, so every draw mu
 agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import re
 import sys
 import warnings
@@ -14,16 +13,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import pce
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "pce")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 PROBLEM = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
 
@@ -40,10 +33,7 @@ def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[s
     kwargs = {"n_bootstrap": 20, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with jax_draws("pce"), warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("pce"), recorded_warnings() as caught:
             results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results

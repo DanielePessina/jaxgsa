@@ -3,22 +3,17 @@
 The tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood
 
 import jaxgsa
 
-try:
-    importlib.import_module("jaxgsa._engines.blood")
-    _MISSING = False
-except (ImportError, OSError):
-    _MISSING = True
-pytestmark = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+pytestmark = needs_blood
 
 PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 X = np.random.default_rng(0).random((200, 3))

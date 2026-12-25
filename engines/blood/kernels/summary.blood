@@ -18,8 +18,8 @@ fn mean_and_deviation(x: [f64]) -> (f64, f64) {
 }
 
 /// Summarizes the draws of each index without their NaNs. `draws` is `(r, q)`. `out`, `(q, 4)`, receives
-/// the quantiles `tail` and `1 - tail`, or with `normal` twice the standard deviation of the draws, then
-/// their mean and the number of NaNs, which is 0 when every draw is NaN. Returns 0, or 1 when a size does
+/// the quantiles `tail` and `1 - tail`, or with `normal` the standard deviation of the draws in both places,
+/// then their mean and the number of NaNs, which is 0 when every draw is NaN. Returns 0, or 1 when a size does
 /// not match.
 @export("gsa_intervals")
 pub fn intervals(draws: [f64], r: u64, tail: f64, normal: u32, mut out: [f64]) -> i32 {

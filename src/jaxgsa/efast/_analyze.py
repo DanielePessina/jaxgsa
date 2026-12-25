@@ -653,7 +653,7 @@ def analyze(
     omega_0 = plan.omega_0
 
     t0 = _verbose.tic()
-    if engine == "blood":
+    if ctx.blood is not None:
         S1, ST, no_variance = _blood.indices_from_outputs(
             ctx, omega=omega_0, harmonics=M, low=plan.analysis_max
         )

@@ -4,7 +4,6 @@ The compiled engine gets the bootstrap draws of the JAX engine, so every draw mu
 agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
 import warnings
 from typing import Any
@@ -13,16 +12,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood
 
 import jaxgsa
 from jaxgsa import shapley
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "pce")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+from jaxgsa.problem import GaussianSpec
 
 FIELDS = ("Sh", "S1", "ST")
 PCE: dict[str, Any] = {"backend": "pce"}
@@ -119,6 +113,20 @@ def test_difficult_outputs_agree(options, dtype, case):
             X, y[200:] = X.at[200:].set(X[:200]), y[:200]
         tol = 1e-8 if dtype == "float64" else 5e-4
         _compare(X, jnp.asarray(y), tol=tol, on_invalid="propagate", **options)
+
+
+@needs_blood
+@pytest.mark.parametrize("order", [1, 2])
+def test_an_infinite_value_of_an_unbounded_input_is_valid(order):
+    spec = GaussianSpec(mean=0.0, variance=1.0)
+    problem = jaxgsa.Problem.from_dict({"a": spec, "b": spec})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).normal(size=(300, 2))
+        Y = X[:, 0] + X[:, 0] * X[:, 1]
+        X[3, 1] = np.inf
+        options = HDMR | {"order": order, "on_invalid": "propagate"}
+        got, _ = _compare(X, Y, tol=1e-7, problem=problem, **options)
+    assert np.isfinite(got.Sh_conf).all()
 
 
 @needs_blood

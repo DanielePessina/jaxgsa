@@ -245,12 +245,9 @@ pub fn ot1d(y: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, d: u64
     let (split, held) = (d * m, d * m * g.wide)
     let first: u64 = 0
     provide { std.tasks.PoolTasks } {
-        let outputs: Vec<u64> = []
-        for t in 0..s { outputs.push(t) }
-        let sorted = std.tasks.par_map_dynamic(outputs, 1, |t: u64| -> Sorted { sorted_output(y[t * n..(t + 1) * n]) })
+        let sorted = std.tasks.par_map_dynamic(numbers(0, s), 1, |t: u64| -> Sorted { sorted_output(y[t * n..(t + 1) * n]) })
         while first < r {
-            let batch: Vec<u64> = []
-            for at in first..std.num.min(first + BATCH, r) { batch.push(at) }
+            let batch = numbers(first, std.num.min(first + BATCH, r))
             let draws = std.tasks.par_map_dynamic(batch, 1, |at: u64| -> Resample {
                 resample_of(rows[at * n..(at + 1) * n], members[at * held..(at + 1) * held], counts[at * split..(at + 1) * split], g)
             })

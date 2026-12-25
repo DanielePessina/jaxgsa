@@ -4,29 +4,18 @@ Both engines get the same resamples of the trajectories. The comparison tests ne
 the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import morris
 from jaxgsa._core.batching import get_memory_budget
-
-_BLOOD: Any = None
-try:
-    _BLOOD = importlib.import_module("jaxgsa._engines.blood")
-except (ImportError, OSError):
-    pass
-needs_blood = pytest.mark.skipif(
-    not hasattr(_BLOOD, "morris"), reason="the compiled engine is not installed"
-)
 
 _PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 _BOOT: dict[str, Any] = {"n_bootstrap": 40, "key": 3, "keep_replicates": True}
@@ -55,10 +44,7 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", r: int = 40, **op
 
 
 def _run(design, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         result = morris.analyze(design, Y, engine=engine, verbose=False, **kwargs)
     return result, [str(w.message) for w in caught]
 

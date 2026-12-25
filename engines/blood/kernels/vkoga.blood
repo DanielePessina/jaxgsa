@@ -335,8 +335,7 @@ pub fn vkoga_cv(x: [f64], y: [f64], fold: [i32], gammas: [f64], ridges: [f64], f
         let jobs = gammas.len() * folds
         let first: u64 = 0
         while first < jobs {
-            let batch: Vec<u64> = []
-            for t in first..std.num.min(first + workers, jobs) { batch.push(t) }
+            let batch = numbers(first, std.num.min(first + workers, jobs))
             let parts = std.tasks.par_map_dynamic(batch, 1, |t: u64| -> Vec<f64> {
                 let part: Vec<f64> = Vec.filled(e * s, 0.0)
                 let rule = Rule { gamma: gammas[t / folds], cap, tol_power, tol_residual }

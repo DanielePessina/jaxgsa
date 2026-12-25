@@ -344,18 +344,31 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     }
 }
 
+/// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
+fn hdmr_sizes(len: u64, n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64) -> Hdmr {
+    let (p, m2) = (d * m1, m1 * m1)
+    let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 }
+    let k = pairs * m2
+    Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
+}
+
+/// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`. Returns whether every
+/// factorization worked.
+fn fit_sample(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) -> bool needs { Cblas } {
+    output_moments(y, rows, g, mut w)
+    weighted_gram(b, y, g, mut w)
+    if !backfit(g, mut w) { return false }
+    take_first_order(g, mut w)
+    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return false }
+    write_ancova(g, mut w, mut out)
+    true
+}
+
 /// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
 fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let last = out.len() - 1
     out.fill(std.f64.NAN)
-    out[last] = 0.0
-    output_moments(y, rows, g, mut w)
-    weighted_gram(b, y, g, mut w)
-    if !backfit(g, mut w) { return }
-    take_first_order(g, mut w)
-    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return }
-    write_ancova(g, mut w, mut out[0..last])
-    out[last] = 1.0
+    out[last] = if fit_sample(b, y, rows, g, mut w, mut out[0..last]) { 1.0 } else { 0.0 }
 }
 
 /// Refits every resample. `b` is `(n, p + k)`, or `(n, p)` for order 1, with jaxgsa's column order, `y` `(n, m)` and `rows`
@@ -365,11 +378,8 @@ fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: 
 @export("gsa_hdmr")
 pub fn hdmr(y: [f64], b: [f64], rows: [i32], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, mut out: [f64]) -> i32 {
     if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
-    let (p, m2) = (d * m1, m1 * m1)
-    let pairs = if b.len() == n * p { 0 } else { d * (d - 1) / 2 }
-    let k = pairs * m2
-    let g = Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
-    let len = 2 * m * (d + pairs) + 1
+    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge)
+    let len = 2 * m * (d + g.pairs) + 1
     if b.len() != n * g.q || y.len() != n * m || out.len() != rows.len() / n * len { return 1 }
     // A few resamples per task reuse one set of buffers.
     let per = std.num.clamp(rows.len() / n / 64, 1, 16)

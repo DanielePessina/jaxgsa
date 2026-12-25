@@ -13,18 +13,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hdmr
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hdmr")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+from jaxgsa.problem import GaussianSpec
 
 FIELDS = ("Sa", "Sb", "S", "ST")
+
+GAUSS = GaussianSpec(mean=0.0, variance=1.0)
 
 
 def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 400, d: int = 3):
@@ -35,16 +32,13 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 400, d: 
     return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
 
 
-def _compare(X, Y, tol: float = 1e-7, **kwargs: Any) -> tuple[Any, list[str]]:
+def _compare(X, Y, tol: float = 1e-7, problem=None, **kwargs: Any) -> tuple[Any, list[str]]:
     """Assert equal results, draws and warnings; return the result and the warnings."""
     kwargs = {"n_bootstrap": 10, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
-    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
+    problem = problem or jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with jax_draws("hdmr"), warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("hdmr"), recorded_warnings() as caught:
             results.append(hdmr.analyze(problem, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
@@ -211,6 +205,20 @@ def test_an_infinite_input_gives_nan_in_every_draw():
             )
         assert np.isnan(got.S).all()
         assert all(np.isnan(getattr(got, f"{name}_conf")).all() for name in FIELDS)
+
+
+@needs_blood
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("value", [np.inf, -np.inf])
+def test_an_infinite_value_of_an_unbounded_input_is_valid(order, value):
+    """Its CDF is 0 or 1, so the fit and every draw are finite."""
+    problem = jaxgsa.Problem.from_dict({"a": GAUSS, "b": GAUSS})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).normal(size=(300, 2))
+        Y = X[:, 0] + X[:, 0] * X[:, 1]
+        X[3, 1] = value
+        got, _ = _compare(X, Y, problem=problem, order=order, on_invalid="propagate")
+    assert np.isfinite(got.S_conf).all() and np.isfinite(got.ST_conf).all()
 
 
 @needs_blood

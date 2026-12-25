@@ -3,24 +3,17 @@
 The comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import efast
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "efast")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 _PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 
@@ -40,10 +33,7 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 200, M: 
 
 
 def _run(design, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         result = efast.analyze(design, Y, engine=engine, verbose=False, **kwargs)
     return result, [str(w.message) for w in caught]
 

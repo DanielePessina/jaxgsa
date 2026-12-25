@@ -1,6 +1,13 @@
 /// Sorting rows by a value.
 namespace gsablood
 
+/// The numbers from `from` to `to - 1`: the jobs of a parallel loop.
+fn numbers(from: u64, to: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in from..to { out.push(k) }
+    out
+}
+
 /// The values of `x` with their places, in ascending order. NaN comes last, and equal values, also NaN
 /// or zeros of either sign, keep the order of their places.
 fn sorted_places(x: [f64]) -> Vec<(f64, u64)> {
