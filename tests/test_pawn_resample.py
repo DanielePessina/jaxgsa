@@ -114,3 +114,42 @@ def test_analyze_uses_the_route_for_several_outputs(monkeypatch):
         a, b = np.asarray(getattr(got, name)), np.asarray(getattr(want, name))
         assert np.isnan(a[..., :2, :]).all() and np.isfinite(a[..., 2:, :]).all()
         np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "dtype, scale",
+    [("float32", 1e-40), ("float32", 1e-37), ("float64", 1e-310), ("float16", 1e-6)],
+)
+def test_outputs_near_the_smallest_normal_number(dtype, scale, monkeypatch):
+    """The compiled programs read a value below that number as 0, and so must NumPy."""
+    rng = np.random.default_rng(0)
+    bins, Y = rng.integers(0, 5, (400, 3)), rng.random((400, 2)) * scale
+    with jax.enable_x64(True):
+        Y = Y.astype(dtype)
+        got = _bootstrap(bins, Y, "median", monkeypatch, host=True)
+        want = _bootstrap(bins, Y, "median", monkeypatch, host=False)
+    np.testing.assert_allclose(got, want, atol=1e-6)
+    assert (got == 0).all() == (scale in (1e-40, 1e-310))
+
+
+def test_few_outputs_share_the_threads_only_with_enough_resamples(monkeypatch):
+    monkeypatch.setattr(_resample, "usable_cpus", lambda: 4)
+    monkeypatch.setattr(_resample, "worker_count", lambda size, tasks: tasks)
+    shape = (500, 100, 2)
+    assert _resample.layout(shape, 10, 20, None) == (20, 4, 2, False)
+    assert _resample.layout(shape, 10, 48, None) == (16, 4, 2, True)
+    assert _resample.layout(shape, 10, 200, None) == (50, 4, 2, True)
+    assert _resample.layout(shape, 10, 200, 1) == (200, 4, 1, False)
+
+
+@pytest.mark.parametrize(
+    "chunk, text", [(2, "2 (user-set)"), (9, "3 (user-set)"), (None, "(one output per thread)")]
+)
+def test_the_summary_names_the_outputs_that_run_together(chunk, text, capsys):
+    problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 2))
+    Y = X[:, :1] + rng.random((200, 3))
+    jaxgsa.pawn.analyze(problem, X, Y, n_bootstrap=5, key=0, slice_chunk_size=chunk)
+    out = capsys.readouterr().out
+    assert "slice_chunk_size: " in out and text in out

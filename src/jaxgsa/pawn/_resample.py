@@ -33,6 +33,10 @@ _STEP = 16
 _MAX_RESAMPLES = 256
 _MAX_TABLE_BYTES = 2**25
 
+# Fewest resamples in one call if the threads share them. A call costs much the same for
+# one resample as for sixteen.
+_MIN_RESAMPLES = 16
+
 # Largest N whose exact gaps, at most N * N, fit 32 bits.
 _MAX_INT32_N = 46340
 
@@ -128,6 +132,9 @@ def _places(y: np.ndarray, slots: _Slots) -> tuple[np.ndarray, _Places]:
         ``(order, places)``: the rows sorted by value, shape ``(N,)``, and their places.
     """
     N = y.shape[0]
+    if y.dtype in (np.float32, np.float64):
+        # The compiled programs read a value below the smallest normal number as 0.
+        y = np.where(np.abs(y) < np.finfo(y.dtype).tiny, 0, y)
     order = np.argsort(y)
     ordered = y[order]
     row = np.full(slots.n_steps * _STEP, N, dtype=np.int32)
@@ -258,13 +265,14 @@ class Layout(NamedTuple):
     Attributes:
         resamples: Resamples in one call of the kernel.
         threads: Threads at most.
-        outputs: Outputs that run at the same time. If it is 1, the threads share the
-            resamples.
+        outputs: Outputs of one call that run at the same time.
+        split: Whether the threads share the resamples and not the outputs.
     """
 
     resamples: int
     threads: int
     outputs: int
+    split: bool
 
 
 def layout(
@@ -285,11 +293,11 @@ def layout(
     rows = 4 * N + 2 * D * (N // _STEP + 1 + n_classes)
     threads = worker_count(rows * (size + 1) * itemsize, usable_cpus())
     outputs = min(M, threads, slice_chunk_size or threads)
-    if M < threads and n_bootstrap > 1:
+    blocks = min(threads, n_bootstrap // _MIN_RESAMPLES)
+    if blocks > outputs == M:
         # Few outputs: more threads have work if they share the resamples.
-        size = min(size, -(-n_bootstrap // threads))
-        outputs = 1
-    return Layout(size, threads, outputs)
+        return Layout(min(size, -(-n_bootstrap // blocks)), threads, M, True)
+    return Layout(size, threads, outputs, False)
 
 
 def _integer(N: int) -> Any:
@@ -306,6 +314,7 @@ def run(
     aggregate: Callable[[Array], Array],
     dtype: Any,
     slice_chunk_size: int | None = None,
+    like: Any = None,
 ) -> np.ndarray:
     """Compute PAWN indices of the sample and of row resamples.
 
@@ -319,6 +328,7 @@ def run(
             every call, because the program is compiled for it.
         dtype: Dtype of the KS values.
         slice_chunk_size: As in :func:`layout`.
+        like: The kernel runs on the device of this array (see :func:`jaxgsa._core.cpu.put`).
 
     Returns:
         PAWN indices, shape ``(R + 1, M, D)``. The first entry is the sample.
@@ -330,8 +340,16 @@ def run(
     steps = (slots.step_class, slots.step_first, slots.last_step)
     keys = chain_keys(key, n_bootstrap)
     width = draw_width(key, n_bootstrap, N)
-    size, threads, outputs = layout((N, D, M), n_classes, n_bootstrap, slice_chunk_size)
+    size, threads, outputs, split = layout((N, D, M), n_classes, n_bootstrap, slice_chunk_size)
+    if split:
+        outputs = 1  # the blocks run in threads, and each one takes its outputs in turn
     out = np.empty((n_bootstrap + 1, M, D), dtype=dtype)
+
+    def sort(m: int) -> tuple[np.ndarray, _Places]:
+        return _places(np.ascontiguousarray(Y[:, m]), slots)
+
+    # All blocks need the same few outputs.
+    sorted_outputs = run_tasks(sort, range(M), threads) if split else []
 
     def block(start: int) -> None:
         end = min(start + size, n_bootstrap)
@@ -342,10 +360,10 @@ def run(
                 lambda label: _class_counts(counts, label, n_classes), list(slots.label), outputs
             )
         )
-        shared = cpu.put(counts), cpu.put(in_class)
+        shared = cpu.put(counts, like=like), cpu.put(in_class, like=like)
 
         def column(m: int) -> None:
-            order, places = _places(np.ascontiguousarray(Y[:, m]), slots)
+            order, places = sorted_outputs[m] if split else sort(m)
             found = np.asarray(_kernel(*shared, order, places, steps, aggregate, n_classes, dtype))
             out[start + 1 : end + 1, m] = found[: end - start]
             if start == 0:
@@ -354,5 +372,5 @@ def run(
         run_tasks(column, range(M), outputs)
 
     starts = range(0, n_bootstrap, size)
-    run_tasks(block, starts, threads if outputs == 1 else 1)
+    run_tasks(block, starts, threads if split else 1)
     return out

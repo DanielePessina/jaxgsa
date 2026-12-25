@@ -904,6 +904,7 @@ def _pawn_bootstrap(
             _aggregator(statistic),
             dtype,
             slice_chunk_size,
+            like=Y_3d,
         ).reshape(n_bootstrap + 1, T, K, D)
         return boot[0], boot[1:]
     subkeys = chain_keys(key, n_bootstrap)
@@ -1367,11 +1368,14 @@ def analyze(
         if ctx.blood is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
             shape = (N, problem.n_params, T * K)
             cs = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size).outputs
+            origin = "one output per thread"
         else:
             cs = resolve_batch_size(
                 2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
             )
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+            origin = "resolved from the memory budget"
+        if slice_chunk_size is not None:
+            cs, origin = min(slice_chunk_size, T * K), "user-set"
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",
             problem=problem,

@@ -550,3 +550,21 @@ def test_float32_draws_of_several_outputs_keep_their_digits():
 
     with jax.enable_x64(True):
         np.testing.assert_allclose(draws("float32"), draws("float64"), atol=8e-7)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_draws_of_short_floats_do_not_lose_digits(dtype, monkeypatch):
+    """The products of a float16 output are not added in float16."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.random((300, 2)), "float32")
+    Y = jnp.asarray(np.sin(6 * X[:, :1]) + rng.normal(size=(300, 5)), dtype)
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "ab"})
+
+    def conf():
+        return rank.analyze(problem, X, Y, n_bootstrap=20, key=0, verbose=False).S1_conf
+
+    got = np.asarray(conf(), "float32")
+    monkeypatch.setattr(_analyze, "_MIN_IN_PLACE", 10**9)
+    np.testing.assert_allclose(got, np.asarray(conf(), "float32"), atol=1e-6)

@@ -46,7 +46,6 @@ References:
 
 from __future__ import annotations
 
-import math
 from functools import partial
 from typing import Any, Literal, NamedTuple, cast
 
@@ -261,7 +260,10 @@ def _subsample_order(X: Array, full: _FullOrder, rows: Array) -> Array:
 # Pairs of neighbours in one step of :func:`_sum_of_neighbours`, and the largest size of a
 # row it reads. The outputs of one block then fit the cache of the CPU.
 _PAIRS_PER_STEP = 4
-_MIN_STEPS_PER_SUM = 16
+_STEPS_PER_SUM = 16
+
+# Fewest outputs for which it is used.
+_MIN_IN_PLACE = 4
 _MAX_ROW_BYTES = 2048
 
 
@@ -288,20 +290,16 @@ def _sum_of_neighbours(y: Array, order: Array) -> Array:
             total = total + first * second
         return total, None
 
-    def add_sum(total: Array, steps: Array) -> tuple[Array, None]:
-        return total + jax.lax.scan(add, zero, steps)[0], None
-
     m = order.shape[0]
     ring = jnp.append(order, order[0])
     rest = m % _PAIRS_PER_STEP
     total, _ = add(zero, ring[: rest + 1])
     starts = jnp.arange(rest, m, _PAIRS_PER_STEP)
     steps = ring[starts[:, None] + jnp.arange(_PAIRS_PER_STEP + 1)]
-    length = max(_MIN_STEPS_PER_SUM, math.isqrt(len(steps)) // 4)
-    head = len(steps) % length
-    total, _ = add_sum(total, steps[:head])
-    sums = steps[head:].reshape(-1, length, _PAIRS_PER_STEP + 1)
-    return jax.lax.scan(add_sum, total, sums)[0]
+    head = len(steps) % _STEPS_PER_SUM
+    total, _ = jax.lax.scan(add, total, steps[:head])
+    blocks = steps[head:].reshape(-1, _STEPS_PER_SUM, _PAIRS_PER_STEP + 1)
+    return total + jnp.sum(jax.lax.map(lambda b: jax.lax.scan(add, zero, b)[0], blocks), axis=0)
 
 
 def _rank_columns(
@@ -531,9 +529,11 @@ def _subsample_draws(
         assert full is not None
         keys = shuffle_keys(key, n_resamples, n)
         n_slices = Y_3d.shape[1] * Y_3d.shape[2]
-        in_place = n_slices > 1 and runs_on_cpu(X, Y_3d)
+        # A sum in float16 would lose digits, and its row count can overflow.
+        small = Y_3d.dtype.itemsize < 4 and jnp.issubdtype(Y_3d.dtype, jnp.floating)
+        in_place = n_slices >= _MIN_IN_PLACE and not small and runs_on_cpu(X, Y_3d)
         if in_place:
-            width = min(width, _MAX_ROW_BYTES // Y_3d.dtype.itemsize)
+            width = min(width, _MAX_ROW_BYTES // max(Y_3d.dtype.itemsize, 4))
         stacked = map_blocks(
             partial(
                 _subsample_estimates,
