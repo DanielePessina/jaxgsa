@@ -19,9 +19,14 @@ bootstrap resamples, as
 ``2*d_hat - mean(d_boot)`` (Plischke et al. eqn 30), where ``d_hat`` comes
 from the original sample. The same replicates give the percentile confidence
 intervals. The original sample and the bootstrap replicates run through one
-scanned path, with the original sample as replicate 0 gathered by the identity
+path, with the original sample as replicate 0 gathered by the identity
 permutation. The point estimate and its interval are therefore always computed
 under identical conventions.
+
+There are two versions of the estimator, equal up to rounding. The compiled kernel
+below works on every device and under every JAX transform. With bootstrap resamples and
+the data in the CPU's memory, :mod:`jaxgsa.borgonovo._host` takes its place, because
+it shares most of the work between the resamples.
 
 Two things are computed once and reused. The class-partition indices are built
 per parameter for every replicate, then reused by every batch of output
@@ -100,7 +105,7 @@ from jaxgsa._core.validation import (
     _zero_variance_mask,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.borgonovo import _blood
+from jaxgsa.borgonovo import _blood, _host
 from jaxgsa.borgonovo._result import BorgonovoResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -239,6 +244,16 @@ _MIN_GRID_TILE = 2
 # the faster one, so a narrow batch leaves the choice to XLA.
 _MIN_SPLIT_BATCH = 4
 
+# Fewest replicates for the NumPy version of the kernel, and, above so many classes,
+# fewest samples per class.
+_MIN_HOST_REPLICATES = 21
+_MANY_CLASSES = 16
+_MIN_HOST_CLASS = 32
+# Smallest ``bandwidth`` and ``degenerate_tol`` for it. Silverman's factor is 0.067 for a
+# million samples.
+_MIN_HOST_BANDWIDTH = 0.05
+_MIN_HOST_TOL = 1e-5
+
 # Fewest samples that still build two conditioning classes with a density
 # each. Below this there is nothing to compare.
 _MIN_KEPT = 4
@@ -260,7 +275,7 @@ def _plischke_n_classes(n_samples: int) -> int:
     return min(int(np.ceil(n_samples**exponent)), _MAX_CLASSES)
 
 
-def _kde_bandwidths(counts: Array, std: Array, bw_factor: float | None) -> Array:
+def _kde_bandwidths(counts: Any, std: Any, bw_factor: float | None) -> Any:
     """Per-class (or full-sample) KDE bandwidths.
 
     This is the single definition of the bandwidth rule. The jitted kernel
@@ -721,6 +736,60 @@ def _run_delta_kernel(
     return d, s1, degen, floored.any(axis=0)
 
 
+def _run_on_host(
+    X: Array,
+    Y_cols: Array,
+    all_idx: Any,
+    n_classes: int,
+    dims_levels: tuple[tuple[int, int], ...],
+    *,
+    grid_size: int,
+    bw_factor: float | None,
+    degenerate_tol: float,
+    degenerate_bw: float | None,
+    slice_chunk_size: int | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """Run the estimator in NumPy, or return ``None`` where the compiled kernel must run.
+
+    The parameters and the result are those of :func:`_run_delta_kernel`, with the
+    inputs, the class count and the categorical columns in place of the partition groups.
+    The indices come in the problem's column order. The two agree up to rounding.
+
+    The compiled kernel runs for arrays outside the CPU's memory. It also runs without
+    resamples, for classes of a few samples, and for a ``bandwidth`` that needs very many
+    terms. The NumPy version shares its work between the resamples, and is slower there
+    once the kernel is compiled. With a ``degenerate_tol`` near 0, the kernel gives a
+    class with one value the spread that rounding leaves, and that can end in the error
+    for a delta above 1. Here such a class has no spread, and the error would be lost.
+    """
+    found = cpu.views(X, Y_cols, all_idx)
+    levels = [n for _, n in dims_levels]
+    most = max(levels if len(levels) == X.shape[1] else [n_classes, *levels])
+    small = most > _MANY_CLASSES and X.shape[0] < _MIN_HOST_CLASS * most
+    few = all_idx.shape[0] < _MIN_HOST_REPLICATES
+    narrow = bw_factor is not None and bw_factor < _MIN_HOST_BANDWIDTH
+    if found is None or small or few or narrow or degenerate_tol < _MIN_HOST_TOL:
+        return None
+    X_host, Y_host, resamples = found
+
+    def floor(h_full: np.ndarray, step: np.ndarray) -> np.ndarray:
+        if degenerate_bw is None:
+            return np.maximum(_DEGENERATE_BW_FRACTION * h_full, step)
+        return degenerate_bw * h_full
+
+    return _host.run(
+        Y_host,
+        resamples,
+        _host.sort_inputs(X_host, n_classes, dict(dims_levels)),
+        grid_size=grid_size,
+        bandwidth=lambda size: _kde_bandwidths(size, 1.0, bw_factor),
+        degenerate_tol=degenerate_tol,
+        degenerate_floor=floor,
+        slice_chunk_size=slice_chunk_size,
+        dtype=jnp.result_type(Y_host.dtype, jnp.float32),
+    )
+
+
 def _slice_label(flat_index: int, trailing: tuple[int, ...], problem: Problem) -> str:
     """Name one flattened output column for an error message.
 
@@ -1068,12 +1137,15 @@ def analyze(
             when ``n_bootstrap > 0``. Pass ``jax.random.key(0)`` if you have
             an integer seed.
         slice_chunk_size: Number of flattened ``T*K`` output columns
-            processed together in one step. The kernel walks the columns in
-            batches of this size. ``None`` derives it from the
+            processed together in one step. ``None`` derives it from the
             transient-memory budget
-            (:func:`jaxgsa.config.set_memory_budget`) and the real class
-            layout, up to 16 columns. Pass a positive integer to override
-            it. Each column in a batch holds about three copies of the
+            (:func:`jaxgsa.config.set_memory_budget`). Pass a positive
+            integer to override it. With 20 or more bootstrap resamples and
+            the data in the CPU's memory, a step takes up to 256 columns,
+            and each column holds ``(n_bootstrap + 1) * grid_size`` elements
+            and two copies of its outputs. Otherwise a compiled kernel walks
+            the columns in batches of up to 16. Each column in such a batch
+            holds about three copies of the
             summed padded class layout ``sum_g(Dg * Mg * Pg)``. That layout
             is about ``D * N`` for continuous parameters; an imbalanced
             categorical parameter pads every level up to the largest one,
@@ -1354,35 +1426,44 @@ def analyze(
     if ctx.blood is not None:
         run_kernel = partial(_blood.run_delta_kernel, ctx=ctx)
     col_order = plan.col_order
-    d_parts, s1_parts, degen_parts = [], [], []
-    floored_cols = None
-    for idx_block, groups_block in replicate_blocks(plan):
-        if not group_shapes:
-            group_shapes = [
-                tuple(jax.ShapeDtypeStruct(a.shape, a.dtype) for a in g) for g in groups_block
-            ]
-        d_b, s1_b, degen_b, floored_b = run_kernel(
-            Y_cols,
-            idx_block,
-            groups_block,
-            col_order,
-            grid_size=grid_size,
-            bw_factor=bw_factor,
-            degenerate_tol=degenerate_tol,
-            degenerate_bw=degenerate_bw,
-            slice_chunk_size=slice_chunk_size,
+    settings: dict[str, Any] = {
+        "grid_size": grid_size,
+        "bw_factor": bw_factor,
+        "degenerate_tol": degenerate_tol,
+        "degenerate_bw": degenerate_bw,
+        "slice_chunk_size": slice_chunk_size,
+    }
+    on_host = None
+    if ctx.blood is None:
+        on_host = _run_on_host(X, Y_cols, all_idx, M, dims_levels, **settings)
+    if on_host is not None:
+        d_all, s1_all, degen_all, floored_cols = on_host
+    else:
+        d_parts, s1_parts, degen_parts = [], [], []
+        floored_cols = None
+        for idx_block, groups_block in replicate_blocks(plan):
+            if not group_shapes:
+                group_shapes = [
+                    tuple(jax.ShapeDtypeStruct(a.shape, a.dtype) for a in g) for g in groups_block
+                ]
+            d_b, s1_b, degen_b, floored_b = run_kernel(
+                Y_cols,
+                idx_block,
+                groups_block,
+                col_order,
+                **settings,
+            )
+            d_parts.append(d_b)
+            s1_parts.append(s1_b)
+            degen_parts.append(degen_b)
+            floored_cols = floored_b if floored_cols is None else floored_cols | floored_b
+            del groups_block, idx_block
+        if floored_cols is None:
+            raise RuntimeError("jaxgsa.borgonovo: no replicate block was processed.")
+        d_all, s1_all, degen_all = (
+            cpu.concatenate([cpu.readable(a) for a in parts])
+            for parts in (d_parts, s1_parts, degen_parts)
         )
-        d_parts.append(d_b)
-        s1_parts.append(s1_b)
-        degen_parts.append(degen_b)
-        floored_cols = floored_b if floored_cols is None else floored_cols | floored_b
-        del groups_block, idx_block
-    if floored_cols is None:
-        raise RuntimeError("jaxgsa.borgonovo: no replicate block was processed.")
-    d_all, s1_all, degen_all = (
-        cpu.concatenate([cpu.readable(a) for a in parts])
-        for parts in (d_parts, s1_parts, degen_parts)
-    )
     xp = np if isinstance(d_all, np.ndarray) else jnp
     if bool(floored_cols.any()):
         warnings.warn(
@@ -1495,7 +1576,13 @@ def analyze(
         if engine == "blood":
             first_note = "engine: blood"
         else:
-            cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
+            if on_host is None:
+                cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
+            else:
+                cs = slice_chunk_size or _host.column_block(
+                    N, R, grid_size, d_all.dtype.itemsize, max([M, *(n for _, n in dims_levels)])
+                )
+                cs = min(cs, T * K)
             origin = (
                 "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
             )
