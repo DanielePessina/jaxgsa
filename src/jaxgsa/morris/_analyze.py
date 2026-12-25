@@ -186,11 +186,12 @@ def _measures(
 
 @jax.jit
 def _squares_fit(ee: Array) -> Array:
-    """Whether the effects and the sums of their squares are finite, with a margin of 4.
+    """Whether no sum of squares in :func:`_count_stats` can overflow.
 
-    :func:`_count_stats` needs that. Where the squares overflow, it reports a sigma of 0.
+    A deviation from the centre is at most twice the largest effect, and a resample can
+    draw one trajectory up to ``r`` times.
     """
-    return jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+    return jnp.isfinite(ee.shape[0] * (2 * jnp.abs(ee).max()) ** 2)
 
 
 @partial(jax.jit, static_argnames=("standardize_outputs",))
@@ -468,9 +469,13 @@ def _mapped_measures(
 # trajectory only, where the gathered effects give a sigma of exactly 0.
 _MIN_COUNT_TRAJECTORIES = 32
 
+# Fewest resamples per call for which the same holds. A caller can ask for fewer.
+_MIN_COUNT_RESAMPLES = 3
+
 # A resample variance below this fraction of the mean square it comes from has
-# lost digits to the subtraction, and :func:`_repair_cancelled` computes it again.
-_CANCELLED_FRACTION = 1e-2
+# lost digits to the subtraction, and :func:`_repair_cancelled` computes it again. Effects
+# with ordinary tails give no such values, and cubed Cauchy effects 2% of them.
+_CANCELLED_FRACTION = 0.25
 
 # Bytes of effects in one call of :func:`_count_stats` on the CPU. Larger calls are no
 # faster, and the call holds six more arrays of this size.
@@ -643,8 +648,10 @@ def _bootstrap_draws(
         NumPy arrays if the analysis runs on the CPU.
     """
     n_bootstrap = resample_idx.shape[0]
-    use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(
-        _squares_fit(ee) if squares_fit is None else squares_fit
+    use_counts = (
+        ee.shape[0] >= _MIN_COUNT_TRAJECTORIES
+        and (resample_chunk_size is None or resample_chunk_size >= _MIN_COUNT_RESAMPLES)
+        and bool(_squares_fit(ee) if squares_fit is None else squares_fit)
     )
     host = cpu.view(ee)
     n_slices = int(np.prod(ee.shape[2:]))

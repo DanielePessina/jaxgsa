@@ -918,7 +918,7 @@ def test_bootstrap_of_many_outputs_in_blocks(dtype, monkeypatch):
         np.testing.assert_allclose(
             values,
             np.moveaxis(reference, 1, -1),
-            rtol=1e-3 if dtype == "float32" else 1e-11,
+            rtol=1e-4 if dtype == "float32" else 1e-11,
             atol=2e-6 if dtype == "float32" else 1e-13,
         )
 
@@ -967,6 +967,34 @@ def test_bootstrap_of_effects_whose_squares_overflow():
         (sigma, drawn.std(axis=1, ddof=1)),
     ):
         np.testing.assert_allclose(np.asarray(got)[:, 0, 0] / 1e20, want / 1e20, atol=1e-5)
+
+
+@pytest.mark.parametrize("dtype, effect", [("float32", 8.8e18), ("float64", 6.5e153)])
+def test_bootstrap_of_one_effect_whose_repeated_square_overflows(dtype, effect):
+    """The square of the effect fits, but not the sum of a resample that draws it often."""
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    rng = np.random.default_rng(0)
+    ee = rng.normal(size=(32, 1, 1, 1))
+    ee[3] = effect
+    idx = rng.integers(0, 32, size=(1000, 32))
+    drawn = (ee / effect)[idx][..., 0]
+    assert ((idx == 3).sum(axis=1) >= 5).any()
+    with jax.enable_x64(dtype == "float64"):
+        sigma = np.asarray(_bootstrap_draws(jnp.asarray(ee, dtype=dtype), idx, None)[2])
+    want = drawn.std(axis=1, ddof=1)
+    np.testing.assert_allclose(sigma[..., 0].astype("float64") / effect, want, atol=1e-6)
+
+
+@pytest.mark.parametrize("chunk", [1, 100])
+def test_float32_sigma_of_heavy_tails_keeps_its_digits(chunk):
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    rng = np.random.default_rng(1)
+    ee = (rng.standard_cauchy((100, 4, 1, 40)) ** 3).astype("float32")
+    idx = rng.integers(0, 100, size=(100, 100))
+    want = np.moveaxis(ee.astype("float64")[idx].std(axis=1, ddof=1), 1, -1)
+    np.testing.assert_allclose(_bootstrap_draws(jnp.asarray(ee), idx, chunk)[2], want, rtol=5e-6)
 
 
 def test_float32_outputs_stay_float32_under_x64():
