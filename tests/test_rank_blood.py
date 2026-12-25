@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``rank.analyze`` against JAX.
 
-Both engines get the same subsamples. The comparison tests need the
-compiled engine and are skipped without it.
+The compiled engine gets the subsamples of the JAX engine. The comparison tests need
+the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import rank
@@ -53,7 +54,8 @@ def _run(X, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
 
 def _agree(X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
     """Compare both engines, their draws and their warnings. Return the Blood result."""
-    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    with jax_draws("rank"):
+        (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
     assert a.S1.dtype == b.S1.dtype
     np.testing.assert_allclose(a.S1, b.S1, atol=atol)
     if kwargs:

@@ -1,8 +1,10 @@
 """The ``engine="blood"`` of ``optimal_transport.analyze`` against JAX.
 
-The comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap and dummy draws of the JAX engine. The
+comparison tests need the compiled engine and are skipped without it.
 """
 
+import contextlib
 import importlib
 import sys
 import warnings
@@ -12,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import optimal_transport
@@ -51,7 +54,11 @@ def _run(X, Y, engine: Any, problem=None, **kwargs: Any) -> tuple[Any, list[str]
         "tol": 1e-10,
         "verbose": False,
     } | kwargs
-    with warnings.catch_warnings(record=True) as caught:
+    same_draws = engine == "blood" and "key" in kwargs
+    with (
+        jax_draws("optimal_transport") if same_draws else contextlib.nullcontext(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
         warnings.simplefilter("always")
         # Not from the engines: two test processes share one compile cache.
         warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")

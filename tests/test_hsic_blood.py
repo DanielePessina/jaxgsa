@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``hsic.analyze`` against JAX.
 
-Both engines get the same permutations. The comparison tests need the
-compiled engine and are skipped without it.
+The compiled engine gets the permutations of the JAX engine. The comparison tests
+need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import hsic
@@ -41,7 +42,7 @@ def _compare(X, Y, tol: float = 1e-10, **kwargs: Any) -> tuple[Any, list[str]]:
     kwargs = {"n_perms": 30, "key": 0, "verbose": False} | kwargs
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with warnings.catch_warnings(record=True) as caught:
+        with jax_draws("hsic"), warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             # Not from the engines: two test processes share one compile cache.
             warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
@@ -87,15 +88,13 @@ def test_the_units_of_the_output_do_not_matter(scale):
 
 
 @needs_blood
-@pytest.mark.parametrize("impl", ["rbg", "unsafe_rbg"])
 @pytest.mark.parametrize("n", [100, 600])
-def test_the_draws_are_the_same_for_every_generator(impl, n):
-    """A batch of keys of these generators does not give the draws of each key alone."""
+def test_p_values_of_unrelated_outputs_agree(n):
+    """With p-values of 0 the permutations would not matter."""
     with jax.enable_x64(True):
         X, _ = _data(n=n)
         Y = jnp.asarray(np.random.default_rng(1).normal(size=(n, 2)))
-        got, _ = _compare(X, Y, key=jax.random.key(1, impl=impl))
-        # With p-values of 0 the draws would not matter.
+        got, _ = _compare(X, Y, key=1)
         assert got.p_values.max() > 0.1
 
 

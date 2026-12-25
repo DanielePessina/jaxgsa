@@ -29,11 +29,11 @@ source. There, `engine="blood"` raises an error that says so. It never changes t
 
 ## Methods
 
-Sobol indices, Borgonovo, PCE and HDMR bootstraps, Shapley effects from both, HSIC, VKOGA, optimal
+Sobol indices, Borgonovo, PCE and HDMR fits and bootstraps, Shapley effects from both, HSIC, VKOGA, optimal
 transport, rank and PAWN.
 Sobol, Borgonovo and PCE run in float32 or float64, as your outputs do. The others always calculate
-in float64. Sobol bootstrap intervals use another random generator than jaxgsa, so they agree
-statistically and not digit by digit.
+in float64. The kernels have their own random generator, so intervals and p-values agree with
+`engine="jax"` statistically and not digit by digit. A call compiles nothing in JAX.
 
 ### Known limit: VKOGA predictions inside `jit` and `grad`
 
@@ -68,9 +68,11 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 | Path | Contents |
 |---|---|
 | `kernels/rows.blood`, `point.blood`, `boot.blood` | Vector loops, Sobol estimates and bootstrap |
+| `kernels/check.blood`, `classes.blood`, `draws.blood`, `summary.blood` | For all methods: finite rows and variances, classes of the inputs, random rows, intervals |
 | `kernels/kde.blood`, `borgonovo.blood` | Densities on an even grid, delta and S1 |
 | `kernels/pce.blood`, `blas.blood` | PCE refits by Cholesky with their Shapley effects, and the BLAS and LAPACK calls |
-| `kernels/hdmr.blood` | Order-1 and order-2 HDMR refits from one Gram matrix per resample |
+| `kernels/pce_fit.blood` | The PCE design and its fit by QR, with the leave-one-out error |
+| `kernels/hdmr.blood`, `hdmr_fit.blood` | Order-1 and order-2 HDMR refits from one Gram matrix per resample; the bases and the first fit |
 | `kernels/hsic.blood` | HSIC from compressed kernels, permutation counts, total indices |
 | `kernels/vkoga.blood` | Choice of centres, ridge solves, evaluation of the surrogate |
 | `kernels/ot.blood` | Sinkhorn iterations, damped Newton steps, decreasing `epsilon` |

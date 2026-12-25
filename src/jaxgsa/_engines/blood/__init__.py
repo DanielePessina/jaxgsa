@@ -229,8 +229,8 @@ def intervals(draws, *, level, normal=False):
 
     Returns:
         ``(ends, mean, dropped)``: the percentiles, or twice the standard deviation, ``(2, Q)``,
-        the mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which is 0 where every
-        draw is NaN.
+        the mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which is 0 where
+        every draw is NaN.
     """
     draws = _columns(draws)
     out = np.empty((draws.shape[1], 4), draws.dtype)
@@ -470,8 +470,8 @@ def hdmr_fit(B, Y, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6, losses=Fa
         A dict, or None if a factorization failed. ``coefficients`` has the shape ``(M, columns of
         B)``. ``Sa``, ``S``, ``gain`` and ``loss`` have the shape ``(M, terms)``: the inputs, then
         the pairs. ``gain`` is the fall of the sum of squares by each term, after the terms of the
-        lower order, and ``loss`` the share of the variance that the ridge takes from it. ``mean`` has
-        the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs about
+        lower order, and ``loss`` the share of the variance that the ridge takes from it. ``mean``
+        has the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs about
         their means, of what the inputs leave and of what all terms leave. ``gain`` and
         ``squares`` are those of the outputs times ``scale``, ``(M,)``.
     """

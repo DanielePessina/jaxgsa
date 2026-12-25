@@ -1116,9 +1116,10 @@ def analyze(
             for what it is instead of surfacing later as a bandwidth
             complaint. See :mod:`jaxgsa._core.invalid`.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernel. ``"blood"`` runs a compiled CPU kernel. It uses the same
-            draws and gives the same values to within rounding. It does not
-            take ``slice_chunk_size``.
+            kernel. ``"blood"`` runs compiled CPU kernels. The estimates agree to
+            within rounding. Each engine has its own random numbers, so the intervals
+            differ by their sampling error. ``"blood"`` does not take
+            ``slice_chunk_size``.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``delta``. Pass ``False`` for a silent run.

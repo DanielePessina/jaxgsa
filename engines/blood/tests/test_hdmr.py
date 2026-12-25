@@ -133,3 +133,36 @@ def test_wrong_shapes_are_refused():
     basis, y, rows = _case()
     with pytest.raises(ValueError, match="shapes do not fit"):
         blood.hdmr(basis[:, 1:], y, rows, inputs=3)
+
+
+@pytest.mark.parametrize("n_intervals", [1, 2, 4])
+def test_the_bases_match_jaxgsa(n_intervals):
+    x = np.random.default_rng(0).random((300, 4))
+    x[0], x[1] = 0.0, 1.0
+    x[2, 0], x[3, 1] = 1.2, -0.3
+    m1 = n_intervals + 3
+    pairs = np.array(list(itertools.combinations(range(4), 2)))
+    products = np.array(list(itertools.product(range(m1), repeat=2)))
+    want = host.build_basis(*map(jnp.asarray, (x, pairs, products)), n_intervals=n_intervals)
+    np.testing.assert_allclose(blood.hdmr_basis(x, n_intervals=n_intervals), want, atol=1e-12)
+    first = blood.hdmr_basis(x, n_intervals=n_intervals, pairs=False)
+    np.testing.assert_allclose(first, want[:, : 4 * m1], atol=1e-12)
+    x[5, 2] = np.inf
+    bad = np.isnan(blood.hdmr_basis(x, n_intervals=n_intervals, pairs=False)).any(axis=0)
+    np.testing.assert_array_equal(bad, np.arange(4 * m1) % 4 == 2)
+
+
+@pytest.mark.parametrize("pairs", [False, True])
+def test_the_fit_adds_up(pairs):
+    basis, y, _ = _case(700, 3, 3)
+    basis = basis if pairs else basis[:, :15]
+    got = blood.hdmr_fit(basis, y, inputs=3)
+    sa, s, _ = blood.hdmr(basis, y, np.arange(700, dtype=np.int32)[None], inputs=3)
+    np.testing.assert_allclose(got["Sa"], sa[0], atol=1e-12)
+    np.testing.assert_allclose(got["S"], s[0], atol=1e-12)
+    fitted = basis @ got["coefficients"].T + got["mean"]
+    left = ((y - fitted) ** 2).sum(axis=0) * got["scale"] ** 2
+    np.testing.assert_allclose(got["squares"][2], left, rtol=1e-8)
+    total = ((y - y.mean(axis=0)) ** 2).sum(axis=0) * got["scale"] ** 2
+    np.testing.assert_allclose(got["squares"][0], total, rtol=1e-10)
+    np.testing.assert_allclose(got["mean"], y.mean(axis=0), rtol=1e-12)

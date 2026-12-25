@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``borgonovo.analyze`` against JAX.
 
-Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import CategoricalSpec, Problem, borgonovo
@@ -48,7 +49,8 @@ def _compare(problem, X, Y, **kwargs: Any) -> list[str]:
     if kwargs.get("n_bootstrap"):
         kwargs = {"key": 0, "keep_replicates": True, **kwargs}
     ref, ref_warnings = _run(problem, X, Y, "jax", **kwargs)
-    got, got_warnings = _run(problem, X, Y, "blood", **kwargs)
+    with jax_draws("borgonovo"):
+        got, got_warnings = _run(problem, X, Y, "blood", **kwargs)
     assert got_warnings == ref_warnings
     assert got.invalid == ref.invalid
     pairs = {

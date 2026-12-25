@@ -635,9 +635,11 @@ def analyze(
             intervals. A draw is NaN when its subsample had a constant
             output, so use ``np.nanpercentile`` on them.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
-            subsamples. It has no slice chunks, so it refuses
-            ``slice_chunk_size``. It works in float64 for float32 data too.
+            kernels. ``"blood"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. Each engine has its own random numbers, so the intervals
+            differ by their sampling error. ``"blood"`` has no slice
+            chunks, so it refuses ``slice_chunk_size``. It works in float64 for
+            float32 data too.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or

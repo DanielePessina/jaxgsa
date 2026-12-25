@@ -19,6 +19,7 @@ import pytest
 import jaxgsa
 from jaxgsa import vkoga
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa.vkoga import _analyze, _blood
 
 try:
     _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "vkoga_cv")
@@ -107,7 +108,13 @@ def test_same_grid_choice():
 
 
 @needs_blood
-def test_same_intervals():
+def test_same_intervals(monkeypatch):
+    def by_jax(seed, *sizes):
+        return (
+            (np.asarray(rows), i) for rows, i in _analyze._resamples(jax.random.key(seed), *sizes)
+        )
+
+    monkeypatch.setattr(_blood, "resamples", by_jax)
     X, Y = _data((2,))
     _compare(X, Y, gamma=5.0, ridge=1e-4, n_bootstrap=6)
 
