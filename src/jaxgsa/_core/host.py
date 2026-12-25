@@ -6,7 +6,8 @@ JAX arrays. This module is the Python side of the steps that all methods share. 
 JAX engine does not use it.
 
 :class:`Columns` answers what the shared checks ask about an array.
-:func:`draw_seed` and :func:`over_resamples` make the draws. :func:`interval` is :func:`jaxgsa._core.bootstrap.interval` on NumPy draws.
+:func:`draw_seed` and :func:`over_resamples` make the draws. :func:`interval` is
+:func:`jaxgsa._core.bootstrap.interval` on NumPy draws.
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import DROPPED_DRAW_CAUSE, warn_dropped_draws
+from jaxgsa._core.moments import scale_down
 from jaxgsa._core.result import CIInfo
-from jaxgsa._core.validation import as_key
+from jaxgsa._core.validation import YLayout, _layout_of, as_key
 
 _Results = TypeVar("_Results", np.ndarray, tuple[np.ndarray, ...])
 
@@ -37,6 +39,11 @@ def host_array(a: Any) -> np.ndarray:
     return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), copy=False)
 
 
+def promote(Y: np.ndarray) -> tuple[np.ndarray, YLayout]:
+    """Give outputs the missing axes of ``(N, T, K)``, without a copy, and name their layout."""
+    return Y.reshape(Y.shape[0], *(1,) * (3 - Y.ndim), *Y.shape[1:]), _layout_of(Y)
+
+
 def index_dtype(Y: np.ndarray) -> np.dtype[Any]:
     """Return the dtype of the indices of ``Y``, as the JAX kernels choose it."""
     return np.dtype(jnp.result_type(Y.dtype, jnp.float32))
@@ -44,7 +51,7 @@ def index_dtype(Y: np.ndarray) -> np.dtype[Any]:
 
 @dataclass(frozen=True)
 class Columns:
-    """What one pass over an array finds: its finite rows and the range and variance of each column.
+    """The finite rows of an array, and the range and the variance of each column.
 
     Every field but ``ok`` has one value per column.
 
@@ -101,9 +108,7 @@ class Columns:
 
     def overflow_scale(self) -> np.ndarray:
         """Return :func:`jaxgsa._core.moments.overflow_scale` of the columns."""
-        exponents = int(np.finfo(self.low.dtype).maxexp)
-        large = self.largest > 2.0 ** (3 * exponents // 8)
-        return np.where(large, 2.0 ** (-(5 * exponents // 8)), 1.0).astype(self.low.dtype)
+        return scale_down(np, self.largest)
 
 
 def draw_seed(key: object, method: str) -> int | None:

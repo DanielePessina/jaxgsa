@@ -1,0 +1,216 @@
+/// The HDMR fit on the full sample: the bases, and the steps of [[refit_hdmr]] with every row once.
+namespace gsablood
+
+/// The cubic B-spline over the knots 0 to 4.
+fn cubic(u: f64) -> f64 {
+    if u < 0.0 || u > 4.0 { 0.0 }
+    else if u < 1.0 { u * u * u / 6.0 }
+    else if u < 2.0 { (-3.0 * (u * u * u) + 12.0 * (u * u) - 12.0 * u + 4.0) / 6.0 }
+    else if u < 3.0 { (3.0 * (u * u * u) - 24.0 * (u * u) + 60.0 * u - 44.0) / 6.0 }
+    else { (4.0 - u) * (4.0 - u) * (4.0 - u) / 6.0 }
+}
+
+/// Fills `b` with the bases of the rows of `x`, `(n, d)`, whose values lie in `[0, 1]`, for `intervals`
+/// B-spline intervals. With `m1 = intervals + 3`, column `f d + j` is function `f` of input `j`. If `b` has
+/// room for them, the products of the functions of every two inputs follow: column
+/// `m1 d + j m1^2 + f m1 + e` is function `f` of the first input of pair `j` times function `e` of the second.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_hdmr_basis")
+pub fn hdmr_basis(x: [f64], n: u64, d: u64, intervals: u64, mut b: [f64]) -> i32 {
+    let m1 = intervals + 3
+    let (p, m2) = (m1 * d, m1 * m1)
+    if n == 0 || d == 0 || intervals == 0 || x.len() != n * d || b.len() % n != 0 { return 1 }
+    let q = b.len() / n
+    if q != p && q != p + m2 * (d * (d - 1) / 2) { return 1 }
+    let m = intervals.to_f64()
+    let step = std.num.max(1, 16384 / q)
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut b, step * q, |t: u64, mut part: [f64]| -> () {
+            for i in 0..part.len() / q {
+                let row = t * step + i
+                for j in 0..d {
+                    let v = x[row * d + j]
+                    for f in 0..m1 {
+                        let s = cubic(v * m - f.to_f64() + 3.0) * (m * m * m)
+                        // `v - v` keeps a non-finite input visible.
+                        part[i * q + f * d + j] = (if s > 0.0 { s } else { 0.0 }) + (v - v)
+                    }
+                }
+                if q > p {
+                    let at = i * q + p
+                    for j in 0..d {
+                        for l in j + 1..d {
+                            for f in 0..m1 {
+                                let left = part[i * q + f * d + j]
+                                for e in 0..m1 { part[at + f * m1 + e] = left * part[i * q + e * d + l] }
+                            }
+                            at += m2
+                        }
+                    }
+                }
+            }
+        })
+    }
+    0
+}
+
+/// Adds to `out` the variance that the ridge takes from the fit of one term, for each output: the ridge
+/// shrinks the direction `i` with the eigenvalue `w[i]` of the Gram matrix `block`, `(q, q)`, by
+/// `w[i] / (w[i] + ridge mean(diagonal))`. `moments`, `(q, m)`, is the term's basis times what the other
+/// terms leave. The part that `noise`, the variance of a row's residual, explains by chance is left out.
+/// Directions up to `floor` do not count.
+fn ridge_loss(block: [f64], moments: [f64], q: u64, ridge: f64, floor: f64, noise: [f64], mut out: [f64]) -> bool needs { Cblas } {
+    let m = out.len()
+    let vectors = block.to_vec()
+    let values: Vec<f64> = Vec.filled(q, 0.0)
+    let work: Vec<f64> = Vec.filled(34 * q, 0.0)
+    let scale: f64 = 0.0
+    for i in 0..q { scale += block[i * (q + 1)] / q.to_f64() }
+    if !eigen(mut vectors.view_of_mut(), q, mut values.view_of_mut(), mut work.view_of_mut()) { return false }
+    let (first, second) = (0.0, 0.0)
+    let along: Vec<f64> = Vec.filled(m, 0.0)
+    for i in 0..q {
+        if !(values[i] > floor) { continue }
+        let kept = values[i] / (values[i] + ridge * scale)
+        let share = 1.0 - kept * kept
+        first += share
+        second += share * share
+        fill(mut along.view_of_mut(), 0.0)
+        for j in 0..q { take(moments[j * m..(j + 1) * m], -vectors[i * q + j], mut along.view_of_mut()) }
+        for o in 0..m { out[o] += along[o] * along[o] / values[i] * share }
+    }
+    let limit = first + 3.0 * (2.0 * second).sqrt()
+    for o in 0..m { out[o] -= noise[o] * limit }
+    true
+}
+
+/// Fills `out`, `(m, terms)`, with the share of the variance that the ridge takes from each term.
+fn ridge_losses(g: Hdmr, w: Fitter, mut out: [f64]) -> bool needs { Cblas } {
+    let (p, m, m1, m2) = (g.p, g.m, g.m1, g.m2)
+    let terms = g.d + g.pairs
+    // What the first-order fit leaves: |y|^2 - 2 c' z + c' G c = |y|^2 - c' (z + r).
+    let noise = w.v.view_of().to_vec()
+    for i in 0..p { for o in 0..m { noise[o] -= w.c1[i * m + o] * (w.z[i * m + o] + w.r1[i * m + o]) } }
+    let free = g.n.to_f64() - (g.d * (m1 - 1)).to_f64()
+    for o in 0..m { noise[o] = std.f64.maximum(noise[o], 0.0) / std.f64.max(free, 1.0) }
+    for t in 0..terms {
+        let lost: Vec<f64> = Vec.filled(m, 0.0)
+        if t < g.d {
+            let block: Vec<f64> = Vec.filled(m1 * m1, 0.0)
+            let trace: f64 = 0.0
+            for f in 0..m1 {
+                copy(w.g1.view_of()[(t * m1 + f) * p + t * m1..(t * m1 + f) * p + (t + 1) * m1], mut block[f * m1..(f + 1) * m1])
+                trace += block[f * (m1 + 1)]
+            }
+            let own = w.r1.view_of()[t * m1 * m..(t + 1) * m1 * m].to_vec()
+            multiply(NO_TRANS, NO_TRANS, m1, m, m1, 1.0, block, m1, w.c1.view_of()[t * m1 * m..], m, 1.0, mut own.view_of_mut(), m)
+            let floor = 100.0 * std.f64.EPSILON * trace / m1.to_f64()
+            if !ridge_loss(block, own, m1, g.ridge, floor, noise, mut lost.view_of_mut()) { return false }
+        } else {
+            let j = t - g.d
+            let raw: f64 = 0.0
+            for f in 0..m2 { raw += w.h[(p + j * m2 + f) * (g.q + 1)] / m2.to_f64() }
+            let block = w.blocks.view_of()[j * m2 * m2..(j + 1) * m2 * m2]
+            let own = w.rhs.view_of()[j * m2 * m..(j + 1) * m2 * m]
+            if !ridge_loss(block, own, m2, g.ridge, ROOT_EPS * raw, noise, mut lost.view_of_mut()) { return false }
+        }
+        for o in 0..m { out[o * terms + t] = lost[o] / w.v[o] }
+    }
+    true
+}
+
+/// Fills `out`, `(m, terms)`, with the fall of the sum of squares that each term brings on its own, after
+/// the terms of the lower order: `2 c' z - c' G c` for the term's coefficients `c`, Gram matrix `G` and
+/// moments `z`.
+fn term_gains(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
+    let (p, m) = (g.p, g.m)
+    let terms = g.d + g.pairs
+    let cross: Vec<f64> = Vec.filled(m, 0.0)
+    let own: Vec<f64> = Vec.filled(m, 0.0)
+    for t in 0..terms {
+        fill(mut cross.view_of_mut(), 0.0)
+        fill(mut own.view_of_mut(), 0.0)
+        let first = t < g.d
+        let size = if first { g.m1 } else { g.m2 }
+        let at = (if first { t } else { t - g.d }) * size
+        let c = if first { w.c1.view_of()[at * m..(at + size) * m] } else { w.x.view_of()[at * m..(at + size) * m] }
+        let z = if first { w.z.view_of()[at * m..] } else { w.rhs.view_of()[at * m..] }
+        let block = if first { w.g1.view_of()[at * (p + 1)..] } else { w.blocks.view_of()[at * size..] }
+        multiply(NO_TRANS, NO_TRANS, size, m, size, 1.0, block, if first { p } else { size }, c, m, 0.0, mut w.bx.view_of_mut(), m)
+        add_dots(c, z, mut cross.view_of_mut())
+        add_dots(c, w.bx, mut own.view_of_mut())
+        for o in 0..m { out[o * terms + t] = 2.0 * cross[o] - own[o] }
+    }
+}
+
+/// Fills `sums`, `(3, m)`, with the sums of squares of the scaled outputs about their means, of what the
+/// first-order terms leave and of what all terms leave. `c`, `(q, m)`, holds the coefficients of all terms
+/// for the columns of `b`.
+fn sums_of_squares(b: [f64], y: [f64], c: [f64], g: Hdmr, mut w: Fitter, mut sums: [f64]) needs { Cblas } {
+    let (n, d, m, m1, p, q) = (g.n, g.d, g.m, g.m1, g.p, g.q)
+    let c1: Vec<f64> = Vec.filled(p * m, 0.0)
+    for j in 0..d {
+        for f in 0..m1 { copy(w.c1.view_of()[(j * m1 + f) * m..(j * m1 + f + 1) * m], mut c1[(f * d + j) * m..(f * d + j + 1) * m]) }
+    }
+    let left: Vec<f64> = Vec.filled(HDMR_ROWS * m, 0.0)
+    sums.fill(0.0)
+    let i: u64 = 0
+    while i < n {
+        let rows = std.num.min(HDMR_ROWS, n - i)
+        for k in 0..rows { for o in 0..m { w.b[k * m + o] = y[(i + k) * m + o] * w.scale[o] - w.mean[o] } }
+        copy(w.b, mut left.view_of_mut())
+        multiply(NO_TRANS, NO_TRANS, rows, m, p, -1.0, b[i * q..], q, c1, m, 1.0, mut left.view_of_mut(), m)
+        for k in 0..rows * m {
+            sums[k % m] += w.b[k] * w.b[k]
+            sums[m + k % m] += left[k] * left[k]
+        }
+        multiply(NO_TRANS, NO_TRANS, rows, m, q, -1.0, b[i * q..], q, c, m, 1.0, mut w.b.view_of_mut(), m)
+        for k in 0..rows * m { sums[2 * m + k % m] += w.b[k] * w.b[k] }
+        i += rows
+    }
+}
+
+/// Fits the expansion with the bases `b`, `(n, q)`, of [[hdmr_basis]] to the outputs `y`, `(n, m)`. The other
+/// arguments are those of [[hdmr]]. `c`, `(q, m)`, receives the coefficients for the columns of `b`, and `out`,
+/// for `terms` inputs and pairs:
+///   - `Sa`, `S`, the fall of the sum of squares by each term and, if `losses` is 1, the share of the
+///     variance that the ridge takes from it, each `(m, terms)`
+///   - the mean of each output, the three rows of [[sums_of_squares]] and the scale of each output, `(5, m)`.
+/// The fall and the sums of squares are those of the scaled outputs. Returns 0, 1 when a size does not match, or 2 when a
+/// factorization fails.
+@export("gsa_hdmr_fit")
+pub fn hdmr_fit(y: [f64], b: [f64], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, losses: u32, mut c: [f64], mut out: [f64]) -> i32 {
+    if n == 0 || m == 0 || d == 0 || m1 == 0 || b.len() % n != 0 { return 1 }
+    let (p, m2) = (d * m1, m1 * m1)
+    let pairs = if b.len() == n * p { 0 } else { d * (d - 1) / 2 }
+    let k = pairs * m2
+    let g = Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
+    let terms = d + pairs
+    if b.len() != n * g.q || y.len() != n * m || c.len() != g.q * m || out.len() != 4 * m * terms + 5 * m { return 1 }
+    let rows: Vec<i32> = Vec.filled(n, 0)
+    for i in 0..n { rows[i] = i.to_i32() }
+    let w = fitter(g)
+    provide { Cblas } {
+        output_moments(y, rows, g, mut w)
+        weighted_gram(b, y, g, mut w)
+        if !backfit(g, mut w) { return 2 }
+        take_first_order(g, mut w)
+        if pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return 2 }
+        write_ancova(g, mut w, mut out[0..2 * m * terms])
+        for j in 0..d {
+            for f in 0..m1 { copy(w.total.view_of()[(j * m1 + f) * m..(j * m1 + f + 1) * m], mut c[(f * d + j) * m..(f * d + j + 1) * m]) }
+        }
+        copy(w.total.view_of()[p * m..], mut c[p * m..])
+        term_gains(g, mut w, mut out[2 * m * terms..3 * m * terms])
+        out[3 * m * terms..4 * m * terms].fill(0.0)
+        if losses != 0 && !ridge_losses(g, w, mut out[3 * m * terms..4 * m * terms]) { return 2 }
+        let at = 4 * m * terms
+        sums_of_squares(b, y, c, g, mut w, mut out[at + m..at + 4 * m])
+        for o in 0..m {
+            out[at + o] = w.mean[o] / w.scale[o]
+            out[at + 4 * m + o] = w.scale[o]
+        }
+        for i in 0..g.q * m { c[i] /= w.scale[i % m] }
+    }
+    0
+}

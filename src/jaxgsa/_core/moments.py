@@ -53,9 +53,11 @@ References:
 from __future__ import annotations
 
 from functools import partial
+from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 __all__ = [
@@ -165,7 +167,18 @@ def shrink_large(x: Array, axis: int = 0) -> Array:
     return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)
 
 
-@partial(jax.jit, static_argnames=("axis",))
+def scale_down(xp: Any, largest: Array) -> Array:
+    """Return the scale of :func:`overflow_scale` for slices with this largest absolute value.
+
+    Args:
+        xp: The array module, ``jax.numpy`` or ``numpy``.
+        largest: The largest finite absolute value of each slice.
+    """
+    exponents = int(xp.finfo(largest.dtype).maxexp)
+    large = largest > 2.0 ** (3 * exponents // 8)
+    return xp.where(large, 2.0 ** -(5 * exponents // 8), 1.0).astype(largest.dtype)
+
+
 def overflow_scale(x: Array, axis: int = 0) -> Array:
     """Return 1, or a small power of 2 where the squares of ``x`` could overflow.
 
@@ -180,15 +193,20 @@ def overflow_scale(x: Array, axis: int = 0) -> Array:
         axis: The sample axis.
 
     Returns:
-        The scale, with ``axis`` removed. Undo it with :func:`undo_scale`.
+        The scale, with ``axis`` removed. Undo it with :func:`undo_scale`. It is
+        a NumPy array for a NumPy array of floats.
     """
+    if isinstance(x, np.ndarray) and np.issubdtype(x.dtype, np.floating):
+        return scale_down(np, np.max(np.abs(x), axis=axis, initial=0.0, where=np.isfinite(x)))
+    return _overflow_scale(x, axis)
+
+
+@partial(jax.jit, static_argnames=("axis",))
+def _overflow_scale(x: Array, axis: int) -> Array:
     x = jax.lax.stop_gradient(x)
     if not jnp.issubdtype(x.dtype, jnp.floating):
         return jnp.ones_like(jnp.max(x, axis=axis))
-    exponents = int(jnp.finfo(x.dtype).maxexp)
-    largest = jnp.max(jnp.abs(x), axis=axis, initial=0.0, where=jnp.isfinite(x))
-    large = largest > 2.0 ** (3 * exponents // 8)
-    return jnp.where(large, 2.0 ** -(5 * exponents // 8), 1.0).astype(x.dtype)
+    return scale_down(jnp, jnp.max(jnp.abs(x), axis=axis, initial=0.0, where=jnp.isfinite(x)))
 
 
 def undo_scale(value: Array, scale: Array, power: int = 1) -> Array:

@@ -1719,7 +1719,7 @@ def analyze(
         _N, _D, ctx.Y3[0].size, _itemsize, order=order, fit_ratio=fit_ratio, batch_size=None
     ):
         raise ValueError(
-            "jaxgsa.pce.analyze: engine='blood' does not support a fit in row batches, and "
+            f"{ctx.method}: engine='blood' does not support a fit in row batches, and "
             "this fit does not fit the memory budget in one pass. Raise the budget with "
             "jaxgsa.config.set_memory_budget, or use engine='jax'."
         )

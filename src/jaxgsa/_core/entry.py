@@ -779,15 +779,13 @@ def _prepare_on_host(
                 zero_stats=(zero_mask, zero_mask.sum()),
             )
 
-    layout = _layout_of(Y)
-    # A scalar or one column gets the missing axes. The reshape makes no copy.
-    shape = (Y.shape[0], *(1,) * (3 - Y.ndim), *Y.shape[1:])
+    Y3, layout = host.promote(Y)
     return Context(
         method=method,
         problem=problem,
         X=X,
         Y=Y,
-        Y3=Y.reshape(shape),
+        Y3=Y3,
         layout=layout,
         keep=keep,
         invalid=invalid,

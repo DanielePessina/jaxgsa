@@ -18,8 +18,7 @@ from __future__ import annotations
 import math
 import os
 import warnings
-from collections.abc import Callable, Sequence
-from functools import partial, wraps
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +28,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.dispatch import on_either
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 # The directory this package's own frames live under. A warning raised with it
@@ -37,24 +37,6 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 # or `result.shapley()` from a fit the caller already holds. A hand-counted
 # stacklevel cannot be right for all three at once.
 PACKAGE_DIR = str(Path(__file__).resolve().parent.parent) + os.sep
-
-
-def _on_either(statistic: Callable[..., Any]) -> Callable[..., Any]:
-    """Compile a function of the array module and some arrays, or run it on NumPy arrays.
-
-    The JAX engine passes JAX arrays and gets one compiled program. The compiled
-    engine passes NumPy arrays only, and then nothing is compiled.
-    """
-    jitted = jax.jit(partial(statistic, jnp))
-
-    @wraps(statistic)
-    def run(*arrays: Any) -> Any:
-        if any(isinstance(a, jax.Array) for a in arrays):
-            return jitted(*arrays)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return statistic(np, *arrays)
-
-    return run
 
 
 # A surrogate that leaves more than half the output variance unaccounted for.
@@ -210,7 +192,7 @@ LINEAR_DEPENDENCE_FACTOR = 100.0
 LINEAR_DEPENDENCE_CAP = 1e-3
 
 
-@_on_either
+@on_either
 def _finite_range(xp: Any, values: Array) -> tuple[Array, Array, Array]:
     """Count the finite entries and find their smallest and largest.
 
@@ -232,7 +214,7 @@ def _finite_range(xp: Any, values: Array) -> tuple[Array, Array, Array]:
     return xp.sum(ok), lowest, highest
 
 
-@_on_either
+@on_either
 def _cv_ratio_stats(
     xp: Any, cv_rmse: Array, std_y: Array, explained: Array | None
 ) -> tuple[Array, Array, Array, Array]:
@@ -414,7 +396,7 @@ def all_finite(*arrays: Array) -> Array:
     return jnp.all(jnp.stack([jnp.all(jnp.isfinite(a)) for a in arrays]))
 
 
-@_on_either
+@on_either
 def _input_fingerprints(xp: Any, X: Array, weights: Array) -> tuple[Array, Array]:
     """Per-column spread and a projection that identical columns share.
 
@@ -629,7 +611,7 @@ def check_gram_rank(namespace: str, pivot_share: Array, *, advice: str) -> None:
         )
 
 
-@_on_either
+@on_either
 def _non_finite_stats(
     xp: Any, coefficients: Array, cv_rmse: Array, rmse: Array, std_y: Array
 ) -> tuple[Array, Array]:

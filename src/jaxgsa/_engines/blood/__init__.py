@@ -79,6 +79,8 @@ _DOUBLE = {
     "bins": "FuFI",
     "classes": "FuIuuI",
     "hdmr": "FFIuuuuufF",
+    "hdmr_basis": "FuuuF",
+    "hdmr_fit": "FFuuuuufwFF",
     "hsic": "FFIuuuufF",
     "near_ties": "FufI",
     "ot": "FFIIIuuuwfffFF",
@@ -99,8 +101,11 @@ def _run(name, Y, d, second, *args):
     _call(name, Y, Y.shape[0] // _step(d, second), d, Y.shape[1], int(second), *args)
 
 
-def _call(name, Y, *args):
-    """Call one kernel in the precision of ``Y``; arrays become a pointer and a length."""
+def _call(name, Y, *args, may_fail=False):
+    """Call one kernel in the precision of ``Y``; arrays become a pointer and a length.
+
+    With ``may_fail``, return whether a factorization failed, which is code 2.
+    """
     kernel = getattr(
         _LIB, f"{'gsa32' if getattr(Y, 'dtype', None) == np.float32 else 'gsa'}_{name}"
     )
@@ -112,8 +117,9 @@ def _call(name, Y, *args):
             flat.append(a)
     code = kernel(*flat)
     trap = _LIB.blood_last_trap_code()
-    if code or trap:
+    if trap or code and not (may_fail and code == 2):
         raise RuntimeError(f"Blood kernel failed: code {code}, trap {trap}")
+    return code == 2
 
 
 def _step(d, second):
@@ -143,8 +149,8 @@ def scan(Y):
     """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
 
     Returns:
-        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column, ``(6, S)``:
-        the lowest and the highest value, the variance about the rounded mean, the variance, the
+        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column, ``(6,
+        S)``: the lowest and the highest value, the variance about the rounded mean, the variance, the
         number of NaN, which the range leaves out, and the largest finite size.
     """
     Y = _columns(Y)
@@ -203,9 +209,9 @@ def classes(X, rows, n_classes):
 
 
 def bins(U, edges):
-    """Return the class of each value of ``U``, ``(N, D)``, between ascending ``edges`` from 0 to 1.
+    """Return the class of each value of ``U``, ``(N, D)``.
 
-    An edge starts a class, 1 is in the last class, and a value outside gets -1.
+    The ascending ``edges`` go from 0 to 1. An edge starts a class, 1 is in the last class, and a value outside gets -1.
     """
     U = np.ascontiguousarray(U, np.float64)
     out = np.empty(U.shape[::-1], np.int32)
@@ -222,8 +228,8 @@ def intervals(draws, *, level, normal=False):
         normal: Return the standard deviation of the draws instead of the two percentiles.
 
     Returns:
-        ``(ends, mean, dropped)``: the percentiles, or twice the standard deviation, ``(2, Q)``, the
-        mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which is 0 where every
+        ``(ends, mean, dropped)``: the percentiles, or twice the standard deviation, ``(2, Q)``,
+        the mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which is 0 where every
         draw is NaN.
     """
     draws = _columns(draws)
@@ -404,8 +410,8 @@ def pce_fit(Phi, Y, active, *, ridge=None, second=True):
     Returns:
         A dict with the fields of :func:`pce` for this one fit, without the replicate axis and
         without ``margin``, and ``coefficients`` ``(M, P)``, the leave-one-out error ``loo``
-        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors ``Q`` ``(N, P)`` and ``R0`` ``(P, P)``
-        of ``Phi``.
+        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors of ``Phi``, ``Q`` ``(N, P)`` and
+        ``R0`` ``(P, P)``.
     """
     Y = _columns(Y)
     Phi = np.ascontiguousarray(Phi, Y.dtype)
@@ -430,15 +436,70 @@ def pce_fit(Phi, Y, active, *, ridge=None, second=True):
     }
 
 
+def hdmr_basis(X, *, n_intervals=2, pairs=True):
+    """Return the B-spline bases of every row, ``(N, P + pairs * m1**2)``.
+
+    ``m1 = n_intervals + 3`` is the number of functions of an input.
+
+    Args:
+        X: Inputs in [0, 1], ``(N, D)``.
+        n_intervals: B-spline intervals per input.
+        pairs: Whether the products for the pairs of inputs follow the ``P = m1 * D`` columns of
+            the inputs. Column ``f * D + j`` is function ``f`` of input ``j``.
+    """
+    X = np.ascontiguousarray(X, dtype=np.float64)
+    (n, d), m1 = X.shape, n_intervals + 3
+    out = np.empty((n, m1 * d + (m1**2 * (d * (d - 1) // 2) if pairs else 0)))
+    _call("hdmr_basis", X, n, d, n_intervals, out)
+    return out
+
+
+def hdmr_fit(B, Y, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6, losses=False):
+    """Fit an HDMR expansion of order 1 or 2 in float64.
+
+    Args:
+        B: Bases of every row from :func:`hdmr_basis`.
+        Y: Outputs ``(N, M)``.
+        inputs: Number of inputs.
+        n_intervals: B-spline intervals per input.
+        max_iter: Most backfitting sweeps.
+        ridge: Relative Tikhonov ridge.
+        losses: Whether to measure what the ridge takes from each term.
+
+    Returns:
+        A dict, or None if a factorization failed. ``coefficients`` has the shape ``(M, columns of
+        B)``. ``Sa``, ``S``, ``gain`` and ``loss`` have the shape ``(M, terms)``: the inputs, then
+        the pairs. ``gain`` is the fall of the sum of squares by each term, after the terms of the
+        lower order, and ``loss`` the share of the variance that the ridge takes from it. ``mean`` has
+        the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs about
+        their means, of what the inputs leave and of what all terms leave. ``gain`` and
+        ``squares`` are those of the outputs times ``scale``, ``(M,)``.
+    """
+    Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
+    m1, (n, m) = n_intervals + 3, Y.shape
+    pairs = 0 if B.shape[1] == m1 * inputs else inputs * (inputs - 1) // 2
+    terms = inputs + pairs
+    if inputs < 1 or B.shape != (n, m1 * inputs + m1**2 * pairs):
+        raise ValueError(f"shapes do not fit: B {B.shape}, Y {Y.shape}, inputs={inputs}")
+    c, out = np.empty((B.shape[1], m)), np.empty(4 * m * terms + 5 * m)
+    sizes = (n, m, inputs, m1, max_iter, ridge, int(losses))
+    if _call("hdmr_fit", Y, B, *sizes, c, out, may_fail=True):
+        return None
+    sa, s, gain, loss = out[: 4 * m * terms].reshape(4, m, terms)
+    mean, *squares, scale = out[4 * m * terms :].reshape(5, m)
+    return {
+        **{"coefficients": c.T, "Sa": sa, "S": s, "gain": gain, "loss": loss},
+        **{"mean": mean, "squares": np.stack(squares), "scale": scale},
+    }
+
+
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
     """Refit an HDMR expansion on row resamples and return the indices of each refit.
 
     It has order 1 or 2, and runs in float64.
 
     Args:
-        B: Bases of every row from jaxgsa's ``build_basis``, ``(N, P + pairs * m1**2)`` with
-            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``. Only the first ``P`` columns give
-            an order-1 fit, whose terms are the inputs.
+        B: Bases of every row from :func:`hdmr_basis`. Without the pairs, it is an order-1 fit.
         Y: Outputs ``(N, M)``.
         rows: Sample rows of each resample, ``(R, N)``.
         inputs: Number of inputs.
