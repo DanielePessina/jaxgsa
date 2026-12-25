@@ -9,7 +9,7 @@ compares.
 
 Usage: ``uv run --script web/build.py``. It needs Blood, see README.md. Zig brings the linker.
 
-The kernels in ``../kernels`` that need no BLAS are used after the text changes in ``RULES``. Those in
+Some kernels in ``../kernels`` are used after the text changes in ``RULES``. Those in
 ``kernels`` are for the browser only.
 """
 
@@ -23,15 +23,17 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from build import run, toolchain_folder  # noqa: E402
 
-SHARED = ("rows", "point", "boot", "kde", "borgonovo", "order", "pawn")
+SHARED = ("rows", "point", "boot", "kde", "series", "borgonovo", "order", "pawn")
 RULES = [
     ("std.tasks.par_for_chunks_mut(", "each_chunk("),
     ("std.tasks.par_map_dynamic(slices, 1, ", "each_ladder(slices, "),
     ("provide { std.tasks.PoolTasks } {", "if true {"),
     (" needs { std.tasks.Tasks }", ""),
-    # boot.blood: no BLAS, and the wrapper draws the resamples in small batches.
+    # There is no BLAS: dense.blood has a plain product. The wrapper draws the resamples in small batches.
     ("provide { std.tasks.PoolTasks, Cblas } {", "if true {"),
     (" needs { std.tasks.Tasks, Cblas }", ""),
+    (" needs { Cblas }", ""),
+    ("COST_PRODUCT: f64 = 0.02", "COST_PRODUCT: f64 = 0.1"),
     ('@export("gsa_bootstrap")\n', ""),
     ("namespace gsablood", "namespace gsawasm"),
 ]

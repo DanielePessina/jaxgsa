@@ -63,6 +63,37 @@ test "a density is the mean of its Gaussians, however narrow" (seed: u64, mut ra
     }
 }
 
+test "a series of waves gives the mean of the Gaussians" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(40) + 1
+    let points = random.pick(60) + 2
+    let x: Vec<f64> = []
+    for i in 0..n { x.push(random.pick(1000).to_f64() / 100.0) }
+    let h = 10.0 * std.f64.pow(0.03, random.pick(1001).to_f64() / 1000.0)
+    let grid = Grid { low: 0.0, step: 10.0 / (points - 1).to_f64(), points }
+    let g = wave(0.0, 10.0, h, grid)
+    assert g.first == 0 && g.last == points - 1
+    g.terms = g.needs(h) + 2 * LANES
+    let len = 2 * g.terms
+    let row: Vec<f64> = Vec.filled(len, 0.0)
+    let sum: Vec<f64> = Vec.filled(len, 0.0)
+    for v in x {
+        waves(g.w * (v - g.middle), mut row.view_of_mut())
+        for k in 0..len { sum[k] += row[k] }
+    }
+    let factor: Vec<f64> = Vec.filled(g.needs(h), 0.0)
+    damp(h * g.w, g.w / (0.5 * TWO_PI * n.to_f64()), mut factor.view_of_mut(), mut sum.view_of_mut())
+    for j in 0..points {
+        waves(g.w * (grid.step * j.to_f64() - g.middle), mut row.view_of_mut())
+        let (got, want): (f64, f64) = (0.0, 0.0)
+        for k in 0..len { got += sum[k] * row[k] }
+        for v in x {
+            let u = (grid.step * j.to_f64() - v) / h
+            want += (-0.5 * u * u).exp()
+        }
+        assert (got - want / (n.to_f64() * h * SQRT_2PI)).abs() < 1e-12 / h
+    }
+}
+
 test "the fast exponential matches the library's" (seed: u64, mut random: std.Tape) {
     let x = random.pick(1200001).to_f64() / 1000.0 - 600.0
     assert (exp_normal(x) / x.exp() - 1.0).abs() < 1e-15

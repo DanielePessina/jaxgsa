@@ -41,7 +41,7 @@ PLATFORMS = {
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
 BLAS_NAME = re.compile(r"\b(cblas_[ds]\w+|[ds](?:potrf|syev|geqrf|ormqr|orgqr)_)\b")
 
-SINGLE_MODULES = ("rows", "check", "point", "boot", "summary", "kde", "borgonovo", "blas", "pce", "pce_fit")
+SINGLE_MODULES = ("rows", "check", "point", "boot", "summary", "kde", "series", "borgonovo", "blas", "pce", "pce_fit")
 SINGLE_RULES = [
     ("std.simd.f64x4", "std.simd.f32x8"),
     ("/ 4 * 4", "/ 8 * 8"),
