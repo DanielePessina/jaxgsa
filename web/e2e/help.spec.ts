@@ -1,7 +1,7 @@
 /** The help over the page, and the walkthrough. */
 
 import AxeBuilder from "@axe-core/playwright";
-import { expect, file, labTable, Studio, test, toText } from "./helpers";
+import { expect, expectClose, file, ISHIGAMI, labTable, Studio, test, toText } from "./helpers";
 
 test("help: the header opens it, and a question mark opens the method", async ({ studio, page }) => {
   const pane = page.getByRole("dialog", { name: "Help" });
@@ -65,4 +65,37 @@ test("tour: it loads an example only when there is no table", async ({ studio, p
   await blank.button("Show me around").click();
   await expect(page.locator(".studio-tour")).toContainText("1 of 8");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Reactor");
+});
+
+test("example: the i opens its description over the table, and the results stay in use", async ({ studio, page }) => {
+  const info = page.getByRole("button", { name: "About this example" });
+  await info.click();
+  const pane = page.getByRole("dialog", { name: "Reactor" });
+  await expect(pane.locator("math")).toBeVisible();
+  await expect(pane.getByRole("cell", { name: "Residence time" })).toBeVisible();
+
+  await studio.example("Ishigami");
+  const next = page.getByRole("dialog", { name: "Ishigami" });
+  await expect(next.getByText("The computed values come from Sobol")).toBeVisible();
+  const cells = await next.getByRole("row", { name: /^x1/ }).last().getByRole("cell").allTextContents();
+  expectClose(cells.slice(1).map(Number), [ISHIGAMI.S1[0], ISHIGAMI.S1[0], ISHIGAMI.ST[0], ISHIGAMI.ST[0]], 0.08, "exact and computed");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  // The panel leaves the results free.
+  await studio.method("Sobol");
+  await expect(next).toBeVisible();
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await expect(page.locator(".studio-tour")).toContainText("1 of 8");
+  await page.keyboard.press("Escape");
+  await expect(next).toHaveCount(0);
+
+  await info.click();
+  await page.keyboard.press("Escape");
+  await expect(next).toHaveCount(0);
+  await expect(info).toBeFocused();
+
+  // A file of the user is no example.
+  await studio.open(file("mine.csv", toText(labTable())));
+  await expect(info).toHaveCount(0);
+  studio.expectClean();
 });

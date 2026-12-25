@@ -3,7 +3,7 @@
 jaxgsa studio is one page: the user's table on the left, the results on the right. It starts without a table. There are three ways to get one.
 
 - **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
-- **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The benchmark functions fill a Sobol design, and the page shows their exact indices.
+- **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The others fill a Sobol design. For the benchmark functions, the page also shows the exact indices.
 - **Generate a sampling design.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
 
 The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
@@ -80,6 +80,14 @@ PCE and Shapley are left out when an input is a linear combination of others. Th
 `HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic. "Help" and "Show me around" stand in the header, with and without a table.
 
 `tour.ts` holds the walkthrough. It uses driver.js (MIT), which loads only when the walkthrough starts. Each stop points at an element with a `data-tour` attribute. A stop without its element is left out. Without a table, the walkthrough loads the first example. It never replaces a table.
+
+## Examples
+
+`examples.ts` holds the inputs, the outputs and the model of each example. `exampleModels.ts` holds the environmental model and Campbell2D. `examples.spec.ts` compares both with a Python version.
+
+The "i" beside the name of a loaded example opens `ExamplePane.tsx`. It gives the equation, the inputs, the outputs, the exact Sobol indices where they are known, and the reference. The words are in `exampleText.ts`. The panel covers the table only, so the results stay in use.
+
+The equations are LaTeX files in `src/studio/equations/`. The build turns them into MathML with Temml (MIT, `vite.config.ts`), so the page loads no maths library. A formula with a mistake stops the build. Chrome, Firefox and Safari draw MathML themselves.
 
 ## Intervals
 

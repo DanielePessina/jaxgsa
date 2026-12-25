@@ -16,6 +16,9 @@ import { sliceOf, type MethodState } from "./useAnalyses";
 /** With more inputs than this, a row is one line high. */
 const TALL_ROWS = 6;
 
+/** The browser writes smaller numbers as "7e-7", which is not valid in these attributes. The text of the bar has the exact number. */
+const withoutPower = (v: number) => (Math.abs(v) < 1e-6 ? 0 : v);
+
 /** Shown when the mouse or the keyboard reaches the column. A touch screen has neither, so there it always shows. */
 const QUIET_ARROW = "opacity-0 group-focus-within:opacity-70 group-hover:opacity-70 [@media(hover:none)]:opacity-70";
 
@@ -116,6 +119,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
   return (
     <Meter.Root
       value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`}
+      aria-valuenow={withoutPower(value || 0)} aria-valuemin={withoutPower(bottom)} aria-valuemax={withoutPower(top > bottom ? top : bottom + 1)}
       title={known ? `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}` : undefined}
       getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}`}
       className={tall ? "grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1" : "grid items-center gap-x-2"}

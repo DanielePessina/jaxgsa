@@ -50,3 +50,17 @@ for (const name of ["Ishigami", "Linear", "Gaussian linear", "Sobol' G"]) {
     blank.expectClean();
   });
 }
+
+for (const [name, outputs] of [["Environmental model", 6], ["Campbell2D", 5]] as const) {
+  test(`start: the ${name} example comes with ${outputs} outputs and its description`, async ({ blank, page }) => {
+    await blank.example(name);
+    await blank.done();
+    expect((await blank.methods())[0]).toBe("Sobol");
+    await blank.button("About this example").click();
+    const pane = page.getByRole("dialog", { name });
+    await expect(pane.locator("math")).toBeVisible();
+    await expect(pane.getByRole("table").last().getByRole("row")).toHaveCount(outputs + 1);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    blank.expectClean();
+  });
+}

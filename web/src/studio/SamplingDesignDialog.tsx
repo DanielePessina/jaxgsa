@@ -180,7 +180,7 @@ export default function SamplingDesignDialog({ available, onMake }: { available:
   const loadExample = (id: string) => {
     const example = EXAMPLES.find((e) => e.id === id);
 
-    if (example) form.reset({ ...form.getValues(), inputs: example.inputs, outputs: [{ name: example.output }] });
+    if (example) form.reset({ ...form.getValues(), inputs: example.inputs, outputs: example.outputs.map((name) => ({ name })) });
     saveDraft(form.getValues());
   };
 
