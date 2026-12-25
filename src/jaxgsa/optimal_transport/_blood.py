@@ -120,7 +120,9 @@ def joint(
         ``_run_joint``.
     """
     columns, n = ctx.scan(), ctx.Y3.shape[0]
-    dtype = index_dtype(ctx.Y3)
+    # The division by the standard deviation gives JAX its default float type.
+    wide = (np.integer, np.bool_) if standardize_outputs else ()
+    dtype = index_dtype(ctx.Y3, *wide)
     values = kernel_outputs(ctx.Y3, ctx.method)
     # One cloud per entry of the last axis.
     clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values

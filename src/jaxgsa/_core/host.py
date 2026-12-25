@@ -44,8 +44,16 @@ def promote(Y: Any) -> tuple[np.ndarray, YLayout]:
     return Y.reshape(Y.shape[0], *(1,) * (3 - Y.ndim), *Y.shape[1:]), _layout_of(Y)
 
 
-def index_dtype(Y: np.ndarray) -> np.dtype[Any]:
-    """Return the dtype of the indices of ``Y``, as the JAX kernels choose it."""
+def index_dtype(Y: np.ndarray, *wide: type[np.generic]) -> np.dtype[Any]:
+    """Return the dtype of the indices of ``Y``, as the JAX kernels choose it.
+
+    Args:
+        Y: The outputs.
+        *wide: The integer or boolean types whose indices have the default float
+            type of JAX. For the others it is float32.
+    """
+    if any(np.issubdtype(Y.dtype, kind) for kind in wide):
+        return np.dtype(jnp.result_type(float))
     return np.dtype(jnp.result_type(Y.dtype, jnp.float32))
 
 

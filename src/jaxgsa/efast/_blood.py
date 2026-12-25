@@ -27,8 +27,8 @@ def indices_from_outputs(
     values = kernel_outputs(Y, ctx.method)
     S1, ST, flat = ctx.blood.efast(values, D, omega=omega, harmonics=harmonics, low=low)
     slice_zero = ctx.scan().zero_variance()
+    dtype = index_dtype(Y, np.int64, np.uint64)
     S1, ST = (
-        np.where(slice_zero, np.nan, a).T.reshape(*Y.shape[1:], D).astype(index_dtype(Y))
-        for a in (S1, ST)
+        np.where(slice_zero, np.nan, a).T.reshape(*Y.shape[1:], D).astype(dtype) for a in (S1, ST)
     )
     return S1, ST, flat & ~slice_zero

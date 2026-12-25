@@ -117,7 +117,7 @@ summary.
 | `batch_size` | `None` | Rows of `X` per fit batch, passed to the backend. Both backends take it. It changes the peak memory, not the indices. |
 | `slice_chunk_size` | `None` | Output slices per fit chunk, passed to the HDMR backend. The PCE backend fits every slice in one shared solve, so `slice_chunk_size` with `backend="pce"` raises `ValueError`. |
 | `verbose` | `True` | Prints the summary block shown above. |
-| `engine` | `"jax"` | `"blood"` runs the bootstrap in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `**backend_kwargs` | | Passed through unchanged to the selected backend's `analyze`: `order`, `ridge`, `fit_ratio` for PCE, `order`, `max_iter`, `n_intervals`, `ridge` for HDMR. A keyword the backend does not accept raises `TypeError`. |
 
 Python requires `**kwargs` to come last in a signature, which is why

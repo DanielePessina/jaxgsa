@@ -64,8 +64,9 @@ factorize, and `predict` on a result.
 
 An option that is not supported raises an error.
 
-The engine runs on the CPU only. It does not use a GPU and has no gradients. Functions such as
-`jaxgsa.sobol.indices`, which you can differentiate, always use JAX.
+The engine runs on the CPU only. It does not use a GPU and has no gradients.
+Functions such as `jaxgsa.sobol.indices`, which you can differentiate, always
+use JAX.
 
 ## Differences in the numbers
 
@@ -75,12 +76,13 @@ solvers stop at `tol`, so converged indices agree to about `tol`. The engine can
 converge where the JAX solver reaches `max_iter`.
 
 Each engine has its own random generator. For one `key`, the two engines draw
-different resamples and permutations. `efast` draws nothing. So confidence intervals, the p-values of
+different resamples and permutations. So confidence intervals, the p-values of
 `hsic` and `ot_dummy` agree statistically, not digit by digit. With one engine,
-the same `key` always gives the same result.
+the same `key` always gives the same result. `efast` draws nothing.
 
 `sobol`, `borgonovo`, `pce` and `shapley` with `backend="pce"` calculate in the
-precision of your outputs. The other methods calculate in float64 in the engine, also for float32 data.
+precision of your outputs. The other methods calculate in float64 in the engine,
+also for float32 data.
 
 ### Known limit: VKOGA predictions inside `jit` and `grad`
 
