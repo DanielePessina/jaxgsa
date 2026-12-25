@@ -45,7 +45,7 @@ engine only when you use it.
 | `sobol` | Point estimates and bootstrap | Estimators other than `"saltelli-jansen"`, `ci_method="gaussian"`, `keep_replicates`, `slice_chunk_size` |
 | `borgonovo` | Everything after the input checks | `slice_chunk_size` |
 | `pce` | The bootstrap. The fit stays in JAX | Calls without a bootstrap, `batch_size` |
-| `hdmr` | The bootstrap for `order=2`. The first fit stays in JAX | Other orders, calls without a bootstrap, `batch_size`, `slice_chunk_size` |
+| `hdmr` | The bootstrap. The first fit stays in JAX | Calls without a bootstrap, `batch_size`, `slice_chunk_size` |
 | `hsic` | Indices and permutation test | |
 | `vkoga` | Cross-validation, fit and surrogate evaluations | `batch_size`, `greedy_update="incremental"` |
 | `optimal_transport` | The transport costs in all three modes | |

@@ -69,7 +69,7 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 | `kernels/rows.blood`, `point.blood`, `boot.blood` | Vector loops, Sobol estimates and bootstrap |
 | `kernels/kde.blood`, `borgonovo.blood` | Densities on an even grid, delta and S1 |
 | `kernels/pce.blood`, `blas.blood` | PCE refits by Cholesky, and the BLAS and LAPACK calls |
-| `kernels/hdmr.blood` | Order-2 HDMR refits from one Gram matrix per resample |
+| `kernels/hdmr.blood` | Order-1 and order-2 HDMR refits from one Gram matrix per resample |
 | `kernels/hsic.blood` | HSIC from compressed kernels, permutation counts, total indices |
 | `kernels/vkoga.blood` | Choice of centres, ridge solves, evaluation of the surrogate |
 | `kernels/ot.blood` | Sinkhorn iterations, damped Newton steps, decreasing `epsilon` |
