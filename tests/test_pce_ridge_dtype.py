@@ -17,6 +17,7 @@ import pytest
 import jaxgsa
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pce import PCEResult
+from jaxgsa.pce._engine import DEFAULT_RIDGE_F32
 from jaxgsa.shapley import ShapleyResult
 
 D = 4
@@ -435,3 +436,76 @@ def test_float32_bootstrap_draws_of_an_offset_output(ridge):
                 )
             draws.append(np.asarray(r.ci.replicates["ST"], np.float64))
     np.testing.assert_allclose(draws[0], draws[1], atol=1e-3)
+
+
+@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"order": 6},
+        {"ridge": 0.0},
+        {"ridge": 10.0},
+        {"batch_size": 70},
+        {"batch_size": 70, "ridge": 1e-3},
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("n_outputs", [1, 40])
+def test_a_large_offset_in_float32_keeps_the_digits_of_the_indices(offset, options, n_outputs):
+    """The fit worked on Y with its offset. At -1e5, order 6, an index was wrong by 0.04.
+
+    With 40 outputs the QR forms ``Q``, and with one it does not. The reference
+    is a float64 fit of the same float32 data.
+    """
+    X = np.random.default_rng(1).random((300, 3))
+    scale = np.arange(1, n_outputs + 1)
+    y = np.sin(3 * X[:, :1]) * scale + X[:, 1:2] * X[:, 2:]
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    with jax.enable_x64(True), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_32, Y_32 = jnp.asarray(X, jnp.float32), jnp.asarray(y + offset, jnp.float32)
+        got, exact = (
+            jaxgsa.pce.analyze(problem, X_32.astype(d), Y_32.astype(d), verbose=False, **options)
+            for d in (jnp.float32, jnp.float64)
+        )
+        for name in ("S1", "ST", "S2"):
+            np.testing.assert_allclose(
+                getattr(got, name), getattr(exact, name), rtol=0, atol=1e-5, err_msg=name
+            )
+        mean = np.asarray(exact.coefficients)[..., 0]
+        np.testing.assert_allclose(np.asarray(got.coefficients)[..., 0], mean, rtol=1e-6)
+
+
+@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
+@pytest.mark.parametrize(
+    ("n", "options"),
+    [(40, {}), (15, {}), (15, {"order": 5, "fit_ratio": 1.0}), (40, {"batch_size": 20})],
+    ids=str,
+)
+def test_a_large_offset_in_float32_with_few_rows(n, options, offset):
+    """The point estimates and the draws, of which some come from a QR refit.
+
+    The reference has the ridge of the float32 default. With so few rows that
+    ridge moves the indices at a large offset, because it also shrinks the
+    constant term. That is not a rounding error.
+    """
+    X = np.random.default_rng(1).random((n, 3))
+    y = np.sin(3 * X[:, 0]) + X[:, 1] * X[:, 2]
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    boot = {"n_bootstrap": 20, "key": 0, "keep_replicates": True, "verbose": False}
+    with jax.enable_x64(True), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_32, Y_32 = jnp.asarray(X, jnp.float32), jnp.asarray(y + offset, jnp.float32)
+        got, exact = (
+            jaxgsa.pce.analyze(
+                problem, X_32.astype(d), Y_32.astype(d), ridge=ridge, **boot, **options
+            )
+            for d, ridge in ((jnp.float32, None), (jnp.float64, DEFAULT_RIDGE_F32))
+        )
+        shapley = got.shapley().Sh, exact.shapley().Sh
+    np.testing.assert_allclose(*shapley, rtol=0, atol=1e-5)
+    for name in ("S1", "ST"):
+        np.testing.assert_allclose(getattr(got, name), getattr(exact, name), rtol=0, atol=1e-5)
+        a, b = (r.ci.replicates[name] for r in (got, exact))
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-4)
