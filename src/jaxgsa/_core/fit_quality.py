@@ -27,6 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.dispatch import AnyArray, on_either
 from jaxgsa._core.warning_types import JaxgsaWarning
@@ -390,9 +391,16 @@ def warn_gram_rank_replicates(namespace: str, pivot_share: AnyArray, *, advice: 
         )
 
 
+def all_finite(*arrays: Array) -> bool:
+    """Say whether every value of every array is finite."""
+    ranges = [cpu.column_range(a) for a in arrays]
+    if any(r is None for r in ranges):
+        return bool(_all_finite(*arrays))
+    return all(r is not None and r.finite for r in ranges)
+
+
 @jax.jit
-def all_finite(*arrays: Array) -> Array:
-    """Say whether every value of every array is finite, in one compiled program."""
+def _all_finite(*arrays: Array) -> Array:
     return jnp.all(jnp.stack([jnp.all(jnp.isfinite(a)) for a in arrays]))
 
 

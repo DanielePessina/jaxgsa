@@ -382,9 +382,9 @@ class TestMultiOutput:
         # The pure core returns the same numbers at the caller's rank.
         mu, mu_star, sigma = indices(sr, Y3)
         assert mu.shape == (2, 2, sr.n_params)
-        np.testing.assert_array_equal(np.asarray(mu), np.asarray(res.mu))
-        np.testing.assert_array_equal(np.asarray(mu_star), np.asarray(res.mu_star))
-        np.testing.assert_array_equal(np.asarray(sigma), np.asarray(res.sigma))
+        np.testing.assert_allclose(mu, res.mu, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(mu_star, res.mu_star, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(sigma, res.sigma, rtol=1e-6, atol=1e-6)
 
         # Names label the dataset axes.
         problem = Problem(
@@ -725,12 +725,12 @@ class TestIndicesCore:
         assert len(out) == 3
         assert all(arr.shape == (sr.n_params,) for arr in out)
         for got, field in zip(out, ("mu", "mu_star", "sigma"), strict=True):
-            np.testing.assert_array_equal(np.asarray(got), np.asarray(getattr(result, field)))
+            np.testing.assert_allclose(got, getattr(result, field), rtol=1e-6, atol=1e-6)
 
         std_out = indices(sr, Y, standardize_outputs=True)
         std_result = analyze(sr, Y, standardize_outputs=True)
         for got, field in zip(std_out, ("mu", "mu_star", "sigma"), strict=True):
-            np.testing.assert_array_equal(np.asarray(got), np.asarray(getattr(std_result, field)))
+            np.testing.assert_allclose(got, getattr(std_result, field), rtol=1e-6, atol=1e-6)
 
         # analyze still offers the interval the core does not.
         boot = analyze(sr, Y, n_bootstrap=32, key=jax.random.key(0))

@@ -791,7 +791,10 @@ def analyze(
         zero_mask = columns.zero_variance(centred=True)
         zero_stats = zero_mask, zero_mask.sum()
     elif ctx.policy != "skip":
-        if fit_dtype != jnp.result_type(ctx.X, ctx.Y):
+        constant = ctx.constant_slices()
+        if constant is not None:
+            zero_stats = constant, constant.sum()
+        elif fit_dtype != jnp.result_type(ctx.X, ctx.Y):
             zero_stats = in_float64(_centred_zero_variance_stats_of, ctx.Y)
         else:
             zero_stats = _centred_zero_variance_stats_of(ctx.Y)
@@ -805,7 +808,7 @@ def analyze(
         )
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     if ctx.blood is None:
-        finite_inputs = bool(all_finite(X))
+        finite_inputs = all_finite(X)
     else:
         # The results have one dtype. The JAX fit promotes to the same one.
         X, Y = (a.astype(jnp.result_type(X, Y, float), copy=False) for a in (X, Y))

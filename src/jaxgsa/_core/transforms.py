@@ -12,6 +12,7 @@ from jax import Array
 from jax.scipy.special import ndtr
 from scipy import special
 
+from jaxgsa._core import cpu
 from jaxgsa._core.precision import unit_clip_bounds
 from jaxgsa._core.sampling import UNIT_CLIP
 from jaxgsa.problem import (
@@ -204,6 +205,9 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
 
     D = problem.n_params
     cols = []  # one column per dimension, stacked at the end into (N, D)
+    host = cpu.view(X)
+    # Only for float data: NumPy would cut the bounds to the type of an integer X.
+    float_host = host if host is not None and host.dtype.kind == "f" else None
 
     # CDF-to-unit-interval mapping: apply F(x) per dimension. For Gaussian
     # inputs, standardised truncation bounds a=(lo-mu)/sigma, b=(hi-mu)/sigma
@@ -219,7 +223,19 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
                 "for categorical inputs"
             )
         if isinstance(spec, UniformSpec):  # affine map (x - lo)/(hi - lo) is the CDF of U(lo, hi)
-            cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
+            if (
+                float_host is not None
+                and isinstance(spec.low, float)
+                and isinstance(spec.high, float)
+            ):
+                # The digits of the line below, without a program for each step. XLA
+                # multiplies by the reciprocal. A division differs in the last bit, and an
+                # ill-conditioned float32 fit of vkoga then moves by 4e-3.
+                one = float_host.dtype.type(1)
+                scale = one / float_host.dtype.type(spec.high - spec.low)
+                cols.append((float_host[:, d] - spec.low) * scale)
+            else:
+                cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
             continue
         if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             cols.append(family_cdf_block(X[:, d : d + 1], [spec])[:, 0])
@@ -248,7 +264,10 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
         in_range = (u >= 0.0) & (u <= 1.0)
         cols.append(jnp.where(in_range, jnp.clip(u, clip_lo, clip_hi), u))
 
-    return jnp.column_stack(cols)
+    if host is None:
+        return jnp.column_stack(cols)
+    parts = [cpu.readable(c)[:, None] for c in cols]
+    return cpu.put(cpu.concatenate(parts, axis=1), like=X)
 
 
 def _cdf_by_group(X: Array, problem: Problem) -> Array:

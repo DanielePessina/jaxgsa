@@ -69,7 +69,7 @@ import numpy as np
 import numpy.typing as npt
 from jax import Array
 
-from jaxgsa._core import bootstrap, host
+from jaxgsa._core import bootstrap, cpu, host
 from jaxgsa._core.engines import load_engine
 from jaxgsa._core.host import Columns, host_array
 from jaxgsa._core.invalid import (
@@ -355,6 +355,8 @@ class Context:
         columns: The scan of ``Y`` by that engine. It describes the rows that
             the estimator reads, except after a drop of whole units, where it
             is ``None``.
+        y_range: The lowest and the highest value of every output slice, or ``None``
+            if NumPy cannot read ``Y`` or some rows were dropped.
     """
 
     method: str
@@ -371,6 +373,7 @@ class Context:
     zero_mask: Any = None
     blood: Any = None
     columns: Columns | None = None
+    y_range: cpu.Range | None = None
 
     @property
     def xp(self) -> Any:
@@ -381,16 +384,28 @@ class Context:
         """Return the engine's scan of ``Y``. The preamble makes none under ``"skip"``."""
         return Columns.of(self.blood, self.Y) if self.columns is None else self.columns
 
+    def constant_slices(self) -> np.ndarray | None:
+        """Return which output slices are constant, for a method that divides by a variance.
+
+        ``None`` means that the range of ``Y`` cannot decide it: there is none, or a slice
+        varies so little that its variance could be 0 in the dtype.
+        """
+        return None if self.y_range is None else self.y_range.zero_variance()
+
     def interval(self, points: Mapping[str, Any], draws: Mapping[str, Any], **options: Any) -> Any:
         """Call :func:`jaxgsa._core.bootstrap.interval`, or its NumPy version for this engine."""
         if self.blood is None:
-            return bootstrap.interval(points, draws, **options)
+            return bootstrap.interval(points, draws, like=cpu.placed(self.Y, self.X), **options)
         return host.interval(self.blood, points, draws, **options)
+
+    def to_device(self, value: Any) -> Array:
+        """Bring one result field to the device of the data, if the caller chose one."""
+        return to_device(value, like=cpu.placed(self.Y, self.X))
 
     def mean_of_draws(self, draws: Any) -> Any:
         """Return the mean over the resamples, the first axis, without the NaN draws."""
         if self.blood is None:
-            return jnp.nanmean(draws, axis=0)
+            return bootstrap.mean_of_draws(draws)
         return host.mean_of_draws(self.blood, draws)
 
     def report_dropped_draws(
@@ -401,9 +416,8 @@ class Context:
         method: str | None = None,
         **options: Any,
     ) -> None:
-        """Call :func:`jaxgsa._core.bootstrap.report_dropped_draws`, or its NumPy version."""
-        module = bootstrap if self.blood is None else host
-        module.report_dropped_draws(method or self.method, draws, n_bootstrap, **options)
+        """Call :func:`jaxgsa._core.bootstrap.report_dropped_draws`."""
+        bootstrap.report_dropped_draws(method or self.method, draws, n_bootstrap, **options)
 
     def squeeze(self, arr: Any, *, n_trailing: int = 1) -> Any:
         """Undo the promotion :func:`prepare` applied, for one result field.
@@ -611,6 +625,12 @@ def prepare(
         else:
             Y = expand(Y)
 
+    # One NumPy scan of the lowest and the highest value answers both questions
+    # about clean data in the CPU's memory: is every value finite, and does an
+    # output vary. Where it does not, the check below reads the rows.
+    ranges = None
+    if policy != "skip":
+        ranges = [cpu.column_range(a) for a in (Y, X, *extra_arrays.values()) if a is not None]
     keep, invalid = check_invalid(
         policy=policy,
         method=method,
@@ -619,6 +639,7 @@ def prepare(
         Y=Y,
         X=X,
         extras=extra_arrays.values(),
+        known_finite=ranges is not None and all(r is not None and r.finite for r in ranges),
         unit_of_row=unit_of_row,
         unit_stride=unit_stride,
         row_labels=row_labels,
@@ -635,7 +656,7 @@ def prepare(
             X = X[mask]
         extra_arrays = {name: a[mask] for name, a in extra_arrays.items()}
 
-    zero_stats: tuple[Array, Array] | None = None
+    zero_stats: tuple[Any, Any] | None = None
     check_zero = warn_zero_variance and policy != "skip"
     # The warning has to see what the estimator will see. For a grouped
     # unit the caller has not compacted yet, so the surviving rows are
@@ -644,7 +665,12 @@ def prepare(
     Y_kept = Y
     if check_zero and unit_of_row is not None and not keep.all():
         Y_kept = Y[np.asarray(keep)[unit_of_row]]
-    if check_zero and Y_kept is Y:
+    y_range = ranges[0] if ranges and keep.all() else None
+    constant = None if y_range is None else y_range.zero_variance()
+    if check_zero and constant is not None:
+        Y3, layout = _prepare_Y(Y)
+        zero_stats = (constant, constant.sum())
+    elif check_zero and Y_kept is Y:
         # Promotion and the zero-variance scan share one compiled program,
         # so the first call compiles once instead of once per eager op.
         Y3_new, mask, count = _promote_with_zero_stats(Y)
@@ -684,6 +710,7 @@ def prepare(
         extra=extra_arrays,
         deferred_expand=deferred_expand,
         zero_mask=None if zero_stats is None else zero_stats[0],
+        y_range=y_range,
     )
 
 

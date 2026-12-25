@@ -20,7 +20,7 @@ import numpy as np
 from jax import Array
 from jax.core import Tracer
 
-from jaxgsa._core import moments
+from jaxgsa._core import cpu, moments
 from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.warning_types import JaxgsaWarning
 
@@ -69,11 +69,11 @@ class YLayout(Enum):
         Returns:
             The array with the inserted singleton axes removed.
         """
-        tail = (slice(None),) * n_trailing
+        at = arr.ndim - n_trailing  # the first axis after K
         if self is YLayout.SCALAR:
-            return arr[(Ellipsis, 0, 0) + tail]
+            return _reshape_without_copy(arr, arr.shape[: at - 2] + arr.shape[at:])
         if self is YLayout.MULTI_OUTPUT:
-            return arr[(Ellipsis, 0, slice(None)) + tail]
+            return _reshape_without_copy(arr, arr.shape[: at - 2] + arr.shape[at - 1 :])
         return arr
 
 
@@ -115,7 +115,7 @@ def _validate_x(problem: Problem, X: AnyArray) -> None:
         )
 
 
-def to_device(a: object) -> Array:
+def to_device(a: object, *, like: Any = None) -> Array:
     """Bring an array-like onto the device without compiling a copy.
 
     ``jnp.asarray`` on a NumPy array stages a small compiled program
@@ -126,6 +126,8 @@ def to_device(a: object) -> Array:
 
     Args:
         a: Anything ``jnp.asarray`` accepts.
+        like: An array whose device a NumPy array goes to, see
+            :func:`jaxgsa._core.cpu.put`. ``None`` means the default device.
 
     Returns:
         The array on the device, in the dtype ``jnp.asarray`` would give it.
@@ -136,7 +138,7 @@ def to_device(a: object) -> Array:
         target = jax.dtypes.canonicalize_dtype(a.dtype)
         if target != a.dtype:
             a = np.asarray(a, dtype=target)
-        return jax.device_put(a)
+        return cpu.put(a, like=like)
     return jnp.asarray(a)
 
 
@@ -1080,7 +1082,7 @@ def as_key(key: object, method: str) -> Array | None:
     if key is None:
         return None
     if isinstance(key, int | np.integer) and not isinstance(key, bool | np.bool_):
-        return jax.random.key(int(key))
+        return cpu.seed_key(int(key))
     dtype = getattr(key, "dtype", None)
     if isinstance(key, jax.Array | np.ndarray) and dtype is not None:
         if jnp.issubdtype(dtype, jax.dtypes.prng_key) or dtype == np.uint32:

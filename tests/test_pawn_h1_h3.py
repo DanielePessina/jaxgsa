@@ -85,6 +85,7 @@ def test_count_cumsum_is_int32_and_exact() -> None:
 @pytest.mark.parametrize("statistic", ["median", "max"])
 def test_bootstrap_from_counts_equals_the_gathered_resample(dtype, statistic, monkeypatch):
     """Tied outputs, excluded rows, an empty bin and a bin with one row included."""
+    from jaxgsa._core.bootstrap import chain_keys, draw_rows
     from jaxgsa.pawn import _analyze
 
     with jax.enable_x64(dtype == "float64"):
@@ -96,11 +97,11 @@ def test_bootstrap_from_counts_equals_the_gathered_resample(dtype, statistic, mo
         bins[:40, 1] = -1
         bins[bins[:, 2] == 3, 2] = 4
         bins[7, 2] = 3
-        keys = _analyze._bootstrap_subkeys(jax.random.key(0), 12)
+        keys = chain_keys(jax.random.key(0), 12)
         got = _analyze._boot_columns(jnp.asarray(bins), jnp.asarray(Y, dtype), keys, 5, statistic)
         assert got.dtype == dtype
         for r, key in enumerate(keys):
-            rows = np.asarray(jax.random.randint(key, (n,), 0, n, dtype=jnp.int32))
+            rows = np.asarray(draw_rows(key, n))
             ks = _analyze._ks_columns(jnp.asarray(bins[rows]), jnp.asarray(Y[rows], dtype), 5)
             want = _analyze._aggregate_ks(ks, statistic)
             np.testing.assert_allclose(got[r], want, atol=3e-7 if dtype == "float32" else 1e-14)

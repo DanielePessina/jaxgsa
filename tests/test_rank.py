@@ -489,7 +489,8 @@ def test_subsample_order_matches_a_stable_argsort(ties, packed, monkeypatch):
     X = jnp.asarray(X)
     rows = jnp.asarray(rng.permutation(200)[:160])
     full = _analyze._full_order(X)
-    assert bool(full.small_ties) is (ties != "large")
+    assert (full.tied is not None) is (ties == "small")
+    assert (full.ranks is not None) is (ties == "large")
     np.testing.assert_array_equal(
         _analyze._subsample_order(X, full, rows), jnp.argsort(X[rows], axis=0, stable=True)
     )

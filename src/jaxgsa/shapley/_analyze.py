@@ -1063,11 +1063,11 @@ def _with_intervals(
     if blood is None:
         Y_3d, layout = _prepare_Y(Y_kept)
         draws = _bootstrap_indices(problem, X_kept, Y_3d, key, **options)
-        summarize, report = interval, report_dropped_draws
+        summarize = interval
     else:
         Y_3d, layout = promote(Y_kept)
         draws = _blood_draws(blood, problem, X_kept, Y_3d, key, **options)
-        summarize, report = partial(host.interval, blood), host.report_dropped_draws
+        summarize = partial(host.interval, blood)
     # The leading replicate axis survives the squeeze, which addresses the
     # T/K axes from the end.
     points = {name: getattr(result, name) for name in _INDEX_FIELDS}
@@ -1080,7 +1080,7 @@ def _with_intervals(
         n_bootstrap=n_bootstrap,
         keep_replicates=keep_replicates,
     )
-    report("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
+    report_dropped_draws("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
     return dataclasses.replace(
         result,
         **{f"{name}_conf": to_device(confs[name]) for name in _INDEX_FIELDS},

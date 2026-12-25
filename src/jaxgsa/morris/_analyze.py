@@ -24,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
@@ -53,7 +54,6 @@ from jaxgsa._core.validation import (
     _prepare_Y,
     _standardize_outputs,
     _validate_output,
-    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.morris import _blood
@@ -181,6 +181,24 @@ def _measures(
     ee = _elementary_effects(Y, idx_after, idx_before, delta)  # (r, D, T, K)
     mu, mu_star, sigma = _stats_from_ee(ee)  # each (T, K, D)
     return ee, mu, mu_star, sigma
+
+
+@jax.jit
+def _squares_fit(ee: Array) -> Array:
+    """Whether the effects and the sums of their squares are finite, with a margin of 4.
+
+    :func:`_count_stats` needs that. Where the squares overflow, it reports a sigma of 0.
+    """
+    return jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+
+
+@partial(jax.jit, static_argnames=("standardize_outputs",))
+def _measures_for_bootstrap(
+    Y: Array, idx_after: Any, idx_before: Any, delta: Any, standardize_outputs: bool
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Return the arrays of :func:`_measures` and :func:`_squares_fit`, from one program."""
+    ee, mu, mu_star, sigma = _measures(Y, idx_after, idx_before, delta, standardize_outputs)
+    return ee, mu, mu_star, sigma, _squares_fit(ee)
 
 
 @lru_cache(maxsize=None)
@@ -326,12 +344,12 @@ def _slice_chunk(Y3: Array, start: Array | int, width: int) -> Array:
 
 def _chunked_measures(
     Y3: Array,
-    idx_after: Array,
-    idx_before: Array,
-    delta: Array,
+    idx_after: Any,
+    idx_before: Any,
+    delta: Any,
     standardize_outputs: bool,
     width: int,
-    on_chunk: Callable[[Array], None] | None = None,
+    on_chunk: Callable[[Array, Array], None] | None = None,
 ) -> tuple[Array, Array, Array]:
     """Compute the screening measures ``width`` output slices at a time.
 
@@ -350,34 +368,32 @@ def _chunked_measures(
         standardize_outputs: As in :func:`analyze`.
         width: Slices per chunk.
         on_chunk: Called with the effects of each chunk's real slices,
-            shape ``(r, D, actual, 1)``, in slice order. The bootstrap uses
-            it to resample one chunk at a time.
+            shape ``(r, D, actual, 1)``, in slice order, and with the flag of
+            :func:`_measures_for_bootstrap`. The bootstrap uses it to resample
+            one chunk at a time.
 
     Returns:
         ``(mu, mu_star, sigma)``, each shape ``(T, K, D)``.
     """
     _, T, K = Y3.shape
     total = T * K
-    mu_parts: list[Array] = []
-    mu_star_parts: list[Array] = []
-    sigma_parts: list[Array] = []
+    parts: list[tuple[Any, ...]] = []
     for start in range(0, total, width):
         actual = min(width, total - start)
         # Where the clamped gather put this chunk's first real slice.
         offset = start - min(start, total - width)
         real = slice(offset, offset + actual)
         Yc = _slice_chunk(Y3, start, width)
-        ee, mu, mu_star, sigma = _measures(Yc, idx_after, idx_before, delta, standardize_outputs)
+        ee, *measures, squares_fit = _measures_for_bootstrap(
+            Yc, idx_after, idx_before, delta, standardize_outputs
+        )
         if on_chunk is not None:
-            on_chunk(ee[:, :, real])
-        mu_parts.append(mu[real])  # (actual, 1, D)
-        mu_star_parts.append(mu_star[real])
-        sigma_parts.append(sigma[real])
-    return (
-        jnp.concatenate(mu_parts).reshape(T, K, -1),
-        jnp.concatenate(mu_star_parts).reshape(T, K, -1),
-        jnp.concatenate(sigma_parts).reshape(T, K, -1),
+            on_chunk(ee if actual == width else ee[:, :, real], squares_fit)
+        parts.append(tuple(cpu.readable(a)[real] for a in measures))  # each (actual, 1, D)
+    mu, mu_star, sigma = (
+        cpu.concatenate(list(p)).reshape(T, K, -1) for p in zip(*parts, strict=True)
     )
+    return mu, mu_star, sigma
 
 
 @partial(jax.jit, static_argnames=("standardize_outputs", "width"))
@@ -524,8 +540,8 @@ def _resample_width(
 
 
 def _bootstrap_draws(
-    ee: Array, resample_idx: Array, resample_chunk_size: int | None
-) -> tuple[Array, Array, Array]:
+    ee: Array, resample_idx: Any, resample_chunk_size: int | None, squares_fit: Any = None
+) -> tuple[Any, Any, Any]:
     """Bootstrap the screening measures over trajectories.
 
     Args:
@@ -533,15 +549,15 @@ def _bootstrap_draws(
         resample_idx: Trajectory index sets, shape ``(R, r)``.
         resample_chunk_size: The caller's resamples per call, or ``None`` to
             derive one from the memory budget.
+        squares_fit: :func:`_squares_fit` of ``ee``, if the caller has it.
 
     Returns:
-        ``(mu, mu_star, sigma)`` draws, each shape ``(R, T, K, D)``.
+        ``(mu, mu_star, sigma)`` draws, each shape ``(R, T, K, D)``. They are
+        NumPy arrays if the analysis runs on the CPU.
     """
     n_bootstrap = resample_idx.shape[0]
-    # The counts kernel needs finite effects, and finite sums of their squares.
-    # Where the squares overflow, it would report a sigma of 0.
     use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(
-        jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+        _squares_fit(ee) if squares_fit is None else squares_fit
     )
     cs = _resample_width(
         ee.shape,
@@ -550,33 +566,25 @@ def _bootstrap_draws(
         resample_chunk_size,
         _count_temp_bytes if use_counts else _resample_temp_bytes,
     )
-    mu_parts: list[Array] = []
-    mu_star_parts: list[Array] = []
-    sigma_parts: list[Array] = []
+    resample_idx = cpu.readable(resample_idx)
+    parts: list[tuple[Any, ...]] = []
     for start in range(0, n_bootstrap, cs):
-        end = min(start + cs, n_bootstrap)
-        n_real = end - start
-        idx_chunk = resample_idx[start:end]
+        n_real = min(cs, n_bootstrap - start)
+        idx_chunk = resample_idx[start : start + cs]
         if n_real < cs:
-            # Pad the final ragged chunk back up to cs so _resample_stats
-            # compiles one shape only. The padding rows are sliced off.
-            pad = jnp.broadcast_to(idx_chunk[:1], (cs - n_real, idx_chunk.shape[1]))
-            idx_chunk = jnp.concatenate([idx_chunk, pad], axis=0)
+            # Fill the last chunk with copies of its last row, so that the kernel
+            # compiles for one shape only. The copies are sliced off.
+            idx_chunk = resample_idx[np.minimum(np.arange(start, start + cs), n_bootstrap - 1)]
         if use_counts:
-            counts = resample_counts(np.asarray(idx_chunk), ee.shape[0])
-            m, ms, sd, cancelled = _count_stats(jnp.asarray(counts, dtype=ee.dtype), ee)
+            counts = resample_counts(np.asarray(idx_chunk), ee.shape[0]).astype(ee.dtype)
+            *found, cancelled = _count_stats(counts, ee)
             # Effects that cancel in one chunk do so in most others.
             use_counts = not bool(cancelled)
         if not use_counts:
-            m, ms, sd = _resample_stats(idx_chunk, ee)
-        mu_parts.append(m[:n_real])
-        mu_star_parts.append(ms[:n_real])
-        sigma_parts.append(sd[:n_real])
-    return (
-        jnp.concatenate(mu_parts),
-        jnp.concatenate(mu_star_parts),
-        jnp.concatenate(sigma_parts),
-    )
+            found = _resample_stats(idx_chunk, ee)
+        parts.append(tuple(cpu.readable(a)[:n_real] for a in found))
+    mu, mu_star, sigma = (cpu.concatenate(list(p)) for p in zip(*parts, strict=True))
+    return mu, mu_star, sigma
 
 
 class MorrisIndices(NamedTuple):
@@ -682,8 +690,8 @@ def indices(
 
 
 def _reindex_after_drop(
-    samples: MorrisSamples, keep: np.ndarray, xp: Any = jnp
-) -> tuple[Any, Any, Any]:
+    samples: MorrisSamples, keep: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rebuild the elementary-effect bookkeeping against the compacted layout.
 
     Removing whole trajectories shifts every later block down, so the global
@@ -694,34 +702,24 @@ def _reindex_after_drop(
     Args:
         samples: Sampling metadata with the original bookkeeping.
         keep: Boolean mask of shape ``(r,)``, True for surviving trajectories.
-        xp: ``jax.numpy``, or ``numpy`` for NumPy arrays.
 
     Returns:
         ``(idx_after, idx_before, delta)``, re-indexed and restricted to the
         surviving trajectories. All three are unchanged when nothing is
         dropped.
     """
-    if keep.all():
-        return (
-            xp.asarray(samples.ee_idx_after),
-            xp.asarray(samples.ee_idx_before),
-            xp.asarray(samples.ee_delta),
-        )
-
     idx_after = np.asarray(samples.ee_idx_after)
     idx_before = np.asarray(samples.ee_idx_before)
     delta = np.asarray(samples.ee_delta)
+    if keep.all():
+        return idx_after, idx_before, delta
     rows_per_traj = samples.n_params + 1
     kept = np.flatnonzero(keep)
     old_offsets = (idx_after // rows_per_traj) * rows_per_traj
     local_after = idx_after - old_offsets
     local_before = idx_before - old_offsets
     new_offsets = np.arange(len(kept))[:, None] * rows_per_traj
-    return (
-        xp.asarray(local_after[kept] + new_offsets),
-        xp.asarray(local_before[kept] + new_offsets),
-        xp.asarray(delta[kept]),
-    )
+    return local_after[kept] + new_offsets, local_before[kept] + new_offsets, delta[kept]
 
 
 def analyze(
@@ -929,7 +927,7 @@ def analyze(
     Y = ctx.Y3
     keep, invalid = ctx.keep, ctx.invalid
 
-    idx_after, idx_before, delta = _reindex_after_drop(samples, keep, ctx.xp)
+    idx_after, idx_before, delta = _reindex_after_drop(samples, keep)
     if not keep.all():
         trailing = Y.shape[1:]
         grouped = Y.reshape(r, rows_per_traj, *trailing)
@@ -995,12 +993,12 @@ def analyze(
             # with the same resample sets, so its draws equal the unchunked ones.
             if ctx.deferred_expand is not None:
                 Y = ctx.deferred_expand(Y)
-            boot_parts: list[tuple[Array, Array, Array]] = []
+            boot_parts: list[tuple[Any, Any, Any]] = []
 
-            def _boot_chunk(ee_chunk: Array) -> None:
+            def _boot_chunk(ee_chunk: Array, squares_fit: Array) -> None:
                 if resample_idx is not None:
                     boot_parts.append(
-                        _bootstrap_draws(ee_chunk, resample_idx, resample_chunk_size)
+                        _bootstrap_draws(ee_chunk, resample_idx, resample_chunk_size, squares_fit)
                     )
 
             mu, mu_star, sigma = _chunked_measures(
@@ -1008,16 +1006,9 @@ def analyze(
             )
             if boot_parts:
                 # Each part is (R, actual, 1, D); join the slices, then restore (T, K).
-                draws = (
-                    jnp.concatenate([p[0] for p in boot_parts], axis=1).reshape(
-                        n_bootstrap, T, K, -1
-                    ),
-                    jnp.concatenate([p[1] for p in boot_parts], axis=1).reshape(
-                        n_bootstrap, T, K, -1
-                    ),
-                    jnp.concatenate([p[2] for p in boot_parts], axis=1).reshape(
-                        n_bootstrap, T, K, -1
-                    ),
+                draws = tuple(
+                    cpu.concatenate(list(p), axis=1).reshape(n_bootstrap, T, K, -1)
+                    for p in zip(*boot_parts, strict=True)
                 )
         else:
             if (
@@ -1047,11 +1038,11 @@ def analyze(
                     # still the raw promoted rows; expanding here is exactly what
                     # prepare would have done under any other policy.
                     Y = ctx.deferred_expand(Y)
-                ee, mu, mu_star, sigma = _measures(
+                ee, mu, mu_star, sigma, squares_fit = _measures_for_bootstrap(
                     Y, idx_after, idx_before, delta, standardize_outputs
                 )
-            if resample_idx is not None:
-                draws = _bootstrap_draws(ee, resample_idx, resample_chunk_size)
+                if resample_idx is not None:
+                    draws = _bootstrap_draws(ee, resample_idx, resample_chunk_size, squares_fit)
 
     points: dict[str, Any] = {"mu": mu, "mu_star": mu_star, "sigma": sigma}
     points = {name: ctx.squeeze(value) for name, value in points.items()}
@@ -1069,13 +1060,13 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        confs = {name: to_device(value) for name, value in ends.items()}
+        confs = {name: ctx.to_device(value) for name, value in ends.items()}
         ctx.report_dropped_draws(named_draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
 
     result = MorrisResult(
-        mu=to_device(points["mu"]),
-        mu_star=to_device(points["mu_star"]),
-        sigma=to_device(points["sigma"]),
+        mu=ctx.to_device(points["mu"]),
+        mu_star=ctx.to_device(points["mu_star"]),
+        sigma=ctx.to_device(points["sigma"]),
         problem=samples.problem,
         invalid=invalid,
         mu_conf=confs["mu"],

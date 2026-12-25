@@ -21,6 +21,7 @@ import jax
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.precision import is_traced, runs_on_cpu
 
@@ -158,9 +159,20 @@ def run_tasks(fn: Callable[[_A], _T], tasks: Sequence[_A], workers: int) -> list
 
 
 @partial(jax.jit, static_argnames=("size",))
-def _block(rows: _A, start: Array, size: int) -> _A:
+def _block_in_jax(rows: _A, start: int, size: int) -> _A:
     """Return ``size`` entries of every leaf from ``start``, along the first axis."""
     return jax.tree.map(lambda x: jax.lax.dynamic_slice_in_dim(x, start, size), rows)
+
+
+def _block(rows: _A, start: int, size: int) -> _A:
+    """Do the work of :func:`_block_in_jax`, without a program where NumPy reads ``rows``."""
+    leaves, tree = jax.tree.flatten(rows)
+    found = cpu.views(*leaves)
+    if found is None:
+        return _block_in_jax(rows, start, size)
+    # A JAX array, because NumPy promotes mixed types by other rules.
+    parts = [cpu.put(new[start : start + size], like=old) for new, old in zip(found, leaves)]
+    return jax.tree.unflatten(tree, parts)
 
 
 def map_blocks(
@@ -199,13 +211,13 @@ def map_blocks(
     starts = range(0, n, size)
     # The last block ends at the last item, so it can repeat items of the block
     # before it. All blocks have one size and share one compiled program.
-    tasks = [np.int32(min(start, n - size)) for start in starts]
+    tasks = [min(start, n - size) for start in starts]
     parts = run_tasks(lambda start: fn(*operands, _block(rows, start, size)), tasks, workers)
     repeated = len(starts) * size - n
 
     def join(*blocks: Array) -> Array:
         host = [np.asarray(b) for b in blocks]
         joined = np.concatenate([*host[:-1], host[-1][repeated:]])
-        return jax.device_put(joined, blocks[0].sharding if blocks[0].committed else None)
+        return cpu.put(joined, like=blocks[0])
 
     return jax.tree.map(join, *parts)
