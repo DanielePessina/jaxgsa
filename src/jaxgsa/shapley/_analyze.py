@@ -610,11 +610,10 @@ def _blood_draws(
     from jaxgsa.pce._engine import build_multi_index
 
     kwargs = {"order": 3, "ridge": None, "fit_ratio": 0.5} | backend_kwargs
-    # One scale per output keeps the squares of very large values finite, and cancels.
     operands = _bootstrap_operands(
         problem,
         X,
-        Y_3d * overflow_scale(Y_3d),
+        Y_3d,
         order=kwargs["order"],
         fit_ratio=kwargs["fit_ratio"],
     )

@@ -139,6 +139,42 @@ def test_a_resample_that_needs_a_qr_agrees():
 
 
 @needs_blood
+@pytest.mark.parametrize("options", [PCE, HDMR], ids=str)
+@pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
+def test_one_very_large_value_leaves_the_other_resamples_alone(options, dtype, outlier):
+    """A resample without that value must not take its scale: its squares would underflow."""
+    with jax.enable_x64(dtype == "float64"):
+        X, Y = _data((2,), dtype)
+        Y = Y.at[7, 0].set(outlier)
+        got, _ = _compare(X, Y, tol=1e-9 if dtype == "float64" else 1e-4, **options)
+        assert np.isfinite(got.ci.replicates["Sh"]).all()
+
+
+@needs_blood
+@pytest.mark.parametrize("ridge", [None, 1e-3])
+def test_a_large_offset_in_float32_keeps_its_digits(ridge):
+    with jax.enable_x64(True):
+        X, Y = _data((2,), "float32")
+        got, exact = (
+            shapley.analyze(
+                jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)}),
+                X.astype(dtype),
+                (Y + jnp.float32(1e4)).astype(dtype),
+                ridge=ridge or 1e-8,
+                n_bootstrap=12,
+                key=0,
+                engine=engine,
+                keep_replicates=True,
+                verbose=False,
+            )
+            for engine, dtype in (("blood", "float32"), ("jax", "float64"))
+        )
+        for name in FIELDS:
+            draws, want = (r.ci.replicates[name] for r in (got, exact))
+            np.testing.assert_allclose(draws, want, atol=1e-5, rtol=0)
+
+
+@needs_blood
 def test_a_correlated_problem_agrees():
     with jax.enable_x64(True):
         X, Y = _data((2,))

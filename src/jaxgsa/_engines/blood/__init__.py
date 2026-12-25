@@ -69,7 +69,7 @@ _BOTH = {
     "bootstrap": "FuuuwuufFF",
     "draws": "FuuuwFF",
     "borgonovo": "FuuuuIUILufffF",
-    "pce": "FFFIBuuuufF",
+    "pce": "FFFIBuuuuufF",
 }
 _DOUBLE = {
     "hdmr": "FFIuuuuufF",
@@ -224,7 +224,7 @@ def borgonovo(
     )
 
 
-def pce(Q, R0, Y, rows, active, *, ridge=None):
+def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
     """Refit a polynomial chaos expansion on row resamples and return the indices of each refit.
 
     Args:
@@ -234,10 +234,12 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         rows: Sample rows of each resample, ``(R, N)``.
         active: Whether each term holds each input, ``(P, D)``.
         ridge: Tikhonov parameter, or None for jaxgsa's default rule.
+        second: Whether to return ``S2``, by far the largest array for many inputs.
 
     Returns:
         ``(S1, ST, S2, share, ratio, margin, Sh)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M,
-        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``Sh`` holds the Shapley effects:
+        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``S2`` is None without
+        ``second``. ``Sh`` holds the Shapley effects:
         the variance of each term, split equally between its inputs. ``share`` is the smallest
         pivot share of the design and ``ratio`` the largest change of a total index when the ridge
         doubles. ``margin`` is a lower bound on the smallest eigenvalue of ``Q' diag(w) Q``.
@@ -253,13 +255,14 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         raise ValueError(
             f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}"
         )
-    out = np.empty((r, m * (3 * d + d * d) + 3), Y.dtype)
-    _call("pce", Y, Q, R0, rows, active, n, p, m, d, float("nan") if ridge is None else ridge, out)
-    s1, st, s2, sh = np.split(out[:, :-3], np.array([1, 2, 2 + d]) * m * d, axis=1)
+    out = np.empty((r, m * d * (3 + d * second) + 3), Y.dtype)
+    lam = float("nan") if ridge is None else ridge
+    _call("pce", Y, Q, R0, rows, active, n, p, m, d, second, lam, out)
+    s1, st, sh, s2 = np.split(out[:, :-3], np.array([1, 2, 3]) * m * d, axis=1)
     return (
         s1.reshape(r, m, d),
         st.reshape(r, m, d),
-        s2.reshape(r, m, d, d),
+        s2.reshape(r, m, d, d) if second else None,
         out[:, -3],
         out[:, -2],
         out[:, -1],

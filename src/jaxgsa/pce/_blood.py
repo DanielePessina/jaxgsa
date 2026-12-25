@@ -60,6 +60,7 @@ def bootstrap_indices(
         np.asarray(rows),
         multi_index > 0,
         ridge=ridge,
+        second="S2" in fields,
     )
     draws = dict(zip(_FIELDS, arrays, strict=True))
     out = tuple(

@@ -59,6 +59,8 @@ SINGLE_RULES = [
     ("HALF: f64 = 20.0", "HALF: f64 = 5.0"),
     # jaxgsa's float32 default is an absolute ridge. Zero means its float64 rule.
     ("REFINE_BELOW: f64 = 0.0", "REFINE_BELOW: f64 = 1e-2"),
+    ("VERY_LARGE: f64 = 3.940200619639448e+115", "VERY_LARGE: f64 = 281474976710656.0"),
+    ("SCALE_DOWN: f64 = 2.191809349008403e-193", "SCALE_DOWN: f64 = 8.271806125530277e-25"),
     ("FIXED_RIDGE: f64 = 0.0", "FIXED_RIDGE: f64 = 1e-8"),
     ("RIDGE_LIMIT: f64 = 1e5", "RIDGE_LIMIT: f64 = 100.0"),
     ("f64", "f32"),
