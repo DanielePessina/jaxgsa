@@ -34,7 +34,8 @@ import math
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from types import ModuleType
+from typing import TYPE_CHECKING, Any
 
 import jax
 import jax.numpy as jnp
@@ -49,7 +50,7 @@ if TYPE_CHECKING:
 
 # One canonical-layout partition group: (cls_idx (R, Dg, Mg, Pg),
 # counts (R, Dg, Mg)).
-PartitionGroup = tuple[Array, Array]
+PartitionGroup = tuple[Any, Any]
 
 
 def _class_layout(N: int, M: int) -> tuple[np.ndarray, np.ndarray]:
@@ -368,19 +369,20 @@ class PartitionPlan:
             class tensors are built (the tensors plus host transients).
     """
 
-    all_idx: Array
+    all_idx: Any
     group_levels: list[list[int] | None]
-    col_order: Array | None
+    col_order: Any
     cat_counts0: np.ndarray | None
     bytes_per_replicate: int
-    _X_cont: Array | None
-    _take: Array | None
+    _X_cont: Any
+    _take: Any
     _sizes: np.ndarray | None
     _n_cont: int
     _codes: np.ndarray | None
     _levels: list[int]
     _cat_pad: int
     _all_idx_host: np.ndarray | None
+    _blood: ModuleType | None = None
 
     def groups_for(self, rows: slice) -> list[PartitionGroup]:
         """Build the canonical partition groups for a block of replicates.
@@ -398,16 +400,21 @@ class PartitionPlan:
         if self._take is not None and self._sizes is not None:
             # Rank the inputs once per block (never per output-column chunk);
             # the kernels reuse the class indices across chunks.
-            cls_idx = _build_class_indices(self._X_cont, idx, self._take)
-            counts = jnp.broadcast_to(
-                jnp.asarray(self._sizes), (n_rep, self._n_cont, self._sizes.shape[0])
-            )
+            shape = (n_rep, self._n_cont, self._sizes.shape[0])
+            if self._blood is not None:
+                cls_idx, sizes = self._blood.classes(self._X_cont, idx, self._sizes.shape[0])
+                counts = np.broadcast_to(sizes, shape)
+            else:
+                cls_idx = _build_class_indices(self._X_cont, idx, self._take)
+                counts = jnp.broadcast_to(jnp.asarray(self._sizes), shape)
             groups.append((cls_idx, counts))
         if self._codes is not None and self._all_idx_host is not None:
             cat_cls, cat_counts = _categorical_class_layout(
                 self._codes, self._all_idx_host[rows], self._levels, n_pad=self._cat_pad
             )
-            groups.append((jnp.asarray(cat_cls), jnp.asarray(cat_counts)))
+            if self._blood is None:
+                cat_cls, cat_counts = jnp.asarray(cat_cls), jnp.asarray(cat_counts)
+            groups.append((cat_cls, cat_counts))
         return groups
 
 
@@ -418,6 +425,7 @@ def plan_partition(
     M: int,
     dims_levels: tuple[tuple[int, int], ...],
     method: str = "jaxgsa",
+    blood: ModuleType | None = None,
 ) -> PartitionPlan:
     """Plan the canonical partition layout for a given-data analysis.
 
@@ -440,6 +448,8 @@ def plan_partition(
         dims_levels: ``(dimension index, level count)`` pairs from
             :func:`jaxgsa.problem._categorical_dims`.
         method: Fully qualified analyzer name for the empty-level warning.
+        blood: The compiled engine that builds the classes. ``X`` and
+            ``all_idx`` are then NumPy arrays, and so are the groups.
 
     Returns:
         The :class:`PartitionPlan`.
@@ -462,8 +472,9 @@ def plan_partition(
     X_cont = take = sizes = None
     if cont_dims:
         take_np, sizes = _class_layout(N, M)
-        take = jnp.asarray(take_np)
-        X_cont = X[:, jnp.asarray(cont_dims)] if cat_dims else X
+        convert = jnp.asarray if blood is None else np.asarray
+        take = convert(take_np)
+        X_cont = X[:, convert(cont_dims)] if cat_dims else X
         group_levels.append(None)
         group_dims.extend(cont_dims)
         # cls_idx (int32) plus the per-column argsort and gather transients.
@@ -488,7 +499,9 @@ def plan_partition(
     # Kernel outputs concatenate the groups on the input axis; this gather
     # restores the problem's column order (None when one group is already
     # in order).
-    col_order = jnp.asarray(np.argsort(group_dims)) if len(group_levels) > 1 else None
+    col_order: Any = np.argsort(group_dims) if len(group_levels) > 1 else None
+    if col_order is not None and blood is None:
+        col_order = jnp.asarray(col_order)
     return PartitionPlan(
         all_idx=all_idx,
         group_levels=group_levels,
@@ -503,10 +516,11 @@ def plan_partition(
         _levels=levels,
         _cat_pad=cat_pad,
         _all_idx_host=all_idx_host,
+        _blood=blood,
     )
 
 
-def replicate_blocks(plan: PartitionPlan) -> Iterator[tuple[Array, list[PartitionGroup]]]:
+def replicate_blocks(plan: PartitionPlan) -> Iterator[tuple[Any, list[PartitionGroup]]]:
     """Yield ``(idx_block, groups_block)`` for near-equal blocks of replicates.
 
     The block size comes from the memory budget

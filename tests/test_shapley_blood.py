@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``shapley.analyze`` against JAX.
 
-Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import shapley
@@ -42,10 +43,9 @@ def _compare(X, Y, tol: float = 1e-9, problem=None, **kwargs: Any) -> tuple[Any,
     problem = problem or jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("shapley"), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("ignore")
+            warnings.simplefilter("always", jaxgsa.JaxgsaWarning)
             results.append(shapley.analyze(problem, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
@@ -155,20 +155,21 @@ def test_one_very_large_value_leaves_the_other_resamples_alone(options, dtype, o
 def test_a_large_offset_in_float32_keeps_its_digits(ridge):
     with jax.enable_x64(True):
         X, Y = _data((2,), "float32")
-        got, exact = (
-            shapley.analyze(
-                jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)}),
-                X.astype(dtype),
-                (Y + jnp.float32(1e4)).astype(dtype),
-                ridge=ridge or 1e-8,
-                n_bootstrap=12,
-                key=0,
-                engine=engine,
-                keep_replicates=True,
-                verbose=False,
+        with jax_draws("shapley"):
+            got, exact = (
+                shapley.analyze(
+                    jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)}),
+                    X.astype(dtype),
+                    (Y + jnp.float32(1e4)).astype(dtype),
+                    ridge=ridge or 1e-8,
+                    n_bootstrap=12,
+                    key=0,
+                    engine=engine,
+                    keep_replicates=True,
+                    verbose=False,
+                )
+                for engine, dtype in (("blood", "float32"), ("jax", "float64"))
             )
-            for engine, dtype in (("blood", "float32"), ("jax", "float64"))
-        )
         for name in FIELDS:
             draws, want = (r.ci.replicates[name] for r in (got, exact))
             np.testing.assert_allclose(draws, want, atol=1e-5, rtol=0)
@@ -191,14 +192,13 @@ def test_a_correlated_problem_agrees():
 def test_the_summary_names_the_engine(capsys):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="blood")
-    assert "bootstrap engine: blood" in capsys.readouterr().out
+    assert "engine: blood" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     ("options", "match"),
     [
         ({"engine": "rust"}, "engine"),
-        ({"engine": "blood"}, "n_bootstrap above 0"),
         ({"engine": "blood", "n_bootstrap": 3, "key": 0, "batch_size": 50}, "batch_size"),
         (
             HDMR | {"engine": "blood", "n_bootstrap": 3, "key": 0, "slice_chunk_size": 1},

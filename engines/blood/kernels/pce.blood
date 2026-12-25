@@ -220,6 +220,16 @@ fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
     }
 }
 
+/// The largest difference between the total indices in `w.st2` and those of the partial variances.
+fn largest_move(g: Fit, w: Bench) -> f64 {
+    let ratio: f64 = 0.0
+    for i in 0..w.st.len() {
+        let moved = (w.st2[i] - w.st[i] / w.total[i % g.m]).abs()
+        if w.same[i % g.m] == 0.0 && moved.is_finite() && moved > ratio { ratio = moved }
+    }
+    ratio
+}
+
 /// Writes S1, ST and the Shapley effects, which split the variance of each term equally between its
 /// inputs, each `(m, d)`. With `g.pairs`, S2 `(m, d, d)` follows, whose diagonal is NaN.
 fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
@@ -312,11 +322,7 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     for i in 0..w.st.len() { w.st2[i] = w.st[i] / w.total[i % g.m] }
     if !coefficients(g, lam, mut w) { return }
     partial_variances(active, g, mut w)
-    let ratio: f64 = 0.0
-    for i in 0..w.st.len() {
-        let moved = (w.st2[i] - w.st[i] / w.total[i % g.m]).abs()
-        if w.same[i % g.m] == 0.0 && moved.is_finite() && moved > ratio { ratio = moved }
-    }
+    let ratio = largest_move(g, w)
     write_indices(active, g, w, mut out[0..last - 3])
     if share.is_nan() {
         lift(w.x, mut w.r.view_of_mut(), p)

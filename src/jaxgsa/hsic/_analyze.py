@@ -49,7 +49,8 @@ from __future__ import annotations
 import math
 import warnings
 from functools import partial
-from typing import Literal, NamedTuple, cast
+from types import ModuleType
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -61,8 +62,16 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
-from jaxgsa._core.engines import load_engine
-from jaxgsa._core.entry import _user_stacklevel, at_least, one_of, prepare, require
+from jaxgsa._core.dispatch import AnyArray
+from jaxgsa._core.entry import (
+    Context,
+    _user_stacklevel,
+    at_least,
+    one_of,
+    prepare,
+    require,
+)
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -74,7 +83,13 @@ from jaxgsa._core.irregular import (
 from jaxgsa._core.precision import is_traced, runs_on_cpu, x64_enabled
 from jaxgsa._core.threads import BLOCKS_PER_WORKER, map_blocks, usable_cpus
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
+from jaxgsa._core.validation import (
+    _is_constant_slice,
+    _prepare_Y,
+    _zero_variance_mask,
+    as_key,
+    to_device,
+)
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._bands import hsic_sums
 from jaxgsa.hsic._blood import hsic_values
@@ -1259,19 +1274,19 @@ entries is then as large as the kernel itself. Measured at N = 64 to 2048: at
 """
 
 
-@partial(jax.jit, static_argnames=("n_perms",))
-def _combine(
-    hsic_yy: Array,
-    hsic_xx: Array,
-    hsic_xy: Array,
-    counts: Array,
-    hsic_compls: Array,
-    hsic_full: Array,
-    zero_var: Array,
-    constant_input: Array,
+def _combine_values(
+    hsic_yy: AnyArray,
+    hsic_xx: AnyArray,
+    hsic_xy: AnyArray,
+    counts: AnyArray,
+    hsic_compls: AnyArray,
+    hsic_full: AnyArray,
+    zero_var: AnyArray,
+    constant_input: AnyArray,
     *,
     n_perms: int,
-) -> tuple[Array, Array, Array, Array]:
+    xp: Any = jnp,
+) -> tuple[Any, Any, Any, Any]:
     """Turn the HSIC values of both passes into the reported indices.
 
     Args:
@@ -1285,6 +1300,7 @@ def _combine(
         constant_input: Mask of the input columns with ``max == min``, shape
             ``(D,)``.
         n_perms: Number of permutations (static).
+        xp: The array module, ``jax.numpy`` or ``numpy`` (static).
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
@@ -1310,19 +1326,22 @@ def _combine(
     lost = (lost_x[None, :] | lost_y[:, None]) & ~constant
     # Two roots, because the product of two small values can underflow. The
     # replaced values keep the gradient finite where R2 is masked.
-    root_x = jnp.sqrt(jnp.where(lost_x, 1.0, hsic_xx))
-    root_y = jnp.sqrt(jnp.where(lost_y, 1.0, hsic_yy))
+    root_x = xp.sqrt(xp.where(lost_x, 1.0, hsic_xx))
+    root_y = xp.sqrt(xp.where(lost_y, 1.0, hsic_yy))
     ratio = hsic_xy / (root_x[None, :] * root_y[:, None])
-    r2 = jnp.where(zero_var | lost, jnp.nan, jnp.where(constant, 0.0, ratio))
-    full_safe = jnp.where(jnp.abs(hsic_full) < max(eps_x, eps_y), jnp.nan, hsic_full)[:, None]
-    t_hsic = jnp.where(zero_var, jnp.nan, 1.0 - hsic_compls / full_safe)
+    r2 = xp.where(zero_var | lost, xp.nan, xp.where(constant, 0.0, ratio))
+    full_safe = xp.where(xp.abs(hsic_full) < max(eps_x, eps_y), xp.nan, hsic_full)[:, None]
+    t_hsic = xp.where(zero_var, xp.nan, 1.0 - hsic_compls / full_safe)
     p_vals = (counts.astype(hsic_xy.dtype) + 1.0) / (n_perms + 1.0)
     # A degenerate output has no dependence to test: R2 and T are NaN, so the
     # p-value is NaN too, not a confident 1.0.
     # A NaN statistic is never exceeded, so its count of 0 would read as the
     # smallest possible p-value.
-    p_vals = jnp.where(zero_var | lost | jnp.isnan(hsic_xy), jnp.nan, p_vals)
+    p_vals = xp.where(zero_var | lost | xp.isnan(hsic_xy), xp.nan, p_vals)
     return r2, t_hsic, p_vals, hsic_xy
+
+
+_combine = jax.jit(_combine_values, static_argnames=("n_perms", "xp"))
 
 
 def _run_kernel(
@@ -1334,7 +1353,6 @@ def _run_kernel(
     n_perms: int,
     bandwidth: float,
     plan: _Plan,
-    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array, Array, Array]:
     """Compute the indices and p-values of every output slice.
 
@@ -1359,14 +1377,10 @@ def _run_kernel(
         n_perms: Number of permutations.
         bandwidth: Multiplier on the median-heuristic bandwidth.
         plan: Chunk widths from :func:`_plan`.
-        engine: What computes the HSIC values; see :func:`analyze`.
 
     Returns:
         ``(R2, T, p_values, hsic_raw)``, each of shape ``(total, D)``.
     """
-    if engine == "blood":
-        values = hsic_values(X_unit, Y_cols, keys, n_perms=n_perms, bandwidth=bandwidth)
-        return _combine(*values, zero_var, constant_input, n_perms=n_perms)
     x_med, y_med = _medians(X_unit, Y_cols)
     data = (X_unit, Y_cols, x_med, y_med)
     plain = runs_on_cpu(*data) and not is_traced(*data, keys)
@@ -1412,7 +1426,7 @@ def _run_kernel(
     )
 
 
-def _warn_constant_inputs(problem: Problem, X: Array) -> None:
+def _warn_constant_inputs(problem: Problem, constant: np.ndarray) -> None:
     """Warn that a parameter is constant in the sample.
 
     A constant column's Gaussian kernel is identically 1, so its R2-HSIC is
@@ -1422,15 +1436,12 @@ def _warn_constant_inputs(problem: Problem, X: Array) -> None:
 
     Args:
         problem: Problem definition, used to name the parameters.
-        X: Input samples, shape ``(N, D)``.
+        constant: Mask of the input columns with ``max == min``, shape ``(D,)``.
 
     Warns:
-        JaxgsaWarning: If any column of ``X`` is constant (``max == min``),
-            naming the parameter.
+        JaxgsaWarning: If any column of ``X`` is constant, naming the parameter.
     """
-    X_host = np.asarray(X)
-    const = np.max(X_host, axis=0) == np.min(X_host, axis=0)
-    dims = np.flatnonzero(const)
+    dims = np.flatnonzero(constant)
     if dims.size == 0:
         return
     names = ", ".join(repr(problem.names[d]) for d in dims)
@@ -1564,7 +1575,7 @@ def _may_collapse(col: np.ndarray, var: float) -> bool:
     return 2 * n_close >= n * (n - 1) // 2 - n_tied
 
 
-def _collapsed_median_labels(values: np.ndarray) -> list[int]:
+def _collapsed_median_labels(values: np.ndarray, blood: ModuleType | None = None) -> list[int]:
     """Return the columns whose median heuristic nearly collapses.
 
     The heuristic takes the median over the non-zero pairwise squared
@@ -1579,6 +1590,8 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
 
     Args:
         values: Samples, shape ``(N, C)``.
+        blood: The compiled engine that makes the same test, or ``None`` for
+            NumPy.
 
     Returns:
         Indices of the affected columns.
@@ -1586,6 +1599,8 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
     n = values.shape[0]
     if n > _COLLAPSE_CHECK_MAX_ROWS:
         values = values[:: -(-n // _COLLAPSE_CHECK_MAX_ROWS)]
+    if blood is not None:
+        return np.flatnonzero(blood.near_ties(values, _NEAR_COLLAPSE_RATIO)).tolist()
     bad = []
     for c in range(values.shape[1]):
         col = values[:, c].astype(np.float64)
@@ -1603,7 +1618,9 @@ def _collapsed_median_labels(values: np.ndarray) -> list[int]:
     return bad
 
 
-def _warn_collapsed_median(problem: Problem, X: Array, Y3: Array, stacklevel: int) -> None:
+def _warn_collapsed_median(
+    problem: Problem, X: Array, Y3: Array, stacklevel: int, blood: ModuleType | None = None
+) -> None:
     """Warn when the median heuristic nearly collapses for an input or an output slice.
 
     The heuristic ignores exact ties, so atoms (a spike of zeros) are fine.
@@ -1619,6 +1636,7 @@ def _warn_collapsed_median(problem: Problem, X: Array, Y3: Array, stacklevel: in
         X: Input samples, shape ``(N, D)``.
         Y3: Output samples, shape ``(N, T, K)``.
         stacklevel: Stack level that points the warning at the caller's line.
+        blood: The compiled engine of the call, or ``None``.
 
     Warns:
         JaxgsaWarning: If an input or an output slice has a median non-zero
@@ -1627,8 +1645,8 @@ def _warn_collapsed_median(problem: Problem, X: Array, Y3: Array, stacklevel: in
     x_host = np.asarray(X)
     y_host = np.asarray(Y3)
     n, n_t, n_k = y_host.shape
-    parts = [f"parameter {problem.names[d]!r}" for d in _collapsed_median_labels(x_host)]
-    for c in _collapsed_median_labels(y_host.reshape(n, n_t * n_k)):
+    parts = [f"parameter {problem.names[d]!r}" for d in _collapsed_median_labels(x_host, blood)]
+    for c in _collapsed_median_labels(y_host.reshape(n, n_t * n_k), blood):
         t, k = divmod(c, n_k)
         parts.append(f"output slice (t={t}, k={k})")
     if not parts:
@@ -1760,20 +1778,6 @@ def indices(
         TypeError: If the float width of ``X`` or ``Y`` has no unsigned
             integer counterpart for the median-heuristic selection.
     """
-    return _indices(problem, X, Y, n_perms=n_perms, key=key, bandwidth=bandwidth, engine="jax")
-
-
-def _indices(
-    problem: Problem,
-    X: Array,
-    Y: Array,
-    *,
-    n_perms: int,
-    key: Array | int,
-    bandwidth: float,
-    engine: Literal["jax", "blood"],
-) -> HSICIndices:
-    """:func:`indices` with a choice of ``engine``; only ``"jax"`` can be traced."""
     key = as_key(key, "hsic")
     _check_sample_size(X.shape[0])
     D = problem.n_params
@@ -1794,7 +1798,7 @@ def _indices(
     itemsize = jnp.result_type(X_unit.dtype, Y_cols.dtype).itemsize
     plan = _plan(D, N, itemsize)
     r2_all, t_all, p_all, raw_all = _run_kernel(
-        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan, engine
+        X_unit, Y_cols, zero_var, _is_constant_slice(X), keys, n_perms, bandwidth, plan
     )
     return HSICIndices(
         R2=layout.squeeze(r2_all.reshape(T, K, D)),
@@ -1802,6 +1806,28 @@ def _indices(
         p_values=layout.squeeze(p_all.reshape(T, K, D)),
         hsic_raw=layout.squeeze(raw_all.reshape(T, K, D)),
     )
+
+
+def _blood_indices(
+    ctx: Context, constant_input: np.ndarray, seed: int, *, n_perms: int, bandwidth: float
+) -> HSICIndices:
+    """Do the work of :func:`indices` in Blood, each field of shape ``(T, K, D)``.
+
+    Args:
+        ctx: The settled call.
+        constant_input: Mask of the constant input columns, shape ``(D,)``.
+        seed: Seed of the permutations.
+        n_perms: Number of permutations.
+        bandwidth: Multiplier on the median-heuristic bandwidth.
+
+    Returns:
+        The indices as NumPy arrays.
+    """
+    values = (*hsic_values(ctx, seed, n_perms=n_perms, bandwidth=bandwidth), constant_input)
+    with np.errstate(all="ignore"):
+        fields = _combine_values(*values, n_perms=n_perms, xp=np)
+    shape = (*ctx.Y3.shape[1:], constant_input.size)
+    return HSICIndices(*(field.reshape(shape) for field in fields))
 
 
 def analyze(
@@ -1926,10 +1952,12 @@ def analyze(
             problem and the data, the wall-clock timing, and the top
             parameters by ``T``. Pass ``False`` for a silent run.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs them in a compiled CPU kernel. It uses
-            the same permutations and gives the same indices to within
-            rounding. It works in float64 for float32 data too. A permutation
-            that ties with the data in exact arithmetic always counts.
+            kernels. ``"blood"`` runs them in a compiled CPU kernel. It gives
+            the same ``R2``, ``T`` and ``hsic_raw`` to within rounding. It
+            draws other permutations for the same ``key``, so its p-values
+            differ by the noise of the permutation test. It works in float64
+            for float32 data too. A permutation that ties with the data in
+            exact arithmetic always counts.
 
     Returns:
         An :class:`HSICResult` with ``R2``, ``T``, ``p_values``, and
@@ -1961,7 +1989,7 @@ def analyze(
             if a parameter is constant in the sample (its R2 is exactly
             0), or if ``R2`` or ``T`` is NaN for an output that varies.
     """
-    key = as_key(key, "hsic")
+    key = resolve_key(key, "hsic", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1992,9 +2020,8 @@ def analyze(
             one_of("engine", engine, ("jax", "blood")),
         ),
         min_kept=_MIN_SAMPLES,
+        engine=engine,
     )
-    if engine != "jax":
-        load_engine(engine, "jaxgsa.hsic.analyze")  # before any work, in case it is missing
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
     # A sample count, not a scalar argument: it is checked once the shape
@@ -2007,19 +2034,22 @@ def analyze(
     # still reports that, and not a missing key.
     if key is None:
         raise ValueError("key is required for the permutation test")
-    _warn_constant_inputs(problem, X)
-    _warn_collapsed_median(problem, X, ctx.Y3, _user_stacklevel())
+    if ctx.blood is None:
+        X_host = np.asarray(X)
+        constant_input = np.max(X_host, axis=0) == np.min(X_host, axis=0)
+    else:
+        constant_input = Columns.of(ctx.blood, np.asarray(X)).constant
+    _warn_constant_inputs(problem, constant_input)
+    _warn_collapsed_median(problem, X, ctx.Y3, _user_stacklevel(), ctx.blood)
 
     t0 = _verbose.tic()
-    r2_all, t_all, p_all, raw_all = _indices(
-        problem,
-        X,
-        ctx.Y3,
-        n_perms=n_perms,
-        key=key,
-        bandwidth=bandwidth,
-        engine=engine,
-    )
+    if ctx.blood is None:
+        values = indices(problem, X, ctx.Y3, n_perms=n_perms, key=key, bandwidth=bandwidth)
+    else:
+        values = _blood_indices(
+            ctx, constant_input, cast(int, key), n_perms=n_perms, bandwidth=bandwidth
+        )
+    r2_all, t_all, p_all, raw_all = values
 
     if on_invalid != "skip":
         zero_var = ctx.zero_mask
@@ -2028,10 +2058,7 @@ def analyze(
         _warn_lost_first_order(r2_all, raw_all, zero_var, _user_stacklevel())
         _warn_lost_total(r2_all, t_all, raw_all, _user_stacklevel())
 
-    r2_all = ctx.squeeze(r2_all)
-    t_all = ctx.squeeze(t_all)
-    p_all = ctx.squeeze(p_all)
-    raw_all = ctx.squeeze(raw_all)
+    r2_all, t_all, p_all, raw_all = (to_device(ctx.squeeze(v)) for v in values)
 
     result = HSICResult(
         R2=r2_all,

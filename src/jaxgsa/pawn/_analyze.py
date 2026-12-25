@@ -63,7 +63,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from functools import partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -73,9 +73,7 @@ from jax.typing import DTypeLike
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
@@ -86,6 +84,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -98,7 +97,7 @@ from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, _validate_output, as_key
+from jaxgsa._core.validation import _prepare_Y, _validate_output, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
@@ -131,7 +130,7 @@ _MIN_KEPT = 4
 _MIN_VALID_BIN_FRACTION = 0.5
 
 
-def _count_valid_bins(bin_idx: Array, n_eff: int) -> np.ndarray:
+def _count_valid_bins(bin_idx: Any, n_eff: int) -> np.ndarray:
     """Count, per parameter, the conditioning bins that contribute a KS value.
 
     A bin contributes only when it holds at least two samples; the KS kernel
@@ -898,7 +897,7 @@ def _pawn_bootstrap(
     return boot.reshape(n_bootstrap, T, K, D)
 
 
-def _nan_where_output_is_not_finite(pawn: Array, Y_3d: Array) -> Array:
+def _nan_where_output_is_not_finite(pawn: Any, Y_3d: Any) -> Array:
     """Set every index of an output that holds a NaN or an infinity to NaN.
 
     The KS kernel reads only the order of the outputs, and a NaN has no place
@@ -1163,9 +1162,11 @@ def analyze(
             recompute an interval at another level without re-running the
             analysis.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
-            classes and resamples. It has no slice batches, so it refuses
-            ``slice_chunk_size``. It works in float64 for float32 data too.
+            kernels. ``"blood"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. Each engine has its own random numbers, so the intervals
+            differ by their sampling error. ``"blood"`` has no slice
+            batches, so it refuses ``slice_chunk_size``. It works in float64 for
+            float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -1194,7 +1195,7 @@ def analyze(
             samples): the index then rests on the few bins that survive, and
             the fix is fewer bins or more samples.
     """
-    key = as_key(key, "pawn")
+    key = resolve_key(key, "pawn", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1238,9 +1239,8 @@ def analyze(
         # the unconditional one, so the indices come out an exact 0, not
         # the NaN a variance ratio would give.
         zero_variance_outcome="zero",
+        engine=engine,
     )
-    if engine != "jax":
-        load_engine(engine, "jaxgsa.pawn.analyze")  # before any work, in case it is missing
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, invalid = ctx.X, ctx.invalid
@@ -1249,7 +1249,10 @@ def analyze(
     # Refusing a malformed categorical column needs concrete values, so it
     # runs here and not in the traceable binning it guards.
     _check_categorical_codes(problem, X)
-    bin_idx, n_eff = _bin_indices(problem, X, n_classes)
+    if engine == "blood":
+        bin_idx, n_eff = cast(Any, _blood.bin_indices(ctx, n_classes))
+    else:
+        bin_idx, n_eff = cast(Any, _bin_indices(problem, X, n_classes))
 
     # The contributing-bin diagnostic depends on the binning alone, so it is
     # computed once here, from the same bin assignment the kernel uses.
@@ -1257,12 +1260,13 @@ def analyze(
     _warn_sparse_bins(problem, n_valid_classes_per_param, n_classes)
 
     if engine == "blood":
-        pawn_3d = _blood.point_estimates(bin_idx, Y_3d, n_eff, statistic)
+        pawn_3d = _blood.point_estimates(ctx, bin_idx, n_eff, statistic)
     else:
         pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
-    bad_output = "Y" in invalid.sources and invalid.policy == "propagate"
+    # The Blood adapter takes care of a bad output itself.
+    bad_output = engine == "jax" and "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
         pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
@@ -1272,9 +1276,8 @@ def analyze(
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
         if engine == "blood":
-            keys = _bootstrap_subkeys(key, n_bootstrap)
             boot_stack = _blood.bootstrap_estimates(
-                _resample_rows, keys, bin_idx, Y_3d, n_eff, statistic
+                ctx, key, n_bootstrap, bin_idx, n_eff, statistic
             )
         else:
             boot_stack = _pawn_bootstrap(
@@ -1290,10 +1293,10 @@ def analyze(
         if ci_method == "quantile":
             # Mean-centre the draws: the bootstrap excess over the point
             # estimate is bias, not sampling spread. NaN draws are skipped.
-            draws_used = draws_sq - (jnp.nanmean(draws_sq, axis=0) - point_sq)
+            draws_used = draws_sq - (ctx.mean_of_draws(draws_sq) - point_sq)
         else:
             draws_used = draws_sq
-        confs, ci = interval(
+        confs, ci = ctx.interval(
             {"pawn": point_sq},
             {"pawn": draws_used},
             level=conf_level,
@@ -1302,17 +1305,19 @@ def analyze(
             keep_replicates=keep_replicates,
         )
         if keep_replicates:
-            ci = dataclasses.replace(ci, replicates={"pawn": draws_sq})
-        pawn_conf = confs["pawn"]
+            ci = dataclasses.replace(ci, replicates={"pawn": to_device(draws_sq)})
+        pawn_conf = to_device(confs["pawn"])
 
-    pawn_out = ctx.squeeze(pawn_3d)
+    pawn_out = to_device(ctx.squeeze(pawn_3d))
 
     result = PAWNResult(
         pawn=pawn_out,
         pawn_conf=pawn_conf,
         # Constant across the output axes (bin occupancy never reads Y);
         # broadcast to pawn's shape so the exported dataset aligns the two.
-        n_valid_classes=jnp.broadcast_to(jnp.asarray(n_valid_classes_per_param), pawn_out.shape),
+        n_valid_classes=to_device(
+            ctx.xp.broadcast_to(ctx.xp.asarray(n_valid_classes_per_param), pawn_out.shape)
+        ),
         problem=problem,
         invalid=invalid,
         ci=ci,

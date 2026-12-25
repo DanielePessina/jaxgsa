@@ -1,7 +1,7 @@
 """The ``engine="blood"`` of ``pawn.analyze`` against JAX.
 
-Both engines get the same classes and resamples. The comparison tests need the
-compiled engine and are skipped without it.
+The compiled engine gets the resamples of the JAX engine. The comparison tests need
+the compiled engine and are skipped without it.
 """
 
 import importlib
@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import pawn
@@ -54,7 +55,8 @@ def _run(X, Y, engine: Any, problem=None, **kwargs: Any) -> tuple[Any, list[str]
 
 def _agree(X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
     """Compare both engines, their draws and their warnings. Return the Blood result."""
-    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    with jax_draws("pawn"):
+        (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
     assert a.pawn.dtype == b.pawn.dtype
     np.testing.assert_allclose(a.pawn, b.pawn, atol=atol)
     if "n_bootstrap" in kwargs:

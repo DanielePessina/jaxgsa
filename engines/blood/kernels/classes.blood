@@ -1,0 +1,85 @@
+/// The classes of the input values that Borgonovo's delta, PAWN and optimal transport condition on.
+namespace gsablood
+
+/// The place of each value of one column among its different values. NaN is the last.
+fn dense_ranks(x: [f64], n: u64, d: u64, k: u64) -> Vec<u32> {
+    let own: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { own[i] = x[i * d + k] }
+    let ranks: Vec<u32> = Vec.filled(n, 0)
+    let (rank, before): (u32, f64) = (0, 0.0)
+    let first = true
+    for (v, i) in sorted_places(own) {
+        if !first && v != before && !(v.is_nan() && before.is_nan()) { rank += 1 }
+        first = false
+        before = v
+        ranks[i] = rank
+    }
+    ranks
+}
+
+/// Fills `out` with the rows of a resample by ascending rank. Equal ranks keep the order of the draw.
+fn order_rows(rows: [i32], ranks: [u32], mut start: Vec<u32>, mut out: [i32]) {
+    for i in 0..start.len() { start[i] = 0 }
+    for r in rows { start[ranks[r.to_u64()].to_u64() + 1] += 1 }
+    for i in 0..start.len() - 1 { start[i + 1] += start[i] }
+    for r in rows {
+        let at = ranks[r.to_u64()].to_u64()
+        out[start[at].to_u64()] = r
+        start[at] += 1
+    }
+}
+
+/// Splits each resample into `m` classes of equal size by each input. `x` is `(n, d)`, and `rows`,
+/// `(r, n)`, holds the rows of each resample. `out`, `(r, d, m, width)`, receives the rows of each class,
+/// where `width` is the size of the largest. A smaller class has the row after it in the spare place.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_classes")
+pub fn classes(x: [f64], n: u64, rows: [i32], m: u64, width: u64, mut out: [i32]) -> i32 {
+    if n == 0 || m == 0 || width == 0 || x.len() == 0 || x.len() % n != 0 || rows.len() % n != 0 { return 1 }
+    let (d, r) = (x.len() / n, rows.len() / n)
+    let span = d * m * width
+    if out.len() != r * span { return 1 }
+    let inputs: Vec<u64> = []
+    for k in 0..d { inputs.push(k) }
+    provide { std.tasks.PoolTasks } {
+        let ranks = std.tasks.par_map_dynamic(inputs, 1, |k: u64| -> Vec<u32> { dense_ranks(x, n, d, k) })
+        std.tasks.par_for_chunks_mut(mut out, span, |t: u64, mut part: [i32]| -> () {
+            let start: Vec<u32> = Vec.filled(n + 1, 0)
+            let order: Vec<i32> = Vec.filled(n, 0)
+            for k in 0..d {
+                order_rows(rows[t * n..(t + 1) * n], ranks[k], mut start, mut order.view_of_mut())
+                for c in 0..m {
+                    let from = c * n / m
+                    for p in 0..width { part[(k * m + c) * width + p] = order[std.num.min(from + p, n - 1)] }
+                }
+            }
+        })
+    }
+    0
+}
+
+/// Puts each value of `u`, `(n, d)`, in the class between two of the ascending `edges`, of which the
+/// first is 0 and the last 1. An edge starts a class, and 1 is in the last one. `out`, `(d, n)`, receives
+/// the class, or -1 outside. Returns 0, or 1 when a size does not match.
+@export("gsa_bins")
+pub fn bins(u: [f64], n: u64, edges: [f64], mut out: [i32]) -> i32 {
+    if n == 0 || edges.len() < 2 || u.len() % n != 0 || out.len() != u.len() { return 1 }
+    let d = u.len() / n
+    let last = edges.len() - 2
+    let count = (last + 1).to_f64()
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, n, |k: u64, mut part: [i32]| -> () {
+            for i in 0..n {
+                let v = u[i * d + k]
+                part[i] = -1
+                if v >= 0.0 && v <= 1.0 {
+                    // The product can round to the next class, so the edges decide.
+                    let c = std.num.min((v * count).floor().to_u64(), last)
+                    if v < edges[c] { c -= 1 } else if c < last && v >= edges[c + 1] { c += 1 }
+                    part[i] = c.to_i32()
+                }
+            }
+        })
+    }
+    0
+}

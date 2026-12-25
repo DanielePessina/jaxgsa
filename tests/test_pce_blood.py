@@ -1,10 +1,11 @@
 """The ``engine="blood"`` of ``pce.analyze`` against JAX.
 
-Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
+import re
 import sys
 import warnings
 from typing import Any
@@ -13,6 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import pce
@@ -38,15 +40,21 @@ def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[s
     kwargs = {"n_bootstrap": 20, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with warnings.catch_warnings(record=True) as caught:
+        with jax_draws("pce"), warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             # Not from the engines: two test processes share one compile cache.
             warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
             results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
-    assert messages[0] == messages[1]
+    # The share of a singular design is rounding error.
+    a, b = ([re.sub(r"only \S+e-3\d", "only 0", m) for m in found] for found in messages)
+    assert a == b
     pairs = {f: (getattr(ref, f), getattr(got, f)) for f in ("S1", "ST", "S1_conf", "S2_conf")}
+    pairs["explained_variance"] = ref.explained_variance, got.explained_variance
+    for name in ("coefficients", "rmse", "cv_rmse"):
+        a, b = (np.asarray(getattr(r, name)) for r in results)
+        np.testing.assert_allclose(b, a, rtol=1e-3, atol=1e-4 * np.nanmax(np.abs(Y), initial=1))
     pairs |= {f"{f} draws": (a, got.ci.replicates[f]) for f, a in ref.ci.replicates.items()}
     for name, (a, b) in pairs.items():
         assert (a.shape, a.dtype) == (b.shape, b.dtype), name
@@ -80,7 +88,7 @@ def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
         X, Y = _data(shape, "float32", n=n)
         Y = Y + jnp.float32(offset)
         kwargs: dict[str, Any] = {"n_bootstrap": 20, "key": 0, "keep_replicates": True} | options
-        with warnings.catch_warnings():
+        with jax_draws("pce"), warnings.catch_warnings():
             warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
             exact, got = (
                 pce.analyze(
@@ -177,8 +185,6 @@ def test_the_engine_argument_is_checked(monkeypatch):
         pce.analyze(PROBLEM, X, Y, engine="rust", **boot)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="batch_size"):
         pce.analyze(PROBLEM, X, Y, engine="blood", batch_size=50, **boot)
-    with pytest.raises(ValueError, match="n_bootstrap"):
-        pce.analyze(PROBLEM, X, Y, engine="blood", verbose=False)
     monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
     with pytest.raises(ImportError, match=r"jaxgsa\.pce.*no compiled engine"):
         pce.analyze(PROBLEM, X, Y, engine="blood", **boot)

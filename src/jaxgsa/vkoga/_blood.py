@@ -1,29 +1,53 @@
 """Adapter: the surrogate work of ``vkoga.analyze`` in Blood, a systems language.
 
-For ``engine="blood"`` this replaces the scores of the cross-validation grid,
-the fit, and the evaluation of the surrogate, and nothing else. The checks,
-the fold assignment, the grid choice, the input draws, the index estimators
-and the warnings are the code both engines share.
+For ``engine="blood"`` this gives the scores of the cross-validation grid, the
+fit, the evaluation of the surrogate and the bootstrap resamples. The fold
+assignment, the grid choice, the quasi-random index samples and the index
+estimators run in NumPy and SciPy for both engines.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import cast
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core.dependence import CustomDraws
 from jaxgsa._core.engines import host_outputs, load_engine
+from jaxgsa._core.host import Columns
+from jaxgsa._core.transforms import host_unit_interval
 from jaxgsa.vkoga._engine import _cv_workers, _fold_of, _VKOGAState
 
 _METHOD = "jaxgsa.vkoga.analyze"
 
 
+class HostCustomDraws(CustomDraws):
+    """The draws of a custom sampler, mapped to CDF coordinates without JAX."""
+
+    def to_unit(self, rows: np.ndarray) -> np.ndarray:
+        """Map physical rows through the declared marginal CDFs."""
+        return host_unit_interval(rows, self.problem.input_specs)
+
+
+def resamples(seed: int, n_bootstrap: int, n_rows: int) -> Iterator[tuple[np.ndarray, int]]:
+    """Yield the training rows ``(n_rows,)`` of each replicate and the entropy of its indices."""
+    blood = load_engine("blood", _METHOD)
+    row_seed, index_seed = blood.split_seed(seed, 2)
+    for replicate, entropy in enumerate(blood.split_seed(index_seed, n_bootstrap)):
+        yield blood.draw_rows(row_seed, 1, n_rows, first=replicate)[0], entropy
+
+
+def zero_variance(Y: np.ndarray) -> np.ndarray:
+    """Return which columns of ``Y``, ``(n, S)``, are constant or have no variance."""
+    return Columns.of(load_engine("blood", _METHOD), Y).zero_variance()
+
+
 def cross_validate(
-    U: Array,
-    Y: Array,
+    U: np.ndarray,
+    Y: np.ndarray,
     *,
     gammas: np.ndarray,
     ridges: np.ndarray,
@@ -66,14 +90,20 @@ def cross_validate(
 
 
 def fit(
-    U: Array, Y: Array, y_mean: Array, *, gamma: float, ridge: float, max_centers: int
+    U: np.ndarray,
+    Y: np.ndarray,
+    y_mean: np.ndarray,
+    *,
+    gamma: float,
+    ridge: float,
+    max_centers: int,
 ) -> tuple[
     _VKOGAState, Callable[[np.ndarray], np.ndarray], Callable[[np.ndarray, int], np.ndarray]
 ]:
     """Fit the surrogate and return it with its two evaluators.
 
-    The state holds the coefficients as a float64 NumPy array. Its other
-    fields have the dtype of ``U``.
+    The state holds NumPy arrays. The coefficients are in float64, and the
+    other fields have the dtype of ``U``.
 
     Args:
         U: Training inputs, shape ``(n, D)``.
@@ -102,15 +132,15 @@ def fit(
         return kernels.vkoga_eval(points, centers, coef, mean, gamma, group=group)
 
     error = kernels.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
-    state = _VKOGAState(
-        centers=jnp.asarray(centers, U.dtype),
-        coefficients=cast(Array, coef),  # analyze() converts it
-        gamma=jnp.asarray(gamma, U.dtype),
-        ridge=jnp.asarray(ridge, U.dtype),
-        n_centers=jnp.asarray(len(picks), jnp.int32),
-        rmse=jnp.asarray(np.sqrt(np.mean(error**2, axis=0)), U.dtype),
+    fields: dict[str, Any] = dict(
+        centers=centers.astype(U.dtype),
+        coefficients=coef,
+        gamma=np.asarray(gamma, U.dtype),
+        ridge=np.asarray(ridge, U.dtype),
+        n_centers=np.asarray(len(picks), np.int32),
+        rmse=np.sqrt(np.mean(error**2, axis=0)).astype(U.dtype),
     )
-    return state, lambda points: group_mean(points, 1), group_mean
+    return _VKOGAState(**fields), lambda points: group_mean(points, 1), group_mean
 
 
 def exact_kernel(

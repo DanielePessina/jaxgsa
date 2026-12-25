@@ -1,0 +1,45 @@
+/// The rows of the resamples. Sobol's bootstrap counts its draws from the same stream, see
+/// `count_row` in `boot.blood`.
+namespace gsablood
+
+/// Fills `row` with draws from `0..n` with replacement, two from each number of the stream.
+fn draw_row(seed: u64, n: u64, mut row: [i32]) {
+    for i in 0..row.len() {
+        let z = random_word(seed, i / 2)
+        row[i] = place(if i % 2 == 0 { z >> 32 } else { z & 0xFFFFFFFF }, n).to_i32()
+    }
+}
+
+/// Fills `row` with the first numbers of a random order of `0..n`, by Fisher and Yates.
+fn shuffle_row(seed: u64, n: u64, mut row: [i32]) {
+    let all: Vec<i32> = Vec.filled(n, 0)
+    for i in 0..n { all[i] = i.to_i32() }
+    for i in 0..row.len() {
+        let j = i + place(random_word(seed, i) >> 32, n - i)
+        row[i] = all[j]
+        all[j] = all[i]
+    }
+}
+
+/// Draws the resamples `first..first + r`, `keep` rows out of `n` each, into `out`, `(r, keep)`.
+/// `shuffled` is 1 for draws without replacement. A resample depends on `seed` and its number alone.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_rows")
+pub fn draw_rows(seed: u64, first: u64, n: u64, keep: u64, shuffled: u32, mut out: [i32]) -> i32 {
+    if n == 0 || n > 0x7FFFFFFF || keep == 0 || out.len() % keep != 0 || (shuffled == 1 && keep > n) { return 1 }
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, keep, |t: u64, mut row: [i32]| -> () {
+            let own = row_seed(seed, first + t)
+            if shuffled == 1 { shuffle_row(own, n, mut row) } else { draw_row(own, n, mut row) }
+        })
+    }
+    0
+}
+
+/// Writes the seed of an independent stream for each number from 0, for the parts of one analysis.
+/// Returns 0.
+@export("gsa_seeds")
+pub fn seeds(seed: u64, mut out: [u64]) -> i32 {
+    for i in 0..out.len() { out[i] = random_word(seed, i) }
+    0
+}
