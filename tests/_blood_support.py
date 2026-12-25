@@ -20,7 +20,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from jaxgsa._core.bootstrap import _replicate_rows, _split_chain, draw_row_matrix
+from jaxgsa._core.bootstrap import chain_keys, draw_row_matrix, draw_rows
 
 try:
     importlib.import_module("jaxgsa._engines.blood")
@@ -49,7 +49,7 @@ def _fold(key: jax.Array, count: int) -> list[jax.Array]:
 
 def _replicate_rows_of(key: jax.Array, count: int, n: int) -> jax.Array:
     """The rows that ``bootstrap_draws`` gives its replicates, ``(count, n)``."""
-    return jax.lax.map(lambda sub: _replicate_rows(sub, n), _split_chain(key, count))
+    return jax.lax.map(lambda sub: draw_rows(sub, n), chain_keys(key, count))
 
 
 # How each JAX engine draws its resamples, and how it splits its key.

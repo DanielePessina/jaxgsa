@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import KW_ONLY, dataclass
 from functools import lru_cache, partial
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -625,11 +626,13 @@ def draw_counts(key: Array, n_bootstrap: int, n_rows: int) -> Array:
         Integer array of shape ``(n_bootstrap, n_rows)``: how often each
         replicate drew each row.
     """
-    return _draw_counts(key, n_bootstrap, n_rows, draw_width(key, n_bootstrap, n_rows))
+    return _draw_counts(
+        resample_keys(key, n_bootstrap), n_rows, draw_width(key, n_bootstrap, n_rows)
+    )
 
 
-@partial(jax.jit, static_argnames=("n_bootstrap", "n_rows", "width"))
-def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array:
+@partial(jax.jit, static_argnames=("n_rows", "width"))
+def _draw_counts(keys: Any, n_rows: int, width: int) -> Array:
     """Count each replicate's draws, ``width`` replicates at a time.
 
     Replicate ``r`` uses its own key, so no draw depends on the width.
@@ -638,7 +641,7 @@ def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array
     def one(k: Array) -> Array:
         return jnp.bincount(draw_rows(k, n_rows), length=n_rows).astype(jnp.int32)
 
-    return map_draws(one, resample_keys(key, n_bootstrap), width)
+    return map_draws(one, keys, width)
 
 
 # A replicate variance below this fraction of the mean square it comes from has

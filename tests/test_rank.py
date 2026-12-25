@@ -489,7 +489,82 @@ def test_subsample_order_matches_a_stable_argsort(ties, packed, monkeypatch):
     X = jnp.asarray(X)
     rows = jnp.asarray(rng.permutation(200)[:160])
     full = _analyze._full_order(X)
-    assert bool(full.small_ties) is (ties != "large")
+    assert (full.tied is not None) is (ties == "small")
+    assert (full.ranks is not None) is (ties == "large")
     np.testing.assert_array_equal(
         _analyze._subsample_order(X, full, rows), jnp.argsort(X[rows], axis=0, stable=True)
     )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("m", [3, 4, 5, 255, 260, 263, 800])
+def test_the_sum_of_neighbours_in_place(m, dtype):
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    y, order = rng.normal(size=(m, 3)) + 1, rng.permutation(m)
+    want = (y[order] * y[np.roll(order, -1)]).sum(axis=0)
+    with jax.enable_x64(dtype == "float64"):
+        got = _analyze._sum_of_neighbours(jnp.asarray(y, dtype), jnp.asarray(order))
+        assert got.dtype == dtype
+    np.testing.assert_allclose(got, want, rtol=1e-6 if dtype == "float32" else 1e-13)
+
+
+def test_the_two_sums_give_the_same_intervals(monkeypatch):
+    """Several outputs on the CPU read the rows in place, in blocks of outputs."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 8) + X[:, 1:2] + 0.1 * rng.normal(size=(300, 7))
+    Y[:, 2] = np.arange(300) == 5  # constant in some subsamples
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+    monkeypatch.setattr(_analyze, "_MAX_ROW_BYTES", 12)
+
+    def draws():
+        with pytest.warns(jaxgsa.JaxgsaWarning, match="draws were NaN"):
+            result = rank.analyze(
+                problem, X, Y, n_bootstrap=30, key=0, verbose=False, keep_replicates=True
+            )
+        return result.ci.replicates["S1"], result.S1_conf
+
+    got = draws()
+    monkeypatch.setattr(_analyze, "runs_on_cpu", lambda *a: False)
+    for a, b in zip(got, draws(), strict=True):
+        np.testing.assert_allclose(a, b, atol=5e-6)
+
+
+def test_float32_draws_of_several_outputs_keep_their_digits():
+    """The bootstrap adds many products in float32. Its error stays near one rounding step."""
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 5) + X[:, 1:2] + 0.2 * rng.normal(size=(300, 4)) + 5
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+
+    def draws(dtype):
+        # The inputs keep one dtype, so that both runs have the same order.
+        inputs, outputs = jnp.asarray(X.astype("float32")), jnp.asarray(Y.astype("float32"))
+        options = {"n_bootstrap": 40, "key": 3, "verbose": False, "keep_replicates": True}
+        result = rank.analyze(problem, inputs, outputs.astype(dtype), **options)
+        return np.asarray(result.ci.replicates["S1"])
+
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(draws("float32"), draws("float64"), atol=8e-7)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_draws_of_short_floats_do_not_lose_digits(dtype, monkeypatch):
+    """The products of a float16 output are not added in float16."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.random((300, 2)), "float32")
+    Y = jnp.asarray(np.sin(6 * X[:, :1]) + rng.normal(size=(300, 5)), dtype)
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "ab"})
+
+    def conf():
+        return rank.analyze(problem, X, Y, n_bootstrap=20, key=0, verbose=False).S1_conf
+
+    got = np.asarray(conf(), "float32")
+    monkeypatch.setattr(_analyze, "_MIN_IN_PLACE", 10**9)
+    np.testing.assert_allclose(got, np.asarray(conf(), "float32"), atol=1e-6)

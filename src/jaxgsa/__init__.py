@@ -22,6 +22,7 @@ from . import (
     sobol,
     vkoga,
 )
+from ._core.engines import preload_engines as _preload_engines
 from ._core.invalid import InvalidReport, InvalidUnit, OnInvalid
 from ._core.warning_types import JaxgsaWarning
 from .problem import (
@@ -47,6 +48,8 @@ try:
     __version__ = _pkg_version("jaxgsa")
 except PackageNotFoundError:  # running from a source tree without the package
     __version__ = "unknown"
+
+_preload_engines()
 
 __all__ = [
     "BetaInputSpec",

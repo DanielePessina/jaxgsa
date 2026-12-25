@@ -9,8 +9,10 @@ struct Delta { n: u64, cols: u64, reps: u64, d: u64, points: u64, factor: f64, t
 const LAYOUT: u64 = 4
 /// Numbers per column: 0 usable, 1 constant or 2 non-finite, then the lowest value and the range.
 const COLUMN: u64 = 3
-/// Kernel evaluations per task, about a millisecond. The split does not depend on threads.
-const WORK: u64 = 8388608
+/// Most rows of resamples that a task holds at a time.
+const TOGETHER: u64 = 2097152
+/// Most numbers in the full-sample densities of a batch of columns. No size depends on threads.
+const ROOM: u64 = 4194304
 
 fn Delta.bandwidth(g: Delta, count: u64, std: f64) -> f64 {
     let factor = if g.factor.is_nan() { (0.75 * count.to_f64()).pow(-0.2) } else { g.factor }
@@ -61,67 +63,116 @@ fn area_between(a: [f64], b: [f64], step: f64) -> f64 {
     (t + std.simd.f64x4.reduce_add(total)) * step
 }
 
-/// Buffers of one task: gathered samples, both densities and the work space.
-struct Room { x: Vec<f64>, all: Vec<f64>, class: Vec<f64>, w: Scratch }
+/// Numbers per resample of a column in the full sample: whether it is constant, the mean, the variance and
+/// the bandwidth. The density follows.
+const WHOLE: u64 = 4
+/// Numbers per resample, column and input: delta, the variance of the class means and whether a class
+/// needed the bandwidth floor.
+const PART: u64 = 3
 
-/// The indices of one column and replicate: `out` gets delta, S1, whether the resample is constant
-/// and whether a class needed the bandwidth floor.
-fn one_delta(x: [f64], info: [f64], g: Delta, rep: u64, rows: [i32], layout: [u64], classes: [i32], counts: [i64], mut room: Room, mut out: [f64]) {
-    let n = g.n.to_f64()
-    if info[0] == 2.0 {
-        for i in 0..2 * g.d { out[i] = std.f64.NAN }
-        return
-    }
-    gather(x, rows[rep * g.n..(rep + 1) * g.n], mut room.x.view_of_mut())
-    let first = room.x[0]
-    let same = true
-    for i in 0..g.n { if room.x[i] != first { same = false } }
-    if same { out[2 * g.d] = 1.0 }
-    if same || info[0] == 1.0 { return }
+/// Smallest variance over the mean square that keeps enough digits as a difference.
+const SAFE: f64 = 1e-2
 
-    let mean = sum_of(room.x.view_of()[0..g.n]) / n
-    let square = sum_squares(room.x.view_of()[0..g.n], mean)
-    let var = square / n
-    let h_all = g.bandwidth(g.n, (square / std.num.max(g.n - 1, 1).to_f64()).sqrt())
-    let step = info[2] / (g.points - 1).to_f64()
-    let floor = if g.floor.is_nan() { let tenth = 0.1 * h_all; if tenth > step { tenth } else { step } } else { g.floor * h_all }
-    let grid = Grid { low: info[1], step, points: g.points }
-    density(room.x.view_of()[0..g.n], h_all, grid, mut room.w, mut room.all.view_of_mut())
+/// Buffers of one task.
+struct Room { x: Vec<f64>, h: Vec<f64>, mean: Vec<f64>, var: Vec<f64>, curves: Vec<f64>, held: Held, w: Scratch }
 
-    let class_base: u64 = 0
-    let count_base: u64 = 0
-    let input: u64 = 0
-    for l in 0..layout.len() / LAYOUT {
-        let inputs = layout[LAYOUT * l]
-        let count_rows = layout[LAYOUT * l + 1]
-        let m = layout[LAYOUT * l + 2]
-        let width = layout[LAYOUT * l + 3]
-        for j in 0..inputs {
-            let delta: f64 = 0.0
-            let between: f64 = 0.0
-            for k in 0..m {
-                let count = counts[count_base + (rep * count_rows + if count_rows == 1 { 0 } else { j }) * m + k].to_u64()
-                if count == 0 { continue }
-                let at = class_base + ((rep * inputs + j) * m + k) * width
-                gather(x, classes[at..at + count], mut room.x[0..count])
-                let size = count.to_f64()
-                let own = sum_of(room.x.view_of()[0..count]) / size
-                let std = (sum_squares(room.x.view_of()[0..count], own) / std.num.max(count - 1, 1).to_f64()).sqrt()
-                let h = g.bandwidth(count, std)
-                if h < g.tol * h_all {
-                    h = floor
-                    out[2 * g.d + 1] = 1.0
-                }
-                density(room.x.view_of()[0..count], h, grid, mut room.w, mut room.class.view_of_mut())
-                delta += size / (2.0 * n) * area_between(room.all.view_of(), room.class.view_of(), step)
-                between += size / n * (own - mean) * (own - mean)
-            }
-            out[input] = delta
-            out[g.d + input] = if var > 0.0 { between / var } else { 0.0 }
-            input += 1
+fn Delta.room(g: Delta, reps: u64) -> Room {
+    Room { x: Vec.filled(g.n, 0.0), h: Vec.filled(reps, 0.0), mean: Vec.filled(reps, 0.0), var: Vec.filled(reps, 0.0), curves: Vec.filled(reps * g.points, 0.0), held: no_samples(g.n), w: scratch(g.n, g.points) }
+}
+
+/// The sums of the values and of their squares in each resample of `held`, for the `cols` columns that begin
+/// at `columns`: `2 cols` numbers for each resample. They are 0 when `held` is empty.
+fn power_sums(columns: [f64], span: u64, cols: u64, reps: u64, mut held: Held) -> Vec<f64> needs { Cblas } {
+    let p = held.at.len()
+    if p == 0 { return Vec.filled(2 * cols * reps, 0.0) }
+    make_room(mut held.powers, 2 * cols * p)
+    for i in 0..p {
+        for c in 0..cols {
+            let v = columns[c * span + COLUMN + held.at[i]]
+            held.powers[(i * cols + c) * 2] = v
+            held.powers[(i * cols + c) * 2 + 1] = v * v
         }
-        class_base += g.reps * inputs * m * width
-        count_base += g.reps * count_rows * m
+    }
+    let out: Vec<f64> = Vec.filled(2 * cols * reps, 0.0)
+    multiply(NO_TRANS, NO_TRANS, reps, 2 * cols, p, 1.0, held.weight, p, held.powers, 2 * cols, 0.0, mut out.view_of_mut(), 2 * cols)
+    out
+}
+
+/// Sets the mean and the mean squared deviation of each resample of `x` in `room`. They come from the sums
+/// of column `c` in `powers`, or from the values when rounding could change them. The deviation is 0 when
+/// the values are equal.
+fn moments(x: [f64], rows: [i32], stride: u64, first: u64, sizes: [u64], powers: [f64], c: u64, mut room: Room) {
+    let wide = powers.len() / sizes.len()
+    for r in 0..sizes.len() {
+        let n = sizes[r].to_f64()
+        if sizes[r] == 0 { continue }
+        let square = powers[r * wide + 2 * c + 1] / n
+        room.mean[r] = powers[r * wide + 2 * c] / n
+        room.var[r] = square - room.mean[r] * room.mean[r]
+        if room.held.at.len() > 0 && room.var[r] > SAFE * square { continue }
+        gather(x, rows[r * stride + first..r * stride + first + sizes[r]], mut room.x[0..sizes[r]])
+        let own = room.x.view_of()[0..sizes[r]]
+        let mean = sum_of(own) / n
+        room.mean[r] = mean
+        let equal = true
+        for v in own { if v != own[0] { equal = false } }
+        room.var[r] = if equal { 0.0 } else { sum_squares(own, mean) / n }
+    }
+}
+
+/// The output grid of a column from its description.
+fn Delta.grid(g: Delta, info: [f64]) -> Grid { Grid { low: info[1], step: info[2] / (g.points - 1).to_f64(), points: g.points } }
+
+/// Describes the resamples `rows` of one column in `out`, `WHOLE + points` numbers for each.
+fn whole_sample(column: [f64], g: Delta, rows: [i32], sizes: [u64], powers: [f64], c: u64, mut room: Room, mut out: [f64]) needs { Cblas } {
+    let len = WHOLE + g.points
+    if column[0] == 2.0 { return }
+    let x = column[COLUMN..]
+    moments(x, rows, g.n, 0, sizes, powers, c, mut room)
+    for r in 0..sizes.len() {
+        let var = room.var[r]
+        room.h[r] = g.bandwidth(g.n, (var * g.n.to_f64() / std.num.max(g.n - 1, 1).to_f64()).sqrt())
+        out[r * len] = if var > 0.0 { 0.0 } else { 1.0 }
+        out[r * len + 1] = room.mean[r]
+        out[r * len + 2] = var
+        out[r * len + 3] = room.h[r]
+    }
+    if column[0] == 1.0 { return }
+    densities(x, rows, g.n, 0, sizes, room.h.view_of()[0..sizes.len()], g.grid(column), mut room.held, mut room.w, mut room.x.view_of_mut(), mut room.curves.view_of_mut())
+    for r in 0..sizes.len() {
+        copy(room.curves.view_of()[r * g.points..(r + 1) * g.points], mut out[r * len + WHOLE..(r + 1) * len])
+    }
+}
+
+/// Adds what one class adds to delta and to the variance of the class means, `PART` numbers for each
+/// resample. `rows[r * stride + first..]` holds the members in resample `r`, and `whole` is the result of
+/// [[whole_sample]].
+fn add_class(column: [f64], g: Delta, rows: [i32], stride: u64, first: u64, sizes: [u64], powers: [f64], c: u64, whole: [f64], mut room: Room, mut out: [f64]) needs { Cblas } {
+    let len = WHOLE + g.points
+    if column[0] != 0.0 { return }
+    let x = column[COLUMN..]
+    let grid = g.grid(column)
+    moments(x, rows, stride, first, sizes, powers, c, mut room)
+    for r in 0..sizes.len() {
+        room.h[r] = 0.0
+        let count = sizes[r]
+        if count == 0 { continue }
+        let std = (room.var[r] * count.to_f64() / std.num.max(count - 1, 1).to_f64()).sqrt()
+        let h_all = whole[r * len + 3]
+        let h = g.bandwidth(count, std)
+        if h < g.tol * h_all {
+            h = if !g.floor.is_nan() { g.floor * h_all } else if 0.1 * h_all > grid.step { 0.1 * h_all } else { grid.step }
+            out[r * PART + 2] = 1.0
+        }
+        room.h[r] = h
+    }
+    densities(x, rows, stride, first, sizes, room.h.view_of()[0..sizes.len()], grid, mut room.held, mut room.w, mut room.x.view_of_mut(), mut room.curves.view_of_mut())
+    for r in 0..sizes.len() {
+        if sizes[r] == 0 { continue }
+        let share = sizes[r].to_f64() / g.n.to_f64()
+        let apart = room.mean[r] - whole[r * len + 1]
+        out[r * PART] += 0.5 * share * area_between(whole[r * len + WHOLE..(r + 1) * len], room.curves.view_of()[r * g.points..(r + 1) * g.points], grid.step)
+        out[r * PART + 1] += share * apart * apart
     }
 }
 
@@ -162,22 +213,104 @@ pub fn borgonovo(y: [f64], n: u64, cols: u64, reps: u64, d: u64, rows: [i32], la
     // Each column is stored as its description, then its values.
     let span = COLUMN + n
     let columns: Vec<f64> = Vec.filled(cols * span, 0.0)
-    let per = std.num.clamp(WORK / (n * (d + 1) * points), 1, 1024)
-    provide { std.tasks.PoolTasks } {
+    // Where the classes and the counts of each input begin, and their layout.
+    let inputs: Vec<(u64, u64, u64, u64)> = []
+    let class_base: u64 = 0
+    let count_base: u64 = 0
+    for l in 0..layout.len() / LAYOUT {
+        let (in_group, count_rows, m, width) = (layout[LAYOUT * l], layout[LAYOUT * l + 1], layout[LAYOUT * l + 2], layout[LAYOUT * l + 3])
+        for j in 0..in_group { inputs.push((class_base + j * m * width, count_base + if count_rows == 1 { 0 } else { j * m }, l, j)) }
+        class_base += reps * in_group * m * width
+        count_base += reps * count_rows * m
+    }
+    // A task takes some resamples of some columns, for the full sample or for one input.
+    // Larger tasks share more work, and a job with few columns needs smaller ones to keep all threads busy.
+    let most = std.num.clamp(TOGETHER / n, 8, if cols < 16 { 48 } else { 128 })
+    let turns = (reps + most - 1) / most
+    let some = (reps + turns - 1) / turns
+    let whole_len = WHOLE + points
+    let batch = std.num.clamp(ROOM / (turns * some * whole_len), 1, cols)
+    let few_cols = std.num.min(batch, std.num.clamp(cols * turns / 4, 1, 8))
+    let sets = (batch + few_cols - 1) / few_cols
+    let whole: Vec<f64> = Vec.filled(sets * few_cols * turns * some * whole_len, 0.0)
+    let parts: Vec<f64> = Vec.filled(d * sets * few_cols * turns * some * PART, 0.0)
+    provide { std.tasks.PoolTasks, Cblas } {
         let few = std.num.max(1, 32768 / n)
         std.tasks.par_for_chunks_mut(mut columns.view_of_mut(), few * span, |t: u64, mut part: [f64]| -> () {
             for i in 0..part.len() / span {
                 load_column(y, g, t * few + i, mut part[i * span..(i + 1) * span])
             }
         })
-        std.tasks.par_for_chunks_mut(mut out, per * len, |t: u64, mut part: [f64]| -> () {
-            let room = Room { x: Vec.filled(n, 0.0), all: Vec.filled(points, 0.0), class: Vec.filled(points, 0.0), w: scratch(n, points) }
-            for i in 0..part.len() / len {
-                let at = t * per + i
-                let column = columns.view_of()[at % cols * span..(at % cols + 1) * span]
-                one_delta(column[COLUMN..span], column[0..COLUMN], g, at / cols, rows, layout, classes, counts, mut room, mut part[i * len..(i + 1) * len])
+        let base: u64 = 0
+        while base < cols {
+            fill(mut whole.view_of_mut(), 0.0)
+            fill(mut parts.view_of_mut(), 0.0)
+            std.tasks.par_for_chunks_mut(mut whole, few_cols * some * whole_len, |t: u64, mut part: [f64]| -> () {
+                let low = t % turns * some
+                let now = std.num.min(some, reps - low)
+                let own = rows[low * n..(low + now) * n]
+                let from = base + t / turns * few_cols
+                if from >= cols { return }
+                let room = g.room(now)
+                let sizes: Vec<u64> = Vec.filled(now, n)
+                hold(own, n, 0, sizes, mut room.held)
+                let many = std.num.min(few_cols, cols - from)
+                let powers = power_sums(columns.view_of()[from * span..], span, many, now, mut room.held)
+                for c in 0..many {
+                    whole_sample(columns.view_of()[(from + c) * span..(from + c + 1) * span], g, own, sizes, powers, c, mut room, mut part[c * some * whole_len..(c * some + now) * whole_len])
+                }
+            })
+            std.tasks.par_for_chunks_mut(mut parts, few_cols * some * PART, |t: u64, mut part: [f64]| -> () {
+                let low = t % turns * some
+                let now = std.num.min(some, reps - low)
+                let set = t / turns % sets
+                let from = base + set * few_cols
+                if from >= cols { return }
+                let (class_at, count_at, l, _) = inputs[t / (turns * sets)]
+                let (in_group, count_rows, m, width) = (layout[LAYOUT * l], layout[LAYOUT * l + 1], layout[LAYOUT * l + 2], layout[LAYOUT * l + 3])
+                let stride = in_group * m * width
+                let room = g.room(now)
+                let sizes: Vec<u64> = Vec.filled(now, 0)
+                for k in 0..m {
+                    let members: u64 = 0
+                    for r in 0..now {
+                        sizes[r] = counts[count_at + (low + r) * count_rows * m + k].to_u64()
+                        members += sizes[r]
+                    }
+                    if members == 0 { continue }
+                    let first = class_at + low * stride + k * width
+                    hold(classes, stride, first, sizes, mut room.held)
+                    let many = std.num.min(few_cols, cols - from)
+                    let powers = power_sums(columns.view_of()[from * span..], span, many, now, mut room.held)
+                    for c in 0..many {
+                        let at = (set * turns + low / some) * few_cols * some + c * some
+                        add_class(columns.view_of()[(from + c) * span..(from + c + 1) * span], g, classes, stride, first, sizes, powers, c, whole.view_of()[at * whole_len..(at + now) * whole_len], mut room, mut part[c * some * PART..(c * some + now) * PART])
+                    }
+                }
+            })
+            for c in base..std.num.min(base + sets * few_cols, cols) {
+                let state = columns[c * span]
+                for r in 0..reps {
+                    let at = ((c - base) / few_cols * turns + r / some) * few_cols * some + (c - base) % few_cols * some + r % some
+                    let own = (r * cols + c) * len
+                    for j in 0..d {
+                        if state == 2.0 {
+                            out[own + j] = std.f64.NAN
+                            out[own + d + j] = std.f64.NAN
+                            continue
+                        }
+                        let from = (j * sets * turns * few_cols * some + at) * PART
+                        let var = whole[at * whole_len + 2]
+                        if state == 1.0 || whole[at * whole_len] == 1.0 { continue }
+                        out[own + j] = parts[from]
+                        out[own + d + j] = if var > 0.0 { parts[from + 1] / var } else { 0.0 }
+                        if parts[from + 2] == 1.0 { out[own + 2 * d + 1] = 1.0 }
+                    }
+                    if state != 2.0 && whole[at * whole_len] == 1.0 { out[own + 2 * d] = 1.0 }
+                }
             }
-        })
+            base += sets * few_cols
+        }
     }
     0
 }

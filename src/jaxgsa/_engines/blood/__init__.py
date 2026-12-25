@@ -39,11 +39,18 @@ if not _LIBRARY.exists():
     raise ModuleNotFoundError(f"{_LIBRARY.name} is not part of this installation")
 if sys.platform == "linux":
     _check_cpu(Path("/proc/cpuinfo").read_text())
-_LIB = ct.CDLL(str(_LIBRARY))
 # The kernels already use every core. With its own threads too, the OpenBLAS copy in a Linux wheel
-# makes them up to five times slower. This does not touch the OpenBLAS of numpy or SciPy.
-if hasattr(_LIB, "scipy_openblas_set_num_threads"):
-    _LIB.scipy_openblas_set_num_threads(1)
+# makes them up to five times slower. It reads this variable and starts its threads while it loads.
+# The OpenBLAS copies of numpy and SciPy are other libraries, and keep their threads.
+_before = os.environ.get("OPENBLAS_NUM_THREADS")
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+try:
+    _LIB = ct.CDLL(str(_LIBRARY))
+finally:
+    if _before is None:
+        del os.environ["OPENBLAS_NUM_THREADS"]
+    else:
+        os.environ["OPENBLAS_NUM_THREADS"] = _before
 
 
 def _array(kind):

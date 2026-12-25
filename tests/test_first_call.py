@@ -46,7 +46,7 @@ def test_a_repeated_hdmr_call_compiles_nothing_large_again():
 
     jax.clear_caches()
     # One operation at a time, this was 122 programs.
-    assert len(_compiled(fit())) < 60
+    assert len(_compiled(fit())) < 40
     assert _compiled(fit()) == []
     wider = jaxgsa.Problem.from_dict({f"x{i}": (-0.5, 1.5) for i in range(4)})
     assert _compiled(fit(problem=wider)) == []
@@ -61,6 +61,34 @@ def test_a_repeated_hdmr_call_compiles_nothing_large_again():
     assert "step" in names  # it depends on the number of rows
     for solve in ("backfit", *solves):
         assert solve not in names
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize(
+    "method, most", [("sobol", 1), ("morris", 3), ("rank", 3), ("pawn", 3), ("borgonovo", 8)]
+)
+def test_a_small_bootstrap_compiles_few_programs(method, most, verbose):
+    """Each program costs 8 ms or more, so this was most of a first call on small data.
+
+    Sobol compiled 42 programs, and the others 25 to 32.
+    """
+    problem, X, _ = _data()
+    module = getattr(jaxgsa, method)
+    design = {
+        "sobol": lambda: module.sample(problem, n_samples=640, seed=0, verbose=False),
+        "morris": lambda: module.sample(problem, 40, seed=0, verbose=False),
+    }.get(method, lambda: None)()
+    points = X if design is None else design.samples
+    Y = jnp.asarray(np.sin(3 * points[:, 0]) + points[:, 1] * points[:, 2], X.dtype)
+    head = (problem, X) if design is None else (design,)
+
+    def run(key):
+        return lambda: module.analyze(*head, Y, n_bootstrap=20, key=key, verbose=verbose)
+
+    jax.clear_caches()
+    names = _compiled(run(0))
+    assert len(names) <= most, names
+    assert _compiled(run(1)) == []
 
 
 def test_a_new_confidence_level_compiles_nothing():

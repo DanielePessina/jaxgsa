@@ -1793,7 +1793,7 @@ def analyze(
             fit.loo_flat, fit.rmse_flat, Y_p, n_rows
         )
         coeffs, share = fit.coefficients, fit.pivot_share
-        finite_data = bool(all_finite(X, ctx.Y3))
+        finite_data = all_finite(X, ctx.Y3)
     else:
         names = ("S1", "ST", "S2", "loo", "rmse", "coefficients", "share")
         S1, ST, S2, loo, rmse, coeffs, share = (fit.fields[name] for name in names)

@@ -55,18 +55,51 @@ fn add_scaled(scale: f64, from: [f64], mut to: [f64]) {
     for i in 0..to.len() { to[i] += scale * from[i] }
 }
 
-/// Stands for "not transposed" in the calls of [[multiply]], as in BLAS.
-const NO_TRANS: i32 = 111
+/// `to += a x0 + b x1 + c x2 + d x3`
+@inline
+fn add_four(mut to: [f64], a: f64, x0: [f64], b: f64, x1: [f64], c: f64, x2: [f64], d: f64, x3: [f64]) {
+    let n = to.len()
+    let v = n / 4 * 4
+    let (va, vb, vc, vd) = (std.simd.f64x4.splat(a), std.simd.f64x4.splat(b), std.simd.f64x4.splat(c), std.simd.f64x4.splat(d))
+    let s: u64 = 0
+    while s < v {
+        let t = va * std.simd.f64x4.load_slice(x0, s) + vb * std.simd.f64x4.load_slice(x1, s)
+        t = t + vc * std.simd.f64x4.load_slice(x2, s) + vd * std.simd.f64x4.load_slice(x3, s)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(to, s) + t, mut to, s)
+        s += 4
+    }
+    while s < n {
+        to[s] += a * x0[s] + b * x1[s] + c * x2[s] + d * x3[s]
+        s += 1
+    }
+}
 
-/// `C = A B` for `a` `(r, n)` and `b` `(n, k)`, with the arguments of the BLAS wrapper that boot.blood
-/// calls. A row of `a` holds how often a resample drew each design group, so about a third of it is zero.
-fn multiply(_ta: i32, _tb: i32, r: u64, k: u64, n: u64, _alpha: f64, a: [f64], _lda: u64, b: [f64], _ldb: u64, _beta: f64, mut c: [f64], _ldc: u64) {
-    for i in 0..r {
-        let own = i * k
-        fill(mut c[own..own + k], 0.0)
-        for g in 0..n {
-            let count = a[i * n + g]
-            if count != 0.0 { add_scaled(count, b[g * k..(g + 1) * k], mut c[own..own + k]) }
+/// How BLAS names a matrix that is not transposed, and one that is.
+const NO_TRANS: i32 = 111
+const TRANS: i32 = 112
+
+/// `C = A op(B) + beta C` for `a` `(m, k)` and `op(b)` `(k, n)`, with the arguments of the BLAS wrapper
+/// that the shared kernels call. `_ta` and `_alpha` are always [[NO_TRANS]] and 1.
+fn multiply(_ta: i32, tb: i32, m: u64, n: u64, k: u64, _alpha: f64, a: [f64], lda: u64, b: [f64], ldb: u64, beta: f64, mut c: [f64], ldc: u64) {
+    for i in 0..m {
+        if beta == 0.0 { fill(mut c[i * ldc..i * ldc + n], 0.0) } else { for j in i * ldc..i * ldc + n { c[j] *= beta } }
+        let row = a[i * lda..i * lda + k]
+        if tb == TRANS {
+            for j in 0..n { c[i * ldc + j] += dot(row, b[j * ldb..j * ldb + k]) }
+            continue
+        }
+        // The rows of `b` that count, four at a time. A resample leaves out about a third of the samples.
+        let some: Vec<u64> = []
+        for g in 0..k { if row[g] != 0.0 { some.push(g) } }
+        let g: u64 = 0
+        while g + 4 <= some.len() {
+            let (p, q, r, s) = (some[g], some[g + 1], some[g + 2], some[g + 3])
+            add_four(mut c[i * ldc..i * ldc + n], row[p], b[p * ldb..p * ldb + n], row[q], b[q * ldb..q * ldb + n], row[r], b[r * ldb..r * ldb + n], row[s], b[s * ldb..s * ldb + n])
+            g += 4
+        }
+        while g < some.len() {
+            add_scaled(row[some[g]], b[some[g] * ldb..some[g] * ldb + n], mut c[i * ldc..i * ldc + n])
+            g += 1
         }
     }
 }

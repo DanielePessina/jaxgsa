@@ -43,6 +43,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.batching import resolve_batch_size
+from jaxgsa._core.validation import to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
@@ -406,14 +407,14 @@ class PartitionPlan:
                 counts = np.broadcast_to(sizes, shape)
             else:
                 cls_idx = _build_class_indices(self._X_cont, idx, self._take)
-                counts = jnp.broadcast_to(jnp.asarray(self._sizes), shape)
+                counts = to_device(np.broadcast_to(self._sizes, shape))
             groups.append((cls_idx, counts))
         if self._codes is not None and self._all_idx_host is not None:
             cat_cls, cat_counts = _categorical_class_layout(
                 self._codes, self._all_idx_host[rows], self._levels, n_pad=self._cat_pad
             )
             if self._blood is None:
-                cat_cls, cat_counts = jnp.asarray(cat_cls), jnp.asarray(cat_counts)
+                cat_cls, cat_counts = to_device(cat_cls), to_device(cat_counts)
             groups.append((cat_cls, cat_counts))
         return groups
 
@@ -472,9 +473,9 @@ def plan_partition(
     X_cont = take = sizes = None
     if cont_dims:
         take_np, sizes = _class_layout(N, M)
-        convert = jnp.asarray if blood is None else np.asarray
-        take = convert(take_np)
-        X_cont = X[:, convert(cont_dims)] if cat_dims else X
+        convert = to_device if blood is None else np.asarray
+        take = convert(np.asarray(take_np))
+        X_cont = X[:, convert(np.asarray(cont_dims))] if cat_dims else X
         group_levels.append(None)
         group_dims.extend(cont_dims)
         # cls_idx (int32) plus the per-column argsort and gather transients.
@@ -501,7 +502,7 @@ def plan_partition(
     # in order).
     col_order: Any = np.argsort(group_dims) if len(group_levels) > 1 else None
     if col_order is not None and blood is None:
-        col_order = jnp.asarray(col_order)
+        col_order = to_device(col_order)
     return PartitionPlan(
         all_idx=all_idx,
         group_levels=group_levels,

@@ -467,6 +467,7 @@ def check_invalid(
     min_kept: int = 1,
     source_names: tuple[str, str] = ("X", "Y"),
     finite_rows: Callable[[np.ndarray], npt.NDArray[np.bool_]] | None = None,
+    known_finite: bool = False,
 ) -> tuple[npt.NDArray[np.bool_], InvalidReport]:
     """Apply the non-finite policy and describe what was found.
 
@@ -522,6 +523,8 @@ def check_invalid(
             is entirely finite.
         finite_rows: Which rows of a NumPy array are finite. With it, the
             arrays must be NumPy arrays, and nothing here runs in JAX.
+        known_finite: Whether the caller has already found that every value of
+            all the arrays is finite. Then there is no scan here.
 
     Returns:
         A tuple ``(keep, report)``. ``keep`` is a boolean array of shape
@@ -538,8 +541,8 @@ def check_invalid(
     extra_arrays = tuple(convert(array) for array in extras)
     _check_extra_row_counts(y_array, x_array, extra_arrays, unit_of_row=unit_of_row)
 
-    if policy == "skip":
-        # No scan: the caller has asserted the data is clean. The keep mask is
+    if policy == "skip" or known_finite:
+        # No scan here: under "skip" the caller has asserted the data is clean. The keep mask is
         # all-True and the report is the clean one, so the estimator's book-
         # keeping sees exactly what it sees under "propagate" on a clean
         # sample, without a single pass over the expanded rows. The contract

@@ -41,7 +41,7 @@ PLATFORMS = {
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
 BLAS_NAME = re.compile(r"\b(cblas_[ds]\w+|[ds](?:potrf|syev|geqrf|ormqr|orgqr)_)\b")
 
-SINGLE_MODULES = ("rows", "check", "point", "boot", "summary", "kde", "borgonovo", "blas", "pce", "pce_fit")
+SINGLE_MODULES = ("rows", "check", "point", "boot", "summary", "kde", "series", "borgonovo", "blas", "pce", "pce_fit")
 SINGLE_RULES = [
     ("std.simd.f64x4", "std.simd.f32x8"),
     ("/ 4 * 4", "/ 8 * 8"),
@@ -86,7 +86,8 @@ def stage_sources(stage: Path, linux: bool) -> None:
         stage: Empty folder to fill.
         linux: Whether to use the names of the OpenBLAS build, which start with ``scipy_``.
     """
-    shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True)
+    # `blood test` leaves a cache folder there.
+    shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".blood"))
     (stage / "single").mkdir()
     for name in SINGLE_MODULES:
         text = (stage / f"{name}.blood").read_text()

@@ -30,6 +30,55 @@ waits until all its result arrays are ready before the clock stops.
 
 No GPU or TPU result follows from these CPU measurements.
 
+## Version 1.4 against 1.3.1
+
+The table shows the speedup of version 1.4.0 over 1.3.1, for calls with
+confidence intervals. Each value is the geometric mean over five example
+models: Ishigami, the reactor of the studio, the batch reactor, the damped
+oscillator, and Oakley and O'Hagan. They have 3 to 15 inputs and 1 to 80
+outputs.
+
+| Method | JAX, first call | JAX, repeat call | Blood, first call | Blood, repeat call |
+| --- | ---: | ---: | ---: | ---: |
+| `sobol` | 2.9× | 1.5× | 269× | 3.2× |
+| `morris` | 2.9× | 2.7× | 160× | 5.4× |
+| `pce` | 1.9× | 5.1× | 49× | 13× |
+| `shapley` | 1.7× | 4.6× | 41× | 11× |
+| `hdmr`, order 1 | 2.0× | 4.7× | 54× | 10× |
+| `hdmr`, order 2 <sup>1</sup> | 2.0× | 3.4× | 47× | 16× |
+| `pawn` | 4.0× | 15× | 30× | 12× |
+| `rank` | 2.0× | 8.3× | 39× | 24× |
+| `borgonovo` | 12× | 11× | 52× | 34× |
+| `optimal_transport`, univariate | 1.5× | 1.9× | 18× | 9.5× |
+| `optimal_transport`, multivariate <sup>2</sup> | > 79× | > 142× | > 278× | > 279× |
+
+<sup>1</sup> Four models. With 15 inputs, 1.3.1 and the JAX engine both took more than 200 s. The Blood engine took 16 s.
+
+<sup>2</sup> The three models with more than one output. 1.3.1 was stopped at 200 s, so the values are lower bounds.
+
+The next table shows the time of a first call, compilation included, for one
+model with 8 inputs and 1 to 5,000 outputs (a solute pulse through a packed
+column, at different times and positions). A dash means that the case was not
+timed, because 1.3.1 would need an estimated 16 minutes or more.
+
+| Method | Version | 1 output | 10 | 100 | 1,000 | 5,000 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `sobol` | 1.3.1 | 763 ms | 843 ms | 937 ms | 1.6 s | 3.6 s |
+| `sobol` | 1.4.0, JAX | 235 ms | 296 ms | 304 ms | 500 ms | 1.4 s |
+| `sobol` | 1.4.0, Blood | 4.1 ms | 3.2 ms | 12 ms | 104 ms | 519 ms |
+| `morris` | 1.3.1 | 676 ms | 524 ms | 567 ms | 1.1 s | 3.3 s |
+| `morris` | 1.4.0, JAX | 226 ms | 221 ms | 242 ms | 321 ms | 714 ms |
+| `morris` | 1.4.0, Blood | 1.9 ms | 3.1 ms | 9.8 ms | 71 ms | 384 ms |
+| `borgonovo` | 1.3.1 | 1.3 s | 12 s | 95 s | - | - |
+| `borgonovo` | 1.4.0, JAX | 256 ms | 514 ms | 2.2 s | 21 s | 107 s |
+| `borgonovo` | 1.4.0, Blood | 33 ms | 201 ms | 1.2 s | 12 s | 61 s |
+
+Set-up: Apple M1 Pro, 4 threads, float64, about 4,096 model runs and 200
+bootstrap resamples (multivariate `optimal_transport`: 1,024 and 20), each
+case in a new process. The first table is the median of two rounds, the second
+is one round. Measured on 25 December 2026. The other tables on
+this page were measured with a 1.3.1 development version.
+
 ## Results at a glance
 
 All figures are warm float32 times unless the text says otherwise.

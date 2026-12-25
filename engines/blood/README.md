@@ -69,7 +69,7 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 |---|---|
 | `kernels/rows.blood`, `point.blood`, `boot.blood` | Vector loops, Sobol estimates and bootstrap |
 | `kernels/check.blood`, `classes.blood`, `draws.blood`, `summary.blood` | For all methods: finite rows and variances, classes of the inputs, random rows, intervals |
-| `kernels/kde.blood`, `borgonovo.blood` | Densities on an even grid, delta and S1 |
+| `kernels/kde.blood`, `series.blood`, `borgonovo.blood` | Densities on an even grid, delta and S1 |
 | `kernels/pce.blood`, `blas.blood` | PCE refits by Cholesky with their Shapley effects, and the BLAS and LAPACK calls |
 | `kernels/pce_fit.blood` | The PCE design and its fit by QR, with the leave-one-out error |
 | `kernels/hdmr.blood`, `hdmr_fit.blood` | Order-1 and order-2 HDMR refits from one Gram matrix per resample; the bases and the first fit |

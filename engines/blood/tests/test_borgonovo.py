@@ -44,7 +44,7 @@ def _outputs(x, seed=1):
     )
 
 
-def _compare(y, rows, groups, dtype, tol=None, **changes):
+def _compare(y, rows, groups, dtype, tol=None, rtol=0, **changes):
     settings = {**SETTINGS, **changes}
     y = y.astype(dtype)
     pairs = [(jnp.asarray(c), jnp.asarray(n)) for c, n in groups]
@@ -53,8 +53,8 @@ def _compare(y, rows, groups, dtype, tol=None, **changes):
     for g, w in zip(got, want):
         assert g.shape == w.shape
     assert got[0].dtype == dtype
-    np.testing.assert_allclose(got[0], want[0], rtol=0, atol=tol or TOL[dtype])
-    np.testing.assert_allclose(got[1], want[1], rtol=0, atol=tol or TOL[dtype])
+    np.testing.assert_allclose(got[0], want[0], rtol=rtol, atol=tol or TOL[dtype])
+    np.testing.assert_allclose(got[1], want[1], rtol=rtol, atol=tol or TOL[dtype])
     np.testing.assert_array_equal(got[2], want[2])
     np.testing.assert_array_equal(got[3], want[3])
     return got
@@ -80,6 +80,32 @@ def _compare(y, rows, groups, dtype, tol=None, **changes):
 def test_every_draw_matches_jaxgsa(dtype, n, changes):
     x, rows, groups = _layout(n, 6)
     _compare(_outputs(x), rows, groups, dtype, **changes)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_extreme_outputs_and_repeated_rows_match_jaxgsa(dtype):
+    """Some resamples miss the extreme value, and their moments must keep their digits."""
+    x, rows, groups = _layout(400, 60)
+    y = _outputs(x)
+    y[[7, 8, 9], 0] = 1e2, -1e3, 1e4
+    y[7, 1] = 1e4
+    y[:, 2] = np.repeat(y[:100, 2], 4)
+    # The grid is too coarse for the extreme column, so delta is up to 20 there.
+    _compare(y, rows, groups, dtype, rtol=5e-4 if dtype == np.float32 else 0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_a_draw_does_not_depend_on_the_others(dtype):
+    """Few and many draws and columns take other paths through the kernel."""
+    x, rows, groups = _layout(1000, 130)
+    y = np.tile(_outputs(x), (1, 3)).astype(dtype)
+    members, sizes = groups[0]
+    whole = blood.borgonovo(y, rows, groups, **SETTINGS)
+    tol = 2e-6 if dtype == np.float32 else 1e-12
+    for draws, columns in ((slice(0, 1), slice(0, 1)), (slice(5, 7), slice(0, 7)), (slice(9, 60), slice(3, 4))):
+        some = blood.borgonovo(y[:, columns], rows[draws], [(members[draws], sizes[draws])], **SETTINGS)
+        for got, want in zip(some[:3], whole):
+            np.testing.assert_allclose(got, want[draws][:, columns], rtol=0, atol=tol)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

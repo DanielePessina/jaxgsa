@@ -1,0 +1,197 @@
+/// Gaussian density estimates of many resamples of one sample, as Fourier series.
+///
+/// On an interval of length `L` that holds the samples, the grid and a margin, the density with bandwidth
+/// `h` is `f(g) = 1/L sum_k c_k exp(-(h w k)^2 / 2) (cos(w k g) C_k + sin(w k g) S_k)`, with `w = 2 pi / L`,
+/// `c_0 = 1`, `c_k = 2`, and `C_k` and `S_k` the means of `cos(w k x)` and `sin(w k x)` over the resample
+/// (Silverman 1982, algorithm AS 176, doi:10.2307/2347084). The sines and cosines do not depend on the
+/// bandwidth, so all resamples share one table of them.
+namespace gsablood
+
+const TWO_PI: f64 = 6.283185307179586
+/// Most terms of a series. A narrower density comes from [[density]].
+const TERMS: u64 = 256
+/// Samples in one table of waves.
+const NEAREST: u64 = 512
+
+/// Up to this many resamples are too few to pay for shared tables, so each is computed on its own.
+const ALONE: u64 = 2
+
+/// Rough costs in ns, to choose between the series and [[density]]: a sample in the table and each of its
+/// terms, one multiplication of a matrix product, and a sample at a grid point in [[density]].
+const COST_SAMPLE: f64 = 25.0
+const COST_WAVE: f64 = 0.7
+const COST_PRODUCT: f64 = 0.02
+const COST_DIRECT: f64 = 0.18
+
+/// The samples of some resamples, and work space that the classes of one task reuse, because new memory is
+/// slow. `at` are the different samples, and `weight` tells how often each resample holds each of them, one
+/// row per resample. Both are empty for up to [[ALONE]] resamples. `seen` has a 0 for each sample.
+struct Held { at: Vec<u64>, weight: Vec<f64>, seen: Vec<u32>, powers: Vec<f64>, table: Vec<f64>, sum: Vec<f64>, panel: Vec<f64>, factor: Vec<f64> }
+
+fn no_samples(n: u64) -> Held { Held { at: [], weight: [], seen: Vec.filled(n, 0), powers: [], table: [], sum: [], panel: [], factor: Vec.filled(TERMS, 0.0) } }
+
+/// Makes `v` at least `len` long. Its old numbers may be lost.
+fn make_room(mut v: Vec<f64>, len: u64) { if v.len() < len { v = Vec.filled(len, 0.0) } }
+
+/// Collects the rows of each resample: `sizes[r]` numbers from `rows[r * stride + first]` on.
+fn hold(rows: [i32], stride: u64, first: u64, sizes: [u64], mut held: Held) {
+    held.at = []
+    if sizes.len() <= ALONE { return }
+    for r in 0..sizes.len() {
+        if sizes[r] == held.seen.len() {
+            // A full resample holds nearly every sample.
+            for i in 0..held.at.len() { held.seen[held.at[i]] = 0 }
+            held.at = Vec.from_fn(sizes[r], |i: u64| -> u64 { i })
+            for i in 0..sizes[r] { held.seen[i] = (i + 1).to_u32() }
+            break
+        }
+        for v in rows[r * stride + first..r * stride + first + sizes[r]] {
+            let i = v.to_u64()
+            if held.seen[i] == 0 {
+                held.at.push(i)
+                held.seen[i] = held.at.len().to_u32()
+            }
+        }
+    }
+    let p = held.at.len()
+    make_room(mut held.weight, sizes.len() * p)
+    fill(mut held.weight[0..sizes.len() * p], 0.0)
+    let seen = held.seen.view_of()
+    for r in 0..sizes.len() { count_members(rows[r * stride + first..r * stride + first + sizes[r]], seen, mut held.weight[r * p..(r + 1) * p]) }
+    for i in 0..p { held.seen[held.at[i]] = 0 }
+}
+
+/// Adds 1 to `own[seen[i] - 1]` for each member `i`.
+fn count_members(members: [i32], seen: [u32], mut own: [f64]) {
+    for v in members { own[(seen[v.to_u64()] - 1).to_u64()] += 1.0 }
+}
+
+/// Fills `row` with the cosines and sines of `k angle`, in turns of `LANES` each.
+@inline
+fn waves(angle: f64, mut row: [f64]) {
+    let (c, s) = (angle.cos(), angle.sin())
+    let (re, im): (f64, f64) = (1.0, 0.0)
+    for k in 0..LANES {
+        row[k] = re
+        row[LANES + k] = im
+        let next = re * c - im * s
+        im = re * s + im * c
+        re = next
+    }
+    let (vc, vs) = (std.simd.f64x4.splat(re), std.simd.f64x4.splat(im))
+    let a = std.simd.f64x4.load_slice(row, 0)
+    let b = std.simd.f64x4.load_slice(row, LANES)
+    let k = 2 * LANES
+    while k < row.len() {
+        let next = a * vc - b * vs
+        b = a * vs + b * vc
+        a = next
+        std.simd.f64x4.store_slice(a, mut row, k)
+        std.simd.f64x4.store_slice(b, mut row, k + LANES)
+        k += 2 * LANES
+    }
+}
+
+/// The interval of a series: the frequency `w`, the number of terms, and the grid points from `first` to
+/// `last` around `middle`. The density is 0 at the others.
+@derive(Copy)
+struct Wave { w: f64, terms: u64, middle: f64, first: u64, last: u64 }
+
+/// The interval for samples from `low` to `high`, with bandwidths up to `widest`. The copies of the samples
+/// one period away then do not reach the grid points.
+fn wave(low: f64, high: f64, widest: f64, grid: Grid) -> Wave {
+    let far = REACH * widest
+    let end = (grid.points - 1).to_f64()
+    let first = std.f64.clamp(((low - far - grid.low) / grid.step).floor(), 0.0, end)
+    let last = std.f64.clamp(((high + far - grid.low) / grid.step).ceil(), first, end)
+    let (a, b) = (grid.low + first * grid.step, grid.low + last * grid.step)
+    let period = std.f64.max(high, b) - std.f64.min(low, a) + far
+    Wave { w: TWO_PI / period, terms: 0, middle: 0.5 * (a + b), first: first.to_u64(), last: last.to_u64() }
+}
+
+/// How many terms the bandwidth `h` needs, or more than [[TERMS]].
+fn Wave.needs(g: Wave, h: f64) -> u64 {
+    let last = REACH / (h * g.w)
+    if last < TERMS.to_f64() { (last.floor().to_u64() + 2 * LANES) / (2 * LANES) * (2 * LANES) } else { TERMS + 1 }
+}
+
+/// The densities of the resamples `held` of `x`, one row of `out` for each, with the bandwidths `h`. The
+/// rows of a resample that needs more terms than `g` has stay as they are.
+fn series_densities(x: [f64], sizes: [u64], h: [f64], grid: Grid, g: Wave, mut held: Held, mut out: [f64]) needs { Cblas } {
+    let len = 2 * g.terms
+    let (reps, p) = (sizes.len(), x.len())
+    make_room(mut held.sum, reps * len)
+    make_room(mut held.table, std.num.min(p, NEAREST) * len)
+    let low: u64 = 0
+    while low < p {
+        let some = std.num.min(NEAREST, p - low)
+        for i in 0..some { waves(g.w * (x[low + i] - g.middle), mut held.table[i * len..(i + 1) * len]) }
+        multiply(NO_TRANS, NO_TRANS, reps, len, some, 1.0, held.weight.view_of()[low..], p, held.table, len, if low == 0 { 0.0 } else { 1.0 }, mut held.sum, len)
+        low += some
+    }
+    for r in 0..reps {
+        let terms = if h[r] > 0.0 { g.needs(h[r]) } else { 0 }
+        let own = if terms > g.terms { 0 } else { terms }
+        damp(h[r] * g.w, g.w / (0.5 * TWO_PI * std.num.max(sizes[r], 1).to_f64()), mut held.factor[0..own], mut held.sum[r * len..(r + 1) * len])
+    }
+    let points = g.last - g.first + 1
+    make_room(mut held.panel, points * len)
+    for j in 0..points { waves(g.w * (grid.low + grid.step * (g.first + j).to_f64() - g.middle), mut held.panel[j * len..(j + 1) * len]) }
+    fill(mut out, 0.0)
+    multiply(NO_TRANS, TRANS, reps, points, len, 1.0, held.sum, len, held.panel, len, 0.0, mut out[g.first..], grid.points)
+}
+
+/// Turns sums of waves into the coefficients of the density: `sum *= scale exp(-(spread k)^2 / 2)`, and 0 for
+/// the terms after those of `factor`, which is work space.
+fn damp(spread: f64, scale: f64, mut factor: [f64], mut sum: [f64]) {
+    for k in 0..factor.len() {
+        let at = spread * k.to_f64()
+        // The terms are rounded up to full vectors, and [[exp_normal]] is wrong for a very small result.
+        factor[k] = if at <= REACH { exp_normal(-0.5 * at * at) * scale } else { 0.0 }
+    }
+    if factor.len() > 0 { factor[0] *= 0.5 }
+    let k: u64 = 0
+    while k < factor.len() {
+        let f = std.simd.f64x4.load_slice(factor, k)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(sum, 2 * k) * f, mut sum, 2 * k)
+        std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(sum, 2 * k + LANES) * f, mut sum, 2 * k + LANES)
+        k += LANES
+    }
+    fill(mut sum[2 * factor.len()..], 0.0)
+}
+
+/// The densities of the resamples `held` of `y`, one row of `out` for each, with the bandwidths `h`. The
+/// series needs fewer steps for many resamples, and [[density]] for few or for a narrow bandwidth. The
+/// rows of `out` for a bandwidth of 0 are 0.
+fn densities(y: [f64], rows: [i32], stride: u64, first: u64, sizes: [u64], h: [f64], grid: Grid, mut held: Held, mut direct: Scratch, mut x: [f64], mut out: [f64]) needs { Cblas } {
+    let p = held.at.len()
+    let reps = sizes.len()
+    let (low, high) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for i in 0..p {
+        let v = y[held.at[i]]
+        x[i] = v
+        if v < low { low = v }
+        if v > high { high = v }
+    }
+    let widest: f64 = 0.0
+    for v in h { if v > widest { widest = v } }
+    let g = if p > 0 { wave(low, high, widest, grid) } else { Wave { w: 1.0, terms: 0, middle: 0.0, first: 0, last: 0 } }
+    let members: f64 = 0.0
+    for r in 0..reps {
+        members += sizes[r].to_f64()
+        if p == 0 || !(h[r] > 0.0) { continue }
+        let terms = g.needs(h[r])
+        if terms <= TERMS && terms > g.terms { g.terms = terms }
+    }
+    let (terms, points) = (g.terms.to_f64(), (g.last - g.first + 1).to_f64())
+    let series = (p.to_f64() + points) * (COST_SAMPLE + terms * COST_WAVE + 2.0 * terms * reps.to_f64() * COST_PRODUCT)
+    if g.terms > 0 && series < members * grid.points.to_f64() * COST_DIRECT {
+        series_densities(x[0..p], sizes, h, grid, g, mut held, mut out)
+    } else { g.terms = 0 }
+    for r in 0..reps {
+        if g.terms > 0 && h[r] > 0.0 && g.needs(h[r]) <= g.terms { continue }
+        let at = r * stride + first
+        gather(y, rows[at..at + sizes[r]], mut x[0..sizes[r]])
+        density(x[0..sizes[r]], h[r], grid, mut direct, mut out[r * grid.points..(r + 1) * grid.points])
+    }
+}
