@@ -249,6 +249,10 @@ _MIN_SPLIT_BATCH = 4
 _MIN_HOST_REPLICATES = 21
 _MANY_CLASSES = 16
 _MIN_HOST_CLASS = 32
+# Smallest ``bandwidth`` and ``degenerate_tol`` for it. Silverman's factor is 0.067 for a
+# million samples.
+_MIN_HOST_BANDWIDTH = 0.05
+_MIN_HOST_TOL = 1e-5
 
 # Fewest samples that still build two conditioning classes with a density
 # each. Below this there is nothing to compare.
@@ -752,18 +756,19 @@ def _run_on_host(
     The indices come in the problem's column order. The two agree up to rounding.
 
     The compiled kernel runs for arrays outside the CPU's memory. It also runs without
-    resamples, and for classes of a few samples. The NumPy version shares its work
-    between the resamples, and is slower there once the kernel is compiled. With
-    ``degenerate_tol=0``, the kernel gives a class with one value the spread that
-    rounding leaves, and that can end in the error for a delta above 1. Here such a class
-    has no spread, and the error would be lost.
+    resamples, for classes of a few samples, and for a ``bandwidth`` that needs very many
+    terms. The NumPy version shares its work between the resamples, and is slower there
+    once the kernel is compiled. With a ``degenerate_tol`` near 0, the kernel gives a
+    class with one value the spread that rounding leaves, and that can end in the error
+    for a delta above 1. Here such a class has no spread, and the error would be lost.
     """
     found = cpu.views(X, Y_cols, all_idx)
-    small = n_classes > _MANY_CLASSES and X.shape[0] < _MIN_HOST_CLASS * n_classes
-    if len(dims_levels) == X.shape[1]:
-        small = False
+    levels = [n for _, n in dims_levels]
+    most = max(levels if len(levels) == X.shape[1] else [n_classes, *levels])
+    small = most > _MANY_CLASSES and X.shape[0] < _MIN_HOST_CLASS * most
     few = all_idx.shape[0] < _MIN_HOST_REPLICATES
-    if found is None or small or few or degenerate_tol == 0:
+    narrow = bw_factor is not None and bw_factor < _MIN_HOST_BANDWIDTH
+    if found is None or small or few or narrow or degenerate_tol < _MIN_HOST_TOL:
         return None
     X_host, Y_host, resamples = found
 
@@ -1574,7 +1579,9 @@ def analyze(
             if on_host is None:
                 cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
             else:
-                cs = slice_chunk_size or _host.column_block(N, R, grid_size, d_all.dtype.itemsize)
+                cs = slice_chunk_size or _host.column_block(
+                    N, R, grid_size, d_all.dtype.itemsize, max([M, *(n for _, n in dims_levels)])
+                )
                 cs = min(cs, T * K)
             origin = (
                 "user-set" if slice_chunk_size is not None else "resolved from the memory budget"

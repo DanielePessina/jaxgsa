@@ -64,6 +64,13 @@ _MIN_REPLICATES = 32
 # Fewest entries of ``R * N * C`` for more than one thread.
 _MIN_THREADED = 200_000
 
+# Above so many terms, the resamples are split by their bandwidth. The series never has
+# more than the second number of terms, which bounds its memory.
+_MANY_TERMS, _MOST_TERMS = 200, 4096
+
+# A variance below this fraction of the mean square it comes from has lost digits.
+_CANCELLED_FRACTION = 1e-3
+
 # Rough cost in ns, to choose between the series and the plain sum of Gaussians: one
 # multiplication, one entry of the table or of the Gaussian factors, and one Gaussian.
 _COST_PRODUCT, _COST_TABLE, _COST_GAUSSIAN = 0.05, 6.0, 6.0
@@ -251,24 +258,44 @@ def _series(
     factor[..., 0] *= 0.5
     pairs = sums.reshape(B, R, terms, 2)
     pairs *= factor[..., None]
-    table = _powers(grid * step, terms, dtype, buffers).swapaxes(1, 2)
-    return _product(sums, table, buffers, "product")
+    G = grid.shape[1]
+    found = buffers.take("density", (B, R, G), dtype)
+    for start in range(0, G, _INNER):
+        some = slice(start, start + _INNER)
+        table = _powers(grid[:, some] * step, terms, dtype, buffers).swapaxes(1, 2)
+        found[..., some] = _product(sums, table, buffers, "product")
+    return found
 
 
-def _gaussians(weights: np.ndarray, y: np.ndarray, grid: np.ndarray, h: np.ndarray) -> np.ndarray:
+def _gaussians(
+    weights: np.ndarray, y: np.ndarray, grid: np.ndarray, h: np.ndarray, buffers: _Buffers
+) -> np.ndarray:
     """Return the densities of one output, shape ``(R, G)``, from one Gaussian per pair."""
-    found = np.empty((h.shape[0], grid.shape[0]))
-    for r, width in enumerate(h):
-        rows = np.flatnonzero(weights[r])
-        total = np.zeros(grid.shape[0])
-        for start in range(0, len(rows), _INNER):
-            some = rows[start : start + _INNER]
+    R, G = h.shape[0], grid.shape[0]
+    found = np.zeros((R, G))
+    at_once = max(1, _BATCH_BYTES // (8 * G * min(len(y), _INNER)))
+    for start in range(0, len(y), _INNER):
+        some = slice(start, start + _INNER)
+        distance = grid[:, None] - y[some]
+        for r in range(0, R, at_once):
+            width = h[r : r + at_once, None, None]
+            u = buffers.take("pairs", (len(width), *distance.shape), np.float64)
             # A bandwidth near 0 gives an infinite square, and a Gaussian of 0.
             with np.errstate(over="ignore"):
-                u = (grid[:, None] - y[some]) / width
-                total += (np.exp(-0.5 * u * u) * weights[r, some]).sum(axis=1)
-        found[r] = total / (width * math.sqrt(2.0 * math.pi))
-    return found
+                np.divide(distance, width, out=u)
+                np.square(u, out=u)
+            u *= -0.5
+            np.exp(u, out=u)
+            u *= weights[r : r + at_once, None, some]
+            found[r : r + at_once] += u.sum(axis=-1)
+    return found / (h[:, None] * math.sqrt(2.0 * math.pi))
+
+
+def _by_bandwidth(h: np.ndarray) -> list[np.ndarray]:
+    """Split the resamples into groups whose bandwidths differ by a factor of 4 at most."""
+    order = np.argsort(h, kind="stable")
+    level = np.floor(np.log2(h[order] / h[order[0]]) / 2.0)
+    return np.split(order, np.flatnonzero(np.diff(level)) + 1)
 
 
 def _densities(
@@ -300,14 +327,31 @@ def _densities(
     first, last = np.maximum(grid[:, 0], low - margin), np.minimum(grid[:, -1], high + margin)
     period = np.maximum(high, last) - np.minimum(low, first) + margin
     counts = settings.reach * period / (2.0 * math.pi * h.min(axis=0))
+    # Many terms come from resamples without an extreme sample that others hold: their
+    # bandwidth is narrow, and the samples lie far apart. Apart, both need few terms.
+    split = (counts > _MANY_TERMS) & (largest > 4.0 * h.min(axis=0))
+    for c in np.flatnonzero(split):
+        found = np.empty((1, R, G), settings.dtype)
+        for group in _by_bandwidth(h[:, c]):
+            held = weights[group]
+            some = np.flatnonzero(held.any(axis=0))
+            if not len(some):
+                found[0, group] = 0.0
+                continue
+            parts = _densities(
+                held[:, some], y[some, c : c + 1], grid[c : c + 1], h[group, c : c + 1], settings
+            )
+            for _, values in parts:
+                found[0, group] = values[0]
+        yield np.array([c]), found
     # The series costs its products, the table and the factors. A very narrow bandwidth
     # needs so many terms that one Gaussian per pair is faster.
     of_series = counts * (2.0 * R * (P + G) * _COST_PRODUCT + (P + G + R) * _COST_TABLE)
-    series = of_series <= _COST_GAUSSIAN * R * float(P) * G
-    for c in np.flatnonzero(~series):
-        found = _gaussians(weights, y[:, c], grid[c], h[:, c])
+    series = (of_series <= _COST_GAUSSIAN * R * float(P) * G) & (counts <= _MOST_TERMS)
+    for c in np.flatnonzero(~series & ~split):
+        found = _gaussians(weights, y[:, c], grid[c], h[:, c], settings.buffers)
         yield np.array([c]), found[None].astype(settings.dtype)
-    order = np.flatnonzero(series)
+    order = np.flatnonzero(series & ~split)
     order = order[np.argsort(counts[order], kind="stable")]
     centre = 0.5 * (low + high)
     start = 0
@@ -373,15 +417,30 @@ def _moments(
     mean = _product(weights[None], near[None], buffers, "mean")[0] / size
     square = _product(weights[None], (near * near)[None], buffers, "square")[0] / size
     variance = np.maximum(square - mean * mean, 0.0)
-    # The difference can be a rounding instead of 0 for a resample with one value.
-    for r, c in np.argwhere((variance > 0) & (variance <= 1e-13 * square)):
-        some = weights[r] > 0
-        held = near[some, c]
-        if held.min() == held.max():
-            variance[r, c] = 0.0
-        else:
-            variance[r, c] = np.sum(weights[r, some] * (held - mean[r, c]) ** 2) / size[r, 0]
-    return mean + centre, variance
+    mean += centre
+    # The difference loses its digits in a resample far from the centre, such as one
+    # without an extreme sample that others hold. The rows that a resample does not hold
+    # have weight 0 below, so they add no rounding.
+    cancelled = (variance <= _CANCELLED_FRACTION * square) & (square > 0)
+    at_once = max(1, _BATCH_BYTES // (8 * len(y)))
+    for c, some in (
+        (c, rows[start : start + at_once])
+        for c in np.flatnonzero(cancelled.any(axis=0))
+        for rows in [np.flatnonzero(cancelled[:, c])]
+        for start in range(0, len(rows), at_once)
+    ):
+        held, column = weights[some].astype(np.float64), y[:, c]
+        exact = (held * column).sum(axis=1) / size[some, 0]
+        apart = column - exact[:, None]
+        step = (held * apart).sum(axis=1) / size[some, 0]
+        mean[some, c] = exact + step
+        apart -= step[:, None]
+        variance[some, c] = (held * apart * apart).sum(axis=1) / size[some, 0]
+        one_value = np.where(held > 0, column, -np.inf).max(axis=1) == np.where(
+            held > 0, column, np.inf
+        ).min(axis=1)
+        variance[some[one_value], c] = 0.0
+    return mean, variance
 
 
 def _spread(variance: np.ndarray, size: np.ndarray, settings: _Settings) -> np.ndarray:
@@ -565,6 +624,9 @@ def sort_inputs(X: np.ndarray, n_classes: int, levels: dict[int, int]) -> list[_
             found.append(_Input(order, np.append(edges, N), True, None))
             continue
         steps = ordered[1:] != ordered[:-1]
+        if ordered.dtype.kind == "f":
+            # NaN values come last and count as equal, as in the compiled kernel.
+            steps &= ~(np.isnan(ordered[1:]) & np.isnan(ordered[:-1]))
         tied = None
         if not steps.all():
             tied = np.empty(N, np.int64)
@@ -606,7 +668,9 @@ def _block(
     for r, rows in enumerate(resamples):
         counts[r] = np.bincount(rows, minlength=N)
     # Starting threads costs more than a small block takes.
-    threads = worker_count(4 * _BATCH_BYTES, usable_cpus() if R * N * C >= _MIN_THREADED else 1)
+    # The buffers of a thread, for a fine grid and for many terms.
+    per_thread = 4 * _BATCH_BYTES + 32 * R * (settings.grid_size + _MANY_TERMS)
+    threads = worker_count(per_thread, usable_cpus() if R * N * C >= _MIN_THREADED else 1)
     block = _full_sample(counts, y, settings, threads)
     delta, variance = np.zeros((R, C, len(inputs))), np.zeros((R, C, len(inputs)))
     floored = np.zeros(C, dtype=bool)
@@ -625,10 +689,12 @@ def _block(
     return delta, variance, block, floored
 
 
-def column_block(n_rows: int, n_replicates: int, grid_size: int, itemsize: int) -> int:
+def column_block(
+    n_rows: int, n_replicates: int, grid_size: int, itemsize: int, n_classes: int
+) -> int:
     """Return how many output columns :func:`run` takes at a time, from the memory budget."""
-    # The outputs with one temporary, the full-sample densities, and the terms of 48 classes.
-    each = 16 * n_rows + n_replicates * (grid_size * itemsize + 48 * 17)
+    # The outputs with one temporary, the full-sample densities, and the terms of each class.
+    each = 16 * n_rows + n_replicates * (grid_size * itemsize + n_classes * 17)
     return int(max(1, min(_MAX_COLUMNS, get_memory_budget() // (2 * each))))
 
 
@@ -689,10 +755,14 @@ def run(
     left = np.flatnonzero(finite & ~flat)
     # A resample holds its counts and their sums, and the sort keys for equal inputs.
     at_once = max(_MIN_REPLICATES, get_memory_budget() // (96 * N))
-    width = slice_chunk_size or column_block(N, min(R, at_once), grid_size, settings.itemsize)
+    most = max(len(x.edges) - 1 for x in inputs)
+    width = slice_chunk_size or column_block(
+        N, min(R, at_once), grid_size, settings.itemsize, most
+    )
     for first in range(0, len(left), width):
         columns = left[first : first + width]
-        y = _scaled(Y[:, columns])
+        # An integer beyond the digits of the dtype is rounded, as in the compiled kernel.
+        y = _scaled(Y[:, columns].astype(settings.dtype))
         for start in range(0, R, at_once):
             rows = resamples[start : start + at_once]
             d, v, block, raised = _block(y, rows, inputs, settings)

@@ -233,8 +233,8 @@ Most of the library, as of 1.0:
 
 Borgonovo handles its output columns in batches, and the budget sets the batch
 width. With 20 or more bootstrap resamples on the CPU, a batch has at most 256
-columns. Each column holds `(n_bootstrap + 1) * grid_size` values and two copies
-of its outputs. Otherwise a batch has at most 16 columns, and each column holds
+columns. Each column holds `(n_bootstrap + 1) * grid_size` values, two copies of
+its outputs, and about two values for each class of each resample. Otherwise a batch has at most 16 columns, and each column holds
 about three copies of the class layout, which is close to `D * N` values.
 
 ### Units
