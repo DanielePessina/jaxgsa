@@ -62,6 +62,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
@@ -70,7 +71,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -82,7 +83,13 @@ from jaxgsa._core.irregular import (
 from jaxgsa._core.precision import is_traced, runs_on_cpu, x64_enabled
 from jaxgsa._core.threads import BLOCKS_PER_WORKER, map_blocks, usable_cpus
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _is_constant_slice, _prepare_Y, _zero_variance_mask, as_key
+from jaxgsa._core.validation import (
+    _is_constant_slice,
+    _prepare_Y,
+    _zero_variance_mask,
+    as_key,
+    to_device,
+)
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._bands import hsic_sums
 from jaxgsa.hsic._blood import hsic_values
@@ -1268,18 +1275,18 @@ entries is then as large as the kernel itself. Measured at N = 64 to 2048: at
 
 
 def _combine_values(
-    hsic_yy: Array,
-    hsic_xx: Array,
-    hsic_xy: Array,
-    counts: Array,
-    hsic_compls: Array,
-    hsic_full: Array,
-    zero_var: Array,
-    constant_input: Array,
+    hsic_yy: AnyArray,
+    hsic_xx: AnyArray,
+    hsic_xy: AnyArray,
+    counts: AnyArray,
+    hsic_compls: AnyArray,
+    hsic_full: AnyArray,
+    zero_var: AnyArray,
+    constant_input: AnyArray,
     *,
     n_perms: int,
     xp: Any = jnp,
-) -> tuple[Array, Array, Array, Array]:
+) -> tuple[Any, Any, Any, Any]:
     """Turn the HSIC values of both passes into the reported indices.
 
     Args:
@@ -1816,9 +1823,9 @@ def _blood_indices(
     Returns:
         The indices as NumPy arrays.
     """
-    values = hsic_values(ctx, seed, n_perms=n_perms, bandwidth=bandwidth)
+    values = (*hsic_values(ctx, seed, n_perms=n_perms, bandwidth=bandwidth), constant_input)
     with np.errstate(all="ignore"):
-        fields = _combine_values(*values, constant_input, n_perms=n_perms, xp=np)
+        fields = _combine_values(*values, n_perms=n_perms, xp=np)
     shape = (*ctx.Y3.shape[1:], constant_input.size)
     return HSICIndices(*(field.reshape(shape) for field in fields))
 
@@ -1982,7 +1989,7 @@ def analyze(
             if a parameter is constant in the sample (its R2 is exactly
             0), or if ``R2`` or ``T`` is NaN for an output that varies.
     """
-    key = draw_seed(key, "hsic") if engine == "blood" else as_key(key, "hsic")
+    key = resolve_key(key, "hsic", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -2051,7 +2058,7 @@ def analyze(
         _warn_lost_first_order(r2_all, raw_all, zero_var, _user_stacklevel())
         _warn_lost_total(r2_all, t_all, raw_all, _user_stacklevel())
 
-    r2_all, t_all, p_all, raw_all = (jnp.asarray(ctx.squeeze(v)) for v in values)
+    r2_all, t_all, p_all, raw_all = (to_device(ctx.squeeze(v)) for v in values)
 
     result = HSICResult(
         R2=r2_all,

@@ -77,7 +77,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -97,7 +97,7 @@ from jaxgsa._core.validation import (
     _reshape_without_copy,
     _validate_output,
     _zero_variance_mask,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.borgonovo import _blood
@@ -854,14 +854,14 @@ def _raise_discrete_output(problem: Problem, Y: Array) -> None:
 
 def _bandwidth_advice(
     problem: Problem,
-    Y_cols: Array,
+    Y_cols: Any,
     trailing: tuple[int, ...],
     grid_size: int,
     bw_factor: float | None,
     degenerate_tol: float,
     degenerate_bandwidth: float | Literal["auto"],
     degenerate_bw: float | None,
-    floored: Array,
+    floored: Any,
 ) -> str:
     """Explain which knob to turn after a delta estimate leaves ``[0, 1]``.
 
@@ -1209,7 +1209,7 @@ def analyze(
             At least one conditioning class is too narrow for the output
             grid, and its bandwidth was floored.
     """
-    key = draw_seed(key, "borgonovo") if engine == "blood" else as_key(key, "borgonovo")
+    key = resolve_key(key, "borgonovo", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1318,11 +1318,12 @@ def analyze(
     Y_3d = ctx.Y3
     _, T, K = Y_3d.shape
     D = problem.n_params
-    Y_cols = _reshape_without_copy(Y_3d, (N, T * K))
+    Y_cols: Any = _reshape_without_copy(Y_3d, (N, T * K))
 
     # Replicate 0 is the identity permutation, that is the original sample.
     # The remaining rows are the bootstrap resamples. Building them together
     # means the point estimate and its interval share one code path.
+    all_idx: Any
     identity = xp.arange(N, dtype=xp.int32)[None, :]
     apply_bias_correction = bias_correct
 
@@ -1440,7 +1441,7 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        delta_conf, S1_conf = (jnp.asarray(confs[name]) for name in ("delta", "S1"))
+        delta_conf, S1_conf = (to_device(confs[name]) for name in ("delta", "S1"))
     else:
         delta = d_hat
 
@@ -1477,9 +1478,9 @@ def analyze(
         _warn_conf_out_of_range(problem, delta_conf, allow_non_finite=propagated)
 
     result = BorgonovoResult(
-        delta=jnp.asarray(ctx.squeeze(delta)),
+        delta=to_device(ctx.squeeze(delta)),
         delta_conf=delta_conf,
-        S1=jnp.asarray(ctx.squeeze(S1)),
+        S1=to_device(ctx.squeeze(S1)),
         S1_conf=S1_conf,
         problem=problem,
         invalid=invalid,
@@ -1793,7 +1794,7 @@ def _warn_conf_out_of_range(
             which bound failed.
     """
     parts = []
-    for bound, arr in (("lower", delta_conf[0]), ("upper", delta_conf[1])):
+    for bound, arr in zip(("lower", "upper"), np.asarray(delta_conf), strict=True):
         flat, cols = _out_of_range_columns(arr, problem.n_params, allow_non_finite)
         if cols.size == 0:
             continue

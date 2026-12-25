@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 # One canonical-layout partition group: (cls_idx (R, Dg, Mg, Pg),
 # counts (R, Dg, Mg)).
-PartitionGroup = tuple[Array, Array]
+PartitionGroup = tuple[Any, Any]
 
 
 def _class_layout(N: int, M: int) -> tuple[np.ndarray, np.ndarray]:
@@ -369,13 +369,13 @@ class PartitionPlan:
             class tensors are built (the tensors plus host transients).
     """
 
-    all_idx: Array
+    all_idx: Any
     group_levels: list[list[int] | None]
-    col_order: Array | None
+    col_order: Any
     cat_counts0: np.ndarray | None
     bytes_per_replicate: int
-    _X_cont: Array | None
-    _take: Array | None
+    _X_cont: Any
+    _take: Any
     _sizes: np.ndarray | None
     _n_cont: int
     _codes: np.ndarray | None
@@ -520,7 +520,7 @@ def plan_partition(
     )
 
 
-def replicate_blocks(plan: PartitionPlan) -> Iterator[tuple[Array, list[PartitionGroup]]]:
+def replicate_blocks(plan: PartitionPlan) -> Iterator[tuple[Any, list[PartitionGroup]]]:
     """Yield ``(idx_block, groups_block)`` for near-equal blocks of replicates.
 
     The block size comes from the memory budget

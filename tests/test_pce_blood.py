@@ -5,6 +5,7 @@ agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
+import re
 import sys
 import warnings
 from typing import Any
@@ -46,7 +47,9 @@ def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[s
             results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
-    assert messages[0] == messages[1]
+    # The share of a singular design is rounding error.
+    a, b = ([re.sub(r"only \S+e-3\d", "only 0", m) for m in found] for found in messages)
+    assert a == b
     pairs = {f: (getattr(ref, f), getattr(got, f)) for f in ("S1", "ST", "S1_conf", "S2_conf")}
     pairs["explained_variance"] = ref.explained_variance, got.explained_variance
     for name in ("coefficients", "rmse", "cv_rmse"):
@@ -85,7 +88,7 @@ def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
         X, Y = _data(shape, "float32", n=n)
         Y = Y + jnp.float32(offset)
         kwargs: dict[str, Any] = {"n_bootstrap": 20, "key": 0, "keep_replicates": True} | options
-        with warnings.catch_warnings():
+        with jax_draws("pce"), warnings.catch_warnings():
             warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
             exact, got = (
                 pce.analyze(

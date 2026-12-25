@@ -15,10 +15,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from jaxgsa._core.host import Columns, over_resamples
+from jaxgsa._core.moments import scale_down
 from jaxgsa._core.transforms import host_unit_interval
 from jaxgsa.pce import _analyze as host
 from jaxgsa.pce._engine import WHITENED_MARGIN_MIN, TruncatedFamily, build_multi_index
-from jaxgsa.problem import _CONTINUOUS_FAMILY_SPECS, Problem, UniformSpec
+from jaxgsa.problem import _CONTINUOUS_FAMILY_SPECS, GaussianSpec, Problem, UniformSpec
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,7 @@ def _design_matrix(
             beta[d] = legendre
             by_cdf.append(d)
         else:
+            assert isinstance(spec, GaussianSpec)  # a categorical input was refused
             centre[d], width[d], family = host._gaussian_standardisation(spec, order)
             beta[d] = hermite
             if isinstance(family, TruncatedFamily):
@@ -145,9 +147,10 @@ def bootstrap_indices(
         # The margin is NaN where the kernel gave up, and NaN fails this test. Such a
         # resample is close to singular, and a QR of its own design serves it.
         for r in np.flatnonzero(~(draws["margin"] > limit)):
-            own = rows[r]
+            Y = values[rows[r]]
+            scale = scale_down(np, np.where(np.isfinite(Y), np.abs(Y), 0).max(axis=0))
             by_qr = blood.pce_fit(
-                fit.Phi[own], values[own], active, ridge=fit.ridge, second=second
+                fit.Phi[rows[r]], Y * scale, active, ridge=fit.ridge, second=second
             )
             for name in fields:
                 draws[name][r] = by_qr[name]

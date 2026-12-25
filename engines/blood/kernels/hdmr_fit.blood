@@ -67,7 +67,8 @@ fn ridge_loss(block: [f64], moments: [f64], q: u64, ridge: f64, floor: f64, nois
     let scale: f64 = 0.0
     for i in 0..q { scale += block[i * (q + 1)] / q.to_f64() }
     if !eigen(mut vectors.view_of_mut(), q, mut values.view_of_mut(), mut work.view_of_mut()) { return false }
-    let (first, second) = (0.0, 0.0)
+    let first: f64 = 0.0
+    let second: f64 = 0.0
     let along: Vec<f64> = Vec.filled(m, 0.0)
     for i in 0..q {
         if !(values[i] > floor) { continue }
@@ -202,7 +203,7 @@ pub fn hdmr_fit(y: [f64], b: [f64], n: u64, m: u64, d: u64, m1: u64, sweeps: u64
         }
         copy(w.total.view_of()[p * m..], mut c[p * m..])
         term_gains(g, mut w, mut out[2 * m * terms..3 * m * terms])
-        out[3 * m * terms..4 * m * terms].fill(0.0)
+        for i in 3 * m * terms..4 * m * terms { out[i] = 0.0 }
         if losses != 0 && !ridge_losses(g, w, mut out[3 * m * terms..4 * m * terms]) { return 2 }
         let at = 4 * m * terms
         sums_of_squares(b, y, c, g, mut w, mut out[at + m..at + 4 * m])

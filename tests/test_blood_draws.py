@@ -12,6 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy import stats
 
 import jaxgsa
 
@@ -108,7 +109,7 @@ def test_the_count_sees_a_compilation():
 @pytest.mark.parametrize("name", ["pawn", "pce", "ot"])
 def test_nothing_is_compiled_for_a_jax_key_or_irregular_outputs(name):
     _, Y = _data(METHODS[name][0])
-    irregular = {"a": Y[:, 0], "b": Y}
+    irregular = {"a": ([0.0], Y[:, :1]), "b": ([0.0, 1.0], Y)}
     key = jax.random.key(3)
 
     def run():
@@ -121,7 +122,10 @@ def test_nothing_is_compiled_for_a_jax_key_or_irregular_outputs(name):
 @pytest.mark.parametrize("name", METHODS)
 def test_a_key_sets_the_draws(name):
     keys = (3, jax.random.key(3), np.int64(3), 4)
-    same, by_key, by_numpy, other = (_analyze(name, count=8, key=key) for key in keys)
+    # The p-values are fractions of the count, and they are all near 0 for the outputs of _data.
+    noise = np.random.default_rng(5).normal(size=(256, 2)) if name == "hsic" else None
+    count = 200 if name == "hsic" else 8
+    same, by_key, by_numpy, other = (_analyze(name, count=count, Y=noise, key=k) for k in keys)
     for field in _randomized(name):
         want = np.asarray(getattr(same, field))
         for result in (by_key, by_numpy):
@@ -133,7 +137,7 @@ def test_a_key_sets_the_draws(name):
 def test_the_memory_budget_does_not_change_the_draws(name):
     with jax.enable_x64(True):
         want = _analyze(name, count=8)
-        before = jaxgsa.config.get_memory_budget()
+        before = jaxgsa.config.get_memory_budget(unit="b")
         try:
             jaxgsa.config.set_memory_budget(20_000, unit="b")
             got = _analyze(name, count=8)
@@ -143,22 +147,16 @@ def test_the_memory_budget_does_not_change_the_draws(name):
         np.testing.assert_allclose(getattr(got, field), getattr(want, field), atol=1e-10)
 
 
-@pytest.mark.parametrize("name", [name for name in METHODS if name != "hsic"])
-def test_the_intervals_agree_with_other_draws(name):
-    """Each end of an interval is a sample quantile, so it has a known sampling error.
-
-    For ``R`` normal draws with the standard deviation ``s`` the 2.5 % quantile has the standard
-    error ``2.7 s / sqrt(R)``, and the interval the width ``3.9 s``. The limit is five standard
-    errors of the difference of two such ends.
-    """
+# HSIC has no intervals, and Sobol with Blood does not keep its draws.
+@pytest.mark.parametrize("name", [name for name in METHODS if name not in ("hsic", "sobol")])
+def test_the_bootstrap_draws_have_the_distribution_of_the_jax_draws(name):
+    """The other files compare the intervals that both engines read off the same draws."""
     count = 60 if name in ("vkoga", "ot-joint") else 1000
     with jax.enable_x64(True):
-        ref, got = (_analyze(name, engine, count=count) for engine in ("jax", "blood"))
-    limit = 5 * np.sqrt(2) * 2.7 / 3.9 / np.sqrt(count)
-    for field in _randomized(name):
-        a, b = (np.asarray(getattr(r, field)) for r in (ref, got))
-        width = a[1] - a[0]
-        assert np.all(np.abs(a - b) <= limit * width), field
+        runs = [_analyze(name, e, count=count, keep_replicates=True) for e in ("jax", "blood")]
+    for field in METHODS[name][2]:
+        a, b = (np.asarray(run.ci.replicates[field]).reshape(count, -1) for run in runs)
+        assert stats.ks_2samp(a, b).pvalue.min() > 1e-4, field
 
 
 def test_the_p_values_agree_with_other_permutations():

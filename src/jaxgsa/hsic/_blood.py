@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -21,9 +23,7 @@ _METHOD = "jaxgsa.hsic.analyze"
 _BUDGET_SHARE = 8
 
 
-def hsic_values(
-    ctx: Context, seed: int, *, n_perms: int, bandwidth: float
-) -> tuple[np.ndarray, ...]:
+def hsic_values(ctx: Context, seed: int, *, n_perms: int, bandwidth: float) -> tuple[Any, ...]:
     """Compute the HSIC values behind the indices with the Blood kernel.
 
     Every output has its own stream of permutations. So its values do not

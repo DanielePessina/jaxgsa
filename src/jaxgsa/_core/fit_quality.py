@@ -28,7 +28,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.dispatch import on_either
+from jaxgsa._core.dispatch import AnyArray, on_either
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 # The directory this package's own frames live under. A warning raised with it
@@ -123,7 +123,7 @@ RIDGE_SENSITIVITY_THRESHOLD = 1e-3
 
 
 def warn_ridge_dominance(
-    namespace: str, sensitivity: Array, pivot_share: Array, *, advice: str
+    namespace: str, sensitivity: AnyArray, pivot_share: AnyArray, *, advice: str
 ) -> None:
     """Warn when the indices depend on the ridge.
 
@@ -193,7 +193,7 @@ LINEAR_DEPENDENCE_CAP = 1e-3
 
 
 @on_either
-def _finite_range(xp: Any, values: Array) -> tuple[Array, Array, Array]:
+def _finite_range(xp: Any, values: AnyArray) -> tuple[AnyArray, AnyArray, AnyArray]:
     """Count the finite entries and find their smallest and largest.
 
     One compiled program replaces a boolean-mask gather and two reductions,
@@ -216,8 +216,8 @@ def _finite_range(xp: Any, values: Array) -> tuple[Array, Array, Array]:
 
 @on_either
 def _cv_ratio_stats(
-    xp: Any, cv_rmse: Array, std_y: Array, explained: Array | None
-) -> tuple[Array, Array, Array, Array]:
+    xp: Any, cv_rmse: AnyArray, std_y: AnyArray, explained: AnyArray | None
+) -> tuple[AnyArray, AnyArray, AnyArray, AnyArray]:
     """Everything :func:`warn_cv_overfit` reads, from one compiled program.
 
     Args:
@@ -244,7 +244,7 @@ def _cv_ratio_stats(
 
 def warn_variance_fit(
     namespace: str,
-    explained: Array | None,
+    explained: AnyArray | None,
     *,
     quantity: str,
     advice_low: str,
@@ -300,9 +300,9 @@ def warn_variance_fit(
 
 def warn_cv_overfit(
     namespace: str,
-    cv_rmse: Array | None,
-    std_y: Array,
-    explained: Array | None = None,
+    cv_rmse: AnyArray | None,
+    std_y: AnyArray,
+    explained: AnyArray | None = None,
     *,
     advice: str,
 ) -> None:
@@ -354,7 +354,7 @@ def warn_cv_overfit(
     )
 
 
-def warn_gram_rank_replicates(namespace: str, pivot_share: Array, *, advice: str) -> None:
+def warn_gram_rank_replicates(namespace: str, pivot_share: AnyArray, *, advice: str) -> None:
     """Warn when bootstrap resamples fit near-singular designs.
 
     :func:`check_gram_rank` judges the one fit on the full sample and can
@@ -397,7 +397,7 @@ def all_finite(*arrays: Array) -> Array:
 
 
 @on_either
-def _input_fingerprints(xp: Any, X: Array, weights: Array) -> tuple[Array, Array]:
+def _input_fingerprints(xp: Any, X: AnyArray, weights: AnyArray) -> tuple[AnyArray, AnyArray]:
     """Per-column spread and a projection that identical columns share.
 
     Args:
@@ -416,7 +416,7 @@ def _input_fingerprints(xp: Any, X: Array, weights: Array) -> tuple[Array, Array
     return spread, xp.sum(values * weights.astype(dtype)[:, None], axis=0)
 
 
-def _linear_dependence(X: Array, names: Sequence[str]) -> list[tuple[str, list[str]]]:
+def _linear_dependence(X: AnyArray, names: Sequence[str]) -> list[tuple[str, list[str]]]:
     """Find inputs that are linear combinations of the inputs before them.
 
     Each column is centred and scaled to unit spread, and a QR factorisation
@@ -474,7 +474,7 @@ def _linear_dependence(X: Array, names: Sequence[str]) -> list[tuple[str, list[s
     return found
 
 
-def check_degenerate_inputs(namespace: str, X: Array, names: Sequence[str]) -> None:
+def check_degenerate_inputs(namespace: str, X: AnyArray, names: Sequence[str]) -> None:
     """Refuse constant or duplicated inputs, which a surrogate cannot separate.
 
     A constant input carries no variance, so the sample says nothing about
@@ -544,7 +544,7 @@ def check_degenerate_inputs(namespace: str, X: Array, names: Sequence[str]) -> N
         )
 
 
-def check_gram_rank(namespace: str, pivot_share: Array, *, advice: str) -> None:
+def check_gram_rank(namespace: str, pivot_share: AnyArray, *, advice: str) -> None:
     """Refuse or warn on a fit whose design is near singular.
 
     :func:`check_fit_finite` sees a failed fit only when it turns into NaN.
@@ -613,8 +613,8 @@ def check_gram_rank(namespace: str, pivot_share: Array, *, advice: str) -> None:
 
 @on_either
 def _non_finite_stats(
-    xp: Any, coefficients: Array, cv_rmse: Array, rmse: Array, std_y: Array
-) -> tuple[Array, Array]:
+    xp: Any, coefficients: AnyArray, cv_rmse: AnyArray, rmse: AnyArray, std_y: AnyArray
+) -> tuple[AnyArray, AnyArray]:
     """Count the non-finite fit entries that a constant output cannot explain.
 
     A constant output slice has ``std(Y) == 0`` and legitimately reports
@@ -638,10 +638,10 @@ def _non_finite_stats(
 
 def check_fit_finite(
     namespace: str,
-    coefficients: Array,
-    cv_rmse: Array | None,
-    rmse: Array | None,
-    std_y: Array,
+    coefficients: AnyArray,
+    cv_rmse: AnyArray | None,
+    rmse: AnyArray | None,
+    std_y: AnyArray,
     *,
     advice: str,
 ) -> None:

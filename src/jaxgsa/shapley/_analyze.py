@@ -39,7 +39,7 @@ from jaxgsa._core.entry import (
     positive_int,
     require,
 )
-from jaxgsa._core.host import Columns, draw_seed, host_array, promote
+from jaxgsa._core.host import Columns, host_array, promote, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -54,7 +54,7 @@ from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
     _is_constant_slice,
     _prepare_Y,
-    as_key,
+    to_device,
 )
 from jaxgsa.shapley._engine import (
     _allocate_variances,
@@ -301,11 +301,11 @@ def _indices_3d(
 
 
 def _hdmr_allocation(
-    partial: Array,
+    partial: Any,
     D: int,
     c2: tuple[tuple[int, int], ...],
     c3: tuple[tuple[int, int, int], ...],
-) -> tuple[Array, Array, Array]:
+) -> tuple[Any, Any, Any]:
     """Allocate the HDMR partial variances ``(T, K, n_terms)`` to ``(Sh, S1, ST)``."""
     subsets: list[tuple[int, ...]] = [(i,) for i in range(D)]
     subsets.extend(c2)
@@ -596,7 +596,6 @@ def _blood_draws(
     if backend == "pce":
         from jaxgsa.pce import _blood as pce_blood
 
-        Y_3d = Y_3d * columns.overflow_scale().reshape(Y_3d.shape[1:])
         fit = pce_blood.fit(blood, problem, X, Y_3d, second=False, **backend_kwargs)
         draws = pce_blood.bootstrap_indices(
             blood, seed, n_bootstrap, fit, fields=("Sh", "S1", "ST")
@@ -607,7 +606,12 @@ def _blood_draws(
     from jaxgsa.hdmr._analyze import _get_hdmr_static_data
 
     # The defaults are those of hdmr.analyze.
-    options = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6} | backend_kwargs
+    options: dict[str, Any] = {
+        "order": 2,
+        "max_iter": 100,
+        "n_intervals": 2,
+        "ridge": 1e-6,
+    } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
     fields = hdmr_blood.bootstrap_indices(
@@ -774,7 +778,7 @@ def analyze(
             leaves them out, with the number of such draws. This warning runs
             under every ``on_invalid`` policy.
     """
-    key = draw_seed(key, "shapley") if engine == "blood" else as_key(key, "shapley")
+    key = resolve_key(key, "shapley", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -820,7 +824,8 @@ def analyze(
     # block. A caller-supplied verbose inside backend_kwargs is stripped, not
     # refused, so the explicit verbose=False below always wins.
     backend_kwargs.pop("verbose", None)
-    options = {**backend_kwargs, "engine": engine, "on_invalid": on_invalid, "verbose": False}
+    options: dict[str, Any] = {**backend_kwargs, "engine": engine}
+    options |= {"on_invalid": on_invalid, "verbose": False}
     t0 = _verbose.tic()
     if backend == "pce":
         if include_correlative:
@@ -878,7 +883,7 @@ def analyze(
         )
     if blood is not None:
         fields = (*_INDEX_FIELDS, "explained_variance")
-        arrays = {name: jnp.asarray(getattr(result, name)) for name in fields}
+        arrays = {name: to_device(getattr(result, name)) for name in fields}
         result = dataclasses.replace(result, **arrays)
 
     if verbose:
@@ -1042,7 +1047,8 @@ def _with_intervals(
         A copy of ``result`` carrying ``Sh_conf``, ``S1_conf``, ``ST_conf``
         and ``ci``.
     """
-    X_kept, Y_kept = (host_array(a) if blood else jnp.asarray(a) for a in (X, Y))
+    kept = [host_array(a) if blood else jnp.asarray(a) for a in (X, Y)]
+    X_kept, Y_kept = cast("list[Any]", kept)
     if result.invalid.policy == "drop" and result.invalid.any_invalid:
         dropped = np.asarray(result.invalid.row_indices, dtype=int)
         keep = np.setdiff1d(np.arange(X_kept.shape[0]), dropped)
@@ -1077,6 +1083,6 @@ def _with_intervals(
     report("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
     return dataclasses.replace(
         result,
-        **{f"{name}_conf": jnp.asarray(confs[name]) for name in _INDEX_FIELDS},
+        **{f"{name}_conf": to_device(confs[name]) for name in _INDEX_FIELDS},
         ci=ci,
     )

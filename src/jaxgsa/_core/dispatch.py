@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial, wraps
-from typing import Any
+from typing import Any, TypeAlias
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax import Array
+
+# An array of the JAX engine, or one of the compiled engine.
+AnyArray: TypeAlias = Array | np.ndarray
 
 
 def on_either(statistic: Callable[..., Any]) -> Callable[..., Any]:

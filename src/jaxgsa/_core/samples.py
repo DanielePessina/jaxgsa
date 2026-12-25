@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Self
 import jax.numpy as jnp
 import numpy as np
 
+from jaxgsa._core.validation import to_device
 from jaxgsa.problem import (
     Problem,
     _canonical_correlation,
@@ -210,7 +211,7 @@ class UniqueDesignSamples:
         frozen dataclasses, so the warmed cache is stored with
         ``object.__setattr__``, which the frozen contract does not block.
         """
-        object.__setattr__(self, "_jax_expansion_map", jnp.asarray(self.expanded_to_unique))
+        object.__setattr__(self, "_jax_expansion_map", to_device(self.expanded_to_unique))
         # A design with no repeated row maps every expanded row to itself.
         # Its expansion would be a gather that writes a full copy of Y and
         # changes nothing, so expand_outputs skips it. Read once here, for

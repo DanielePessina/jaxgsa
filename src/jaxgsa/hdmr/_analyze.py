@@ -21,6 +21,7 @@ from jax import Array
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     Context,
@@ -36,7 +37,7 @@ from jaxgsa._core.entry import (
     require,
 )
 from jaxgsa._core.fit_quality import all_finite, check_degenerate_inputs, warn_variance_fit
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -54,7 +55,7 @@ from jaxgsa._core.validation import (
     _centred_zero_variance_stats_of,
     _prepare_Y,
     _warn_zero_variance_slices,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hdmr._engine import (
@@ -729,7 +730,7 @@ def analyze(
             solve that did not converge, a large ``ridge`` and correlated
             inputs.
     """
-    key = draw_seed(key, "hdmr") if engine == "blood" else as_key(key, "hdmr")
+    key = resolve_key(key, "hdmr", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -945,24 +946,24 @@ class _HDMRCore(NamedTuple):
             least, shape ``(T*K, n_terms)``, or ``None`` when not asked for.
     """
 
-    Sa: Array
-    Sb: Array
-    S: Array
-    ST: Array
-    select: Array
-    rmse: Array
-    explained_variance: Array
-    C1: Array
-    C2: Array | None
-    C3: Array | None
-    f0: Array
+    Sa: AnyArray
+    Sb: AnyArray
+    S: AnyArray
+    ST: AnyArray
+    select: AnyArray
+    rmse: AnyArray
+    explained_variance: AnyArray
+    C1: AnyArray
+    C2: AnyArray | None
+    C3: AnyArray | None
+    f0: AnyArray
     order: int
     streamed: bool
     c2: tuple[tuple[int, int], ...]
     c3: tuple[tuple[int, int, int], ...]
     layout: YLayout
-    pair_rel: Array | None = None
-    ridge_loss: Array | None = None
+    pair_rel: AnyArray | None = None
+    ridge_loss: AnyArray | None = None
 
 
 def _hdmr_core(
@@ -1493,8 +1494,8 @@ def _bootstrap_indices(
 
 def _analyze_hdmr_core(
     ctx: Context,
-    X: Array,
-    Y: Array,
+    X: Any,
+    Y: Any,
     *,
     order: int = 2,
     max_iter: int = 100,
@@ -1680,7 +1681,7 @@ def _analyze_hdmr_core(
         """Give a field of one value per output slice the caller's layout."""
         if value is None:
             return None
-        return jnp.asarray(_reshape_emulator_value(value, T, K_out, layout))
+        return to_device(_reshape_emulator_value(value, T, K_out, layout))
 
     # Bundle all fitted state needed to reconstruct predictions at new points.
     fit_state: _HDMRFit = {
@@ -1721,10 +1722,10 @@ def _analyze_hdmr_core(
         ctx.report_dropped_draws(
             draws_sq, n_bootstrap, method=_METHOD_ALIAS.get() or "jaxgsa.hdmr.analyze"
         )
-        conf = {f"{name}_conf": jnp.asarray(field_conf[name]) for name in _INDEX_FIELDS}
+        conf = {f"{name}_conf": to_device(field_conf[name]) for name in _INDEX_FIELDS}
 
     Sa_out, Sb_out, S_out, ST_out = (
-        jnp.asarray(layout.squeeze(a)) for a in (core.Sa, core.Sb, core.S, core.ST)
+        to_device(layout.squeeze(a)) for a in (core.Sa, core.Sb, core.S, core.ST)
     )
 
     return HDMRResult(
@@ -1736,7 +1737,7 @@ def _analyze_hdmr_core(
         terms=term_labels,
         invalid=ctx.invalid,
         _fit=fit_state,
-        select=jnp.asarray(core.select),
+        select=to_device(core.select),
         rmse=flat_field(core.rmse),
         cv_rmse=None,
         explained_variance=flat_field(core.explained_variance),

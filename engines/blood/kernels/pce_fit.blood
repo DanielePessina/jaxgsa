@@ -41,7 +41,8 @@ pub fn basis(x: [f64], centre: [f64], width: [f64], alpha: [f64], beta: [f64], d
                 let row = t * std.num.max(1, 16384 / p) + i
                 for j in 0..d {
                     let v = (x[row * d + j] - centre[j]) / width[j]
-                    let (before, now) = (0.0, 1.0)
+                    let before: f64 = 0.0
+                    let now: f64 = 1.0
                     for k in 0..q - 1 {
                         let next = ((v - alpha[j * q + k]) * now - beta[j * q + k] * before) / beta[j * q + k + 1]
                         table[j * q + k + 1] = next
@@ -67,17 +68,17 @@ fn transpose(from: [f64], n: u64, m: u64, step: u64, mut to: [f64]) {
 
 /// Replaces the columns of a matrix, given as the rows of `a`, `(p, n)`, by their Householder
 /// vectors, and the columns `b`, `(m, n)`, by `Q' b`. `r`, `(p, p)`, receives the triangular factor and
-/// `z`, `(p, m)`, the first `p` values of each column of `Q' b`. Returns the scales of the vectors.
-fn factor(mut a: [f64], p: u64, n: u64, mut b: [f64], m: u64, mut r: [f64], mut z: [f64]) -> Option<Vec<f64>> needs { Cblas } {
-    let tau: Vec<f64> = Vec.filled(p, 0.0)
-    if !householder(mut a, p, n, mut tau.view_of_mut()) { return .None }
-    if m > 0 && !apply_householder(a, p, n, tau, mut b, m) { return .None }
+/// `z`, `(p, m)`, the first `p` values of each column of `Q' b`. `tau`, `(p,)`, receives the scales of the
+/// vectors.
+fn factor(mut a: [f64], p: u64, n: u64, mut b: [f64], m: u64, mut r: [f64], mut z: [f64], mut tau: [f64]) -> bool needs { Cblas } {
+    if !householder(mut a, p, n, mut tau) { return false }
+    if m > 0 && !apply_householder(a, p, n, tau, mut b, m) { return false }
     r.fill(0.0)
     for i in 0..p {
         for j in i..p { r[i * p + j] = a[j * n + i] }
         for j in 0..m { z[i * m + j] = b[j * n + i] }
     }
-    .Some(tau)
+    true
 }
 
 /// Adds the ridge `lam` to the normal equations of `r c = z`, both replaced.
@@ -87,7 +88,8 @@ fn fold_ridge(lam: f64, p: u64, m: u64, mut r: [f64], mut z: [f64]) -> bool need
     transpose(r, p, p, 2 * p, mut a.view_of_mut())
     transpose(z, p, m, 2 * p, mut b.view_of_mut())
     for i in 0..p { a[i * 2 * p + p + i] = lam.sqrt() }
-    factor(mut a.view_of_mut(), p, 2 * p, mut b.view_of_mut(), m, mut r, mut z) is .Some(_)
+    let tau: Vec<f64> = Vec.filled(p, 0.0)
+    factor(mut a.view_of_mut(), p, 2 * p, mut b.view_of_mut(), m, mut r, mut z, mut tau.view_of_mut())
 }
 
 /// `z = r c` for an upper triangular `r`, `(p, p)`, and `c`, `(p, m)`.
@@ -190,7 +192,8 @@ pub fn pce_fit(y: [f64], phi: [f64], active: [u8], n: u64, p: u64, m: u64, d: u6
     let r: Vec<f64> = Vec.filled(p * p, 0.0)
     let z: Vec<f64> = Vec.filled(p * m, 0.0)
     provide { Cblas } {
-        guard factor(mut a.view_of_mut(), p, n, mut b.view_of_mut(), m, mut r.view_of_mut(), mut z.view_of_mut()) is .Some(tau) else { return 2 }
+        let tau: Vec<f64> = Vec.filled(p, 0.0)
+        if !factor(mut a.view_of_mut(), p, n, mut b.view_of_mut(), m, mut r.view_of_mut(), mut z.view_of_mut(), mut tau.view_of_mut()) { return 2 }
         copy(r, mut r0)
         if q.len() > 0 {
             if !form_householder(mut a.view_of_mut(), p, n, tau) { return 2 }

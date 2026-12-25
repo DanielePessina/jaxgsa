@@ -85,7 +85,9 @@ pub fn scan(y: [f64], n: u64, mut ok: [u8], mut out: [f64]) -> i32 {
         let parts = std.tasks.par_map_dynamic(starts, 1, |a: u64| -> Extent { extent_of(y[a * m..std.num.min(a + per, n) * m], m, a) })
         let mean: Vec<f64> = Vec.filled(m, 0.0)
         for s in 0..m {
-            let (low, high, most, nans) = (std.f64.INFINITY, std.f64.NEG_INFINITY, 0.0, 0.0)
+            let (low, high) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+            let most: f64 = 0.0
+            let nans: f64 = 0.0
             for t in 0..parts.len() {
                 low = std.f64.min(low, parts[t].low[s])
                 high = std.f64.max(high, parts[t].high[s])

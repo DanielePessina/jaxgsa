@@ -63,7 +63,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from functools import partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -84,7 +84,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import draw_seed
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -97,7 +97,7 @@ from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, _validate_output, as_key
+from jaxgsa._core.validation import _prepare_Y, _validate_output, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
@@ -130,7 +130,7 @@ _MIN_KEPT = 4
 _MIN_VALID_BIN_FRACTION = 0.5
 
 
-def _count_valid_bins(bin_idx: Array, n_eff: int) -> np.ndarray:
+def _count_valid_bins(bin_idx: Any, n_eff: int) -> np.ndarray:
     """Count, per parameter, the conditioning bins that contribute a KS value.
 
     A bin contributes only when it holds at least two samples; the KS kernel
@@ -897,7 +897,7 @@ def _pawn_bootstrap(
     return boot.reshape(n_bootstrap, T, K, D)
 
 
-def _nan_where_output_is_not_finite(pawn: Array, Y_3d: Array) -> Array:
+def _nan_where_output_is_not_finite(pawn: Any, Y_3d: Any) -> Array:
     """Set every index of an output that holds a NaN or an infinity to NaN.
 
     The KS kernel reads only the order of the outputs, and a NaN has no place
@@ -1195,7 +1195,7 @@ def analyze(
             samples): the index then rests on the few bins that survive, and
             the fix is fewer bins or more samples.
     """
-    key = draw_seed(key, "pawn") if engine == "blood" else as_key(key, "pawn")
+    key = resolve_key(key, "pawn", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1250,9 +1250,9 @@ def analyze(
     # runs here and not in the traceable binning it guards.
     _check_categorical_codes(problem, X)
     if engine == "blood":
-        bin_idx, n_eff = _blood.bin_indices(ctx, n_classes)
+        bin_idx, n_eff = cast(Any, _blood.bin_indices(ctx, n_classes))
     else:
-        bin_idx, n_eff = _bin_indices(problem, X, n_classes)
+        bin_idx, n_eff = cast(Any, _bin_indices(problem, X, n_classes))
 
     # The contributing-bin diagnostic depends on the binning alone, so it is
     # computed once here, from the same bin assignment the kernel uses.
@@ -1305,17 +1305,17 @@ def analyze(
             keep_replicates=keep_replicates,
         )
         if keep_replicates:
-            ci = dataclasses.replace(ci, replicates={"pawn": jnp.asarray(draws_sq)})
-        pawn_conf = jnp.asarray(confs["pawn"])
+            ci = dataclasses.replace(ci, replicates={"pawn": to_device(draws_sq)})
+        pawn_conf = to_device(confs["pawn"])
 
-    pawn_out = jnp.asarray(ctx.squeeze(pawn_3d))
+    pawn_out = to_device(ctx.squeeze(pawn_3d))
 
     result = PAWNResult(
         pawn=pawn_out,
         pawn_conf=pawn_conf,
         # Constant across the output axes (bin occupancy never reads Y);
         # broadcast to pawn's shape so the exported dataset aligns the two.
-        n_valid_classes=jnp.asarray(
+        n_valid_classes=to_device(
             ctx.xp.broadcast_to(ctx.xp.asarray(n_valid_classes_per_param), pawn_out.shape)
         ),
         problem=problem,

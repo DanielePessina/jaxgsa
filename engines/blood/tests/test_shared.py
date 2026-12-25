@@ -19,7 +19,7 @@ def test_a_scan_describes_every_column(dtype):
     np.testing.assert_array_equal(nans, np.isnan(y).sum(axis=0))
     finite = np.where(np.isfinite(y), np.abs(y), 0)
     np.testing.assert_array_equal(largest, finite.max(axis=0))
-    np.testing.assert_allclose(variance[:4], y[:, :4].astype(float).var(axis=0), rtol=1e-5)
+    np.testing.assert_allclose(variance[:4], y[:, :4].astype(float).var(axis=0), rtol=1e-5, atol=1e-20)
 
 
 def test_the_rows_are_uniform():

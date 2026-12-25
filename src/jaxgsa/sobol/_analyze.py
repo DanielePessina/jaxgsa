@@ -56,7 +56,7 @@ from jaxgsa._core.entry import (
     require,
 )
 from jaxgsa._core.fit_quality import PACKAGE_DIR
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -73,7 +73,7 @@ from jaxgsa._core.validation import (
     _layout_of,
     _slice_labels,
     _standardize_outputs,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
@@ -1451,7 +1451,7 @@ def analyze(
             Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
-    key = draw_seed(key, "sobol") if engine == "blood" else as_key(key, "sobol")
+    key = resolve_key(key, "sobol", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1468,12 +1468,12 @@ def analyze(
     from jaxgsa.sobol import _SPEC
 
     # Which of the two kernels a call needs; see _blood for the seam.
-    kernels = (_analyze_no_bootstrap, _analyze_bootstrap)
+    kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
     engine_checks = [one_of("engine", engine, ("jax", "blood"))]
     if engine == "blood":
         from jaxgsa.sobol import _blood
 
-        kernels = (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap)
+        kernels = cast(Any, (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap))
         reason = _blood.unsupported_reason(
             estimator=estimator,
             n_bootstrap=n_bootstrap,
@@ -1600,7 +1600,7 @@ def analyze(
         )
 
     if blood is not None:
-        variance = jnp.asarray(_blood.output_variance(blood, Y, columns))
+        variance = to_device(_blood.output_variance(blood, Y, cast(Columns, columns)))
     else:
         variance = _output_variance(Y, expand_map)
         if bool(jnp.isinf(variance).any()):

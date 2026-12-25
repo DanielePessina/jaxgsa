@@ -9,6 +9,7 @@ and the fits run in float64.
 from __future__ import annotations
 
 from types import ModuleType
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -40,7 +41,7 @@ def totals(S: np.ndarray, D: int) -> np.ndarray:
     return ST
 
 
-def _by_jax(problem: Problem, X: np.ndarray, Y_3d: np.ndarray, **options: float) -> host._HDMRCore:
+def _by_jax(problem: Problem, X: np.ndarray, Y_3d: np.ndarray, **options: Any) -> host._HDMRCore:
     """Fit with the JAX engine, for data on which a factorization of the kernel failed."""
     core = host._hdmr_core(problem, jnp.asarray(X), jnp.asarray(Y_3d), **options)
     arrays = {k: np.asarray(v) for k, v in core._asdict().items() if isinstance(v, jax.Array)}
@@ -162,19 +163,19 @@ def bootstrap_indices(
     (N, T, K), D = Y_3d.shape, X.shape[1]
     values = Y_3d.reshape(N, -1)
     options = {"max_iter": max_iter, "n_intervals": n_intervals, "ridge": float(ridge)}
-    # A non-finite input takes part in every fit, so every index is NaN. The JAX engine does that
-    # too, because it multiplies each row by its count.
-    finite = bool(np.isfinite(B).all())
+    # With a non-finite input every draw is NaN, also one without its row, as in the JAX engine.
+    # (There, ``Sa`` of the other inputs is the state of the sweep that met the NaN.)
+    no_index = zero_var | (not np.isfinite(X).all())
 
     def refit(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         Sa, S, ok = blood.hdmr(B, values, rows, inputs=D, **options)
-        for r in np.flatnonzero(~ok) if finite else ():
+        for r in () if no_index.all() else np.flatnonzero(~ok):
             core = _by_jax(problem, X[rows[r]], Y_3d[rows[r]], order=order, **options)
             Sa[r], S[r] = (a.reshape(T * K, -1) for a in (core.Sa, core.S))
         return Sa, S
 
     draws = over_resamples(blood, seed, n_bootstrap, N, refit)
-    Sa, S = (np.where(zero_var[:, None], np.nan, a).reshape(n_bootstrap, T, K, -1) for a in draws)
+    Sa, S = (np.where(no_index[:, None], np.nan, a).reshape(n_bootstrap, T, K, -1) for a in draws)
     # The warning about NaN draws lists the fields in this order, as with the JAX engine.
     fields = {"S": S, "ST": totals(S, D), "Sa": Sa, "Sb": S - Sa}
     return {name: a.astype(Y_3d.dtype) for name, a in fields.items()}

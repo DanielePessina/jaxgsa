@@ -359,16 +359,16 @@ class Context:
 
     method: str
     problem: Problem
-    X: Array | None
-    Y: Array
-    Y3: Array
+    X: Any
+    Y: Any
+    Y3: Any
     layout: YLayout
     keep: npt.NDArray[np.bool_]
     invalid: InvalidReport
     policy: OnInvalid
-    extra: Mapping[str, Array] = field(default_factory=dict)
-    deferred_expand: Callable[[Array], Array] | None = None
-    zero_mask: Array | None = None
+    extra: Mapping[str, Any] = field(default_factory=dict)
+    deferred_expand: Callable[[Any], Any] | None = None
+    zero_mask: Any = None
     blood: ModuleType | None = None
     columns: Columns | None = None
 
@@ -401,7 +401,7 @@ class Context:
         module = bootstrap if self.blood is None else host
         module.report_dropped_draws(method or self.method, draws, n_bootstrap, **options)
 
-    def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
+    def squeeze(self, arr: Any, *, n_trailing: int = 1) -> Any:
         """Undo the promotion :func:`prepare` applied, for one result field.
 
         Every estimator computes on ``Y3`` and so produces ``(..., T, K, ...)``
@@ -433,7 +433,7 @@ def prepare(
     method: str | None = None,
     extra: Mapping[str, Any] | None = None,
     n_expected: int | None = None,
-    expand: Callable[[Array], Array] | None = None,
+    expand: Callable[[Any], Any] | None = None,
     n_units: int | None = None,
     unit_of_row: npt.NDArray[np.intp] | None = None,
     unit_stride: int | None = None,

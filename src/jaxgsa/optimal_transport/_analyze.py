@@ -76,7 +76,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -105,7 +105,7 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     _validate_output,
     _zero_variance_stats,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport import _blood
@@ -1646,11 +1646,7 @@ def analyze(
             the transport distance; the indices are 0 only when every slice
             is constant.
     """
-    key = (
-        draw_seed(key, "optimal_transport")
-        if engine == "blood"
-        else as_key(key, "optimal_transport")
-    )
+    key = resolve_key(key, "optimal_transport", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1864,8 +1860,8 @@ def analyze(
     slice_widths: list[int] = []
 
     def _run(
-        idx: Array,
-        run_groups: list[tuple[Array, Array]],
+        idx: Any,
+        run_groups: list[Any],
         run_levels: list[list[int] | None],
     ) -> tuple[Any, Any, Any, Any, Any, int]:
         if blood is not None and mode == "univariate":
@@ -2035,7 +2031,7 @@ def analyze(
         above_dummy = xp.maximum(hats["ot"] - ot_dummy, 0.0)
 
     def _device(arr: Any) -> Any:
-        return None if arr is None else jnp.asarray(arr)
+        return None if arr is None else to_device(arr)
 
     result = OTResult(
         ot=_device(hats["ot"]),

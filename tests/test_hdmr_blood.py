@@ -199,12 +199,18 @@ def test_mixed_dtypes_agree(x, y):
 
 
 @needs_blood
-def test_an_infinite_input_gives_nan_in_the_same_draws():
+def test_an_infinite_input_gives_nan_in_every_draw():
     """The input counts as bad in every resample, also in one without the infinite row."""
     with jax.enable_x64(True):
         X, Y = _data((2,))
-        got, _ = _compare(X.at[5, 1].set(jnp.inf), Y, on_invalid="propagate")
+        X = X.at[5, 1].set(jnp.inf)
+        problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+        with pytest.warns(jaxgsa.JaxgsaWarning):
+            got = hdmr.analyze(
+                problem, X, Y, on_invalid="propagate", engine="blood", n_bootstrap=9, key=0
+            )
         assert np.isnan(got.S).all()
+        assert all(np.isnan(getattr(got, f"{name}_conf")).all() for name in FIELDS)
 
 
 @needs_blood

@@ -6,7 +6,7 @@ JAX arrays. This module is the Python side of the steps that all methods share. 
 JAX engine does not use it.
 
 :class:`Columns` answers what the shared checks ask about an array.
-:func:`draw_seed` and :func:`over_resamples` make the draws. :func:`interval` is
+:func:`resolve_key` and :func:`over_resamples` make the draws. :func:`interval` is
 :func:`jaxgsa._core.bootstrap.interval` on NumPy draws.
 """
 
@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import ModuleType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -28,9 +28,7 @@ from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import DROPPED_DRAW_CAUSE, warn_dropped_draws
 from jaxgsa._core.moments import scale_down
 from jaxgsa._core.result import CIInfo
-from jaxgsa._core.validation import YLayout, _layout_of, as_key
-
-_Results = TypeVar("_Results", np.ndarray, tuple[np.ndarray, ...])
+from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
 
 
 def host_array(a: Any) -> np.ndarray:
@@ -39,7 +37,7 @@ def host_array(a: Any) -> np.ndarray:
     return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), copy=False)
 
 
-def promote(Y: np.ndarray) -> tuple[np.ndarray, YLayout]:
+def promote(Y: Any) -> tuple[np.ndarray, YLayout]:
     """Give outputs the missing axes of ``(N, T, K)``, without a copy, and name their layout."""
     return Y.reshape(Y.shape[0], *(1,) * (3 - Y.ndim), *Y.shape[1:]), _layout_of(Y)
 
@@ -72,7 +70,7 @@ class Columns:
     largest: np.ndarray
 
     @classmethod
-    def of(cls, blood: ModuleType, a: np.ndarray) -> Columns:
+    def of(cls, blood: ModuleType, a: Any) -> Columns:
         """Scan ``a``, samples first, with its other axes flattened."""
         ok, (low, high, rounded, variance, nans, largest) = blood.scan(a.reshape(a.shape[0], -1))
         low, high = (np.where(nans > 0, np.nan, v) for v in (low, high))
@@ -111,23 +109,24 @@ class Columns:
         return scale_down(np, self.largest)
 
 
-def draw_seed(key: object, method: str) -> int | None:
-    """Return the seed of Blood's stream for ``key``, or ``None`` for ``None``.
+def resolve_key(key: object, method: str, engine: str) -> Any:
+    """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
 
     ``k`` and ``jax.random.key(k)`` give the same seed.
 
     Args:
-        key: The value the user passed as ``key=``.
+        key: The value the user passed as ``key=``. ``None`` stays ``None``.
         method: Method name for the error message, such as ``"pawn"``.
+        engine: The value the user passed as ``engine=``.
 
     Raises:
         TypeError: As :func:`~jaxgsa._core.validation.as_key`.
     """
-    if key is None:
-        return None
-    if isinstance(key, int | np.integer) and not isinstance(key, bool | np.bool_):
+    if engine == "blood" and isinstance(key, int | np.integer) and not isinstance(key, bool):
         return int(key) & (2**64 - 1)
     checked = as_key(key, method)
+    if engine != "blood" or checked is None:
+        return checked
     if jnp.issubdtype(checked.dtype, jax.dtypes.prng_key):
         checked = jax.random.key_data(checked)
     seed = 0
@@ -142,11 +141,11 @@ def over_resamples(
     seed: int,
     count: int,
     n: int,
-    kernel: Callable[[np.ndarray], _Results],
+    kernel: Callable[[np.ndarray], Any],
     *,
     keep: int | None = None,
     shuffled: bool = False,
-) -> _Results:
+) -> Any:
     """Draw the rows of every resample and run a kernel on them, block by block.
 
     The rows of one block use at most a quarter of the memory budget. The
@@ -201,7 +200,7 @@ def interval(
             half = ends[0] * ends.dtype.type(ndtri(1 - (1 - level) / 2))
             ends = np.stack([point - half, point + half])
         conf[name] = ends.astype(draws[name].dtype, copy=False)
-    kept = {name: jnp.asarray(value) for name, value in draws.items()} if keep_replicates else None
+    kept = {name: to_device(value) for name, value in draws.items()} if keep_replicates else None
     return conf, CIInfo(level=level, method=method, n_bootstrap=n_bootstrap, replicates=kept)
 
 

@@ -48,7 +48,7 @@ from jaxgsa._core.entry import (
     require,
 )
 from jaxgsa._core.fit_quality import check_degenerate_inputs
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -62,7 +62,7 @@ from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import _next_power_of_2
 from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import cdf_to_unit_interval, host_unit_interval
-from jaxgsa._core.validation import _zero_variance_mask, as_key
+from jaxgsa._core.validation import _zero_variance_mask, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.problem import Problem
 from jaxgsa.vkoga import _blood
@@ -337,7 +337,7 @@ def analyze(
             clipped to ``S_TU`` by a wide margin, which says the additive
             component functions cannot represent the model's interactions.
     """
-    key = draw_seed(key, "vkoga") if engine == "blood" else as_key(key, "vkoga")
+    key = resolve_key(key, "vkoga", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -651,7 +651,7 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        confs.update({name: jnp.asarray(conf) for name, conf in interval_confs.items()})
+        confs.update({name: to_device(conf) for name, conf in interval_confs.items()})
 
     # 1 - in-sample MSE / output variance, from the training rows.
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -670,22 +670,22 @@ def analyze(
             )
     output_shape = ctx.squeeze(xp.zeros((n_time, n_out)), n_trailing=0).shape
     result = VKOGAResult(
-        S_TC=jnp.asarray(_shape_index(indices.S_TC)),
-        S_TU=jnp.asarray(_shape_index(indices.S_TU)),
-        S_U=jnp.asarray(_shape_index(indices.S_U)),
-        S_C=jnp.asarray(_shape_index(indices.S_C)),
-        S_IU=jnp.asarray(_shape_index(indices.S_IU)),
+        S_TC=to_device(_shape_index(indices.S_TC)),
+        S_TU=to_device(_shape_index(indices.S_TU)),
+        S_U=to_device(_shape_index(indices.S_U)),
+        S_C=to_device(_shape_index(indices.S_C)),
+        S_IU=to_device(_shape_index(indices.S_IU)),
         problem=problem,
-        variance=jnp.asarray(_shape_slice(variance)),
+        variance=to_device(_shape_slice(variance)),
         n_centers=int(state.n_centers),
         gamma=float(gamma_value),
         ridge=float(ridge_value),
         invalid=invalid,
-        rmse=jnp.asarray(_shape_slice(np.asarray(state.rmse))),
-        cv_rmse=None if cv_rmse is None else jnp.asarray(_shape_slice(cv_rmse)),
-        explained_variance=jnp.asarray(_shape_slice(explained)),
-        _fit=jax.tree.map(jnp.asarray, state),
-        _y_mean=jnp.asarray(y_mean),
+        rmse=to_device(_shape_slice(np.asarray(state.rmse))),
+        cv_rmse=None if cv_rmse is None else to_device(_shape_slice(cv_rmse)),
+        explained_variance=to_device(_shape_slice(explained)),
+        _fit=jax.tree.map(to_device, state),
+        _y_mean=to_device(y_mean),
         _output_shape=output_shape,
         _exact_coefficients=exact_coefficients,
         S_TC_conf=confs["S_TC"],
@@ -728,8 +728,8 @@ def analyze(
 
 
 def _fit_and_estimate(
-    U: Array,
-    Y_flat: Array,
+    U: Any,
+    Y_flat: Any,
     *,
     zero_variance: np.ndarray,
     gamma: float,
@@ -834,7 +834,7 @@ def _fit_and_estimate(
     return state, indices
 
 
-def _output_mean(Y: Array) -> Array:
+def _output_mean(Y: Any) -> Any:
     """Return the mean of each output, in the dtype of ``Y``.
 
     The sum of a NumPy array runs in float64, because NumPy adds up a column
@@ -874,8 +874,8 @@ def _resamples(key: Array, n_bootstrap: int, n_rows: int) -> Iterator[tuple[Arra
 
 
 def _bootstrap_replicates(
-    U: Array,
-    Y_flat: Array,
+    U: Any,
+    Y_flat: Any,
     *,
     gamma: float,
     ridge: float,
@@ -1093,8 +1093,8 @@ def _all_nan_result(
     """
     D = problem.n_params
     full = ctx.xp.full
-    index = jnp.asarray(ctx.squeeze(full((n_time, n_out, D), np.nan, dtype=dtype), n_trailing=1))
-    per_slice = jnp.asarray(ctx.squeeze(full((n_time, n_out), np.nan, dtype=dtype), n_trailing=0))
+    index = to_device(ctx.squeeze(full((n_time, n_out, D), np.nan, dtype=dtype), n_trailing=1))
+    per_slice = to_device(ctx.squeeze(full((n_time, n_out), np.nan, dtype=dtype), n_trailing=0))
     return VKOGAResult(
         S_TC=index,
         S_TU=index,
@@ -1111,7 +1111,7 @@ def _all_nan_result(
         cv_rmse=None if gamma is not None and ridge is not None else per_slice,
         explained_variance=per_slice,
         _fit=None,
-        _y_mean=jnp.asarray(y_mean),
+        _y_mean=to_device(y_mean),
         _output_shape=per_slice.shape,
     )
 
@@ -1175,8 +1175,8 @@ def _warn_single_precision(dtype: Any) -> None:
 
 
 def _resolve_hyperparameters(
-    U: Array,
-    Y: Array,
+    U: Any,
+    Y: Any,
     *,
     gamma: float | None,
     ridge: float | None,

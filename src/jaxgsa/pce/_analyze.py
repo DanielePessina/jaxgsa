@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import warnings
 from functools import lru_cache, partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -39,7 +39,7 @@ from jaxgsa._core.fit_quality import (
     warn_ridge_dominance,
     warn_variance_fit,
 )
-from jaxgsa._core.host import Columns, draw_seed
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -54,7 +54,7 @@ from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import GROUPED_MIN_D, _in_column_order, family_cdf_block
 from jaxgsa._core.validation import (
     _prepare_Y,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pce._engine import (
@@ -1657,7 +1657,7 @@ def analyze(
             the fitted coefficients are not finite: the indices are then
             undefined. A near-singular design only warns.
     """
-    key = draw_seed(key, "pce") if engine == "blood" else as_key(key, "pce")
+    key = resolve_key(key, "pce", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1697,6 +1697,7 @@ def analyze(
             ),
         ),
         min_kept=_MIN_ROWS,
+        engine=engine,
     )
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
@@ -1742,6 +1743,7 @@ def analyze(
         )
     else:
         fit = _blood.fit(blood, problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio)
+    fit = cast(Any, fit)  # one of two classes; `blood` tells which
     # Messages name the public entry point the caller used: jaxgsa.shapley
     # runs this function under its own alias.
     namespace = _METHOD_ALIAS.get() or "jaxgsa.pce"
@@ -1765,7 +1767,7 @@ def analyze(
     # _fit_pce_core ran with its default diagnostics=True here, so both
     # fields are populated. The extraction is two jitted calls; the warnings
     # below then read their outputs on the host.
-    if isinstance(fit, _PCEFit):
+    if blood is None:
         assert fit.loo_flat is not None
         assert fit.rmse_flat is not None
         Y_p, n_rows = _pad_y(Y3)
@@ -1806,7 +1808,7 @@ def analyze(
             share,
             advice="Remove duplicated or constant inputs, lower order, or add rows.",
         )
-        if isinstance(fit, _PCEFit):
+        if blood is None:
             assert fit.R is not None and fit.lam is not None
             ratio = ridge_sensitivity(fit.R, coeffs, fit.lam, fit.multi_index, is_constant)
         else:
@@ -1859,7 +1861,7 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the fit ran
-        if isinstance(fit, _PCEFit):
+        if blood is None:
             draws = _bootstrap_indices(
                 problem,
                 X,
@@ -1913,18 +1915,18 @@ def analyze(
             method=_METHOD_ALIAS.get() or "jaxgsa.pce.analyze",
             pairs=("S2",),
         )
-        S1_conf, ST_conf, S2_conf = (jnp.asarray(field_conf[n]) for n in ("S1", "ST", "S2"))
+        S1_conf, ST_conf, S2_conf = (to_device(field_conf[n]) for n in ("S1", "ST", "S2"))
 
     if scaled:
         coeffs = xp.divide(coeffs, y_scale[..., None])
         loo, rmse = (xp.divide(value, y_scale) for value in (loo, rmse))
-    S1 = jnp.asarray(ctx.squeeze(S1))
-    ST = jnp.asarray(ctx.squeeze(ST))
-    coeffs = jnp.asarray(ctx.squeeze(coeffs))
-    S2 = jnp.asarray(ctx.squeeze(S2, n_trailing=2))
-    loo = jnp.asarray(ctx.squeeze(loo, n_trailing=0))
-    rmse = jnp.asarray(ctx.squeeze(rmse, n_trailing=0))
-    explained_variance = jnp.asarray(ctx.squeeze(explained_variance, n_trailing=0))
+    S1 = to_device(ctx.squeeze(S1))
+    ST = to_device(ctx.squeeze(ST))
+    coeffs = to_device(ctx.squeeze(coeffs))
+    S2 = to_device(ctx.squeeze(S2, n_trailing=2))
+    loo = to_device(ctx.squeeze(loo, n_trailing=0))
+    rmse = to_device(ctx.squeeze(rmse, n_trailing=0))
+    explained_variance = to_device(ctx.squeeze(explained_variance, n_trailing=0))
 
     result = PCEResult(
         S1=S1,
@@ -1937,7 +1939,7 @@ def analyze(
         rmse=rmse,
         cv_rmse=loo,
         explained_variance=explained_variance,
-        streamed=isinstance(fit, _PCEFit) and fit.streamed,
+        streamed=blood is None and fit.streamed,
         invalid=invalid,
         S1_conf=S1_conf,
         ST_conf=ST_conf,

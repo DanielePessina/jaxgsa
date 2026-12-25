@@ -167,7 +167,7 @@ def shrink_large(x: Array, axis: int = 0) -> Array:
     return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)
 
 
-def scale_down(xp: Any, largest: Array) -> Array:
+def scale_down(xp: Any, largest: Any) -> Any:
     """Return the scale of :func:`overflow_scale` for slices with this largest absolute value.
 
     Args:

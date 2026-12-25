@@ -146,7 +146,7 @@ def test_constant_outputs_are_nan_and_do_not_touch_the_ratio(dtype):
     y[7, 2] = 0.3
     rows[2] = np.where(rows[2] == 7, 8, rows[2])
     got = _compare(phi, y, rows, index)
-    assert np.isnan(got[0][:, 1]).all() and np.isnan(got[1][2, 2]).all() and np.isfinite(got[1][0, 2]).all()
+    assert np.isnan(got["S1"][:, 1]).all() and np.isnan(got["ST"][2, 2]).all() and np.isfinite(got["ST"][0, 2]).all()
 
 
 def test_non_finite_output_affects_only_its_column_and_the_resamples_that_draw_it():
@@ -159,10 +159,10 @@ def test_non_finite_output_affects_only_its_column_and_the_resamples_that_draw_i
         dirty[7, 1] = bad
         got = _blood(phi, dirty, rows, index, None)
         drawn = (rows == 7).any(axis=1)
-        assert np.isnan(got[1][drawn, 1]).all() and not drawn[3]
-        np.testing.assert_allclose(got[1][~drawn], clean[1][~drawn], rtol=1e-12)
-        np.testing.assert_allclose(got[1][:, [0, 2]], clean[1][:, [0, 2]], rtol=1e-12)
-        assert np.isfinite(got[4]).all()
+        assert np.isnan(got["ST"][drawn, 1]).all() and not drawn[3]
+        np.testing.assert_allclose(got["ST"][~drawn], clean["ST"][~drawn], rtol=1e-12)
+        np.testing.assert_allclose(got["ST"][:, [0, 2]], clean["ST"][:, [0, 2]], rtol=1e-12)
+        assert np.isfinite(got["ratio"]).all()
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -172,9 +172,9 @@ def test_a_singular_resample_asks_for_qr_and_leaves_the_others_alone(dtype):
     clean = _blood(phi, y, rows, index, None)
     rows[2] = rows[2] % 20
     got = _blood(phi, y, rows, index, None)
-    assert not got[5][2] > LEAST[dtype]
+    assert not got["margin"][2] > LEAST[dtype]
     keep = [0, 1, 3, 4]
-    np.testing.assert_allclose(got[1][keep], clean[1][keep], rtol=1e-6)
+    np.testing.assert_allclose(got["ST"][keep], clean["ST"][keep], rtol=1e-6)
 
 
 def test_wrong_sizes_and_rows_are_refused():

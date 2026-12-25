@@ -149,9 +149,9 @@ def scan(Y):
     """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
 
     Returns:
-        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column, ``(6,
-        S)``: the lowest and the highest value, the variance about the rounded mean, the variance, the
-        number of NaN, which the range leaves out, and the largest finite size.
+        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column,
+        ``(6, S)``: the lowest and the highest value, the variance about the rounded mean, the
+        variance, the number of NaN, which the range leaves out, and the largest finite size.
     """
     Y = _columns(Y)
     ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 6), Y.dtype)
@@ -211,7 +211,8 @@ def classes(X, rows, n_classes):
 def bins(U, edges):
     """Return the class of each value of ``U``, ``(N, D)``.
 
-    The ascending ``edges`` go from 0 to 1. An edge starts a class, 1 is in the last class, and a value outside gets -1.
+    The ascending ``edges`` go from 0 to 1. An edge starts a class, 1 is in the last class,
+    and a value outside gets -1.
     """
     U = np.ascontiguousarray(U, np.float64)
     out = np.empty(U.shape[::-1], np.int32)
@@ -471,8 +472,8 @@ def hdmr_fit(B, Y, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6, losses=Fa
         B)``. ``Sa``, ``S``, ``gain`` and ``loss`` have the shape ``(M, terms)``: the inputs, then
         the pairs. ``gain`` is the fall of the sum of squares by each term, after the terms of the
         lower order, and ``loss`` the share of the variance that the ridge takes from it. ``mean``
-        has the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs about
-        their means, of what the inputs leave and of what all terms leave. ``gain`` and
+        has the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs
+        about their means, of what the inputs leave and of what all terms leave. ``gain`` and
         ``squares`` are those of the outputs times ``scale``, ``(M,)``.
     """
     Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))

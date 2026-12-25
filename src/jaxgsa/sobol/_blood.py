@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import ModuleType
 from typing import Any, Literal
 
-import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
@@ -21,6 +20,7 @@ from jaxgsa._core.bootstrap import CIInfo, warn_dropped_draws
 from jaxgsa._core.engines import host_outputs, load_engine, scaled_outputs
 from jaxgsa._core.host import Columns
 from jaxgsa._core.invalid import InvalidReport
+from jaxgsa._core.validation import to_device
 from jaxgsa.sobol import _analyze as host
 from jaxgsa.sobol._estimators import check_exact_count
 from jaxgsa.sobol._result import SobolResult
@@ -51,7 +51,7 @@ def unsupported_reason(
 
 def _shape_like(x: np.ndarray, Y: np.ndarray, lead: int, trail: int) -> Array:
     """Reshape ``(*lead, slices, *trail)`` so the slice axis is that of ``Y``."""
-    return jnp.asarray(x.reshape(*x.shape[:lead], *Y.shape[1:], *x.shape[x.ndim - trail :]))
+    return to_device(x.reshape(*x.shape[:lead], *Y.shape[1:], *x.shape[x.ndim - trail :]))
 
 
 def _point_fields(blood: ModuleType, Y: np.ndarray, D: int, second: bool) -> dict[str, Any]:
@@ -64,7 +64,7 @@ def _point_fields(blood: ModuleType, Y: np.ndarray, D: int, second: bool) -> dic
     }
 
 
-def output_variance(blood: ModuleType, Y: np.ndarray, columns: Columns) -> np.ndarray:
+def output_variance(blood: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
     """Return the variance of each output over the design, also where the squares overflow."""
     variance = columns.variance
     if np.isinf(variance).any():
@@ -72,7 +72,9 @@ def output_variance(blood: ModuleType, Y: np.ndarray, columns: Columns) -> np.nd
         scaled = host_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
         with np.errstate(over="ignore"):
             variance = Columns.of(blood, scaled).variance / scale / scale
-    return variance.reshape(Y.shape[1:])
+    # ``jnp.var`` gives float32 for the integers of up to 32 bits.
+    narrow = Y.dtype.kind in "iub" and Y.dtype.itemsize < 8
+    return variance.reshape(Y.shape[1:]).astype(np.float32 if narrow else variance.dtype)
 
 
 def analyze_no_bootstrap(

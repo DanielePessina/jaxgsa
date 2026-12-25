@@ -47,7 +47,7 @@ References:
 from __future__ import annotations
 
 from functools import partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -70,7 +70,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import draw_seed
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -88,7 +88,7 @@ from jaxgsa._core.validation import (
     _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_mask,
-    as_key,
+    to_device,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.rank import _blood
@@ -386,8 +386,8 @@ def _subsample_estimates(
 
 
 def _subsample_draws(
-    key: Array,
-    s1_3d: Array,
+    key: Any,
+    s1_3d: Any,
     X: Array,
     Y_3d: Array,
     n_resamples: int,
@@ -667,7 +667,7 @@ def analyze(
             out, with the number of such draws. This warning runs under every
             ``on_invalid`` policy.
     """
-    key = draw_seed(key, "rank") if engine == "blood" else as_key(key, "rank")
+    key = resolve_key(key, "rank", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -760,7 +760,7 @@ def analyze(
         )
         # Report the hull of the plain and the bias-corrected interval. See
         # _subsample_draws for why neither alone is enough.
-        s1_conf = jnp.asarray(
+        s1_conf = to_device(
             ctx.xp.stack(
                 [
                     ctx.xp.minimum(confs["S1"][0], corrected_confs["S1"][0]),
@@ -770,7 +770,7 @@ def analyze(
         )
 
     result = RankResult(
-        S1=jnp.asarray(ctx.squeeze(s1_3d)),
+        S1=to_device(ctx.squeeze(s1_3d)),
         S1_conf=s1_conf,
         problem=problem,
         invalid=invalid,
