@@ -1,4 +1,4 @@
-"""Run nine methods with both engines, print the times and the largest difference.
+"""Run every method with both engines, print the times and the largest difference.
 
     uv run python engines/blood/bench/compare.py [repeats]
 
@@ -63,6 +63,7 @@ def main(repeats: int) -> None:
         "hsic": given_data(jaxgsa.hsic, 500, n_perms=100),
         "vkoga": given_data(jaxgsa.vkoga, 400, **small),
         "optimal_transport": given_data(jaxgsa.optimal_transport, 1000, mode="multivariate"),
+        "ot_univariate": given_data(jaxgsa.optimal_transport, 2000, n_bootstrap=100),
         "rank": given_data(jaxgsa.rank, 2000, n_bootstrap=100),
         "pawn": given_data(jaxgsa.pawn, 2000, n_bootstrap=100),
     }

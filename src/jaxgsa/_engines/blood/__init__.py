@@ -75,6 +75,7 @@ _DOUBLE = {
     "hdmr": "FFIuuuuufF",
     "hsic": "FFIuuuufF",
     "ot": "FIIIuuuffFF",
+    "ot1d": "FIIIuuuF",
     "pawn": "FIIuuuF",
     "rank": "FFIuufF",
     "vkoga_cv": "FFIFFuuuffF",
@@ -476,6 +477,34 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         scale,
     )
     return *out, scale
+
+
+def ot1d(Y, rows, classes, counts):
+    """Return the optimal-transport indices of each output, by joining equal quantiles.
+
+    Args:
+        Y: Outputs, ``(N, S)``, whose squares neither overflow nor vanish. The kernel runs in
+            float64.
+        rows: Rows of each resample, ``(R, N)``.
+        classes: Members of each class as rows of ``Y``, ``(R, D, M, P)``, padded with any row.
+            The classes of one input split the resample.
+        counts: Members per class, ``(R, D, M)``.
+
+    Returns:
+        ``(total, advective, diffusive, degenerate)``: three arrays ``(R, S, D)`` and, ``(R, S)``,
+        whether the output has no variance in the resample. Its indices are then 0, or NaN if the
+        output has a non-finite value.
+    """
+    rows, classes, counts = (np.ascontiguousarray(a, np.int32) for a in (rows, classes, counts))
+    if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Y.shape[0]):
+        raise ValueError(
+            f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, "
+            f"classes {classes.shape}, counts {counts.shape}"
+        )
+    r, d, m = counts.shape
+    out = np.empty((r, Y.shape[1], 3 * d + 1))
+    _call("ot1d", _rows(Y), rows, classes, counts, Y.shape[0], d, m, out)
+    return *(out[..., i * d : (i + 1) * d] for i in range(3)), out[..., -1] != 0
 
 
 def rank(X, Y, rows):

@@ -211,11 +211,105 @@ def test_the_memory_budget_does_not_change_the_result():
     _agree(whole, split)
 
 
-@pytest.mark.parametrize("kwargs", [{"engine": "rust"}, {"engine": "blood", "mode": "univariate"}])
-def test_a_wrong_engine_is_refused(kwargs):
+def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
+    """Change some outputs of ``Y``, ``(N, 4, 2)``, into a difficult case."""
+    if case == "integers":
+        return np.round(3 * Y).astype(np.int32)
+    if case == "booleans":
+        return Y > Y.mean(axis=0)
+    Y = Y.copy()
+    if case == "constant":
+        Y[:, 1] = 0.1
+    elif case == "nan":
+        Y[3, 1, 0], Y[5, 2, 1] = np.nan, np.inf
+    elif case == "infinite":
+        Y[:, 1, 0], Y[:, 2, 1] = np.inf, np.nan
+    elif case == "offset":
+        Y += 1e3
+    elif case == "sizes":
+        Y *= np.array([1e-12, 1.0, 1e12, 1e15])[:, None]
+    elif case == "rare":
+        # Few enough events for some resamples to miss them all. Their mean is exact: see below.
+        Y[:] = 5
+        Y[:3] = 6
+    return Y
+
+
+_CASES = ["plain", "integers", "booleans", "constant", "nan", "infinite", "offset"]
+_CASES += ["sizes", "rare"]
+
+
+@needs_blood
+@pytest.mark.parametrize("case", _CASES)
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_the_univariate_mode_agrees(case, dtype):
+    # 203 rows in 7 classes, of which the last 40 repeat others. The middle column is categorical.
+    X, Y = _data((4, 2), n=203)
+    X = X.at[:, 1].set(np.digitize(np.asarray(X[:, 1]), [0.1, 0.7]))
+    X, y = X.at[163:].set(X[:40]), np.array(Y)
+    y[163:] = y[:40]
+    y = _awkward(case, y)
+    Y = jnp.asarray(y, dtype) if y.dtype == np.float64 else jnp.asarray(y)
+    problem = jaxgsa.Problem.from_dict(
+        {"a": (0.0, 1.0), "b": CategoricalSpec((0.1, 0.6, 0.3)), "c": (0.0, 1.0)}
+    )
+    kwargs: dict[str, Any] = {"mode": "univariate", "n_classes": 7, "on_invalid": "propagate"}
+    kwargs |= {"n_bootstrap": 12, "key": 2, "dummy": True, "keep_replicates": True}
+    (a, wa), (b, wb) = (_run(X, Y, e, problem, **kwargs) for e in ("jax", "blood"))
+    assert b.ot.dtype == a.ot.dtype
+    # JAX works in float32 for integers too.
+    atol = 1e-10 if a.ot.dtype == jnp.float64 else (2e-3 if case == "offset" else 2e-5)
+    _agree(a, b, atol)
+    np.testing.assert_allclose(a.ot_dummy, b.ot_dummy, atol=atol)
+    for name in _INDICES[:3]:
+        np.testing.assert_allclose(a.ci.replicates[name], b.ci.replicates[name], atol=atol)
+        np.testing.assert_allclose(
+            getattr(a, f"{name}_conf"), getattr(b, f"{name}_conf"), atol=atol
+        )
+    assert wa == wb
+
+
+@pytest.mark.verbose_output
+@needs_blood
+@pytest.mark.parametrize(("width", "origin"), [(2, "user-set"), (None, "resolved from")])
+def test_the_univariate_summary_reports_the_width(capsys, width, origin):
+    X, Y = _data()
+    _run(X, Y, "blood", mode="univariate", slice_chunk_size=width, verbose=True)
+    assert f"slice_chunk_size: {width or 3} ({origin}" in capsys.readouterr().out
+
+
+@needs_blood
+def test_a_constant_resample_counts_as_the_point_estimate():
+    """Also where the mean of the equal values carries a rounding error."""
+    X, _ = _data(n=203)
+    Y = jnp.zeros(203).at[:3].set(1.0)
+    options: dict[str, Any] = {"n_bootstrap": 40, "key": 2, "keep_replicates": True}
+    result, _ = _run(X, Y, "blood", mode="univariate", **options)
+    rows = draw_row_matrix(jax.random.split(jax.random.key(2))[0], 40, 203)
+    constant = np.asarray((rows >= 3).all(axis=1))
+    assert constant.any() and not constant.all()
+    draws = np.asarray(result.ci.replicates["ot"])
+    np.testing.assert_array_equal(draws[constant], np.broadcast_to(result.ot, (constant.sum(), 3)))
+
+
+@needs_blood
+@pytest.mark.parametrize("n_bootstrap", [0, 3])
+def test_the_univariate_mode_agrees_for_many_outputs(n_bootstrap):
+    X, Y = _data((5, 60), n=150)
+    kwargs = {"mode": "univariate", "n_bootstrap": n_bootstrap, "key": 1, "dummy": True}
+    a, b, c = (
+        _run(X, Y, engine, slice_chunk_size=width, **kwargs)[0]
+        for engine, width in (("jax", None), ("blood", None), ("blood", 7))
+    )
+    for other in (a, c):
+        _agree(other, b, 1e-11)
+        np.testing.assert_allclose(other.ot_dummy, b.ot_dummy, atol=1e-11)
+
+
+def test_a_wrong_engine_is_refused():
     X, Y = _data()
     with pytest.raises(ValueError, match="engine"):
-        _run(X, Y, **kwargs)
+        _run(X, Y, "rust")
 
 
 def test_a_missing_module_is_reported(monkeypatch):
