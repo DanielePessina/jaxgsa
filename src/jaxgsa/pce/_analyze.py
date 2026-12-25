@@ -425,9 +425,9 @@ def _get_streamed_steps(
             :func:`jaxgsa.pce._engine.loo_fit` (float64 default ridge).
 
     Returns:
-        ``(acc_qr, acc_loo)``. ``acc_qr(X_b, Y_b, w, R, z)`` folds one batch
-        into the running triangular factor ``R`` and the rotated right-hand
-        side ``z = Q^T Y``; ``acc_loo(X_b, Y_b, w, coeffs_flat, R,
+        ``(acc_qr, acc_loo)``. ``acc_qr(X_b, Y_b, w, mean, R, z)`` folds one
+        batch into the running triangular factor ``R`` and the rotated
+        right-hand side ``z = Q^T (Y - mean)``; ``acc_loo(X_b, Y_b, w, coeffs_flat, R,
         coeffs_loo, R_loo, R_double, sse)`` folds one batch into the running
         ``(LOO, in-sample)`` sums of squares
         (:func:`jaxgsa.pce._engine.loo_residuals`). ``coeffs_loo`` and
@@ -437,11 +437,14 @@ def _get_streamed_steps(
     multi_index = build_multi_index(len(input_types), order)
 
     @jax.jit
-    def acc_qr(X_b: Array, Y_b: Array, w: Array, R: Array, z: Array) -> tuple[Array, Array]:
+    def acc_qr(
+        X_b: Array, Y_b: Array, w: Array, mean: Array, R: Array, z: Array
+    ) -> tuple[Array, Array]:
         Phi_b = build_design_matrix(X_b, multi_index, input_types, order) * w[:, None]
         # Tall-skinny QR: factor the old R stacked on the new rows. The
         # product of the two orthogonal factors is the orthogonal factor of
         # all the rows so far, so Q^T Y carries over as z.
+        Y_b = Y_b - w[:, None] * mean
         return qr_with_rhs(jnp.concatenate([R, Phi_b], axis=0), jnp.concatenate([z, Y_b], axis=0))
 
     @jax.jit
@@ -489,7 +492,9 @@ def _fit_pce_streamed(
 
     1. Fold each batch into a running QR factorisation of the ridge-augmented
        design (tall-skinny QR). The carry is the ``(n_terms, n_terms)``
-       factor ``R`` and ``z = Q^T Y``, which both start at zero. The ridge
+       factor ``R`` and ``z = Q^T Y``, which both start at zero. The mean of
+       ``Y`` is left out and put back at the end, for the reason given in
+       :func:`jaxgsa.pce._engine.ridge_qr`. The ridge
        rows are folded in after the last batch
        (:func:`jaxgsa.pce._engine.fold_ridge`), as in the single pass, and
        the coefficients solve ``R c = z`` once. This is the same Tikhonov
@@ -563,16 +568,18 @@ def _fit_pce_streamed(
     # at the type the step returns.
     R0 = jnp.zeros((n_terms, n_terms), dtype=dtype)
     z0 = jnp.zeros((n_terms, M), dtype=dtype)
-    R_type, z_type = jax.eval_shape(acc_qr, X_batches[0], Y_batches[0], w_batches[0], R0, z0)
+    mean = jnp.mean(Y_flat, axis=0)
+    first = (X_batches[0], Y_batches[0], w_batches[0])
+    R_type, z_type = jax.eval_shape(acc_qr, *first, mean, R0, z0)
     R = R0.astype(R_type.dtype)
     z = z0.astype(z_type.dtype)
 
     def qr_step(carry: tuple[Array, Array], batch: tuple[Array, Array, Array]):
-        return acc_qr(*batch, *carry), None
+        return acc_qr(*batch, mean, *carry), None
 
     (R, z), _ = jax.lax.scan(qr_step, (R, z), (X_batches, Y_batches, w_batches))
     lam, share = resolve_ridge(ridge, R)
-    R, z = fold_ridge(R, z, lam)
+    R, z = fold_ridge(R, z + R[:, :1] * mean, lam)
     if not (ridge is None and R.dtype == jnp.float64):
         share = r_pivot_share(R)
     coeffs_flat = solve_triangular(R, z, lower=False)  # (n_terms, M)
@@ -1442,6 +1449,9 @@ def indices(
             times the mean diagonal instead: the minimum-norm fit. The ridge
             varies smoothly between the two. See
             :func:`jaxgsa.pce._engine.resolve_ridge`.
+            The ridge also shrinks the constant term. With few rows and an
+            output whose mean is large compared with its spread, this moves
+            the indices. Subtract the mean from ``Y`` first to avoid it.
         fit_ratio: Maximum ratio of terms to samples before ``order`` is
             reduced. Must be at most 1, and must leave room for the order-1
             expansion: ``D + 1 <= int(fit_ratio * N)``.
@@ -1556,6 +1566,9 @@ def analyze(
             times the mean diagonal instead: the minimum-norm fit. The ridge
             varies smoothly between the two. See
             :func:`jaxgsa.pce._engine.resolve_ridge`.
+            The ridge also shrinks the constant term. With few rows and an
+            output whose mean is large compared with its spread, this moves
+            the indices. Subtract the mean from ``Y`` first to avoid it.
             Increase it if coefficients look unstable (noisy Y,
             near-duplicate rows). In float64, a ridge whose doubling moves
             ``ST`` by more than 1e-3 warns: it then sets the indices.
