@@ -71,6 +71,28 @@ def test_every_refit_matches_qr(dtype, ridge, n, m, order):
     _compare(*_case(n, m, order, 5, dtype), ridge=ridge)
 
 
+def test_shapley_effects_split_each_term_equally_between_its_inputs():
+    phi, y, rows, index = _case(400, 3, 4, 3, np.float64, d=4)
+    got = _blood(phi, y, rows, index, 0.0)[6]
+    held = index[1:] > 0
+    for r, sh in zip(rows, got):
+        variance = np.linalg.lstsq(phi[r], y[r], rcond=None)[0][1:] ** 2
+        want = (variance / held.sum(axis=1)[:, None]).T @ held / variance.sum(axis=0)[:, None]
+        np.testing.assert_allclose(sh, want, atol=1e-10)
+        np.testing.assert_allclose(sh.sum(axis=1), 1)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_leaving_out_the_pairs_changes_nothing_else(dtype):
+    phi, y, rows, index = _case(300, 3, 3, 4, dtype)
+    q, r0 = jnp.linalg.qr(jnp.asarray(phi))
+    full = blood.pce(q, r0, y, rows, index > 0)
+    less = blood.pce(q, r0, y, rows, index > 0, second=False)
+    assert less[2] is None
+    for i in (0, 1, 3, 4, 5, 6):
+        np.testing.assert_allclose(less[i], full[i], rtol=1e-6)
+
+
 def test_margin_is_a_lower_bound_on_the_smallest_eigenvalue():
     phi, y, rows, index = _case(500, 1, 6, 6, np.float64, d=3)
     q = np.asarray(jnp.linalg.qr(jnp.asarray(phi))[0])

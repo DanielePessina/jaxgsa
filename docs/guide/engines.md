@@ -1,6 +1,6 @@
 # Compiled engine (experimental)
 
-jaxgsa runs its kernels in JAX. Nine methods can also use compiled CPU kernels,
+jaxgsa runs its kernels in JAX. Ten methods can also use compiled CPU kernels,
 written in [Blood](https://github.com/anomalyco/blood). You change one keyword.
 The data, the checks and the result object stay the same.
 
@@ -44,8 +44,9 @@ engine only when you use it.
 |---|---|---|
 | `sobol` | Point estimates and bootstrap | Estimators other than `"saltelli-jansen"`, `ci_method="gaussian"`, `keep_replicates`, `slice_chunk_size` |
 | `borgonovo` | Everything after the input checks | `slice_chunk_size` |
-| `pce` | The bootstrap. The fit stays in JAX | Calls without a bootstrap, `batch_size` |
-| `hdmr` | The bootstrap. The first fit stays in JAX | Calls without a bootstrap, `batch_size`, `slice_chunk_size` |
+| `pce` | The bootstrap. The fit stays in JAX | Calls without a bootstrap, `batch_size`, fits that need row batches to stay in the memory budget |
+| `hdmr` | The bootstrap. The first fit stays in JAX | Calls without a bootstrap, `batch_size`, `slice_chunk_size`. With `order=2`: fewer rows than `(n_intervals + 3)**2` per pair, and fits above a quarter of the memory budget |
+| `shapley` | The bootstrap, with both backends. The first fit stays in JAX | As in `pce` or `hdmr`, by backend |
 | `hsic` | Indices and permutation test | |
 | `vkoga` | Cross-validation, fit and surrogate evaluations | `batch_size`, `greedy_update="incremental"` |
 | `optimal_transport` | The transport costs in all three modes | |
@@ -67,8 +68,8 @@ rounding. There are two exceptions:
 - `optimal_transport` in the modes `"multivariate"` and `"trajectory"`: both
   solvers stop at `tol`, so converged indices agree to about `tol`. The engine can converge where the JAX solver reaches `max_iter`.
 
-`sobol`, `borgonovo` and `pce` calculate in the precision of your outputs. The
-other methods calculate in float64 in the engine, also for float32 data.
+`sobol`, `borgonovo`, `pce` and `shapley` with `backend="pce"` calculate in the
+precision of your outputs. The other methods calculate in float64 in the engine, also for float32 data.
 
 ### Known limit: VKOGA predictions inside `jit` and `grad`
 

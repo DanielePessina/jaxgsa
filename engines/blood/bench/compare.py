@@ -59,6 +59,7 @@ def main(repeats: int) -> None:
         "sobol": sobol(),
         "borgonovo": given_data(jaxgsa.borgonovo, 2000, n_bootstrap=50),
         "pce": given_data(jaxgsa.pce, 1000, n_bootstrap=50),
+        "shapley": given_data(jaxgsa.shapley, 1000, n_bootstrap=50),
         "hdmr": given_data(jaxgsa.hdmr, 1000, n_bootstrap=10),
         "hsic": given_data(jaxgsa.hsic, 500, n_perms=100),
         "vkoga": given_data(jaxgsa.vkoga, 400, **small),
