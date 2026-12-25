@@ -82,7 +82,7 @@ def _randomized(name: str) -> tuple[str, ...]:
 _compiled: list[str] = []
 
 
-def _listen(event: str, seconds: float, **_: Any) -> None:
+def _listen(event: str, duration_secs: float, **_: Any) -> None:
     # Tracing, lowering and compiling each report one.
     if event.startswith("/jax/core/compile/"):
         _compiled.append(event)
@@ -129,6 +129,20 @@ def test_nothing_is_compiled_when_rows_are_dropped(name):
     _, Y = _data(METHODS[name][0])
     Y[5, 0] = np.nan
     assert _count_compiles(lambda: _analyze(name, count=5, Y=Y, on_invalid="drop")) == 0
+
+
+@pytest.mark.parametrize("name", ["rank", "efast", "pawn", "ot", "ot-joint"])
+@pytest.mark.parametrize("dtype", ["int32", "int64", "bool"])
+def test_whole_number_outputs_give_the_result_type_of_jax(name, dtype):
+    _, Y = _data(METHODS[name][0])
+    counts = np.round(10 * (Y - Y.mean(axis=0)))
+    Y = counts > 0 if dtype == "bool" else counts.astype(dtype)
+    field = {"efast": "ST", "pawn": "pawn", "rank": "S1"}.get(name, "ot")
+    choices = [{}, {"standardize_outputs": False}] if name == "ot-joint" else [{}]
+    with jax.enable_x64(True):
+        for options in choices:
+            a, b = (getattr(_analyze(name, e, Y=Y, **options), field) for e in ("jax", "blood"))
+            assert a.dtype == b.dtype
 
 
 @pytest.mark.parametrize("name", RANDOM)

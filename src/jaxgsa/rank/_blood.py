@@ -18,5 +18,6 @@ def kernel(ctx: Context) -> Callable[[np.ndarray], np.ndarray]:
     """
     X, Y = ctx.X, ctx.Y
     values = scaled_outputs(Y, ctx.scan(), ctx.method, only_down=True).reshape(len(Y), -1)
-    shape, dtype = (-1, *ctx.Y3.shape[1:], X.shape[1]), index_dtype(Y)
+    shape = (-1, *ctx.Y3.shape[1:], X.shape[1])
+    dtype = index_dtype(Y, np.bool_, np.int64, np.uint64)
     return lambda rows: ctx.blood.rank(X, values, rows).reshape(shape).astype(dtype, copy=False)
