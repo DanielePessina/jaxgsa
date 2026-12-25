@@ -78,10 +78,12 @@ _BOTH = {
 _DOUBLE = {
     "bins": "FuFI",
     "classes": "FuIuuI",
+    "efast": "FuuuuufF",
     "hdmr": "FFIuuuuufF",
     "hdmr_basis": "FuuuF",
     "hdmr_fit": "FFuuuuufwFF",
     "hsic": "FFIuuuufF",
+    "morris": "FIIFFIufF",
     "near_ties": "FufI",
     "ot": "FFIIIuuuwfffFF",
     "ot1d": "FIIIuuuF",
@@ -822,3 +824,64 @@ def pawn(Y, classes, rows, *, n_classes, statistic):
         out,
     )
     return out
+
+
+def morris(Y, after, before, delta, rows, *, spread=None):
+    """Return the Morris measures on resamples of the trajectories.
+
+    Args:
+        Y: Outputs of the design, ``(N, S)``. The kernel runs in float64. A variance of the effects
+            below the smallest normal number of the type of ``Y`` counts as 0.
+        after: Row of ``Y`` with the perturbed point of each effect, ``(r, D)``.
+        before: Row with its reference point, ``(r, D)``.
+        delta: Step of each effect, ``(r, D)``.
+        rows: Trajectories of each resample, ``(R, r)``.
+        spread: Number that divides each output, ``(S,)``, or None for 1.
+
+    Returns:
+        ``(mu, mu_star, sigma)``, each ``(R, S, D)``.
+    """
+    delta = np.ascontiguousarray(delta, np.float64)
+    after, before, rows = (np.ascontiguousarray(a, np.int32) for a in (after, before, rows))
+    (r, d), (n, s) = delta.shape, Y.shape
+    if after.shape != (r, d) or before.shape != (r, d) or rows.shape[1:] != (r,):
+        raise ValueError(
+            f"shapes do not fit: after {after.shape}, before {before.shape}, "
+            f"delta {delta.shape}, rows {rows.shape}"
+        )
+    for a, high in ((after, n), (before, n), (rows, r)):
+        if a.size and not 0 <= a.min() <= a.max() < high:
+            raise ValueError(f"expected values from 0 to {high - 1}, got {a.min()} to {a.max()}")
+    factor = np.ones(s) if spread is None else 1 / np.asarray(spread, np.float64)
+    out = np.empty((d, s, 3, rows.shape[0]))
+    least = float(np.finfo(Y.dtype).tiny)
+    values = np.ascontiguousarray(Y, np.float64)
+    if out.size:
+        _call("morris", values, after, before, delta, factor, rows, d, least, out)
+    return tuple(out[:, :, k].T for k in range(3))
+
+
+def efast(Y, d, *, omega, harmonics, low):
+    """Return the eFAST indices of every search curve.
+
+    Args:
+        Y: Outputs, ``(d * n, ...)``: one curve of ``n`` rows per input. The kernel runs in
+            float64.
+        d: Number of inputs.
+        omega: Frequency of the input of a curve.
+        harmonics: Number of multiples of ``omega`` that count for ``S1``.
+        low: The highest frequency that counts for the other inputs.
+
+    Returns:
+        ``(S1, ST, flat)``, each ``(d, S)``. ``flat`` tells whether a curve has no variance: its
+        values are equal, or their spread is below the smallest normal number of the type of ``Y``.
+        Its indices are NaN.
+    """
+    least = float(np.finfo(Y.dtype).tiny)
+    Y = np.ascontiguousarray(Y, np.float64).reshape(Y.shape[0], -1)
+    if Y.shape[0] % d:
+        raise ValueError(f"{Y.shape[0]} rows do not fit {d} search curves")
+    out = np.empty((d, Y.shape[1], 3))
+    if out.size:
+        _call("efast", Y, Y.shape[0] // d, d, omega, harmonics, low, least, out)
+    return out[..., 0], out[..., 1], out[..., 2] != 0
