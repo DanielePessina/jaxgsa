@@ -532,3 +532,21 @@ def test_the_two_sums_give_the_same_intervals(monkeypatch):
     monkeypatch.setattr(_analyze, "runs_on_cpu", lambda *a: False)
     for a, b in zip(got, draws(), strict=True):
         np.testing.assert_allclose(a, b, atol=5e-6)
+
+
+def test_float32_draws_of_several_outputs_keep_their_digits():
+    """The bootstrap adds many products in float32. Its error stays near one rounding step."""
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 5) + X[:, 1:2] + 0.2 * rng.normal(size=(300, 4)) + 5
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+
+    def draws(dtype):
+        # The inputs keep one dtype, so that both runs have the same order.
+        inputs, outputs = jnp.asarray(X.astype("float32")), jnp.asarray(Y.astype("float32"))
+        options = {"n_bootstrap": 40, "key": 3, "verbose": False, "keep_replicates": True}
+        result = rank.analyze(problem, inputs, outputs.astype(dtype), **options)
+        return np.asarray(result.ci.replicates["S1"])
+
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(draws("float32"), draws("float64"), atol=8e-7)

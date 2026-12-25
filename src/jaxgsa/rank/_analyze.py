@@ -46,6 +46,7 @@ References:
 
 from __future__ import annotations
 
+import math
 from functools import partial
 from typing import Any, Literal, NamedTuple, cast
 
@@ -260,7 +261,7 @@ def _subsample_order(X: Array, full: _FullOrder, rows: Array) -> Array:
 # Pairs of neighbours in one step of :func:`_sum_of_neighbours`, and the largest size of a
 # row it reads. The outputs of one block then fit the cache of the CPU.
 _PAIRS_PER_STEP = 4
-_STEPS_PER_SUM = 64
+_MIN_STEPS_PER_SUM = 16
 _MAX_ROW_BYTES = 2048
 
 
@@ -296,9 +297,10 @@ def _sum_of_neighbours(y: Array, order: Array) -> Array:
     total, _ = add(zero, ring[: rest + 1])
     starts = jnp.arange(rest, m, _PAIRS_PER_STEP)
     steps = ring[starts[:, None] + jnp.arange(_PAIRS_PER_STEP + 1)]
-    head = len(steps) % _STEPS_PER_SUM
+    length = max(_MIN_STEPS_PER_SUM, math.isqrt(len(steps)) // 4)
+    head = len(steps) % length
     total, _ = add_sum(total, steps[:head])
-    sums = steps[head:].reshape(-1, _STEPS_PER_SUM, _PAIRS_PER_STEP + 1)
+    sums = steps[head:].reshape(-1, length, _PAIRS_PER_STEP + 1)
     return jax.lax.scan(add_sum, total, sums)[0]
 
 
