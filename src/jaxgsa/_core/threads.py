@@ -170,7 +170,9 @@ def _block(rows: _A, start: int, size: int) -> _A:
     found = cpu.views(*leaves)
     if found is None:
         return _block_in_jax(rows, start, size)
-    return jax.tree.unflatten(tree, [leaf[start : start + size] for leaf in found])
+    # A JAX array, because NumPy promotes mixed types by other rules.
+    parts = [cpu.put(new[start : start + size], like=old) for new, old in zip(found, leaves)]
+    return jax.tree.unflatten(tree, parts)
 
 
 def map_blocks(
