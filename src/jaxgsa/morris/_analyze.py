@@ -49,6 +49,7 @@ from jaxgsa._core.irregular import (
 )
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import require_design
+from jaxgsa._core.threads import run_tasks, worker_count
 from jaxgsa._core.validation import (
     YLayout,
     _prepare_Y,
@@ -185,20 +186,46 @@ def _measures(
 
 @jax.jit
 def _squares_fit(ee: Array) -> Array:
-    """Whether the effects and the sums of their squares are finite, with a margin of 4.
+    """Whether no sum of squares in :func:`_count_stats` can overflow.
 
-    :func:`_count_stats` needs that. Where the squares overflow, it reports a sigma of 0.
+    A deviation from the centre is at most twice the largest effect, and a resample can
+    draw one trajectory up to ``r`` times.
     """
-    return jnp.isfinite(jnp.sum((2 * ee) ** 2, axis=0)).all()
+    return jnp.isfinite(ee.shape[0] * (2 * jnp.abs(ee).max()) ** 2)
 
 
 @partial(jax.jit, static_argnames=("standardize_outputs",))
-def _measures_for_bootstrap(
+def _measures_and_fit(
     Y: Array, idx_after: Any, idx_before: Any, delta: Any, standardize_outputs: bool
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Return the arrays of :func:`_measures` and :func:`_squares_fit`, from one program."""
     ee, mu, mu_star, sigma = _measures(Y, idx_after, idx_before, delta, standardize_outputs)
     return ee, mu, mu_star, sigma, _squares_fit(ee)
+
+
+@jax.jit
+def _stats_and_fit(ee: Array) -> tuple[Array, Array, Array, Array]:
+    """Return the arrays of :func:`_stats_from_ee` and :func:`_squares_fit`."""
+    return *_stats_from_ee(ee), _squares_fit(ee)
+
+
+# Bytes of outputs from which :func:`_measures_for_bootstrap` runs two programs.
+_TWO_PROGRAMS_BYTES = 2**25
+
+
+def _measures_for_bootstrap(
+    Y: Array, idx_after: Any, idx_before: Any, delta: Any, standardize_outputs: bool
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Return the arrays of :func:`_measures` and :func:`_squares_fit`.
+
+    One program compiles faster than two. But it holds four arrays of the size of the
+    effects, and two programs hold two. Many outputs therefore use two programs.
+    """
+    small = Y.nbytes < _TWO_PROGRAMS_BYTES
+    if small or standardize_outputs or not jnp.issubdtype(Y.dtype, jnp.floating):
+        return _measures_and_fit(Y, idx_after, idx_before, delta, standardize_outputs)
+    ee = _elementary_effects(Y, idx_after, idx_before, delta)
+    return ee, *_stats_and_fit(ee)
 
 
 @lru_cache(maxsize=None)
@@ -442,9 +469,22 @@ def _mapped_measures(
 # trajectory only, where the gathered effects give a sigma of exactly 0.
 _MIN_COUNT_TRAJECTORIES = 32
 
+# Fewest resamples per call for which the same holds. A caller can ask for fewer.
+_MIN_COUNT_RESAMPLES = 3
+
 # A resample variance below this fraction of the mean square it comes from has
-# lost digits to the subtraction, and the effects are gathered instead.
-_CANCELLED_FRACTION = 1e-2
+# lost digits to the subtraction, and :func:`_repair_cancelled` computes it again. Effects
+# with ordinary tails give no such values, and cubed Cauchy effects 2% of them.
+_CANCELLED_FRACTION = 0.25
+
+# Bytes of effects in one call of :func:`_count_stats` on the CPU. Larger calls are no
+# faster, and the call holds six more arrays of this size.
+_COUNT_BLOCK_BYTES = 2**24
+
+# Counts that :func:`_repair_cancelled` reads at a time, and pairs of a parameter and an
+# output in one of its tasks.
+_REPAIR_CELLS = 2**17
+_REPAIR_COLUMNS = 32
 
 
 @jax.jit
@@ -454,10 +494,9 @@ def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array, Array]:
     A resample's mean of any quantity is its counts times that quantity,
     divided by r. So one matrix product gives the means of the effects, their
     absolute values and their squares, for every resample at once. The effects
-    are centred on their mean first, so the variance loses few digits when the
-    resamples have about that mean. They do not when one effect is much larger
-    than the rest: a resample without it lies far from the common centre. The
-    last return value reports such a chunk.
+    are centred on the mean of the ordinary effects first, so the variance loses
+    few digits when a resample has about that mean. A resample of effects that
+    lie far from it does lose digits. The last return value marks these cells.
 
     Args:
         counts: How often each resample draws each trajectory, ``(C, r)``, in
@@ -467,20 +506,27 @@ def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array, Array]:
 
     Returns:
         ``(mu, mu_star, sigma, cancelled)``. The first three are as from
-        :func:`_resample_stats`, to within rounding, unless the scalar
-        boolean ``cancelled`` is True. Then some of them have lost digits, and
-        the caller must use :func:`_resample_stats`.
+        :func:`_resample_stats`, to within rounding, except where the boolean
+        ``cancelled``, shape ``(C, D, T, K)``, is True. There ``mu`` and
+        ``sigma`` have lost digits, and the caller must use
+        :func:`_repair_cancelled`.
     """
     r = ee.shape[0]
+    # The centre is the mean of the effects near the mean. A few very large effects move
+    # the mean of all, and then every resample without them would lose digits.
+    mean = ee.mean(axis=0)
+    off = jnp.abs(ee - mean)
+    near = off <= 2 * off.mean(axis=0)
+    centre = jnp.where(near, ee, 0.0).sum(axis=0) / jnp.maximum(near.sum(axis=0), 1)
     # The mean of equal effects can be one rounding step off. Their own value
     # gives deviations of exactly 0.
-    centre = jnp.where((ee == ee[0]).all(axis=0), ee[0], ee.mean(axis=0))
+    centre = jnp.where((ee == ee[0]).all(axis=0), ee[0], centre)
     dev = ee - centre
     features = jnp.stack([dev, jnp.abs(ee), dev**2], axis=1).reshape(r, -1)
     means = (counts @ features / r).reshape(-1, 3, *ee.shape[1:])
     mean, mu_star, square = means[:, 0], means[:, 1], means[:, 2]
     var = square - mean**2
-    cancelled = (var < _CANCELLED_FRACTION * square).any()
+    cancelled = var < _CANCELLED_FRACTION * square
     sigma = jnp.sqrt(jnp.maximum(var, 0.0) * r / (r - 1))
     # (C, D, T, K) -> (C, T, K, D)
     return (
@@ -489,6 +535,52 @@ def _count_stats(counts: Array, ee: Array) -> tuple[Array, Array, Array, Array]:
         jnp.moveaxis(sigma, 1, -1),
         cancelled,
     )
+
+
+def _repair_cancelled(
+    mu: np.ndarray, sigma: np.ndarray, cancelled: np.ndarray, counts: np.ndarray, ee: Any
+) -> None:
+    """Compute the marked values of :func:`_count_stats` again, in place.
+
+    Each marked resample is centred on an effect that it draws. The large effect that it
+    misses then only enters as 0 times a finite number, so it costs no digits. A resample
+    of equal effects gets a sigma of exactly 0.
+
+    Args:
+        mu: Means of the resamples, shape ``(C, T, K, D)``.
+        sigma: Standard deviations, same shape.
+        cancelled: The values to compute again, shape ``(C, D, T, K)``.
+        counts: As in :func:`_count_stats`.
+        ee: As in :func:`_count_stats`.
+    """
+    n_resamples, r = counts.shape
+    D = ee.shape[1]
+    n_slices = int(np.prod(ee.shape[2:]))
+    marked = cancelled.reshape(n_resamples, -1)
+    columns = np.flatnonzero(marked.any(axis=0))
+    flat = cpu.readable(ee).reshape(r, -1)
+    out_mu, out_sigma = (a.reshape(n_resamples, n_slices, D) for a in (mu, sigma))
+    step = max(1, _REPAIR_CELLS // r)
+
+    def task(start: int) -> None:
+        some = columns[start : start + _REPAIR_COLUMNS]
+        for column, x in zip(some, np.asarray(flat[:, some], dtype=np.float64).T, strict=True):
+            d, output = divmod(int(column), n_slices)
+            rows = np.flatnonzero(marked[:, column])
+            for block in (rows[i : i + step] for i in range(0, len(rows), step)):
+                drawn = counts[block].astype(np.float64)
+                centre = x[(drawn > 0).argmax(axis=1)]
+                dev = x - centre[:, None]
+                shift = np.einsum("ij,ij->i", drawn, dev) / r
+                dev -= shift[:, None]
+                total = np.einsum("ij,ij,ij->i", drawn, dev, dev)
+                out_mu[block, output, d] = centre + shift
+                out_sigma[block, output, d] = np.sqrt(total / (r - 1))
+
+    starts = range(0, len(columns), _REPAIR_COLUMNS)
+    size = 8 * (_REPAIR_COLUMNS * r + 3 * step * r)
+    small = int(marked.sum()) * r < _REPAIR_CELLS
+    run_tasks(task, starts, 1 if small else worker_count(size, len(starts)))
 
 
 def _count_temp_bytes(ee_shape: tuple[int, ...], itemsize: int, chunk: int) -> int:
@@ -556,9 +648,44 @@ def _bootstrap_draws(
         NumPy arrays if the analysis runs on the CPU.
     """
     n_bootstrap = resample_idx.shape[0]
-    use_counts = ee.shape[0] >= _MIN_COUNT_TRAJECTORIES and bool(
-        _squares_fit(ee) if squares_fit is None else squares_fit
+    use_counts = (
+        ee.shape[0] >= _MIN_COUNT_TRAJECTORIES
+        and (resample_chunk_size is None or resample_chunk_size >= _MIN_COUNT_RESAMPLES)
+        and bool(_squares_fit(ee) if squares_fit is None else squares_fit)
     )
+    host = cpu.view(ee)
+    n_slices = int(np.prod(ee.shape[2:]))
+    if use_counts and host is not None and host.nbytes > _COUNT_BLOCK_BYTES and n_slices > 1:
+        # A few outputs at a time. All blocks have one width, so that the kernel compiles
+        # once, and the last one overlaps the one before it.
+        n_blocks = min(n_slices, -(-host.nbytes // _COUNT_BLOCK_BYTES))
+        width = -(-n_slices // n_blocks)
+        flat = host.reshape(*host.shape[:2], n_slices, 1)
+        draws = tuple(
+            np.empty((n_bootstrap, n_slices, ee.shape[1]), dtype=host.dtype) for _ in range(3)
+        )
+        for start in range(0, n_slices, width):
+            part = slice(min(start, n_slices - width), min(start + width, n_slices))
+            block = cpu.put(flat[:, :, part], like=ee)
+            found = _block_draws(block, resample_idx, resample_chunk_size, True)
+            for out, values in zip(draws, found, strict=True):
+                out[:, part] = values[:, :, 0]
+        return cast(Any, tuple(a.reshape(n_bootstrap, *ee.shape[2:], ee.shape[1]) for a in draws))
+    return _block_draws(ee, resample_idx, resample_chunk_size, use_counts)
+
+
+def _block_draws(
+    ee: Any, resample_idx: Any, resample_chunk_size: int | None, use_counts: bool
+) -> tuple[Any, Any, Any]:
+    """Return :func:`_bootstrap_draws` of effects that one call of the kernel takes.
+
+    Args:
+        ee: As in :func:`_bootstrap_draws`.
+        resample_idx: As in :func:`_bootstrap_draws`.
+        resample_chunk_size: As in :func:`_bootstrap_draws`.
+        use_counts: Whether to use :func:`_count_stats` and not :func:`_resample_stats`.
+    """
+    n_bootstrap = resample_idx.shape[0]
     cs = _resample_width(
         ee.shape,
         ee.dtype.itemsize,
@@ -578,9 +705,12 @@ def _bootstrap_draws(
         if use_counts:
             counts = resample_counts(np.asarray(idx_chunk), ee.shape[0]).astype(ee.dtype)
             *found, cancelled = _count_stats(counts, ee)
-            # Effects that cancel in one chunk do so in most others.
-            use_counts = not bool(cancelled)
-        if not use_counts:
+            cancelled = np.asarray(cancelled)
+            if cancelled.any():
+                mu, sigma = np.array(found[0]), np.array(found[2])
+                _repair_cancelled(mu, sigma, cancelled, counts, ee)
+                found = [cpu.put(mu, like=ee), found[1], cpu.put(sigma, like=ee)]
+        else:
             found = _resample_stats(idx_chunk, ee)
         parts.append(tuple(cpu.readable(a)[:n_real] for a in found))
     mu, mu_star, sigma = (cpu.concatenate(list(p)) for p in zip(*parts, strict=True))
