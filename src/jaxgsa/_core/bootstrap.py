@@ -309,6 +309,7 @@ def bootstrap_draws(
     operands: tuple[Array, ...],
     *,
     static: tuple[tuple[str, Any], ...] = (),
+    bytes_per_task: int | None = None,
 ) -> _T:
     """Run ``replicate_fn`` on ``n_bootstrap`` row-resamples and stack the results.
 
@@ -332,11 +333,15 @@ def bootstrap_draws(
             rows.
         static: Hashable keyword arguments for ``replicate_fn``, as a tuple
             of ``(name, value)`` pairs, for example ``tuple(sorted(d.items()))``.
+        bytes_per_task: Working memory of one replicate. The default is three
+            times the size of the operands.
 
     Returns:
         The pytree ``replicate_fn`` returns, with every leaf array gaining a
         new leading axis of length ``n_bootstrap``.
     """
+    if bytes_per_task is None:
+        bytes_per_task = _REPLICATE_COPIES * sum(a.nbytes for a in operands)
     draws = partial(
         _mapped_draws,
         replicate_fn=replicate_fn,
@@ -347,7 +352,7 @@ def bootstrap_draws(
         draws,
         (tuple(operands),),
         chain_keys(key, n_bootstrap),
-        bytes_per_task=_REPLICATE_COPIES * sum(a.nbytes for a in operands),
+        bytes_per_task=bytes_per_task,
     )
 
 

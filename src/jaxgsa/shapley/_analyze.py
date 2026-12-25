@@ -463,7 +463,7 @@ def _shapley_replicate(
         kwargs |= dict(backend_kwargs)
         fields = _hdmr_replicate(rows, X, Y_3d, *factors, problem=problem, **kwargs)
         D = X.shape[1]
-        c2 = _get_hdmr_static_data(D, 2, kwargs["n_intervals"]).c2
+        c2 = _get_hdmr_static_data(D, min(kwargs["order"], D), kwargs["n_intervals"]).c2
         partial = fields["S"] if include_correlative else fields["Sa"]
         return _hdmr_allocation(partial, D, c2, ())
     return _indices_3d(
