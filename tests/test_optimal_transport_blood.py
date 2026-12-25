@@ -1,29 +1,24 @@
 """The ``engine="blood"`` of ``optimal_transport.analyze`` against JAX.
 
-The comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap and dummy draws of the JAX engine. The
+comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
+import contextlib
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import optimal_transport
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa.problem import CategoricalSpec
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "ot")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 _INDICES = ("ot", "advective", "diffusive", "S1")
 
@@ -51,10 +46,11 @@ def _run(X, Y, engine: Any, problem=None, **kwargs: Any) -> tuple[Any, list[str]
         "tol": 1e-10,
         "verbose": False,
     } | kwargs
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    same_draws = engine == "blood" and "key" in kwargs
+    with (
+        jax_draws("optimal_transport") if same_draws else contextlib.nullcontext(),
+        recorded_warnings() as caught,
+    ):
         result = optimal_transport.analyze(problem, X, Y, engine=engine, **kwargs)
     return result, [str(w.message) for w in caught]
 

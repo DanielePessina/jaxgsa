@@ -77,7 +77,8 @@ def is_traced(*arrays: Any) -> bool:
         flow of ``jax.lax`` also when every operand is concrete.
     """
     # JAX stages every operation there, so a fresh constant is a tracer too.
-    return any(isinstance(a, jax.core.Tracer) for a in (*arrays, jnp.zeros(())))
+    # ``device_put`` makes one without a compilation.
+    return any(isinstance(a, jax.core.Tracer) for a in (*arrays, jax.device_put(0.0)))
 
 
 @jax.jit

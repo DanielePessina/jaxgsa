@@ -61,12 +61,17 @@ import sys
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
+import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 from jax import Array
 
+from jaxgsa._core import bootstrap, host
+from jaxgsa._core.engines import load_engine
+from jaxgsa._core.host import Columns, host_array
 from jaxgsa._core.invalid import (
     InvalidReport,
     InvalidUnit,
@@ -345,22 +350,62 @@ class Context:
         zero_mask: The zero-variance mask of ``Y.reshape(N, -1)`` that the
             zero-variance warning read, or ``None`` when the preamble did not
             compute it for this ``Y`` (``on_invalid="skip"``, for example).
+        blood: The compiled engine if the caller asked for one. Then every
+            array here is a NumPy array.
+        columns: The scan of ``Y`` by that engine. It describes the rows that
+            the estimator reads, except after a drop of whole units, where it
+            is ``None``.
     """
 
     method: str
     problem: Problem
-    X: Array | None
-    Y: Array
-    Y3: Array
+    X: Any
+    Y: Any
+    Y3: Any
     layout: YLayout
     keep: npt.NDArray[np.bool_]
     invalid: InvalidReport
     policy: OnInvalid
-    extra: Mapping[str, Array] = field(default_factory=dict)
-    deferred_expand: Callable[[Array], Array] | None = None
-    zero_mask: Array | None = None
+    extra: Mapping[str, Any] = field(default_factory=dict)
+    deferred_expand: Callable[[Any], Any] | None = None
+    zero_mask: Any = None
+    blood: Any = None
+    columns: Columns | None = None
 
-    def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
+    @property
+    def xp(self) -> Any:
+        """The array module of this call: ``numpy`` with a compiled engine, else ``jax.numpy``."""
+        return jnp if self.blood is None else np
+
+    def scan(self) -> Columns:
+        """Return the engine's scan of ``Y``. The preamble makes none under ``"skip"``."""
+        return Columns.of(self.blood, self.Y) if self.columns is None else self.columns
+
+    def interval(self, points: Mapping[str, Any], draws: Mapping[str, Any], **options: Any) -> Any:
+        """Call :func:`jaxgsa._core.bootstrap.interval`, or its NumPy version for this engine."""
+        if self.blood is None:
+            return bootstrap.interval(points, draws, **options)
+        return host.interval(self.blood, points, draws, **options)
+
+    def mean_of_draws(self, draws: Any) -> Any:
+        """Return the mean over the resamples, the first axis, without the NaN draws."""
+        if self.blood is None:
+            return jnp.nanmean(draws, axis=0)
+        return host.mean_of_draws(self.blood, draws)
+
+    def report_dropped_draws(
+        self,
+        draws: Mapping[str, Any],
+        n_bootstrap: int,
+        *,
+        method: str | None = None,
+        **options: Any,
+    ) -> None:
+        """Call :func:`jaxgsa._core.bootstrap.report_dropped_draws`, or its NumPy version."""
+        module = bootstrap if self.blood is None else host
+        module.report_dropped_draws(method or self.method, draws, n_bootstrap, **options)
+
+    def squeeze(self, arr: Any, *, n_trailing: int = 1) -> Any:
         """Undo the promotion :func:`prepare` applied, for one result field.
 
         Every estimator computes on ``Y3`` and so produces ``(..., T, K, ...)``
@@ -392,7 +437,7 @@ def prepare(
     method: str | None = None,
     extra: Mapping[str, Any] | None = None,
     n_expected: int | None = None,
-    expand: Callable[[Array], Array] | None = None,
+    expand: Callable[[Any], Any] | None = None,
     n_units: int | None = None,
     unit_of_row: npt.NDArray[np.intp] | None = None,
     unit_stride: int | None = None,
@@ -401,6 +446,7 @@ def prepare(
     source_names: tuple[str, str] = ("X", "Y"),
     warn_zero_variance: bool = True,
     zero_variance_outcome: str = "nan",
+    engine: str = "jax",
 ) -> Context:
     """Run the shared analysis preamble and return what it settled.
 
@@ -480,6 +526,8 @@ def prepare(
             with it itself.
         zero_variance_outcome: Which consequence the warning reports; see
             :data:`jaxgsa._core.validation._ZERO_VARIANCE_OUTCOMES`.
+        engine: With ``"blood"``, the same steps run on NumPy arrays and
+            compile nothing, and ``expand`` gets a NumPy array.
 
     Returns:
         The :class:`Context` for the estimator to work from.
@@ -522,6 +570,25 @@ def prepare(
     # extra digits with x64 off, and the dtype it had is unreadable
     # afterwards. X is not a candidate; see warn_on_float64_downcast.
     warn_on_float64_downcast(method, {"Y": Y})
+    if engine != "jax":
+        return _prepare_on_host(
+            load_engine(engine, method),
+            problem,
+            Y,
+            X=X,
+            method=method,
+            unit=unit,
+            policy=policy,
+            n_expected=n_expected,
+            expand=expand,
+            n_units=n_units,
+            unit_of_row=unit_of_row,
+            unit_stride=unit_stride,
+            row_labels=row_labels,
+            min_kept=min_kept,
+            warn_zero_variance=warn_zero_variance,
+            zero_variance_outcome=zero_variance_outcome,
+        )
     extra_arrays = {name: to_device(a) for name, a in (extra or {}).items()}
 
     if X is not None:
@@ -617,6 +684,119 @@ def prepare(
         extra=extra_arrays,
         deferred_expand=deferred_expand,
         zero_mask=None if zero_stats is None else zero_stats[0],
+    )
+
+
+def _prepare_on_host(
+    blood: ModuleType,
+    problem: Problem,
+    Y: Any,
+    *,
+    X: Any,
+    method: str,
+    unit: InvalidUnit,
+    policy: OnInvalid,
+    n_expected: int | None,
+    expand: Callable[[Any], Any] | None,
+    n_units: int | None,
+    unit_of_row: npt.NDArray[np.intp] | None,
+    unit_stride: int | None,
+    row_labels: npt.NDArray[np.intp] | None,
+    min_kept: int,
+    warn_zero_variance: bool,
+    zero_variance_outcome: str,
+) -> Context:
+    """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in Blood.
+
+    The arguments are those of :func:`prepare`, after its first two steps.
+
+    Args:
+        blood: The compiled engine.
+        problem: The problem definition.
+        Y: The caller's model output.
+        X: The input matrix, or ``None``.
+        method: Name for the messages.
+        unit: The block of data one bad value invalidates.
+        policy: The validated non-finite policy.
+        n_expected: Rows ``Y`` must have.
+        expand: Builds the design layout from one output per unique row.
+        n_units: Units the non-finite check reports on.
+        unit_of_row: For each row, its unit.
+        unit_stride: Rows per unit.
+        row_labels: For each row, the row the caller holds.
+        min_kept: Fewest units the estimator can work with.
+        warn_zero_variance: Whether to check for a constant output slice.
+        zero_variance_outcome: Which consequence the warning reports.
+
+    Returns:
+        The :class:`Context`, with NumPy arrays.
+    """
+    if X is not None:
+        X = host_array(X)
+        _validate_x(problem, X)
+        n_expected = int(X.shape[0]) if n_expected is None else n_expected
+    source = "X" if X is not None else "design.samples"
+    Y = _validate_output(Y, n_expected, problem, source, convert=host_array)
+    if expand is not None:
+        Y = expand(Y)
+
+    columns: Columns | None = None
+
+    def finite_rows(array: np.ndarray) -> npt.NDArray[np.bool_]:
+        nonlocal columns
+        found = Columns.of(blood, array)
+        if array is Y:
+            columns = found
+        return found.ok
+
+    keep, invalid = check_invalid(
+        policy=policy,
+        method=method,
+        unit=unit,
+        n_units=int(Y.shape[0]) if n_units is None else n_units,
+        Y=Y,
+        X=X,
+        unit_of_row=unit_of_row,
+        unit_stride=unit_stride,
+        row_labels=row_labels,
+        min_kept=min_kept,
+        finite_rows=finite_rows,
+    )
+    kept = Y
+    if not keep.all():
+        rows = keep if unit_of_row is None else keep[unit_of_row]
+        kept, columns = Y[rows], None
+        if unit is InvalidUnit.ROW:
+            Y, X = kept, None if X is None else X[rows]
+
+    zero_mask = None
+    if policy != "skip":
+        columns = Columns.of(blood, kept) if columns is None else columns
+        if warn_zero_variance:
+            zero_mask = columns.zero_variance()
+            _warn_zero_variance_slices(
+                kept,
+                output_names=problem.output_names,
+                outcome=zero_variance_outcome,
+                stacklevel=_user_stacklevel(),
+                method=method,
+                zero_stats=(zero_mask, zero_mask.sum()),
+            )
+
+    Y3, layout = host.promote(Y)
+    return Context(
+        method=method,
+        problem=problem,
+        X=X,
+        Y=Y,
+        Y3=Y3,
+        layout=layout,
+        keep=keep,
+        invalid=invalid,
+        policy=policy,
+        zero_mask=zero_mask,
+        blood=blood,
+        columns=columns if Y is kept else None,
     )
 
 

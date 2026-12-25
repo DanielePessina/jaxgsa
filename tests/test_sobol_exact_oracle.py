@@ -1,11 +1,11 @@
-"""Check Sobol estimates against the exact, machine-checked Lean oracle.
+"""Check Sobol estimates against the external exact oracle.
 
 For each design below, the test sends the oracle exactly what jaxgsa's
 estimator reads: the unique-row outputs gathered back into the expanded
 Saltelli layout (``Y_unique[expanded_to_unique]``), and the expanded inputs.
 The oracle checks the Saltelli row pattern of the inputs, refuses the case if
-it fails, and computes every estimator in exact rational arithmetic with the
-Lean definitions that carry the proofs (see ``_lean_oracle``).
+it fails, and computes every estimator in exact rational arithmetic (see
+``_exact_oracle``).
 
 jaxgsa runs on the same outputs through every public path: ``analyze``, the
 fused ``on_invalid="skip"`` executable, ``indices``, the bootstrap
@@ -16,7 +16,7 @@ of the oracle's interval, and the interval itself must be narrower than
 1e-30. Where jaxgsa returns NaN the oracle must return ``null``, and the other
 way round.
 
-All designs go to one Lean process, so the whole check is a single test.
+All designs go to one oracle process, so the whole check is a single test.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-from _lean_oracle import run_lean_oracle
+from _exact_oracle import run_exact_oracle
 
 import jaxgsa
 from jaxgsa import JaxgsaWarning
@@ -365,7 +365,7 @@ def _run_case(case: Case) -> tuple[list[dict[str, Any]], dict[tuple[str, str], A
     return oracle_cases, results, slices.shape[1], D
 
 
-def test_sobol_estimators_match_lean_oracle() -> None:
+def test_sobol_estimators_match_the_exact_oracle() -> None:
     """Every estimator, on every design, output slice and path, matches the oracle."""
     oracle_cases: list[dict[str, Any]] = []
     runs = []
@@ -382,7 +382,7 @@ def test_sobol_estimators_match_lean_oracle() -> None:
         oracle_cases.extend(cases)
         runs.append((case, results, n_slices, D))
 
-    oracle = iter(run_lean_oracle(oracle_cases))
+    oracle = iter(run_exact_oracle(oracle_cases))
     failures: list[str] = []
     for case, results, n_slices, D in runs:
         tol = TOL_FLOAT64 if case.x64 else TOL_FLOAT32

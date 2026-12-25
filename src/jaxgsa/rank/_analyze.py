@@ -47,7 +47,7 @@ References:
 from __future__ import annotations
 
 from functools import partial
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -56,10 +56,10 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import draw_width, interval, report_dropped_draws
+from jaxgsa._core.bootstrap import draw_width
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
+    Context,
     _user_stacklevel,
     bootstrap_checks,
     check_scalars,
@@ -70,6 +70,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
+from jaxgsa._core.host import on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -87,7 +88,7 @@ from jaxgsa._core.validation import (
     _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_mask,
-    as_key,
+    to_device,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.rank import _blood
@@ -385,13 +386,13 @@ def _subsample_estimates(
 
 
 def _subsample_draws(
-    key: Array,
-    s1_3d: Array,
+    key: Any,
+    s1_3d: Any,
     X: Array,
     Y_3d: Array,
     n_resamples: int,
     width: int,
-    engine: Literal["jax", "blood"] = "jax",
+    ctx: Context,
 ) -> tuple[Array, Array]:
     """Draw resampled indices by subsampling rows without replacement.
 
@@ -432,7 +433,7 @@ def _subsample_draws(
         Y_3d: Outputs, shape ``(N, T, K)``.
         n_resamples: Number of resamples.
         width: Output slices per chunk.
-        engine: What computes the estimates; see :func:`analyze`.
+        ctx: The settled call, which knows the engine.
 
     Returns:
         ``(plain, corrected)`` scaled draws, each of shape
@@ -445,10 +446,12 @@ def _subsample_draws(
     n = int(X.shape[0])
     m = _subsample_size(n)
     scale = (m / (n - m)) ** 0.5
-    keys = jax.random.split(key, n_resamples)
-    if engine == "blood":
-        stacked = _blood.subsample_estimates(_subsample_rows, keys, X, Y_3d)
+    if ctx.blood is not None:
+        stacked = over_resamples(
+            ctx.blood, key, n_resamples, n, _blood.kernel(ctx), keep=m, shuffled=True
+        )
     else:
+        keys = jax.random.split(key, n_resamples)
         n_slices = Y_3d.shape[1] * Y_3d.shape[2]
         stacked = map_blocks(
             partial(
@@ -466,7 +469,7 @@ def _subsample_draws(
     # through ``spread`` and ``corrected`` (N = 32, a 0/1 output with two
     # ones: 600 of 600 draws NaN). nanmean keeps the NaN in that subsample's
     # own draws only. If every subsample is NaN, the mean is NaN, as before.
-    mean = jnp.nanmean(stacked, axis=0)
+    mean = ctx.mean_of_draws(stacked)
     spread = scale * (stacked - mean)
     # The estimator carries a bias of order 1/N. Under that model the
     # resample mean sits b (1/m - 1/N) away from the full-sample estimate, so
@@ -634,9 +637,11 @@ def analyze(
             intervals. A draw is NaN when its subsample had a constant
             output, so use ``np.nanpercentile`` on them.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs a compiled CPU kernel, on the same
-            subsamples. It has no slice chunks, so it refuses
-            ``slice_chunk_size``. It works in float64 for float32 data too.
+            kernels. ``"blood"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. Each engine has its own random numbers, so the intervals
+            differ by their sampling error. ``"blood"`` has no slice
+            chunks, so it refuses ``slice_chunk_size``. It works in float64 for
+            float32 data too.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or
@@ -664,7 +669,7 @@ def analyze(
             out, with the number of such draws. This warning runs under every
             ``on_invalid`` policy.
     """
-    key = as_key(key, "rank")
+    key = resolve_key(key, "rank", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -698,20 +703,24 @@ def analyze(
         min_kept=_MIN_KEPT,
         # rank warns below, with the variance its kernel divides by.
         warn_zero_variance=False,
+        engine=engine,
     )
-    if engine != "jax":
-        load_engine(engine, "jaxgsa.rank.analyze")  # before any work, in case it is missing
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (float32, a standard
     # deviation near 1e-19). The kernel reports NaN for both.
     if ctx.policy != "skip":
+        if ctx.columns is None:
+            zero_stats = _centred_zero_variance_stats_of(ctx.Y)
+        else:
+            zero_mask = ctx.columns.zero_variance(centred=True)
+            zero_stats = zero_mask, zero_mask.sum()
         _warn_zero_variance_slices(
             ctx.Y,
             output_names=problem.output_names,
             stacklevel=_user_stacklevel(),
             method=ctx.method,
-            zero_stats=_centred_zero_variance_stats_of(ctx.Y),
+            zero_stats=zero_stats,
         )
 
     assert ctx.X is not None  # a given-data method always passes X to prepare()
@@ -722,14 +731,17 @@ def analyze(
     n, T, K = Y_3d.shape
     width = _slice_width(n, T * K, Y_3d.dtype, slice_chunk_size)
     t0 = _verbose.tic()
-    s1_3d = _rank_core(X, Y_3d, width) if engine == "jax" else _blood.point_estimates(X, Y_3d)
+    if ctx.blood is None:
+        s1_3d = _rank_core(X, Y_3d, width)
+    else:
+        s1_3d = on_sample(_blood.kernel(ctx), n)
 
     s1_conf: Array | None = None
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        plain, corrected = _subsample_draws(key, s1_3d, X, Y_3d, n_bootstrap, width, engine)
-        confs, ci = interval(
+        plain, corrected = _subsample_draws(key, s1_3d, X, Y_3d, n_bootstrap, width, ctx)
+        confs, ci = ctx.interval(
             {"S1": ctx.squeeze(s1_3d)},
             {"S1": ctx.squeeze(plain)},
             level=conf_level,
@@ -739,12 +751,12 @@ def analyze(
         )
         # The corrected draws are NaN exactly where the plain ones are, so one
         # count covers both intervals of the hull below.
-        report_dropped_draws(ctx.method, {"S1": plain}, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
+        ctx.report_dropped_draws({"S1": plain}, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
         # The centre of the corrected interval is the bias-corrected estimate.
         # nanmean, as in _subsample_draws: a NaN draw from a constant
         # subsample must not make the "gaussian" interval NaN.
-        corrected_confs, _ = interval(
-            {"S1": ctx.squeeze(s1_3d - jnp.nanmean(plain - corrected, axis=0))},
+        corrected_confs, _ = ctx.interval(
+            {"S1": ctx.squeeze(s1_3d - ctx.mean_of_draws(plain - corrected))},
             {"S1": ctx.squeeze(corrected)},
             level=conf_level,
             method=ci_method,
@@ -753,15 +765,17 @@ def analyze(
         )
         # Report the hull of the plain and the bias-corrected interval. See
         # _subsample_draws for why neither alone is enough.
-        s1_conf = jnp.stack(
-            [
-                jnp.minimum(confs["S1"][0], corrected_confs["S1"][0]),
-                jnp.maximum(confs["S1"][1], corrected_confs["S1"][1]),
-            ]
+        s1_conf = to_device(
+            ctx.xp.stack(
+                [
+                    ctx.xp.minimum(confs["S1"][0], corrected_confs["S1"][0]),
+                    ctx.xp.maximum(confs["S1"][1], corrected_confs["S1"][1]),
+                ]
+            )
         )
 
     result = RankResult(
-        S1=ctx.squeeze(s1_3d),
+        S1=to_device(ctx.squeeze(s1_3d)),
         S1_conf=s1_conf,
         problem=problem,
         invalid=invalid,

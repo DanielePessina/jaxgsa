@@ -16,13 +16,12 @@ to import a sibling's private analysis module to reach it.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core.dispatch import on_either
 from jaxgsa._core.invalid import InvalidReport
 from jaxgsa.shapley._result import ShapleyResult
 
@@ -49,12 +48,14 @@ def build_membership(subsets: Sequence[tuple[int, ...]], D: int) -> np.ndarray:
 
 
 def shapley_from_variances(
+    xp: Any,
     V: Array,
     membership: Array | np.ndarray,
 ) -> tuple[Array, Array, Array]:
     """Aggregate per-term variance fractions into Shapley, S1, and ST indices.
 
     Args:
+        xp: The array module, ``jax.numpy`` or ``numpy``.
         V: Variance fraction of each modelled ANOVA term, shape
             ``(..., n_terms)``. It is already normalized so the modelled
             terms sum to 1, that is, divided by the total decomposed variance
@@ -70,23 +71,25 @@ def shapley_from_variances(
             ST: Total-order indices ``sum_{u:i in u} V_u``.
     """
     card = membership.sum(axis=1)  # |u| per term
-    M = jnp.asarray(membership, dtype=V.dtype)
+    M = xp.asarray(membership, dtype=V.dtype)
     # The three indices only differ in how a term's variance is credited to
     # its participants: split evenly (Shapley), singletons only (S1), or in
     # full (ST). All three are therefore weighted variants of one matmul.
-    Sh = (V / jnp.asarray(card, dtype=V.dtype)) @ M
-    S1 = V @ jnp.asarray(membership & (card[:, None] == 1), dtype=V.dtype)
+    Sh = (V / xp.asarray(card, dtype=V.dtype)) @ M
+    S1 = V @ xp.asarray(membership & (card[:, None] == 1), dtype=V.dtype)
     ST = V @ M
     return Sh, S1, ST
 
 
 def _normalize_partial_variances(
+    xp: Any,
     partial: Array,
     explained_variance: Array,
 ) -> Array:
     """Normalize term contributions while preserving degenerate output slices.
 
     Args:
+        xp: The array module, ``jax.numpy`` or ``numpy``.
         partial: Per-term variance contributions, shape ``(..., n_terms)``.
         explained_variance: Per-slice fit diagnostic, shape ``(...,)``;
             non-finite slices are propagated as NaN.
@@ -95,27 +98,28 @@ def _normalize_partial_variances(
         ``partial / partial.sum(axis=-1)`` with degenerate slices (zero or
         non-finite total, non-finite explained variance) set to NaN.
     """
-    total = jnp.sum(partial, axis=-1, keepdims=True)
+    total = xp.sum(partial, axis=-1, keepdims=True)
     invalid = (
         (total == 0)
-        | ~jnp.isfinite(total)
-        | ~jnp.isfinite(jnp.asarray(explained_variance)[..., None])
+        | ~xp.isfinite(total)
+        | ~xp.isfinite(xp.asarray(explained_variance)[..., None])
     )
-    return jnp.where(invalid, jnp.nan, partial / jnp.where(invalid, 1.0, total))
+    return xp.where(invalid, xp.nan, partial / xp.where(invalid, 1.0, total))
 
 
-@jax.jit
+@on_either
 def _allocate_variances(
-    partial: Array, explained: Array, membership: Array | np.ndarray
+    xp: Any, partial: Array, explained: Array, membership: Array | np.ndarray
 ) -> tuple[Array, Array, Array]:
     """Normalize ``partial`` and allocate it to ``(Sh, S1, ST)`` in one jitted call.
 
     Run eagerly, the normalization and the three weighted matmuls compile as
     a dozen tiny programs on the first call. Jitted, they compile once per
     shape. The membership matrix is an argument, not a constant, so a new
-    matrix of the same shape does not compile again.
+    matrix of the same shape does not compile again. NumPy arrays stay in NumPy.
 
     Args:
+        xp: The array module, which the caller does not pass.
         partial: Per-term variance contributions, shape ``(..., n_terms)``.
         explained: Per-slice fit diagnostic, shape ``(...,)``.
         membership: Boolean membership matrix, shape ``(n_terms, D)``.
@@ -123,8 +127,8 @@ def _allocate_variances(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(..., D)``.
     """
-    normalized = _normalize_partial_variances(partial, explained)
-    return shapley_from_variances(normalized, membership)
+    normalized = _normalize_partial_variances(xp, partial, explained)
+    return shapley_from_variances(xp, normalized, membership)
 
 
 def _shapley_result_from_variances(

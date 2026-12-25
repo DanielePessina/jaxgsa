@@ -142,8 +142,7 @@ pub fn pawn(y: [f64], class: [i32], rows: [i32], n: u64, classes: u64, statistic
         let many = std.num.min(std.num.max(HELD / class.len(), 1), SLICES)
         let first: u64 = 0
         while first < s {
-            let slices: Vec<u64> = []
-            for t in first..std.num.min(first + many, s) { slices.push(t) }
+            let slices = numbers(first, std.num.min(first + many, s))
             let ladders = std.tasks.par_map_dynamic(slices, 1, |t: u64| -> Ladder { ladder_of(y[t * n..(t + 1) * n], class, d) })
             let some = slices.len()
             let part: Vec<f64> = Vec.filled(r * some * d, 0.0)

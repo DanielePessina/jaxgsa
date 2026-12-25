@@ -20,18 +20,25 @@ fn Design.features(g: Design) -> u64 { 2 + 2 * g.d + if g.second { 1 + g.pairs()
 /// Reported indices per slice: S1, ST and the pairs `j < k` of S2.
 fn Design.indices(g: Design) -> u64 { 2 * g.d + g.pairs() }
 
-/// `n` draws with replacement, two from each splitmix64 word, counted into `row`.
+/// Number `i` of the splitmix64 stream that starts at `seed`.
 @overflow(wrap)
+fn random_word(seed: u64, i: u64) -> u64 {
+    let x = seed + (i + 1) * 0x9E3779B97F4A7C15
+    let z = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// Maps 32 random bits to `0..n`.
+fn place(bits: u64, n: u64) -> u64 { (bits * n) >> 32 }
+
+/// `n` draws with replacement, two from each number of the stream, counted into `row`.
 fn count_row(seed: u64, n: u64, mut row: [f64]) {
     fill(mut row[0..n], 0.0)
-    let x = seed
     for i in 0..(n + 1) / 2 {
-        x += 0x9E3779B97F4A7C15
-        let z = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EB
-        z = z ^ (z >> 31)
-        row[((z >> 32) * n) >> 32] += 1.0
-        if 2 * i + 1 < n { row[((z & 0xFFFFFFFF) * n) >> 32] += 1.0 }
+        let z = random_word(seed, i)
+        row[place(z >> 32, n)] += 1.0
+        if 2 * i + 1 < n { row[place(z & 0xFFFFFFFF, n)] += 1.0 }
     }
 }
 
@@ -167,7 +174,8 @@ fn select(mut xs: [f64], k: u64) {
     }
 }
 
-/// The linear-interpolation quantile, NumPy's default. Reorders `xs`.
+/// The linear-interpolation quantile, NumPy's default. An infinite value stays infinite, except between
+/// two infinities of different sign, which give NaN. Reorders `xs`.
 fn quantile(mut xs: [f64], p: f64) -> f64 {
     if xs.len() == 0 { return std.f64.NAN }
     let at = p * (xs.len() - 1).to_f64()
@@ -177,7 +185,9 @@ fn quantile(mut xs: [f64], p: f64) -> f64 {
     if k + 1 == xs.len() { return low }
     let next = xs[k + 1]
     for i in k + 2..xs.len() { if xs[i] < next { next = xs[i] } }
-    low + (at - k.to_f64()) * (next - low)
+    let part = at - k.to_f64()
+    if part == 0.0 || next == low || low == -std.f64.INFINITY && next < std.f64.INFINITY { return low }
+    low + part * (next - low)
 }
 
 /// Writes the lower and upper endpoint of `draws` without its NaNs, then how many NaNs an index

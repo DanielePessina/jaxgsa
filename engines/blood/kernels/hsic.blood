@@ -317,9 +317,7 @@ pub fn hsic(y: [f64], x: [f64], perms: [i32], n: u64, d: u64, m: u64, b: u64, sc
     let nn = n.to_f64() * n.to_f64()
     provide { std.tasks.PoolTasks, Cblas } {
         let cap = std.num.min(std.num.min(n, (4.0 * n.to_f64()).sqrt().to_u64()), 128)
-        let ids: Vec<u64> = []
-        for v in 0..d + m { ids.push(v) }
-        let kernels = std.tasks.par_map_dynamic(ids, 1, |v: u64| -> Kernel {
+        let kernels = std.tasks.par_map_dynamic(numbers(0, d + m), 1, |v: u64| -> Kernel {
             let column = if v < d { x[v * n..(v + 1) * n] } else { y[(v - d) * n..(v - d + 1) * n] }
             let k = build_kernel(column, scale, cap)
             k.own = own_score(column, k) / nn
@@ -364,6 +362,44 @@ pub fn hsic(y: [f64], x: [f64], perms: [i32], n: u64, d: u64, m: u64, b: u64, sc
             out[from + 3 * d + 1] = kernels[d + t].own
         }
         for j in 0..d { out[m * len + j] = kernels[j].own }
+    }
+    0
+}
+
+/// Whether the median of the non-zero squared distances of `x` is below `ratio` times its variance.
+/// Values that are not finite do not count.
+fn is_near_tied(x: [f64], ratio: f64) -> bool {
+    let most: f64 = 0.0
+    let own: Vec<f64> = []
+    for v in x {
+        if v.is_finite() {
+            own.push(v)
+            most = std.f64.max(most, v.abs())
+        }
+    }
+    let n = own.len()
+    if n < 2 { return false }
+    // With values around 1, no square leaves the range of the numbers.
+    let (unit, back) = unit_of(most)
+    for v in mut own { v *= unit }
+    std.slice.sort_f64(mut own.view_of_mut())
+    let least = ratio * sum_squares(own, sum_of(own) / n.to_f64()) / n.to_f64()
+    let tied = pairs_within(own, 0.0)
+    let apart = n * (n - 1) / 2 - tied
+    // Counting the close pairs rules out most columns without the median.
+    if apart == 0 || 2 * (pairs_within(own, least) - tied) < apart { return false }
+    median_distance(own) < least
+}
+
+/// Sets `out` to 1 for each row of `x`, `(v, n)`, that [[is_near_tied]], and to 0 for the others.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_near_ties")
+pub fn near_ties(x: [f64], n: u64, ratio: f64, mut out: [i32]) -> i32 {
+    if n == 0 || x.len() != n * out.len() { return 1 }
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, 1, |v: u64, mut part: [i32]| -> () {
+            part[0] = if is_near_tied(x[v * n..(v + 1) * n], ratio) { 1 } else { 0 }
+        })
     }
     0
 }

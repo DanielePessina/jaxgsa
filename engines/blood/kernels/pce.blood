@@ -42,6 +42,15 @@ fn default_ridge(share: f64) -> f64 {
     (low + at * (std.f64.EPSILON.ln() - low)).exp()
 }
 
+/// The ridge of the fit with the factor `r`, and the pivot share that jaxgsa's default rule needs, which
+/// is NaN when another rule gives the ridge. `ridge` is NaN for the default.
+fn ridge_of(ridge: f64, r: [f64], p: u64) -> (f64, f64) {
+    if !ridge.is_nan() { return (ridge, std.f64.NAN) }
+    if FIXED_RIDGE > 0.0 { return (FIXED_RIDGE, std.f64.NAN) }
+    let share = pivot_share(r, p, 0.0)
+    (default_ridge(share) * sum_squares(r, 0.0) / p.to_f64(), share)
+}
+
 /// The smallest `R[j, j]^2` over the squared norm of column `j`. A zero column counts as `empty`.
 fn pivot_share(r: [f64], p: u64, empty: f64) -> f64 {
     let norm: Vec<f64> = Vec.filled(p, 0.0)
@@ -220,6 +229,16 @@ fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
     }
 }
 
+/// The largest difference between the total indices in `w.st2` and those of the partial variances.
+fn largest_move(g: Fit, w: Bench) -> f64 {
+    let ratio: f64 = 0.0
+    for i in 0..w.st.len() {
+        let moved = (w.st2[i] - w.st[i] / w.total[i % g.m]).abs()
+        if w.same[i % g.m] == 0.0 && moved.is_finite() && moved > ratio { ratio = moved }
+    }
+    ratio
+}
+
 /// Writes S1, ST and the Shapley effects, which split the variance of each term equally between its
 /// inputs, each `(m, d)`. With `g.pairs`, S2 `(m, d, d)` follows, whose diagonal is NaN.
 fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
@@ -287,13 +306,7 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     // It comes back without that error: term 0 is 1, so `Y = mean` has the right-hand side `mean R[:, 0]`.
     for j in 0..g.m { w.z[j] += w.mean[j] * w.r[0] }
 
-    let lam = g.ridge
-    let share = std.f64.NAN
-    if lam.is_nan() && FIXED_RIDGE > 0.0 { lam = FIXED_RIDGE }
-    if lam.is_nan() {
-        share = pivot_share(w.r, p, 0.0)
-        lam = default_ridge(share) * sum_squares(w.r, 0.0) / p.to_f64()
-    }
+    let (lam, share) = ridge_of(g.ridge, w.r, p)
 
     // S = X X' with X = R^-T.
     identity(p, mut w.x.view_of_mut())
@@ -312,11 +325,7 @@ fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w
     for i in 0..w.st.len() { w.st2[i] = w.st[i] / w.total[i % g.m] }
     if !coefficients(g, lam, mut w) { return }
     partial_variances(active, g, mut w)
-    let ratio: f64 = 0.0
-    for i in 0..w.st.len() {
-        let moved = (w.st2[i] - w.st[i] / w.total[i % g.m]).abs()
-        if w.same[i % g.m] == 0.0 && moved.is_finite() && moved > ratio { ratio = moved }
-    }
+    let ratio = largest_move(g, w)
     write_indices(active, g, w, mut out[0..last - 3])
     if share.is_nan() {
         lift(w.x, mut w.r.view_of_mut(), p)

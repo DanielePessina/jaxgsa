@@ -1,28 +1,21 @@
 """The ``engine="blood"`` of ``rank.analyze`` against JAX.
 
-Both engines get the same subsamples. The comparison tests need the
-compiled engine and are skipped without it.
+The compiled engine gets the subsamples of the JAX engine. The comparison tests need
+the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import rank
 from jaxgsa._core.batching import get_memory_budget
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "rank")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 _BOOT: dict[str, Any] = {"n_bootstrap": 40, "key": 3, "keep_replicates": True}
 
@@ -43,17 +36,15 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 300):
 
 def _run(X, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         result = rank.analyze(problem, X, Y, engine=engine, verbose=False, **kwargs)
     return result, [str(w.message) for w in caught]
 
 
 def _agree(X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
     """Compare both engines, their draws and their warnings. Return the Blood result."""
-    (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    with jax_draws("rank"):
+        (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
     assert a.S1.dtype == b.S1.dtype
     np.testing.assert_allclose(a.S1, b.S1, atol=atol)
     if kwargs:

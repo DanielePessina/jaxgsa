@@ -3,22 +3,17 @@
 The tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood
 
 import jaxgsa
 
-try:
-    importlib.import_module("jaxgsa._engines.blood")
-    _MISSING = False
-except (ImportError, OSError):
-    _MISSING = True
-pytestmark = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+pytestmark = needs_blood
 
 PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 X = np.random.default_rng(0).random((200, 3))
@@ -33,6 +28,13 @@ def _model(x: np.ndarray) -> np.ndarray:
 # Method, its options, then for each field the power of the output's unit it has.
 METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
     "sobol": ("sobol", BOOT, {"S1": 0, "ST": 0, "S2": 0, "S1_conf": 0, "variance": 2}),
+    "morris": ("morris", BOOT, {"mu": 1, "mu_star": 1, "sigma": 1, "mu_star_conf": 1}),
+    "morris-scaled": (
+        "morris",
+        BOOT | {"standardize_outputs": True},
+        {"mu": 0, "mu_star": 0, "sigma": 0, "mu_star_conf": 0},
+    ),
+    "efast": ("efast", {}, {"S1": 0, "ST": 0}),
     "borgonovo": ("borgonovo", BOOT, {"delta": 0, "S1": 0, "delta_conf": 0}),
     "pce": (
         "pce",
@@ -73,7 +75,7 @@ def test_very_large_outputs(name, dtype, exponent):
     module = getattr(jaxgsa, method)
     factor = 2.0**exponent
     with jax.enable_x64(True):
-        if method == "sobol":
+        if method in ("sobol", "morris", "efast"):
             design = module.sample(PROBLEM, 256, seed=0, verbose=False)
             data, Y = (design,), _model(np.asarray(design.samples))
         else:

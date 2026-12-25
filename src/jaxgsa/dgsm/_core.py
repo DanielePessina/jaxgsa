@@ -807,11 +807,8 @@ def bounds_from_moments(
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
       which holds for every marginal this package supports, for a model that
-      is differentiable in ``x_i`` and whose derivative is square-integrable
-      (the hypotheses of the Lean theorems named below). With these ``C_i``
-      it is proved in Lean for uniform and Gaussian marginals
-      (``JaxgsaLean.totalOrder_le_of_uniformIcc`` and
-      ``JaxgsaLean.totalOrder_le_of_gaussianReal``). A truncated Gaussian's
+      is differentiable in ``x_i`` and whose derivative is square-integrable.
+      With these ``C_i`` it is proved for uniform and Gaussian marginals. A truncated Gaussian's
       ``C_i`` is a finite-element value; see
       :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),

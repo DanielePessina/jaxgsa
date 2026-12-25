@@ -141,3 +141,20 @@ def test_wrong_shapes_are_refused():
     x, y = _data()
     with pytest.raises(ValueError, match="shapes do not fit"):
         blood.hsic(x, y, np.zeros((1, 5, 300), np.int32))
+
+
+@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+def test_near_ties_are_found_as_jaxgsa_finds_them(scale):
+    rng = np.random.default_rng(5)
+    noise = 1e-6 * rng.normal(size=(301, 6))
+    spikes = np.where(rng.random(301) < 0.2, 5.0, 0.0)
+    values = noise.copy()
+    values[:, 0] += spikes  # near-ties
+    values[:, 1] = spikes  # exact ties
+    values[:, 2] += rng.random(301)
+    values[:, 3] = 0.1  # constant
+    values[:, 4] += spikes
+    values[7, 4], values[8, 4] = np.nan, np.inf
+    values[1:, 5] = np.nan
+    values *= scale
+    assert np.flatnonzero(blood.near_ties(values, 1e-6)).tolist() == host._collapsed_median_labels(values) == [0, 4]

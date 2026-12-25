@@ -1,7 +1,7 @@
 """Kucherenko indices and draws are NaN exactly where their variance is zero.
 
-The rule is the one ``test_sobol_exact_nan.py`` checks for Sobol (Lean's
-``JaxgsaLean.isDefined``): an index, or a bootstrap draw, is NaN when its
+The rule is the one ``test_sobol_exact_nan.py`` checks for Sobol: an
+index, or a bootstrap draw, is NaN when its
 denominator is zero in exact arithmetic, and only then. The denominator is a
 variance, and a variance is zero exactly when every output it pools is the
 same value. The tests decide this with exact equality on the outputs.

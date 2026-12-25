@@ -69,12 +69,23 @@ _BOTH = {
     "bootstrap": "FuuuwuufFF",
     "draws": "FuuuwFF",
     "borgonovo": "FuuuuIUILufffF",
+    "basis": "FFFFFIF",
     "pce": "FFFIBuuuuufF",
+    "pce_fit": "FFBuuuuufFFFF",
+    "scan": "FuBF",
+    "intervals": "FufwF",
 }
 _DOUBLE = {
+    "bins": "FuFI",
+    "classes": "FuIuuI",
+    "efast": "FuuuuufF",
     "hdmr": "FFIuuuuufF",
+    "hdmr_basis": "FuuuF",
+    "hdmr_fit": "FFuuuuufwFF",
     "hsic": "FFIuuuufF",
-    "ot": "FIIIuuuffFF",
+    "morris": "FIIFFIufF",
+    "near_ties": "FufI",
+    "ot": "FFIIIuuuwfffFF",
     "ot1d": "FIIIuuuF",
     "pawn": "FIIuuuF",
     "rank": "FFIuufF",
@@ -82,7 +93,8 @@ _DOUBLE = {
     "vkoga_eval": "FFFFuufF",
     "vkoga_fit": "FFuffffIF",
 }
-_declare("gsa", ct.c_double, _BOTH | _DOUBLE)
+_DRAWS = {"rows": "uuuuwI", "seeds": "uU"}
+_declare("gsa", ct.c_double, _BOTH | _DOUBLE | _DRAWS)
 _declare("gsa32", ct.c_float, _BOTH)
 
 
@@ -91,9 +103,14 @@ def _run(name, Y, d, second, *args):
     _call(name, Y, Y.shape[0] // _step(d, second), d, Y.shape[1], int(second), *args)
 
 
-def _call(name, Y, *args):
-    """Call one kernel in the precision of ``Y``; arrays become a pointer and a length."""
-    kernel = getattr(_LIB, f"{'gsa32' if Y.dtype == np.float32 else 'gsa'}_{name}")
+def _call(name, Y, *args, may_fail=False):
+    """Call one kernel in the precision of ``Y``; arrays become a pointer and a length.
+
+    With ``may_fail``, return whether a factorization failed, which is code 2.
+    """
+    kernel = getattr(
+        _LIB, f"{'gsa32' if getattr(Y, 'dtype', None) == np.float32 else 'gsa'}_{name}"
+    )
     flat = []
     for a in (Y, *args):
         if isinstance(a, np.ndarray):
@@ -102,8 +119,9 @@ def _call(name, Y, *args):
             flat.append(a)
     code = kernel(*flat)
     trap = _LIB.blood_last_trap_code()
-    if code or trap:
+    if trap or code and not (may_fail and code == 2):
         raise RuntimeError(f"Blood kernel failed: code {code}, trap {trap}")
+    return code == 2
 
 
 def _step(d, second):
@@ -121,12 +139,142 @@ def _columns(Y):
     return Y.reshape(Y.shape[0], -1)
 
 
+def _rows(a):
+    """Return the columns of ``a`` as contiguous float64 rows."""
+    return np.ascontiguousarray(np.asarray(a, np.float64).T)
+
+
+def _int32(*arrays):
+    """Return the arrays as contiguous int32 arrays."""
+    return tuple(np.ascontiguousarray(a, np.int32) for a in arrays)
+
+
+def _check_range(a, low, high):
+    """Raise ValueError unless all values of ``a`` are from ``low`` to ``high - 1``."""
+    if a.size and not low <= a.min() <= a.max() < high:
+        raise ValueError(f"expected values from {low} to {high - 1}, got {a.min()} to {a.max()}")
+
+
+def _least(Y):
+    """Return the smallest normal number of the type of ``Y``; JAX on a CPU takes less for 0."""
+    return float(np.finfo(Y.dtype).tiny)
+
+
+def _or_nan(value):
+    """Return ``value``, or for None the NaN that asks a kernel for its default."""
+    return float("nan") if value is None else value
+
+
+def _workers(limit, jobs):
+    """Return how many jobs to hold in memory at a time.
+
+    From one worker per core on, the thread pool is the limit, and no core waits for a batch to
+    end.
+    """
+    return max(jobs, 1) if limit is None or limit >= os.cpu_count() else limit
+
+
 def _design(Y, d, second):
     """Return ``Y`` as a contiguous float array of shape ``(rows, slices)``."""
     Y = _columns(Y)
     if not Y.size or Y.shape[0] % _step(d, second):
         raise ValueError(f"{Y.shape[0]} rows do not fit a Saltelli design with d={d}")
     return Y
+
+
+def scan(Y):
+    """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
+
+    Returns:
+        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column,
+        ``(6, S)``: the lowest and the highest value, the variance about the rounded mean, the
+        variance, the number of NaN, which the range leaves out, and the largest finite size.
+    """
+    Y = _columns(Y)
+    ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 6), Y.dtype)
+    _call("scan", Y, Y.shape[0], ok, about)
+    return ok.astype(bool), about.T
+
+
+def draw_rows(seed, count, n, *, first=0, keep=None, shuffled=False):
+    """Draw the rows of resamples, ``(count, keep)`` ``int32``.
+
+    Resample ``i`` depends on ``seed`` and ``first + i`` alone, not on the threads or on the other
+    resamples of the call.
+
+    Args:
+        seed: Seed from 0 to ``2**64 - 1``.
+        count: Number of resamples.
+        n: Number of rows to draw from.
+        first: Number of the first resample.
+        keep: Rows of a resample, or None for ``n``.
+        shuffled: Draw without replacement, so ``keep=None`` gives a random order of the rows.
+    """
+    out = np.empty((count, n if keep is None else keep), np.int32)
+    _call("rows", seed, first, n, out.shape[1], int(shuffled), out)
+    return out
+
+
+def split_seed(seed, count):
+    """Return the seeds of ``count`` independent streams, as integers."""
+    out = np.empty(count, np.uint64)
+    _call("seeds", seed, out)
+    return [int(s) for s in out]
+
+
+def classes(X, rows, n_classes):
+    """Split each resample into classes of equal size by each input.
+
+    Args:
+        X: Inputs, ``(N, D)``. NaN is the largest value.
+        rows: Rows of each resample, ``(R, N)``.
+        n_classes: Number of classes ``M``.
+
+    Returns:
+        ``(members, sizes)``: the rows of each class, ``(R, D, M, P)`` with ``P`` the largest size,
+        and the sizes, ``(M,)``. The spare place of a smaller class holds the row after it.
+    """
+    X = np.ascontiguousarray(X, np.float64)
+    rows = np.ascontiguousarray(rows, np.int32)
+    n, d = X.shape
+    if rows.ndim != 2 or rows.shape[1] != n:
+        raise ValueError(f"shapes do not fit: X {X.shape}, rows {rows.shape}")
+    sizes = np.diff(np.arange(n_classes + 1, dtype=np.int64) * n // n_classes)
+    out = np.empty((rows.shape[0], d, n_classes, int(sizes.max())), np.int32)
+    _call("classes", X, n, rows, n_classes, out.shape[-1], out)
+    return out, sizes
+
+
+def bins(U, edges):
+    """Return the class of each value of ``U``, ``(N, D)``.
+
+    The ascending ``edges`` go from 0 to 1. An edge starts a class, 1 is in the last class,
+    and a value outside gets -1.
+    """
+    U = np.ascontiguousarray(U, np.float64)
+    out = np.empty(U.shape[::-1], np.int32)
+    _call("bins", U, U.shape[0], np.ascontiguousarray(edges, np.float64), out)
+    return out.T
+
+
+def intervals(draws, *, level, normal=False):
+    """Summarize the draws of each index without their NaNs.
+
+    Args:
+        draws: Draws, ``(R, Q)``.
+        level: Confidence level of the percentile interval.
+        normal: Return the standard deviation of the draws instead of the two percentiles.
+
+    Returns:
+        ``(ends, mean, dropped)``: the percentiles, or the standard deviation in both places,
+        ``(2, Q)``, the mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which
+        is 0 where every draw is NaN.
+    """
+    draws = _columns(draws)
+    out = np.empty((draws.shape[1], 4), draws.dtype)
+    if out.size:
+        _call("intervals", draws, draws.shape[0], (1 - level) / 2, int(normal), out)
+    return out[:, :2].T, out[:, 2], out[:, 3].astype(np.int64)
 
 
 def point(Y, d, *, second=False):
@@ -189,7 +337,7 @@ def borgonovo(
         ``(C,)``, with the inputs in group order. A column with a non-finite output is NaN.
     """
     Y = _columns(Y)
-    rows = np.ascontiguousarray(all_idx, dtype=np.int32)
+    rows = np.ascontiguousarray(all_idx, np.int32)
     members = [np.ascontiguousarray(c, dtype=np.int32) for c, _ in groups]
     sizes = [np.ascontiguousarray(n, dtype=np.int64) for _, n in groups]
     layout = np.array(
@@ -198,7 +346,6 @@ def borgonovo(
     d = sum(c.shape[1] for c in members)
     reps, cols = rows.shape[0], Y.shape[1]
     out = np.empty((reps, cols, 2 * d + 2), Y.dtype)
-    nan = float("nan")
     _call(
         "borgonovo",
         Y,
@@ -211,9 +358,9 @@ def borgonovo(
         members[0] if len(members) == 1 else np.concatenate([c.ravel() for c in members]),
         sizes[0] if len(sizes) == 1 else np.concatenate([n.ravel() for n in sizes]),
         grid_size,
-        nan if bw_factor is None else bw_factor,
+        _or_nan(bw_factor),
         degenerate_tol,
-        nan if degenerate_bw is None else degenerate_bw,
+        _or_nan(degenerate_bw),
         out,
     )
     return (
@@ -237,10 +384,10 @@ def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
         second: Whether to return ``S2``, by far the largest array for many inputs.
 
     Returns:
-        ``(S1, ST, S2, share, ratio, margin, Sh)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M,
-        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``S2`` is None without
-        ``second``. ``Sh`` holds the Shapley effects:
-        the variance of each term, split equally between its inputs. ``share`` is the smallest
+        A dict. ``S1``, ``ST`` and ``Sh`` have the shape ``(R, M, D)``, and ``S2`` has ``(R, M, D,
+        D)`` or is None without ``second``. ``Sh`` holds the Shapley effects: the variance of each
+        term, split equally between its inputs. ``share``, ``ratio`` and ``margin`` have the shape
+        ``(R,)``. ``share`` is the smallest
         pivot share of the design and ``ratio`` the largest change of a total index when the ridge
         doubles. ``margin`` is a lower bound on the smallest eigenvalue of ``Q' diag(w) Q``.
         Refit a resample by QR when its margin is not above 1e-7 in float64 or 3e-5 in float32. A
@@ -248,7 +395,7 @@ def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
     """
     Y = _columns(Y)
     Q, R0 = (np.ascontiguousarray(a, dtype=Y.dtype) for a in (Q, R0))
-    rows = np.ascontiguousarray(rows, dtype=np.int32)
+    rows = np.ascontiguousarray(rows, np.int32)
     active = np.ascontiguousarray(active, dtype=np.uint8)
     (n, m), (p, d), r = Y.shape, active.shape, rows.shape[0]
     if Q.shape != (n, p) or R0.shape != (p, p) or rows.shape != (r, n):
@@ -256,18 +403,135 @@ def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
             f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}"
         )
     out = np.empty((r, m * d * (3 + d * second) + 3), Y.dtype)
-    lam = float("nan") if ridge is None else ridge
-    _call("pce", Y, Q, R0, rows, active, n, p, m, d, second, lam, out)
-    s1, st, sh, s2 = np.split(out[:, :-3], np.array([1, 2, 3]) * m * d, axis=1)
-    return (
-        s1.reshape(r, m, d),
-        st.reshape(r, m, d),
-        s2.reshape(r, m, d, d) if second else None,
-        out[:, -3],
-        out[:, -2],
-        out[:, -1],
-        sh.reshape(r, m, d),
-    )
+    _call("pce", Y, Q, R0, rows, active, n, p, m, d, second, _or_nan(ridge), out)
+    draws = _pce_indices(out[:, :-3], m, d, second)
+    return draws | {"share": out[:, -3], "ratio": out[:, -2], "margin": out[:, -1]}
+
+
+def _pce_indices(flat, m, d, second):
+    """Name the indices that the kernel wrote for each fit, ``(R, m (3 d + d^2))``."""
+    s1, st, sh, s2 = np.split(flat, np.array([1, 2, 3]) * m * d, axis=1)
+    out = {name: a.reshape(-1, m, d) for name, a in (("S1", s1), ("ST", st), ("Sh", sh))}
+    return out | {"S2": s2.reshape(-1, m, d, d) if second else None}
+
+
+def basis(X, centre, width, alpha, beta, degrees):
+    """Return products of orthonormal polynomials, ``(N, P)``, in the precision of ``X``.
+
+    Args:
+        X: Inputs, ``(N, D)``. Input ``j`` enters as ``(X[:, j] - centre[j]) / width[j]``.
+        centre: Shift of each input, ``(D,)``.
+        width: Scale of each input, ``(D,)``.
+        alpha: Recurrence coefficients of each input, ``(D, q)``.
+        beta: The others, so that ``t[k+1] = ((x - alpha[k]) t[k] - beta[k] t[k-1]) / beta[k+1]``.
+        degrees: Degree of each input in each term, ``(P, D)``, below ``q``.
+    """
+    X = _columns(X)
+    tables = (np.ascontiguousarray(a, X.dtype) for a in (centre, width, alpha, beta))
+    out = np.empty((X.shape[0], degrees.shape[0]), X.dtype)
+    _call("basis", X, *tables, np.ascontiguousarray(degrees, np.int32), out)
+    return out
+
+
+def pce_fit(Phi, Y, active, *, ridge=None, second=True, factors=True):
+    """Fit a polynomial chaos expansion by QR.
+
+    Args:
+        Phi: Design matrix, ``(N, P)``. Term 0 is the constant.
+        Y: Outputs ``(N, M)``. Its precision is the one the fit runs in.
+        active: Whether each term holds each input, ``(P, D)``.
+        ridge: Tikhonov parameter, or None for jaxgsa's default rule.
+        second: Whether to return ``S2``.
+        factors: Whether to return ``Q``. It takes about as long as the fit.
+
+    Returns:
+        A dict with the fields of :func:`pce` for this one fit, without the replicate axis and
+        without ``margin``, and ``coefficients`` ``(M, P)``, the leave-one-out error ``loo``
+        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors of ``Phi``, ``Q`` ``(N, P)``, empty
+        without ``factors``, and ``R0`` ``(P, P)``.
+    """
+    Y = _columns(Y)
+    Phi = np.ascontiguousarray(Phi, Y.dtype)
+    active = np.ascontiguousarray(active, np.uint8)
+    (n, m), (p, d) = Y.shape, active.shape
+    c, q, r0 = (np.empty(shape, Y.dtype) for shape in ((p, m), (n * factors, p), (p, p)))
+    n_indices = m * d * (3 + d * second)
+    out = np.empty(n_indices + 2 * m + 2, Y.dtype)
+    _call("pce_fit", Y, Phi, active, n, p, m, d, int(second), _or_nan(ridge), c, out, q, r0)
+    indices = _pce_indices(out[None, :n_indices], m, d, second)
+    fields = {name: a[0] for name, a in indices.items() if a is not None}
+    loo, rmse = out[n_indices:-2].reshape(2, m)
+    return fields | {
+        "coefficients": c.T,
+        "loo": loo,
+        "rmse": rmse,
+        "share": out[-2],
+        "ratio": out[-1],
+        "Q": q,
+        "R0": r0,
+    }
+
+
+def hdmr_basis(X, *, n_intervals=2, pairs=True):
+    """Return the B-spline bases of every row, ``(N, P + pairs * m1**2)``.
+
+    ``m1 = n_intervals + 3`` is the number of functions of an input.
+
+    Args:
+        X: Inputs in [0, 1], ``(N, D)``.
+        n_intervals: B-spline intervals per input.
+        pairs: Whether the products for the pairs of inputs follow the ``P = m1 * D`` columns of
+            the inputs. Column ``f * D + j`` is function ``f`` of input ``j``.
+    """
+    X = np.ascontiguousarray(X, dtype=np.float64)
+    (n, d), m1 = X.shape, n_intervals + 3
+    out = np.empty((n, m1 * d + (m1**2 * (d * (d - 1) // 2) if pairs else 0)))
+    _call("hdmr_basis", X, n, d, n_intervals, out)
+    return out
+
+
+def _hdmr_sizes(B, Y, inputs, n_intervals):
+    """Return ``(m1, terms)``: the functions per input, and the inputs plus the pairs."""
+    m1 = n_intervals + 3
+    pairs = 0 if B.shape[1] == m1 * inputs else inputs * (inputs - 1) // 2
+    if inputs < 1 or B.shape != (Y.shape[0], m1 * inputs + m1**2 * pairs):
+        raise ValueError(f"shapes do not fit: B {B.shape}, Y {Y.shape}, inputs={inputs}")
+    return m1, inputs + pairs
+
+
+def hdmr_fit(B, Y, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6, losses=False):
+    """Fit an HDMR expansion of order 1 or 2 in float64.
+
+    Args:
+        B: Bases of every row from :func:`hdmr_basis`.
+        Y: Outputs ``(N, M)``.
+        inputs: Number of inputs.
+        n_intervals: B-spline intervals per input.
+        max_iter: Most backfitting sweeps.
+        ridge: Relative Tikhonov ridge.
+        losses: Whether to measure what the ridge takes from each term.
+
+    Returns:
+        A dict, or None if a factorization failed. ``coefficients`` has the shape ``(M, columns of
+        B)``. ``Sa``, ``S``, ``gain`` and ``loss`` have the shape ``(M, terms)``: the inputs, then
+        the pairs. ``gain`` is the fall of the sum of squares by each term, after the terms of the
+        lower order, and ``loss`` the share of the variance that the ridge takes from it. ``mean``
+        has the shape ``(M,)``. ``squares``, ``(3, M)``, holds the sums of squares of the outputs
+        about their means, of what the inputs leave and of what all terms leave. ``gain`` and
+        ``squares`` are those of the outputs times ``scale``, ``(M,)``.
+    """
+    Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
+    (n, m), (m1, terms) = Y.shape, _hdmr_sizes(B, Y, inputs, n_intervals)
+    c, out = np.empty((B.shape[1], m)), np.empty(4 * m * terms + 5 * m)
+    sizes = (n, m, inputs, m1, max_iter, ridge, int(losses))
+    if _call("hdmr_fit", Y, B, *sizes, c, out, may_fail=True):
+        return None
+    sa, s, gain, loss = out[: 4 * m * terms].reshape(4, m, terms)
+    mean, *squares, scale = out[4 * m * terms :].reshape(5, m)
+    return {
+        **{"coefficients": c.T, "Sa": sa, "S": s, "gain": gain, "loss": loss},
+        **{"mean": mean, "squares": np.stack(squares), "scale": scale},
+    }
 
 
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
@@ -276,9 +540,7 @@ def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
     It has order 1 or 2, and runs in float64.
 
     Args:
-        B: Bases of every row from jaxgsa's ``build_basis``, ``(N, P + pairs * m1**2)`` with
-            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``. Only the first ``P`` columns give
-            an order-1 fit, whose terms are the inputs.
+        B: Bases of every row from :func:`hdmr_basis`. Without the pairs, it is an order-1 fit.
         Y: Outputs ``(N, M)``.
         rows: Sample rows of each resample, ``(R, N)``.
         inputs: Number of inputs.
@@ -293,16 +555,10 @@ def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
         non-finite output is also NaN, with ``ok`` True.
     """
     Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
-    rows = np.ascontiguousarray(rows, dtype=np.int32)
-    m1 = n_intervals + 3
-    pairs = 0 if B.shape[1] == m1 * inputs else inputs * (inputs - 1) // 2
-    terms = inputs + pairs
-    n, m = Y.shape
-    r = rows.shape[0]
-    if inputs < 1 or B.shape != (n, m1 * inputs + m1**2 * pairs) or rows.shape != (r, n):
-        raise ValueError(
-            f"shapes do not fit: B {B.shape}, Y {Y.shape}, rows {rows.shape}, inputs={inputs}"
-        )
+    rows = np.ascontiguousarray(rows, np.int32)
+    (n, m), (m1, terms), r = Y.shape, _hdmr_sizes(B, Y, inputs, n_intervals), rows.shape[0]
+    if rows.shape != (r, n):
+        raise ValueError(f"shapes do not fit: Y {Y.shape}, rows {rows.shape}")
     out = np.empty((r, 2 * m * terms + 1))
     _call("hdmr", Y, B, rows, n, m, inputs, m1, max_iter, ridge, out)
     sa, s = out[:, :-1].reshape(r, 2, m, terms).swapaxes(0, 1)
@@ -329,7 +585,7 @@ def hsic(X, Y, perms, *, bandwidth=1.0):
     """
     Y = _columns(Y).astype(np.float64, copy=False)
     X = np.asarray(X, np.float64)
-    perms = np.ascontiguousarray(perms, dtype=np.int32)
+    perms = np.ascontiguousarray(perms, np.int32)
     (n, m), d, b = Y.shape, X.shape[1], perms.shape[1]
     if X.shape != (n, d) or perms.shape != (m, b, n):
         raise ValueError(f"shapes do not fit: X {X.shape}, Y {Y.shape}, perms {perms.shape}")
@@ -351,9 +607,15 @@ def hsic(X, Y, perms, *, bandwidth=1.0):
     return own_y, own_x, raw, counts, out[:, 2 * d : 3 * d], out[:, -2]
 
 
-def _rows(a):
-    """Return the columns of ``a`` as contiguous float64 rows."""
-    return np.ascontiguousarray(np.asarray(a, np.float64).T)
+def near_ties(V, ratio):
+    """Return which columns of ``V``, ``(N, C)``, hold mostly near-equal values, ``(C,)``.
+
+    Their median non-zero squared distance is below ``ratio`` times their variance. Values that are
+    not finite do not count.
+    """
+    out = np.empty(V.shape[1], np.int32)
+    _call("near_ties", _rows(V), V.shape[0], ratio, out)
+    return out.astype(bool)
 
 
 def vkoga_cv(
@@ -385,10 +647,6 @@ def vkoga_cv(
     """
     fold = np.ascontiguousarray(fold, np.int32)
     gammas, ridges = (np.ascontiguousarray(a, np.float64).ravel() for a in (gammas, ridges))
-    jobs = gammas.size * n_folds
-    # From one worker per core on, the thread pool is the limit, and no core waits for a
-    # batch to end.
-    workers = jobs if workers is None or workers >= os.cpu_count() else workers
     out = np.empty((gammas.size, n_folds, ridges.size, Y.shape[1]))
     x, y = _rows(X), _rows(Y)
     _call(
@@ -400,7 +658,7 @@ def vkoga_cv(
         ridges,
         n_folds,
         max_centers,
-        workers,
+        _workers(workers, gammas.size * n_folds),
         tol_power,
         tol_residual,
         out,
@@ -439,7 +697,20 @@ def vkoga_eval(U, centers, coef, mean, gamma, *, group=1):
     return out
 
 
-def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
+def ot(
+    Z,
+    rows,
+    classes,
+    counts,
+    *,
+    epsilon,
+    max_iter,
+    tol,
+    factors=None,
+    standardize=False,
+    least=0.0,
+    workers=None,
+):
     """Return the transport cost of a point cloud onto each class, by jaxgsa's Sinkhorn iteration.
 
     Args:
@@ -450,6 +721,10 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         epsilon: Regularisation, relative to twice the total variance.
         max_iter: Most iterations.
         tol: Largest L1 error of the class weights at which an iteration stops.
+        factors: Multiplier of each coordinate, ``(E,)``, where 0 leaves it out, or None for 1.
+        standardize: Divide each coordinate by its standard deviation over the ``N`` points. The
+            factor of a constant coordinate must then be 0.
+        least: Twice a total variance below this counts as 0, and its costs are 0.
         workers: Most solves to hold in memory at a time, or None for as many as the cores can run.
 
     Returns:
@@ -457,26 +732,28 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         distance between the means and the last error, and twice the total variance per replicate,
         ``(R,)``.
     """
-    rows, classes, counts = (np.ascontiguousarray(a, np.int32) for a in (rows, classes, counts))
+    rows, classes, counts = _int32(rows, classes, counts)
     if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Z.shape[0]):
         raise ValueError(
             f"shapes do not fit: Z {Z.shape}, rows {rows.shape}, "
             f"classes {classes.shape}, counts {counts.shape}"
         )
-    if workers is None or workers >= os.cpu_count():
-        workers = max(counts.size, 1)
+    factors = np.ones(Z.shape[1]) if factors is None else np.ascontiguousarray(factors, np.float64)
     out, scale = np.empty((3, *counts.shape)), np.empty(len(rows))
     _call(
         "ot",
         _rows(Z),
+        factors,
         rows,
         classes,
         counts,
         Z.shape[0],
         max_iter,
-        workers,
+        _workers(workers, counts.size),
+        int(standardize),
         epsilon,
         tol,
+        least,
         out,
         scale,
     )
@@ -499,7 +776,7 @@ def ot1d(Y, rows, classes, counts):
         whether the output has no variance in the resample. Its indices are then 0, or NaN if the
         output has a non-finite value.
     """
-    rows, classes, counts = (np.ascontiguousarray(a, np.int32) for a in (rows, classes, counts))
+    rows, classes, counts = _int32(rows, classes, counts)
     if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Y.shape[0]):
         raise ValueError(
             f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, "
@@ -522,15 +799,11 @@ def rank(X, Y, rows):
             keep the order of these rows.
     """
     rows = np.ascontiguousarray(rows, np.int32)
-    if X.shape[0] != Y.shape[0] or (rows.size and not 0 <= rows.min() <= rows.max() < X.shape[0]):
-        raise ValueError(
-            f"shapes do not fit: X {X.shape}, Y {Y.shape}, "
-            f"rows {rows.shape} up to {rows.max(initial=0)}"
-        )
+    if X.shape[0] != Y.shape[0]:
+        raise ValueError(f"shapes do not fit: X {X.shape}, Y {Y.shape}")
+    _check_range(rows, 0, X.shape[0])
     out = np.empty((rows.shape[0], Y.shape[1], X.shape[1]))
-    # JAX on a CPU takes a variance below the smallest normal number of its type for 0.
-    least = float(np.finfo(Y.dtype).tiny)
-    _call("rank", _rows(Y), _rows(X), rows, X.shape[0], rows.shape[1], least, out)
+    _call("rank", _rows(Y), _rows(X), rows, X.shape[0], rows.shape[1], _least(Y), out)
     return out
 
 
@@ -544,17 +817,14 @@ def pawn(Y, classes, rows, *, n_classes, statistic):
         n_classes: Number of classes.
         statistic: ``"median"``, ``"max"`` or ``"mean"`` over the classes with two rows or more.
     """
-    rows, classes = (np.ascontiguousarray(a, np.int32) for a in (rows, np.asarray(classes).T))
+    rows, classes = _int32(rows, np.asarray(classes).T)
     n, code = Y.shape[0], ("median", "max", "mean").index(statistic)
     if rows.shape[1:] != (n,) or classes.shape[1:] != (n,):
         raise ValueError(
             f"shapes do not fit: Y {Y.shape}, classes {classes.T.shape}, rows {rows.shape}"
         )
-    for a, low, high in ((rows, 0, n), (classes, -1, n_classes)):
-        if a.size and not low <= a.min() <= a.max() < high:
-            raise ValueError(
-                f"expected values from {low} to {high - 1}, got {a.min()} to {a.max()}"
-            )
+    _check_range(rows, 0, n)
+    _check_range(classes, -1, n_classes)
     out = np.empty((rows.shape[0], Y.shape[1], classes.shape[0]))
     _call(
         "pawn",
@@ -567,3 +837,62 @@ def pawn(Y, classes, rows, *, n_classes, statistic):
         out,
     )
     return out
+
+
+def morris(Y, after, before, delta, rows, *, spread=None):
+    """Return the Morris measures on resamples of the trajectories.
+
+    Args:
+        Y: Outputs of the design, ``(N, S)``. The kernel runs in float64. A variance of the effects
+            below the smallest normal number of the type of ``Y`` counts as 0.
+        after: Row of ``Y`` with the perturbed point of each effect, ``(r, D)``.
+        before: Row with its reference point, ``(r, D)``.
+        delta: Step of each effect, ``(r, D)``.
+        rows: Trajectories of each resample, ``(R, r)``.
+        spread: Number that divides each output, ``(S,)``, or None for 1.
+
+    Returns:
+        ``(mu, mu_star, sigma)``, each ``(R, S, D)``.
+    """
+    delta = np.ascontiguousarray(delta, np.float64)
+    after, before, rows = _int32(after, before, rows)
+    (r, d), (n, s) = delta.shape, Y.shape
+    if after.shape != (r, d) or before.shape != (r, d) or rows.shape[1:] != (r,):
+        raise ValueError(
+            f"shapes do not fit: after {after.shape}, before {before.shape}, "
+            f"delta {delta.shape}, rows {rows.shape}"
+        )
+    for a, high in ((after, n), (before, n), (rows, r)):
+        _check_range(a, 0, high)
+    factor = np.ones(s) if spread is None else 1 / np.asarray(spread, np.float64)
+    out = np.empty((d, s, 3, rows.shape[0]))
+    values = np.ascontiguousarray(Y, np.float64)
+    if out.size:
+        _call("morris", values, after, before, delta, factor, rows, d, _least(Y), out)
+    return tuple(out[:, :, k].T for k in range(3))
+
+
+def efast(Y, d, *, omega, harmonics, low):
+    """Return the eFAST indices of every search curve.
+
+    Args:
+        Y: Outputs, ``(d * n, ...)``: one curve of ``n`` rows per input. The kernel runs in
+            float64.
+        d: Number of inputs.
+        omega: Frequency of the input of a curve.
+        harmonics: Number of multiples of ``omega`` that count for ``S1``.
+        low: The highest frequency that counts for the other inputs.
+
+    Returns:
+        ``(S1, ST, flat)``, each ``(d, S)``. ``flat`` tells whether a curve has no variance: its
+        values are equal, or their spread is below the smallest normal number of the type of ``Y``.
+        Its indices are NaN.
+    """
+    least = _least(Y)
+    Y = np.ascontiguousarray(Y, np.float64).reshape(Y.shape[0], -1)
+    if Y.shape[0] % d:
+        raise ValueError(f"{Y.shape[0]} rows do not fit {d} search curves")
+    out = np.empty((d, Y.shape[1], 3))
+    if out.size:
+        _call("efast", Y, Y.shape[0] // d, d, omega, harmonics, low, least, out)
+    return out[..., 0], out[..., 1], out[..., 2] != 0

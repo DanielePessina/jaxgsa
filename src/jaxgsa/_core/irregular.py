@@ -28,14 +28,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 from jax import Array
 from numpy.typing import NDArray
 
 from jaxgsa._core import verbose as _verbose
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.result import param_frame
+from jaxgsa._core.validation import to_device
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -221,7 +222,7 @@ def _coerce_irregular(
         # so two float64 times that would collide after a float32 downcast
         # are caught instead of silently merging into one coordinate.
         order = np.argsort(times, kind="stable")
-        times = jnp.asarray(times[order])
+        times = to_device(times[order])
         # Preserve the host dtype until the regular analyzer checks for
         # precision loss, before it converts the channel values to JAX.
         values = values[:, order]
@@ -409,7 +410,11 @@ def analyze_irregular(
         channel_kwargs = dict(kwargs)
         key = kwargs.get("key")
         if key is not None:
-            channel_kwargs["key"] = jax.random.fold_in(key, i)
+            if kwargs.get("engine") != "blood":
+                channel_kwargs["key"] = jax.random.fold_in(key, i)
+            else:
+                blood = load_engine("blood", "jaxgsa")
+                channel_kwargs["key"] = blood.split_seed(key, i + 1)[i]
         if design_based:
             channel = dataclasses.replace(channel_data, problem=sub_problem)
             results[name] = analyze_fn(channel, y3, verbose=False, **channel_kwargs)

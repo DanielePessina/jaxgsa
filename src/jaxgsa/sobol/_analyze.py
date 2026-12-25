@@ -29,8 +29,8 @@ Array shape conventions used throughout:
 import dataclasses
 import math
 import warnings
-from functools import lru_cache
-from typing import Literal, NamedTuple, cast
+from functools import lru_cache, partial
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -47,7 +47,6 @@ from jaxgsa._core.bootstrap import (
     resample_keys,
     warn_dropped_draws,
 )
-from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -57,6 +56,7 @@ from jaxgsa._core.entry import (
     require,
 )
 from jaxgsa._core.fit_quality import PACKAGE_DIR
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -73,7 +73,7 @@ from jaxgsa._core.validation import (
     _layout_of,
     _slice_labels,
     _standardize_outputs,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.sobol._bootstrap import _bootstrap_indices
@@ -931,13 +931,13 @@ def _large_draws_sentence(near: np.ndarray, n_bootstrap: int, ci_method: str) ->
     )
 
 
-@jax.jit
-def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array, Array]:
+def _large_points(xp: Any, S1: Any, ST: Any, S2: Any | None) -> tuple[Any, Any, Any]:
     """Find the point estimates above ``LARGE_INDEX`` in absolute value.
 
     NaN is not large and an infinity is. A pair of ``S2`` counts once.
 
     Args:
+        xp: ``jax.numpy``, or ``numpy`` for NumPy arrays.
         S1: First-order indices, shape ``(..., D)``.
         ST: Total-order indices, shape ``(..., D)``.
         S2: Second-order indices, shape ``(..., D, D)``, or ``None``.
@@ -948,31 +948,40 @@ def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array,
         slices, shape ``(n_slices,)``.
     """
     D = S1.shape[-1]
-    first = (jnp.abs(S1) > LARGE_INDEX).reshape(-1, D)
-    total = (jnp.abs(ST) > LARGE_INDEX).reshape(-1, D)
-    count = jnp.sum(first) + jnp.sum(total)
+    first = (xp.abs(S1) > LARGE_INDEX).reshape(-1, D)
+    total = (xp.abs(ST) > LARGE_INDEX).reshape(-1, D)
+    count = xp.sum(first) + xp.sum(total)
     hit = first | total
     if S2 is not None:
-        pairs = jnp.triu((jnp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
-        count = count + jnp.sum(pairs)
-        hit = hit | jnp.any(pairs, axis=-1) | jnp.any(pairs, axis=-2)
-    return count, jnp.any(hit, axis=0), jnp.any(hit, axis=1)
+        pairs = xp.triu((xp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
+        count = count + xp.sum(pairs)
+        hit = hit | xp.any(pairs, axis=-1) | xp.any(pairs, axis=-2)
+    return count, xp.any(hit, axis=0), xp.any(hit, axis=1)
 
 
-def _warn_large(result: SobolResult, large_draws: str | None) -> None:
+_large_points_jit = jax.jit(partial(_large_points, jnp))
+
+
+def _warn_large(result: SobolResult, large_draws: str | None, *, on_host: bool = False) -> None:
     """Warn once about point estimates and bootstrap draws far outside [0, 1].
 
     Args:
         result: The analysis.
         large_draws: The sentence about large bootstrap draws from
             :func:`_analyze_bootstrap`, or ``None`` if there are none.
+        on_host: Compute in NumPy, for the engine that compiles nothing.
 
     Warns:
         JaxgsaWarning: If any point estimate is above
             :data:`~jaxgsa.sobol._estimators.LARGE_INDEX` in absolute value,
             or if ``large_draws`` is given.
     """
-    count, inputs, outputs = jax.device_get(_large_points(result.S1, result.ST, result.S2))
+    fields = (result.S1, result.ST, result.S2)
+    if on_host:
+        arrays = (None if a is None else np.asarray(a) for a in fields)
+        count, inputs, outputs = _large_points(np, *arrays)
+    else:
+        count, inputs, outputs = jax.device_get(_large_points_jit(*fields))
     parts = []
     if count:
         problem = result.problem
@@ -1442,7 +1451,7 @@ def analyze(
             Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
-    key = as_key(key, "sobol")
+    key = resolve_key(key, "sobol", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1459,12 +1468,12 @@ def analyze(
     from jaxgsa.sobol import _SPEC
 
     # Which of the two kernels a call needs; see _blood for the seam.
-    kernels = (_analyze_no_bootstrap, _analyze_bootstrap)
+    kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
     engine_checks = [one_of("engine", engine, ("jax", "blood"))]
     if engine == "blood":
         from jaxgsa.sobol import _blood
 
-        kernels = (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap)
+        kernels = cast(Any, (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap))
         reason = _blood.unsupported_reason(
             estimator=estimator,
             n_bootstrap=n_bootstrap,
@@ -1500,7 +1509,13 @@ def analyze(
             *engine_checks,
         ),
         n_expected=int(samples.samples.shape[0]),
-        expand=None if _expansion_is_identity(samples, Y) else samples.expand_outputs,
+        expand=(
+            None
+            if _expansion_is_identity(samples, Y)
+            else samples.expand_outputs
+            if engine == "jax"
+            else samples._expand_on_host
+        ),
         n_units=base_n,
         unit_of_row=unit_of_row,
         # The Saltelli layout groups units contiguously, step rows each.
@@ -1513,9 +1528,8 @@ def analyze(
         # the expansion is deferred to the estimator, which fuses the gather
         # into the scalar front half (see _get_fused_scalar_indices). Every
         # other policy expands here, inside prepare.
+        engine=engine,
     )
-    if engine != "jax":
-        load_engine(engine, "jaxgsa.sobol.analyze")  # before any work, in case it is missing
     # The estimator reads the expanded layout, and its scalar fast path
     # branches on Y's own rank, so this is ctx.Y and not ctx.Y3.
     Y = ctx.Y
@@ -1525,6 +1539,7 @@ def analyze(
     keep = ctx.keep
     deferred_expand = ctx.deferred_expand
     check_near_constant = ctx.policy != "skip"
+    blood, columns = ctx.blood, ctx.columns
     # ctx.Y3 is a promoted copy of Y whenever Y has rank 1 or 2. Nothing below
     # reads it, so the context is dropped here instead of holding that copy
     # alive through the estimator.
@@ -1534,7 +1549,8 @@ def analyze(
         # Boolean indexing gives a variable-length result, which JAX cannot
         # trace, so the compaction round-trips through NumPy.
         grouped = np.asarray(Y).reshape(base_n, step, *trailing)[keep]
-        Y = jnp.asarray(grouped.reshape(-1, *trailing))
+        Y = grouped.reshape(-1, *trailing)
+        Y = jnp.asarray(Y) if blood is None else Y
 
     # on_invalid='skip' held the expansion back from the preamble (see
     # Context.deferred_expand). A scalar analysis without a bootstrap
@@ -1554,6 +1570,11 @@ def analyze(
     # The outputs are standardized inside _separate_output_values, which both
     # paths below reach, so there is nothing to do to Y here.
     t0 = _verbose.tic()
+    if blood is not None:
+        columns = Columns.of(blood, Y) if columns is None else columns
+        no_bootstrap_kernel, bootstrap_kernel = (
+            partial(k, blood=blood, columns=columns) for k in kernels
+        )
     large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=
@@ -1580,14 +1601,17 @@ def analyze(
             expand_map=expand_map,
         )
 
-    variance = _output_variance(Y, expand_map)
-    if bool(jnp.isinf(variance).any()):
-        # The squares overflowed. The variance itself can still fit the dtype.
-        scale = _moments.overflow_scale(Y)
-        variance = _moments.undo_scale(_output_variance(Y * scale, expand_map), scale, 2)
+    if blood is not None:
+        variance = to_device(_blood.output_variance(blood, Y, cast(Columns, columns)))
+    else:
+        variance = _output_variance(Y, expand_map)
+        if bool(jnp.isinf(variance).any()):
+            # The squares overflowed. The variance itself can still fit the dtype.
+            scale = _moments.overflow_scale(Y)
+            variance = _moments.undo_scale(_output_variance(Y * scale, expand_map), scale, 2)
     result = dataclasses.replace(result, variance=variance)
     if check_near_constant:
-        _warn_large(result, large_draws)
+        _warn_large(result, large_draws, on_host=blood is not None)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)

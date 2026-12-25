@@ -1,35 +1,41 @@
-"""Adapter: the transport costs in Blood, a systems language.
+"""Adapter: the transport indices in Blood, a systems language.
 
-For ``engine="blood"`` this replaces the Sinkhorn solves of one point cloud,
-or the closed-form costs of the univariate mode, and nothing else. The checks,
-the partition, the bootstrap rows, the standardization, the intervals and the
-warnings are the code both engines share.
+For ``engine="blood"`` :func:`univariate` replaces ``_run_univariate`` and
+:func:`joint` replaces ``_run_joint``. The checks, the draws, the classes and the
+intervals run in Blood too (see :mod:`jaxgsa._core.host`). All arrays are NumPy
+arrays, and nothing here runs in JAX.
 """
 
 from __future__ import annotations
 
-import jax.numpy as jnp
 import numpy as np
-from jax import Array
 
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.engines import host_outputs, load_engine, scaled_outputs
-from jaxgsa._core.validation import _zero_variance_mask
-
-_METHOD = "jaxgsa.optimal_transport.analyze"
+from jaxgsa._core.entry import Context
+from jaxgsa._core.host import Columns, index_dtype, kernel_outputs, scaled_outputs
 
 # Live float64 ``(N, P)`` blocks of one solve.
 _BLOCKS = 4
 
-
-def _whole(group: tuple[Array, Array], n_replicates: int) -> tuple[np.ndarray, np.ndarray]:
-    """Return the class members and sizes of a group for every replicate and parameter."""
-    members, sizes = (np.asarray(a) for a in group)
-    shape = (n_replicates, *members.shape[1:])
-    return np.broadcast_to(members, shape), np.broadcast_to(sizes, shape[:-1])
+# Class members ``(R, Dg, M, P)`` and sizes ``(R, Dg, M)``.
+_Group = tuple[np.ndarray, np.ndarray]
 
 
-def univariate_slice_width(Y_3d: Array, slice_chunk_size: int | None) -> int:
+def _named(columns: Columns) -> np.ndarray:
+    """Return the mask of the outputs that count as constant.
+
+    These are the ones that the zero-variance warning names. An infinite
+    output stays undefined.
+    """
+    return columns.zero_variance() & np.isfinite(columns.low) & np.isfinite(columns.high)
+
+
+def boot_replicates(vals_all: np.ndarray, hat: np.ndarray, degen_all: np.ndarray) -> np.ndarray:
+    """Do the work of ``_boot_replicates`` on NumPy arrays."""
+    return np.where(degen_all[1:, ..., None], hat[None], vals_all[1:])
+
+
+def univariate_slice_width(Y_3d: np.ndarray, slice_chunk_size: int | None) -> int:
     """Return the number of output columns that :func:`univariate` solves per kernel call."""
     n, T, K = Y_3d.shape
     # The kernel holds each output twice, and its rows in order.
@@ -37,15 +43,15 @@ def univariate_slice_width(Y_3d: Array, slice_chunk_size: int | None) -> int:
 
 
 def univariate(
-    Y_3d: Array,
-    all_idx: Array,
-    groups: list[tuple[Array, Array]],
+    ctx: Context,
+    all_idx: np.ndarray,
+    groups: list[_Group],
     slice_chunk_size: int | None,
-) -> tuple[Array, Array, Array, Array]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Do the work of ``_run_univariate``, with the parameters in group order.
 
     Args:
-        Y_3d: Output promoted to ``(N, T, K)``.
+        ctx: The settled call.
         all_idx: Replicate row indices, shape ``(R, N)``.
         groups: Canonical ``(cls_idx, counts)`` partition groups.
         slice_chunk_size: Output columns per kernel call, or ``None`` for a
@@ -55,86 +61,107 @@ def univariate(
         ``(ot, advective, diffusive, degenerate)`` of shapes ``(R, T, K, D)``
         three times and ``(R, T, K)``.
     """
-    solve = load_engine("blood", _METHOD).ot1d
+    Y_3d, columns = ctx.Y3, ctx.scan()
     n, T, K = Y_3d.shape
-    columns = Y_3d.reshape(n, -1)
-    values, rows = scaled_outputs(columns, _METHOD), np.asarray(all_idx)
-    layouts = [_whole(group, len(rows)) for group in groups]
+    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method)
     width = univariate_slice_width(Y_3d, slice_chunk_size)
-    dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
-    # The columns that the zero-variance warning names get 0, as in the JAX kernel.
-    # An infinite column stays undefined.
-    named = np.asarray(_zero_variance_mask(columns) & jnp.isfinite(columns).all(axis=0))
+    named = _named(columns)
     parts = []
-    for members, sizes in layouts:
+    for members, sizes in groups:
         blocks = [
-            solve(values[:, at : at + width], rows, members, sizes)
+            ctx.blood.ot1d(values[:, at : at + width], all_idx, members, sizes)
             for at in range(0, T * K, width)
         ]
-        parts.append([np.concatenate(arrays, axis=1) for arrays in zip(*blocks)])
+        parts.append([np.concatenate(arrays, axis=1) for arrays in zip(*blocks, strict=True)])
+    shape, dtype = (len(all_idx), T, K), index_dtype(Y_3d)
     ot, adv, diff = (
-        jnp.asarray(
-            np.where(named[:, None], 0.0, np.concatenate(arrays, axis=-1)).reshape(
-                len(rows), T, K, -1
-            ),
-            dtype,
-        )
-        for arrays in list(zip(*parts))[:3]
+        np.where(named[:, None], 0.0, np.concatenate(arrays, axis=-1))
+        .astype(dtype)
+        .reshape(*shape, -1)
+        for arrays in list(zip(*parts, strict=True))[:3]
     )
-    return ot, adv, diff, jnp.asarray((parts[0][3] | named).reshape(len(rows), T, K))
+    return ot, adv, diff, (parts[0][3] | named).reshape(shape)
 
 
-def class_costs(
-    Z: Array,
-    all_idx: Array,
-    groups: tuple[tuple[Array, Array], ...],
+def _normalized(per_class: np.ndarray, weights: np.ndarray, V: np.ndarray) -> np.ndarray:
+    """Do the work of ``_aggregate_normalized`` for all replicates, ``V`` of shape ``(R, 1)``."""
+    total = (weights * per_class).sum(axis=-1)
+    return np.divide(total, V, out=np.zeros_like(total), where=V != 0)
+
+
+def joint(
+    ctx: Context,
+    all_idx: np.ndarray,
+    groups: list[_Group],
+    group_levels: list[list[int] | None],
     *,
+    mode: str,
+    standardize_outputs: bool,
     epsilon: float,
     max_iter: int,
     tol: float,
-) -> list[tuple[Array, Array, Array, np.ndarray, Array]]:
-    """Solve every class of every replicate of one cloud.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """Do the work of ``_run_joint``, with the parameters in group order.
 
     Args:
-        Z: Point cloud, shape ``(N, E)``.
+        ctx: The settled call.
         all_idx: Replicate row indices, shape ``(R, N)``.
         groups: Canonical ``(cls_idx, counts)`` partition groups.
+        group_levels: Declared level counts per group, ``None`` for the
+            continuous group.
+        mode: ``"multivariate"`` or ``"trajectory"``.
+        standardize_outputs: Divide each cloud column by its standard deviation.
         epsilon: Entropic regularization strength.
         max_iter: Iteration cap.
         tol: Marginal stopping tolerance.
 
     Returns:
-        Per group ``(cost, advective, weights, n_bad, V)``: two ``(R, Dg, M)``
-        arrays of class costs, the class weights in the same shape, the
-        unconverged solves per replicate, ``(R,)``, and ``2 * tr(Cov)`` per
-        replicate, ``(R,)``.
+        ``(ot, advective, diffusive, degenerate, n_bad, n_solves)``, as
+        ``_run_joint``.
     """
-    solve = load_engine("blood", _METHOD).ot
-    cloud, rows = host_outputs(Z, _METHOD), np.asarray(all_idx)
-    n = cloud.shape[0]
-    # The variance of equal points can round to a little above 0, as in the JAX kernel.
-    point = np.unique(cloud, axis=0, return_inverse=True)[1].reshape(-1)[rows]
-    constant = (point == point[:, :1]).all(axis=1)
-    parts = []
-    for group in groups:
-        members, sizes = _whole(group, len(rows))
-        cost, advective, error, V = solve(
-            cloud,
-            rows,
-            members,
-            sizes,
-            epsilon=epsilon,
-            max_iter=max_iter,
-            tol=tol,
-            workers=max(1, get_memory_budget() // (8 * _BLOCKS * n * members.shape[-1])),
-        )
-        parts.append(
-            (
-                jnp.asarray(cost, Z.dtype),
-                jnp.asarray(advective, Z.dtype),
-                jnp.asarray(sizes / n, Z.dtype),
-                (~(error <= tol)).sum(axis=(1, 2)),
-                jnp.asarray(np.where(constant & np.isfinite(V), 0.0, V), Z.dtype),
+    columns, n = ctx.scan(), ctx.Y3.shape[0]
+    # The division by the standard deviation gives JAX its default float type.
+    wide = (np.integer, np.bool_) if standardize_outputs else ()
+    dtype = index_dtype(ctx.Y3, *wide)
+    values = kernel_outputs(ctx.Y3, ctx.method)
+    # One cloud per entry of the last axis.
+    clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values
+    if standardize_outputs:
+        factors = columns.power_of_two_scale().reshape(clouds.shape[1:])
+    else:
+        # One factor for the whole cloud cancels in the indices.
+        overflow = columns.overflow_scale().reshape(clouds.shape[1:])
+        factors = np.broadcast_to(overflow.min(axis=0), overflow.shape)
+    factors = np.where(_named(columns).reshape(factors.shape), 0.0, factors)
+
+    n_bad, per_cloud = 0, []
+    for k in range(clouds.shape[2]):
+        per_group = []
+        for members, sizes in groups:
+            cost, shift, error, V = ctx.blood.ot(
+                clouds[:, :, k],
+                all_idx,
+                members,
+                sizes,
+                epsilon=epsilon,
+                max_iter=max_iter,
+                tol=tol,
+                factors=factors[:, k],
+                standardize=standardize_outputs,
+                # JAX on a CPU takes a number below the smallest normal one for 0.
+                least=float(np.finfo(dtype).tiny),
+                workers=max(1, get_memory_budget() // (8 * _BLOCKS * n * members.shape[-1])),
             )
-        )
-    return parts
+            n_bad += int((~(error <= tol)).sum())
+            costs = (cost, shift, np.maximum(cost - shift, 0.0))
+            per_group.append([_normalized(c, sizes / n, V[:, None]) for c in costs])
+        merged = [np.concatenate(a, axis=-1).astype(dtype) for a in zip(*per_group, strict=True)]
+        per_cloud.append((*merged, ~(V > 0)))
+    ot, adv, diff, degen = (np.stack(a, axis=1) for a in zip(*per_cloud, strict=True))
+    if mode == "multivariate":
+        ot, adv, diff, degen = ot[:, 0], adv[:, 0], diff[:, 0], degen[:, 0]
+    n_classes = sum(
+        members.shape[1] * members.shape[2] if levels is None else sum(levels)
+        for (members, _), levels in zip(groups, group_levels, strict=True)
+    )
+    return ot, adv, diff, degen, n_bad, len(per_cloud) * len(all_idx) * n_classes

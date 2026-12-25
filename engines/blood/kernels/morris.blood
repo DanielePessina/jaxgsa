@@ -1,0 +1,152 @@
+/// The Morris kernel: the elementary effects of each input on each output, and their mean, the mean of
+/// their sizes and their deviation, on the sample and on resamples of its trajectories.
+namespace gsablood
+
+/// From this many resamples on, one matrix product gives the sums of all of them.
+const PRODUCT: u64 = 8
+/// Effects, or draws of one measure, per task.
+const SCREEN: u64 = 65536
+/// A resample variance below this share of the mean square it comes from has lost digits to the
+/// subtraction.
+const CANCELLED: f64 = 1e-2
+
+/// Fills the rows of `e`, one column of the result each, from column `first` on. Column `j s + k` holds
+/// the effects of input `j` on output `k`, one per trajectory, times `factor[k]`.
+fn load_effects(y: [f64], after: [i32], before: [i32], delta: [f64], factor: [f64], d: u64, first: u64, mut e: [f64]) {
+    let r = delta.len() / d
+    let s = factor.len()
+    for i in 0..r {
+        let j = first / s
+        let k = first % s
+        let at = i
+        while at < e.len() {
+            let c = i * d + j
+            let change = y[after[c].to_u64() * s + k] - y[before[c].to_u64() * s + k]
+            e[at] = change / delta[c] * factor[k]
+            at += r
+            k += 1
+            if k == s {
+                k = 0
+                j += 1
+            }
+        }
+    }
+}
+
+/// Multiplies the effects by [[SCALE_DOWN]] if their squares could overflow. Returns the factor.
+fn shrink_effects(mut e: [f64]) -> f64 {
+    let most: f64 = 0.0
+    for v in e {
+        let size = v.abs()
+        most = if size > most && size < std.f64.INFINITY { size } else { most }
+    }
+    if most <= VERY_LARGE { return 1.0 }
+    for i in 0..e.len() { e[i] *= SCALE_DOWN }
+    SCALE_DOWN
+}
+
+/// The deviation for a variance, where one below `least` counts as 0.
+fn deviation_of(variance: f64, least: f64) -> f64 { if variance < least { 0.0 } else { variance.sqrt() } }
+
+/// The mean, the mean size and the sample deviation of `x`, whose signs it removes.
+fn measures_of(mut x: [f64], least: f64) -> (f64, f64, f64) {
+    let r = x.len().to_f64()
+    let mean = sum_of(x) / r
+    let deviation = deviation_of(sum_squares(x, mean) / (r - 1.0), least)
+    for i in 0..x.len() { x[i] = x[i].abs() }
+    (mean, sum_of(x) / r, deviation)
+}
+
+/// For the matrix product: per column of effects its distance from the mean, its size and the square of
+/// the distance, one row of `r` each. Writes the means. A column with a non-finite effect gets zeros,
+/// because 0 times NaN would reach the resamples without that effect.
+fn effect_features(e: [f64], r: u64, mut centre: [f64]) -> Vec<f64> {
+    let f: Vec<f64> = Vec.filled(3 * e.len(), 0.0)
+    for c in 0..centre.len() {
+        let x = e[c * r..(c + 1) * r]
+        centre[c] = sum_of(x) / r.to_f64()
+        if centre[c].is_finite() {
+            for i in 0..r {
+                let v = x[i] - centre[c]
+                f[3 * c * r + i] = v
+                f[(3 * c + 1) * r + i] = x[i].abs()
+                f[(3 * c + 2) * r + i] = v * v
+            }
+        }
+    }
+    f
+}
+
+/// `y`, `(rows, s)`, holds the outputs of the design. Effect `i` of input `j` is the change of the output
+/// from row `before[i d + j]` to row `after[i d + j]` over `delta[i d + j]`, times `factor`, one number
+/// per output. `rows`, `(b, r)`, holds the trajectories of each resample. `out`, `(d, s, 3, b)`, receives
+/// the mean, the mean size and the sample deviation of the effects, where a variance below `least` counts
+/// as 0. Returns 0, or 1 when a size does not match.
+@export("gsa_morris")
+pub fn morris(y: [f64], after: [i32], before: [i32], delta: [f64], factor: [f64], rows: [i32], d: u64, least: f64, mut out: [f64]) -> i32 {
+    if d == 0 || delta.len() == 0 || delta.len() % d != 0 || after.len() != delta.len() || before.len() != delta.len() { return 1 }
+    let r = delta.len() / d
+    let s = factor.len()
+    if r < 2 || s == 0 || y.len() % s != 0 || rows.len() == 0 || rows.len() % r != 0 { return 1 }
+    let b = rows.len() / r
+    if out.len() != 3 * d * s * b { return 1 }
+    let wide = std.num.clamp(SCREEN / std.num.max(r, b), 1, d * s)
+    let block = if b < PRODUCT { b } else { std.num.clamp(MATRIX / r, 1, b) }
+    let first: u64 = 0
+    provide { std.tasks.PoolTasks, Cblas } {
+        while first < b {
+            let len = std.num.min(block, b - first)
+            let drawn = rows[first * r..(first + len) * r]
+            let product = len >= PRODUCT
+            let counts: Vec<f64> = Vec.filled(if product { len * r } else { 0 }, 0.0)
+            if product {
+                std.tasks.par_for_chunks_mut(mut counts.view_of_mut(), r, |a: u64, mut row: [f64]| -> () {
+                    for i in drawn[a * r..(a + 1) * r] { row[i.to_u64()] += 1.0 }
+                })
+            }
+            std.tasks.par_for_chunks_mut(mut out, wide * 3 * b, |task: u64, mut part: [f64]| -> () {
+                let w = part.len() / (3 * b)
+                let e: Vec<f64> = Vec.filled(w * r, 0.0)
+                load_effects(y, after, before, delta, factor, d, task * wide, mut e.view_of_mut())
+                let back: Vec<f64> = Vec.filled(w, 1.0)
+                for c in 0..w { back[c] = shrink_effects(mut e[c * r..(c + 1) * r]) }
+                let centre: Vec<f64> = Vec.filled(w, std.f64.NAN)
+                let sums: Vec<f64> = Vec.filled(if product { len * 3 * w } else { 0 }, 0.0)
+                if product {
+                    let f = effect_features(e, r, mut centre.view_of_mut())
+                    multiply(NO_TRANS, TRANS, len, 3 * w, r, 1.0 / r.to_f64(), counts, r, f, r, 0.0, mut sums.view_of_mut(), 3 * w)
+                }
+                let own: Vec<f64> = Vec.filled(r, 0.0)
+                for c in 0..w {
+                    let effects = e.view_of()[c * r..(c + 1) * r]
+                    for a in 0..len {
+                        let (mean, size, deviation): (f64, f64, f64) = (0.0, 0.0, 0.0)
+                        let direct = !centre[c].is_finite()
+                        if !direct {
+                            let at = (a * w + c) * 3
+                            let (shift, square) = (sums[at], sums[at + 2])
+                            let variance = square - shift * shift
+                            mean = centre[c] + shift
+                            size = sums[at + 1]
+                            deviation = deviation_of(variance * r.to_f64() / (r - 1).to_f64(), least)
+                            direct = variance < CANCELLED * square
+                        }
+                        if direct {
+                            for i in 0..r { own[i] = effects[drawn[a * r + i].to_u64()] }
+                            let (m, z, v) = measures_of(mut own.view_of_mut(), least)
+                            mean = m
+                            size = z
+                            deviation = v
+                        }
+                        let to = 3 * c * b + first + a
+                        part[to] = mean / back[c]
+                        part[to + b] = size / back[c]
+                        part[to + 2 * b] = deviation / back[c]
+                    }
+                }
+            })
+            first += len
+        }
+    }
+    0
+}

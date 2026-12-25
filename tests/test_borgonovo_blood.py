@@ -1,27 +1,20 @@
 """The ``engine="blood"`` of ``borgonovo.analyze`` against JAX.
 
-Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
-import warnings
 from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import CategoricalSpec, Problem, borgonovo
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "borgonovo")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 PROBLEM = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0), "c": (-1.0, 1.0)})
 
@@ -34,10 +27,7 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 300):
 
 
 def _run(problem, X, Y, engine: Literal["jax", "blood"], **kwargs: Any):
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         r = borgonovo.analyze(problem, X, Y, engine=engine, verbose=False, **kwargs)
     assert isinstance(r, borgonovo.BorgonovoResult)
     return r, [str(w.message) for w in caught]
@@ -48,7 +38,8 @@ def _compare(problem, X, Y, **kwargs: Any) -> list[str]:
     if kwargs.get("n_bootstrap"):
         kwargs = {"key": 0, "keep_replicates": True, **kwargs}
     ref, ref_warnings = _run(problem, X, Y, "jax", **kwargs)
-    got, got_warnings = _run(problem, X, Y, "blood", **kwargs)
+    with jax_draws("borgonovo"):
+        got, got_warnings = _run(problem, X, Y, "blood", **kwargs)
     assert got_warnings == ref_warnings
     assert got.invalid == ref.invalid
     pairs = {

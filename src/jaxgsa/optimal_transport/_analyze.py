@@ -51,7 +51,8 @@ from __future__ import annotations
 
 import functools
 import warnings
-from typing import Literal, NamedTuple, cast
+from types import ModuleType
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -62,9 +63,8 @@ from jax.typing import DTypeLike
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.bootstrap import draw_row_matrix, interval
+from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
@@ -76,6 +76,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -104,7 +105,7 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     _validate_output,
     _zero_variance_stats,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport import _blood
@@ -860,40 +861,6 @@ def _joint_indices(
     )
 
 
-def _blood_cloud(
-    Y_3d: Array,
-    k: int,
-    mode: str,
-    standardize_outputs: bool,
-    all_idx: Array,
-    groups: tuple[tuple[Array, Array], ...],
-    epsilon: Array,
-    max_iter: Array,
-    tol: Array,
-) -> tuple[Array, Array, Array, Array, Array]:
-    """The indices of one cloud, with the class costs from the Blood kernel."""
-    Z = Y_3d.reshape(Y_3d.shape[0], -1) if mode == "multivariate" else Y_3d[:, :, k]
-    if standardize_outputs:
-        Z = _standardize_outputs(Z)[0]
-    # The next two steps are those of _make_cloud. The class costs take the dtype of Z.
-    Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
-    Z = Z * _moments.overflow_scale(Z.reshape(-1))
-    parts = _blood.class_costs(
-        Z, all_idx, groups, epsilon=float(epsilon), max_iter=int(max_iter), tol=float(tol)
-    )
-    V = parts[0][4][:, None]
-    per_group = [
-        [
-            _aggregate_normalized(costs, weights, V)
-            for costs in (w2, adv, jnp.maximum(w2 - adv, 0.0))
-        ]
-        for w2, adv, weights, _, _ in parts
-    ]
-    ot, adv, diff = (jnp.concatenate(arrays, axis=-1) for arrays in zip(*per_group))
-    n_bad = jnp.asarray(sum(part[3] for part in parts))
-    return ot, adv, diff, n_bad, ~(V[:, 0] > 0)
-
-
 def _static_dm_grid(group: tuple[Array, Array], levels: list[int] | None) -> Array:
     """Flat ``d * Mg + m`` class slots the joint kernel must solve.
 
@@ -1030,7 +997,6 @@ def _run_joint(
     eps_s: Array,
     max_iter_s: Array,
     tol_s: Array,
-    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array, Array, Array, Array, int]:
     """Transport every point cloud onto every class of every input and resample.
 
@@ -1058,7 +1024,6 @@ def _run_joint(
         eps_s: Entropic regularization strength.
         max_iter_s: Sinkhorn iteration cap.
         tol_s: Sinkhorn marginal stopping tolerance.
-        engine: What solves the transport problems; see :func:`analyze`.
 
     Returns:
         ``(ot, advective, diffusive, degenerate, n_bad, n_solves)``. The
@@ -1103,22 +1068,7 @@ def _run_joint(
 
     cloud_outs = []
     for k in range(n_clouds):
-        if engine == "blood":
-            index = [
-                _blood_cloud(
-                    Y_3d,
-                    k,
-                    mode,
-                    standardize_outputs,
-                    all_idx,
-                    tuple(groups),
-                    eps_s,
-                    max_iter_s,
-                    tol_s,
-                )
-            ]
-        else:
-            index = _one_cloud(k)
+        index = _one_cloud(k)
         merged = [jnp.concatenate([o[i] for o in index], axis=-1) for i in range(3)]
         if col_order is not None:
             merged = [arr[..., col_order] for arr in merged]
@@ -1326,7 +1276,9 @@ def _resolve_n_classes(n_classes: int | None, N: int, *, needs_M: bool) -> int:
     return M
 
 
-def _matched_dummy_group(key: Array, N: int, sizes: np.ndarray) -> PartitionGroup:
+def _matched_dummy_group(
+    key: Any, N: int, sizes: np.ndarray, blood: ModuleType | None = None
+) -> PartitionGroup:
     """Random-membership partition group holding the given class sizes.
 
     The matched irrelevance floor for one categorical parameter (M4): the
@@ -1337,10 +1289,12 @@ def _matched_dummy_group(key: Array, N: int, sizes: np.ndarray) -> PartitionGrou
     class sizes fixed at the real column's own observed, non-empty counts.
 
     Args:
-        key: PRNG key for the random assignment.
+        key: PRNG key for the random assignment, or a seed with ``blood``.
         N: Number of samples.
         sizes: Observed, non-empty class sizes, shape ``(M,)``, summing to
             ``N``.
+        blood: The compiled engine that draws the assignment. The group then
+            holds NumPy arrays.
 
     Returns:
         A canonical ``(cls_idx, counts)`` partition group for one column:
@@ -1350,6 +1304,10 @@ def _matched_dummy_group(key: Array, N: int, sizes: np.ndarray) -> PartitionGrou
     # Bucket the width so the kernels compile once per bucket, not once per
     # dataset. The padding is masked through the counts.
     P = _bucket_width(int(sizes.max()), N)
+    if blood is not None:
+        order = blood.draw_rows(key, 1, N, shuffled=True)[0]
+        take = np.minimum(edges[:-1, None] + np.arange(P), N - 1)
+        return order[take][None, None], sizes[None, None, :]
     cls_idx = _dummy_class_indices(key, jnp.asarray(edges[:-1]), N, P)
     return cls_idx, jnp.asarray(sizes)[None, None, :]
 
@@ -1396,7 +1354,11 @@ def _boot_replicates(vals_all: Array, hat: Array, degen_all: Array) -> Array:
 
 
 def _warn_joint_zero_variance(
-    Y: Array, output_names: tuple[str, ...] | None, *, stacklevel: int
+    Y: Array,
+    output_names: tuple[str, ...] | None,
+    *,
+    stacklevel: int,
+    zero_mask: np.ndarray | None = None,
 ) -> None:
     """Warn about constant output slices in a joint (point-cloud) mode.
 
@@ -1409,13 +1371,16 @@ def _warn_joint_zero_variance(
         output_names: Declared output names, or ``None``.
         stacklevel: Passed to :func:`warnings.warn`, so the warning points at
             the caller's own line.
+        zero_mask: The zero-variance mask of the flattened outputs, if a
+            compiled engine found it. ``None`` computes it here.
     """
-    flat = _reshape_without_copy(Y, (Y.shape[0], -1))
-    mask, n_dev = _zero_variance_stats(flat)
-    n_zero = int(n_dev)
+    if zero_mask is None:
+        flat = _reshape_without_copy(Y, (Y.shape[0], -1))
+        zero_mask = np.asarray(_zero_variance_stats(flat)[0])
+    n_zero = int(zero_mask.sum())
     if n_zero == 0:
         return
-    n_outputs = flat.shape[1]
+    n_outputs = zero_mask.size
     method = "jaxgsa.optimal_transport.analyze"
     if n_zero == n_outputs:
         warnings.warn(
@@ -1431,7 +1396,7 @@ def _warn_joint_zero_variance(
     def _label(k: int) -> str:
         return f"k={k} ('{names[k]}')" if names is not None else f"k={k}"
 
-    flat_idx = [int(i) for i in jnp.where(mask)[0]]
+    flat_idx = np.flatnonzero(zero_mask).tolist()
     labels = (
         [_label(i) for i in flat_idx]
         if Y.ndim == 2
@@ -1634,12 +1599,15 @@ def analyze(
             every transport problem.
         engine: Experimental; this keyword can still change. ``"jax"`` runs
             the JAX code. ``"blood"`` runs compiled CPU code, in float64 for
-            float32 data too. In the ``"univariate"`` mode both compute the
-            same closed form on the same draws, so they agree to rounding. In
-            the point-cloud modes the Blood solver also takes scaling updates
-            and then Newton steps, but not the same ones, so the two need
-            different numbers of iterations. Converged indices agree to about
-            ``tol``.
+            float32 data too, and compiles nothing in JAX. In the
+            ``"univariate"`` mode both compute the same closed form, so the
+            indices agree to rounding. In the point-cloud modes the Blood
+            solver also takes scaling updates and then Newton steps, but not
+            the same ones, so the two need different numbers of iterations.
+            Converged indices agree to about ``tol``. Each engine has its own
+            random numbers, so the same ``key`` gives other resamples and
+            another ``dummy`` parameter. The intervals and ``ot_dummy`` then
+            differ by sampling noise.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1678,7 +1646,7 @@ def analyze(
             the transport distance; the indices are 0 only when every slice
             is constant.
     """
-    key = as_key(key, "optimal_transport")
+    key = resolve_key(key, "optimal_transport", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1729,15 +1697,17 @@ def analyze(
         # own warning below.
         warn_zero_variance=mode not in _POINT_CLOUD_MODES,
         zero_variance_outcome="zero",
+        engine=engine,
     )
-    if engine != "jax":
-        load_engine(
-            engine, "jaxgsa.optimal_transport.analyze"
-        )  # before any work, in case it is missing
     assert ctx.X is not None
-    X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    X, Y, invalid, blood, xp = ctx.X, ctx.Y, ctx.invalid, ctx.blood, ctx.xp
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":
-        _warn_joint_zero_variance(Y, problem.output_names, stacklevel=_user_stacklevel())
+        _warn_joint_zero_variance(
+            Y,
+            problem.output_names,
+            stacklevel=_user_stacklevel(),
+            zero_mask=None if blood is None else ctx.scan().zero_variance(),
+        )
 
     if mode == "trajectory" and Y.ndim != 3:
         raise ValueError(
@@ -1787,19 +1757,21 @@ def analyze(
     # The bootstrap and the dummy column are independent consumers of
     # randomness, so each gets its own child key rather than sharing one.
     # Both are optional, so a caller who asks for neither needs no key.
-    key_boot: Array | None = None
-    key_dummy: Array | None = None
+    # With the compiled engine they are integer seeds.
+    split = jax.random.split if blood is None else blood.split_seed
+    key_boot: Any = None
+    key_dummy: Any = None
     if key is not None:
-        key_boot, key_dummy = jax.random.split(key)
+        key_boot, key_dummy = split(key, 2)
 
     # Replicate 0 is the identity permutation (the original sample); the
     # remaining rows are the bootstrap resamples. Building them together
     # means the point estimate and its interval share one code path.
-    identity = jnp.arange(N, dtype=jnp.int32)[None, :]
+    identity = xp.arange(N, dtype=xp.int32)[None, :]
     if n_bootstrap > 0:
         assert key_boot is not None  # a missing key was refused above
-        boot = draw_row_matrix(key_boot, n_bootstrap, N)
-        all_idx = jnp.concatenate([identity, boot], axis=0)
+        draw = draw_row_matrix if blood is None else blood.draw_rows
+        all_idx = xp.concatenate([identity, draw(key_boot, n_bootstrap, N)], axis=0)
     else:
         all_idx = identity
 
@@ -1818,7 +1790,13 @@ def analyze(
     # The class tensors are built per block of replicates (inside the memory
     # budget); blocking changes no value.
     plan = plan_partition(
-        problem, X, all_idx, M, dims_levels, method="jaxgsa.optimal_transport.analyze"
+        problem,
+        X,
+        all_idx,
+        M,
+        dims_levels,
+        method="jaxgsa.optimal_transport.analyze",
+        blood=blood,
     )
     group_levels = plan.group_levels
     col_order = plan.col_order
@@ -1839,13 +1817,17 @@ def analyze(
     dummy_levels: list[list[int] | None] = []
     if dummy:
         assert key_dummy is not None  # a missing key was refused above
-        dummy_keys = jax.random.split(key_dummy, 1 + len(cat_dims))
+        dummy_keys = split(key_dummy, 1 + len(cat_dims))
         if cont_dims:
             take_np, sizes_np = _class_layout(N, M)
-            dummy_col = jax.random.permutation(dummy_keys[0], N)[:, None]
-            dummy_cls_idx = _build_class_indices(dummy_col, identity, jnp.asarray(take_np))
+            if blood is None:
+                dummy_col = jax.random.permutation(dummy_keys[0], N)[:, None]
+                dummy_cls_idx = _build_class_indices(dummy_col, identity, jnp.asarray(take_np))
+            else:
+                dummy_col = blood.draw_rows(dummy_keys[0], 1, N, shuffled=True).T
+                dummy_cls_idx, _ = blood.classes(dummy_col, identity, M)
             # (1, 1, M, P) and (1, 1, M)
-            dummy_groups.append((dummy_cls_idx, jnp.asarray(sizes_np)[None, None, :]))
+            dummy_groups.append((dummy_cls_idx, xp.asarray(sizes_np)[None, None, :]))
             dummy_levels.append(None)
         if cat_dims:
             # The plan keeps the level counts of replicate 0, which give each real column's
@@ -1858,7 +1840,7 @@ def analyze(
             for j, key_j in enumerate(dummy_keys[1:]):
                 sizes_j = cat_counts0[j]
                 sizes_j = sizes_j[sizes_j > 0]
-                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j))
+                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j, blood))
                 dummy_levels.append([len(sizes_j)])
 
     # `_run` maps replicate indices and partition-layout groups to
@@ -1866,9 +1848,6 @@ def analyze(
     # last, in group order, plus a Sinkhorn convergence count (0 in
     # "univariate" mode, which needs no solver) and the number of solves.
     if mode != "univariate":
-        eps_s = jnp.asarray(epsilon, dtype)
-        max_iter_s = jnp.asarray(max_iter, jnp.int32)
-        tol_s = jnp.asarray(tol, dtype)
         P_est = max(
             [-(-N // M)] * bool(cont_dims) + [plan._cat_pad] * bool(cat_dims),
             default=1,
@@ -1878,15 +1857,27 @@ def analyze(
     slice_widths: list[int] = []
 
     def _run(
-        idx: Array,
-        run_groups: list[tuple[Array, Array]],
+        idx: Any,
+        run_groups: list[Any],
         run_levels: list[list[int] | None],
-    ) -> tuple[Array, Array, Array, Array, Array, int]:
-        if mode == "univariate" and engine == "blood":
+    ) -> tuple[Any, Any, Any, Any, Any, int]:
+        if blood is not None and mode == "univariate":
             if verbose and not slice_widths:
                 slice_widths.append(_blood.univariate_slice_width(Y_3d, slice_chunk_size))
-            ot, adv, diff, degen = _blood.univariate(Y_3d, idx, run_groups, slice_chunk_size)
-            return ot, adv, diff, degen, jnp.zeros((), jnp.int32), 0
+            found = _blood.univariate(ctx, idx, run_groups, slice_chunk_size)
+            return *found, 0, 0
+        if blood is not None:
+            return _blood.joint(
+                ctx,
+                idx,
+                run_groups,
+                run_levels,
+                mode=mode,
+                standardize_outputs=standardize_outputs,
+                epsilon=epsilon,
+                max_iter=max_iter,
+                tol=tol,
+            )
         if mode == "univariate":
             if verbose and not slice_widths:
                 # The width the first (real) run resolves, for the summary.
@@ -1905,10 +1896,9 @@ def analyze(
             run_groups,
             run_levels,
             None,
-            eps_s,
-            max_iter_s,
-            tol_s,
-            engine,
+            jnp.asarray(epsilon, dtype),
+            jnp.asarray(max_iter, jnp.int32),
+            jnp.asarray(tol, dtype),
         )
 
     def _restore(arr: Array) -> Array:
@@ -1940,8 +1930,7 @@ def analyze(
         n_solves_parts.append(solves_b)
         del groups_block  # free this block's class tensors before the next
     ot_all, adv_all, diff_all, degen_all = (
-        jnp.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
-        for parts in zip(*block_outs)
+        xp.concatenate(parts, axis=0) if len(parts) > 1 else parts[0] for parts in zip(*block_outs)
     )
 
     ot_dummy: Array | None = None
@@ -1958,7 +1947,7 @@ def analyze(
         dummy_vals = [dummy_ot[..., 0]] * len(cont_dims) + [
             dummy_ot[..., n_cont_dummy + j] for j in range(len(cat_dims))
         ]
-        ot_dummy = _restore(jnp.stack(dummy_vals, axis=-1))  # (..., D)
+        ot_dummy = _restore(xp.stack(dummy_vals, axis=-1))  # (..., D)
 
     # n_solves_parts is plain Python ints (0 in "univariate" mode, which
     # needs no solver), so this check costs no host sync; only the joint
@@ -1994,17 +1983,18 @@ def analyze(
     confs: dict[str, Array | None] = dict.fromkeys(hats, None)
     ci_info: CIInfo | None = None
     if n_bootstrap > 0:
+        replicates = _boot_replicates if blood is None else _blood.boot_replicates
         raw_draws = {
-            "ot": _boot_replicates(ot_all, hats_raw["ot"], degen_all),
-            "advective": _boot_replicates(adv_all, hats_raw["advective"], degen_all),
-            "diffusive": _boot_replicates(diff_all, hats_raw["diffusive"], degen_all),
+            "ot": replicates(ot_all, hats_raw["ot"], degen_all),
+            "advective": replicates(adv_all, hats_raw["advective"], degen_all),
+            "diffusive": replicates(diff_all, hats_raw["diffusive"], degen_all),
         }
         draws = (
             {name: ctx.squeeze(d) for name, d in raw_draws.items()}
             if mode == "univariate"
             else raw_draws
         )
-        endpoints, ci_info = interval(
+        endpoints, ci_info = ctx.interval(
             hats,
             draws,
             level=conf_level,
@@ -2033,19 +2023,22 @@ def analyze(
     # so no broadcast is inserted here.
     above_dummy: Array | None = None
     if ot_dummy is not None:
-        above_dummy = jnp.maximum(hats["ot"] - ot_dummy, 0.0)
+        above_dummy = xp.maximum(hats["ot"] - ot_dummy, 0.0)
+
+    def _device(arr: Any) -> Any:
+        return None if arr is None else to_device(arr)
 
     result = OTResult(
-        ot=hats["ot"],
-        ot_conf=confs["ot"],
-        advective=hats["advective"],
-        advective_conf=confs["advective"],
-        diffusive=hats["diffusive"],
-        diffusive_conf=confs["diffusive"],
-        S1=S1,
-        S1_conf=S1_conf,
-        above_dummy=above_dummy,
-        ot_dummy=ot_dummy,
+        ot=_device(hats["ot"]),
+        ot_conf=_device(confs["ot"]),
+        advective=_device(hats["advective"]),
+        advective_conf=_device(confs["advective"]),
+        diffusive=_device(hats["diffusive"]),
+        diffusive_conf=_device(confs["diffusive"]),
+        S1=_device(S1),
+        S1_conf=_device(S1_conf),
+        above_dummy=_device(above_dummy),
+        ot_dummy=_device(ot_dummy),
         mode=mode,
         problem=problem,
         invalid=invalid,

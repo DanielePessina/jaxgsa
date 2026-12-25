@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import warnings
 from enum import Enum
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import jax
 import jax.numpy as jnp
@@ -21,10 +21,11 @@ from jax import Array
 from jax.core import Tracer
 
 from jaxgsa._core import moments
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from jaxgsa.problem import Problem
 
@@ -49,7 +50,7 @@ class YLayout(Enum):
     MULTI_OUTPUT = 2
     TIME_SERIES = 3
 
-    def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
+    def squeeze(self, arr: Any, *, n_trailing: int = 1) -> Any:
         """Undo the promotion, for one result field.
 
         The ``(T, K)`` slice axes sit immediately before ``n_trailing``
@@ -93,7 +94,7 @@ def _default_output_names(K: int, problem: Problem) -> list[str]:
     return [f"y{i}" for i in range(K)]
 
 
-def _validate_x(problem: Problem, X: Array) -> None:
+def _validate_x(problem: Problem, X: AnyArray) -> None:
     """Validate the shared ``(N, D)`` input-matrix contract.
 
     Args:
@@ -117,7 +118,7 @@ def _validate_x(problem: Problem, X: Array) -> None:
 def to_device(a: object) -> Array:
     """Bring an array-like onto the device without compiling a copy.
 
-    ``jnp.asarray`` on a NumPy float array stages a small compiled program
+    ``jnp.asarray`` on a NumPy array stages a small compiled program
     for every new shape, which is a first-call compile. ``jax.device_put``
     moves the same bytes with no compile. With x64 off a float64 array is
     cast on the host first, which gives the same float32 values (both round
@@ -131,7 +132,7 @@ def to_device(a: object) -> Array:
     """
     # Only a plain ndarray: subclasses such as masked arrays keep the
     # jnp.asarray path, which refuses them instead of dropping the mask.
-    if type(a) is np.ndarray and a.dtype.kind == "f":
+    if type(a) is np.ndarray and a.dtype.kind in "fiub":
         target = jax.dtypes.canonicalize_dtype(a.dtype)
         if target != a.dtype:
             a = np.asarray(a, dtype=target)
@@ -179,6 +180,7 @@ def _validate_output(
     n_expected: int | None,
     problem: Problem | None = None,
     expected_from: str = "X",
+    convert: Callable[[Any], Any] = to_device,
 ) -> Array:
     """Validate a model output using the canonical jaxgsa axis layouts.
 
@@ -194,14 +196,16 @@ def _validate_output(
             the caller's input matrix. Any other value names the design
             attribute to evaluate, such as ``"design.samples"``, and the
             error then talks about the design.
+        convert: How to make the array. A compiled engine passes a function
+            that makes a NumPy array.
 
     Returns:
-        The validated JAX array.
+        The validated array.
 
     Raises:
         ValueError: If the rank or leading sample dimension is invalid.
     """
-    Y = to_device(Y)
+    Y = convert(Y)
     if Y.ndim not in (1, 2, 3):
         raise ValueError(f"Y must be 1-D (N,), 2-D (N, K), or 3-D (N, T, K), got ndim={Y.ndim}")
     if Y.shape[0] == 0:
@@ -635,7 +639,7 @@ def _dims_and_coords(
     raise ValueError(f"Unexpected index array ndim={ndim}")
 
 
-def _layout_of(Y: Array) -> YLayout:
+def _layout_of(Y: AnyArray) -> YLayout:
     """Name the layout :func:`_prepare_Y` would record for ``Y``."""
     if Y.ndim == 1:
         return YLayout.SCALAR
@@ -644,7 +648,7 @@ def _layout_of(Y: Array) -> YLayout:
     return YLayout.TIME_SERIES
 
 
-def _reshape_without_copy(Y: Array, shape: tuple[int, ...]) -> Array:
+def _reshape_without_copy(Y: Any, shape: tuple[int, ...]) -> Any:
     """Reshape a concrete CPU array into a new array that shares its buffer.
 
     An eager ``jnp.reshape`` (or ``Y[:, None, :]``) outside ``jit`` runs as
@@ -898,7 +902,7 @@ def _warn_zero_variance_slices(
     outcome: str = "nan",
     stacklevel: int = 2,
     method: str = "jaxgsa",
-    zero_stats: tuple[Array, Array] | None = None,
+    zero_stats: tuple[Any, Any] | None = None,
 ) -> None:
     """Check for zero-variance output slices before analysis and warn.
 
@@ -968,7 +972,7 @@ def _warn_zero_variance_slices(
         return
 
     # Materialize indices eagerly -- this is a rare warning path, not a hot loop.
-    zero_indices = [int(i) for i in jnp.where(zero_mask)[0]]
+    zero_indices = np.flatnonzero(np.asarray(zero_mask)).tolist()
 
     if len(trailing) == 1:  # single-timestep: flat index equals output index k
         labels = _slice_labels(zero_indices, trailing, output_names)

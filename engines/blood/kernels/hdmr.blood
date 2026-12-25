@@ -26,7 +26,7 @@ struct Fitter {
     h: Vec<f64>, z: Vec<f64>, g1: Vec<f64>, factor: Vec<f64>, c1: Vec<f64>, r1: Vec<f64>,
     c: Vec<f64>, r: Vec<f64>, step: Vec<f64>, energy: Vec<f64>,
     vectors: Vec<f64>, values: Vec<f64>, work: Vec<f64>, e: Vec<f64>, at: Vec<f64>,
-    gt: Vec<f64>, blocks: Vec<f64>, lam: Vec<f64>, x: Vec<f64>, total: Vec<f64>, ht: Vec<f64>, bx: Vec<f64>,
+    gt: Vec<f64>, blocks: Vec<f64>, lam: Vec<f64>, x: Vec<f64>, rhs: Vec<f64>, total: Vec<f64>, ht: Vec<f64>, bx: Vec<f64>,
 }
 
 fn fitter(g: Hdmr) -> Fitter {
@@ -38,7 +38,7 @@ fn fitter(g: Hdmr) -> Fitter {
         c: Vec.filled(g.p, 0.0), r: Vec.filled(g.p, 0.0), step: Vec.filled(g.m1, 0.0), energy: Vec.filled(g.d, 0.0),
         vectors: Vec.filled(g.p * g.p, 0.0), values: Vec.filled(g.p, 0.0), work: Vec.filled(34 * g.p, 0.0), e: Vec.filled(g.k * g.p, 0.0), at: Vec.filled(g.k * g.p, 0.0),
         gt: Vec.filled(g.k * g.k, 0.0), blocks: Vec.filled(g.k * g.m2, 0.0), lam: Vec.filled(g.pairs, 0.0),
-        x: Vec.filled(g.k * g.m, 0.0), total: Vec.filled(g.q * g.m, 0.0), ht: Vec.filled(g.q * g.m, 0.0), bx: Vec.filled(g.m2 * g.m, 0.0),
+        x: Vec.filled(g.k * g.m, 0.0), rhs: Vec.filled(g.k * g.m, 0.0), total: Vec.filled(g.q * g.m, 0.0), ht: Vec.filled(g.q * g.m, 0.0), bx: Vec.filled(g.m2 * g.m, 0.0),
     }
 }
 
@@ -222,7 +222,14 @@ fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     true
 }
 
-/// Solves all pairs together into `w.x`, `(k, m)`. Keeps the projected block of every pair in `w.blocks`.
+/// Fills `w.r1`, `(p, m)`, with `z1 - G1 c1`, the first-order moments of what the first order leaves.
+fn take_first_order(g: Hdmr, mut w: Fitter) needs { Cblas } {
+    copy(w.z.view_of()[0..g.p * g.m], mut w.r1.view_of_mut())
+    multiply(NO_TRANS, NO_TRANS, g.p, g.m, g.p, -1.0, w.g1, g.p, w.c1, g.m, 1.0, mut w.r1.view_of_mut(), g.m)
+}
+
+/// Solves all pairs together into `w.x`, `(k, m)`. Keeps the projected block of every pair in `w.blocks`
+/// and the right-hand side in `w.rhs`.
 fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     let (p, k, m, m2) = (g.p, g.k, g.m, g.m2)
     let ridge = std.f64.max(g.ridge, ROOT_EPS)
@@ -245,11 +252,10 @@ fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
     }
 
     // x = z2 - G21 c1 - A' (z1 - G1 c1)
-    copy(w.z.view_of()[0..p * g.m], mut w.r1.view_of_mut())
-    multiply(NO_TRANS, NO_TRANS, p, m, p, -1.0, w.g1, p, w.c1, m, 1.0, mut w.r1.view_of_mut(), m)
     copy(w.z.view_of()[p * g.m..], mut w.x.view_of_mut())
     multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.h.view_of()[p * g.q..], g.q, w.c1, m, 1.0, mut w.x.view_of_mut(), m)
     multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.r1, m, 1.0, mut w.x.view_of_mut(), m)
+    copy(w.x, mut w.rhs.view_of_mut())
 
     for j in 0..g.pairs {
         let live = own[j] > ROOT_EPS * most
@@ -338,17 +344,31 @@ fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     }
 }
 
+/// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
+fn hdmr_sizes(len: u64, n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64) -> Hdmr {
+    let (p, m2) = (d * m1, m1 * m1)
+    let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 }
+    let k = pairs * m2
+    Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
+}
+
+/// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`. Returns whether every
+/// factorization worked.
+fn fit_sample(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) -> bool needs { Cblas } {
+    output_moments(y, rows, g, mut w)
+    weighted_gram(b, y, g, mut w)
+    if !backfit(g, mut w) { return false }
+    take_first_order(g, mut w)
+    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return false }
+    write_ancova(g, mut w, mut out)
+    true
+}
+
 /// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
 fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
     let last = out.len() - 1
     out.fill(std.f64.NAN)
-    out[last] = 0.0
-    output_moments(y, rows, g, mut w)
-    weighted_gram(b, y, g, mut w)
-    if !backfit(g, mut w) { return }
-    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return }
-    write_ancova(g, mut w, mut out[0..last])
-    out[last] = 1.0
+    out[last] = if fit_sample(b, y, rows, g, mut w, mut out[0..last]) { 1.0 } else { 0.0 }
 }
 
 /// Refits every resample. `b` is `(n, p + k)`, or `(n, p)` for order 1, with jaxgsa's column order, `y` `(n, m)` and `rows`
@@ -358,11 +378,8 @@ fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: 
 @export("gsa_hdmr")
 pub fn hdmr(y: [f64], b: [f64], rows: [i32], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, mut out: [f64]) -> i32 {
     if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
-    let (p, m2) = (d * m1, m1 * m1)
-    let pairs = if b.len() == n * p { 0 } else { d * (d - 1) / 2 }
-    let k = pairs * m2
-    let g = Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
-    let len = 2 * m * (d + pairs) + 1
+    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge)
+    let len = 2 * m * (d + g.pairs) + 1
     if b.len() != n * g.q || y.len() != n * m || out.len() != rows.len() / n * len { return 1 }
     // A few resamples per task reuse one set of buffers.
     let per = std.num.clamp(rows.len() / n / 64, 1, 16)

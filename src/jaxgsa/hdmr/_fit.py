@@ -52,6 +52,7 @@ from jax import Array
 
 from jaxgsa._core import moments as _moments
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.validation import _centred_zero_variance_stats_of
 from jaxgsa.hdmr._engine import _build_B1, _build_B2, _build_B3, term_order_map
 
@@ -815,7 +816,7 @@ def _joint_pair_solve(
     return [xx.transpose(0, 2, 1) for xx in x_best], worst, tol
 
 
-def ridge_loss_warning(loss: Array | None, ridge: float, terms: Sequence[str]) -> str | None:
+def ridge_loss_warning(loss: AnyArray | None, ridge: float, terms: Sequence[str]) -> str | None:
     """Return the warning text for a ridge that removes a clear effect.
 
     Args:
@@ -845,7 +846,7 @@ def ridge_loss_warning(loss: Array | None, ridge: float, terms: Sequence[str]) -
     )
 
 
-def pair_solve_warning(rel: Array | None, max_iter: int) -> str | None:
+def pair_solve_warning(rel: AnyArray | None, max_iter: int) -> str | None:
     """Return the warning text for a joint pair CG that did not converge.
 
     Args:

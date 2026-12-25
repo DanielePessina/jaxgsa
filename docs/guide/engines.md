@@ -1,6 +1,6 @@
 # Compiled engine (experimental)
 
-jaxgsa runs its kernels in JAX. Ten methods can also use compiled CPU kernels,
+jaxgsa runs its kernels in JAX. Twelve methods can also use compiled CPU kernels,
 written in [Blood](https://github.com/anomalyco/blood). You change one keyword.
 The data, the checks and the result object stay the same.
 
@@ -40,36 +40,49 @@ engine only when you use it.
 
 ## What the engine runs
 
-| Method | Runs in the engine | Not supported |
-|---|---|---|
-| `sobol` | Point estimates and bootstrap | Estimators other than `"saltelli-jansen"`, `ci_method="gaussian"`, `keep_replicates`, `slice_chunk_size` |
-| `borgonovo` | Everything after the input checks | `slice_chunk_size` |
-| `pce` | The bootstrap. The fit stays in JAX | Calls without a bootstrap, `batch_size`, fits that need row batches to stay in the memory budget |
-| `hdmr` | The bootstrap. The first fit stays in JAX | Calls without a bootstrap, `batch_size`, `slice_chunk_size`. With `order=2`: fewer rows than `(n_intervals + 3)**2` per pair, and fits above a quarter of the memory budget |
-| `shapley` | The bootstrap, with both backends. The first fit stays in JAX | As in `pce` or `hdmr`, by backend |
-| `hsic` | Indices and permutation test | |
-| `vkoga` | Cross-validation, fit and surrogate evaluations | `batch_size`, `greedy_update="incremental"` |
-| `optimal_transport` | The transport costs in all three modes | |
-| `rank` | Estimates and subsamples | `slice_chunk_size` |
-| `pawn` | Statistics and resamples | `slice_chunk_size` |
+Each method runs its checks, fits, estimates, random draws and intervals in the
+engine or in NumPy. The call compiles nothing in JAX, so the first call is
+almost as fast as the next one.
+
+| Method | Not supported |
+|---|---|
+| `sobol` | Estimators other than `"saltelli-jansen"`, `ci_method="gaussian"`, `keep_replicates`, `slice_chunk_size` |
+| `morris` | `slice_chunk_size`, `resample_chunk_size` |
+| `efast` | `slice_chunk_size` |
+| `borgonovo` | `slice_chunk_size` |
+| `pce` | `batch_size`, and fits that need row batches to stay in the memory budget |
+| `hdmr` | `batch_size`, `slice_chunk_size`. With `order=2`: fewer rows than `(n_intervals + 3)**2` per pair, and fits above a quarter of the memory budget |
+| `shapley` | As in `pce` or `hdmr`, by backend |
+| `hsic` | |
+| `vkoga` | `batch_size`, `greedy_update="incremental"` |
+| `optimal_transport` | |
+| `rank` | `slice_chunk_size` |
+| `pawn` | `slice_chunk_size` |
+
+JAX still runs in two rare cases: `hdmr` fits that the engine cannot
+factorize, and `predict` on a result.
 
 An option that is not supported raises an error.
 
-The engine runs on the CPU only. It does not use a GPU and has no gradients. Functions such as
-`jaxgsa.sobol.indices`, which you can differentiate, always use JAX.
+The engine runs on the CPU only. It does not use a GPU and has no gradients.
+Functions such as `jaxgsa.sobol.indices`, which you can differentiate, always
+use JAX.
 
 ## Differences in the numbers
 
-Both engines get the same random draws from your `key`, so results agree to
-rounding. There are two exceptions:
+The estimates of both engines agree to rounding. There is one exception:
+`optimal_transport` in the modes `"multivariate"` and `"trajectory"`. Both
+solvers stop at `tol`, so converged indices agree to about `tol`. The engine can
+converge where the JAX solver reaches `max_iter`.
 
-- `sobol` with a bootstrap: the engine has its own random generator. The point
-  estimates agree to rounding. The intervals agree statistically.
-- `optimal_transport` in the modes `"multivariate"` and `"trajectory"`: both
-  solvers stop at `tol`, so converged indices agree to about `tol`. The engine can converge where the JAX solver reaches `max_iter`.
+Each engine has its own random generator. For one `key`, the two engines draw
+different resamples and permutations. So confidence intervals, the p-values of
+`hsic` and `ot_dummy` agree statistically, not digit by digit. With one engine,
+the same `key` always gives the same result. `efast` draws nothing.
 
 `sobol`, `borgonovo`, `pce` and `shapley` with `backend="pce"` calculate in the
-precision of your outputs. The other methods calculate in float64 in the engine, also for float32 data.
+precision of your outputs. The other methods calculate in float64 in the engine,
+also for float32 data.
 
 ### Known limit: VKOGA predictions inside `jit` and `grad`
 

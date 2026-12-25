@@ -5,26 +5,20 @@ compiled engine and are skipped without it.
 """
 
 import copy
-import importlib
 import pickle
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import vkoga
 from jaxgsa._core.batching import get_memory_budget
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "vkoga_cv")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+from jaxgsa.vkoga import _analyze, _blood
 
 _INDICES = ("S_TC", "S_TU", "S_U", "S_C", "S_IU")
 _SMALL: dict[str, Any] = {
@@ -59,10 +53,7 @@ def _problem(d: int = 3, rho: float = 0.0):
 
 def _run(X, Y, engine: Any, rho: float = 0.0, **kwargs: Any) -> tuple[Any, list[str]]:
     kwargs = _SMALL | {"key": 0, "verbose": False} | kwargs
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         result = vkoga.analyze(_problem(X.shape[1], rho), X, Y, engine=engine, **kwargs)
     return result, [str(w.message) for w in caught]
 
@@ -107,7 +98,13 @@ def test_same_grid_choice():
 
 
 @needs_blood
-def test_same_intervals():
+def test_same_intervals(monkeypatch):
+    def by_jax(blood, seed, *sizes):
+        return (
+            (np.asarray(rows), i) for rows, i in _analyze._resamples(jax.random.key(seed), *sizes)
+        )
+
+    monkeypatch.setattr(_blood, "resamples", by_jax)
     X, Y = _data((2,))
     _compare(X, Y, gamma=5.0, ridge=1e-4, n_bootstrap=6)
 

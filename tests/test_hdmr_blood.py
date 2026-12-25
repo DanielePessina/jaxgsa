@@ -1,30 +1,27 @@
 """The ``engine="blood"`` of ``hdmr.analyze`` against JAX.
 
-Both engines get the same bootstrap draws, so every draw must agree. The
-comparison tests need the compiled engine and are skipped without it.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
 import importlib
 import sys
 import warnings
-from types import SimpleNamespace
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hdmr
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hdmr")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+from jaxgsa.problem import GaussianSpec
 
 FIELDS = ("Sa", "Sb", "S", "ST")
+
+GAUSS = GaussianSpec(mean=0.0, variance=1.0)
 
 
 def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 400, d: int = 3):
@@ -35,22 +32,27 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 400, d: 
     return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
 
 
-def _compare(X, Y, tol: float = 1e-7, **kwargs: Any) -> tuple[Any, list[str]]:
+def _compare(X, Y, tol: float = 1e-7, problem=None, **kwargs: Any) -> tuple[Any, list[str]]:
     """Assert equal results, draws and warnings; return the result and the warnings."""
     kwargs = {"n_bootstrap": 10, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
-    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
+    problem = problem or jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("hdmr"), recorded_warnings() as caught:
             results.append(hdmr.analyze(problem, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results
     assert messages[0] == messages[1]
+    np.testing.assert_array_equal(got.select, ref.select)
+    for name in ("rmse", "explained_variance"):
+        np.testing.assert_allclose(getattr(got, name), getattr(ref, name), rtol=1e-3, atol=1e-6)
     names = [*FIELDS, *(f"{f}_conf" for f in FIELDS)]
     pairs = {f: (getattr(ref, f), getattr(got, f)) for f in names}
+    # The coefficients are not unique: compare what they predict.
+    new = np.random.default_rng(1).random((30, X.shape[1])).astype(X.dtype)
+    a, b = (np.asarray(r.predict(new)) for r in (ref, got))
+    size = np.nanmax(np.abs(a), axis=0, initial=1)
+    np.testing.assert_allclose(b / size, a / size, atol=1e-4)
     pairs |= {f"{f} draws": (a, got.ci.replicates[f]) for f, a in ref.ci.replicates.items()}
     for name, (a, b) in pairs.items():
         assert (a.shape, a.dtype) == (b.shape, b.dtype), name
@@ -191,12 +193,32 @@ def test_mixed_dtypes_agree(x, y):
 
 
 @needs_blood
-def test_an_infinite_input_gives_nan_in_the_same_draws():
+def test_an_infinite_input_gives_nan_in_every_draw():
     """The input counts as bad in every resample, also in one without the infinite row."""
     with jax.enable_x64(True):
         X, Y = _data((2,))
-        got, _ = _compare(X.at[5, 1].set(jnp.inf), Y, on_invalid="propagate")
+        X = X.at[5, 1].set(jnp.inf)
+        problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+        with pytest.warns(jaxgsa.JaxgsaWarning):
+            got = hdmr.analyze(
+                problem, X, Y, on_invalid="propagate", engine="blood", n_bootstrap=9, key=0
+            )
         assert np.isnan(got.S).all()
+        assert all(np.isnan(getattr(got, f"{name}_conf")).all() for name in FIELDS)
+
+
+@needs_blood
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("value", [np.inf, -np.inf])
+def test_an_infinite_value_of_an_unbounded_input_is_valid(order, value):
+    """Its CDF is 0 or 1, so the fit and every draw are finite."""
+    problem = jaxgsa.Problem.from_dict({"a": GAUSS, "b": GAUSS})
+    with jax.enable_x64(True):
+        X = np.random.default_rng(0).normal(size=(300, 2))
+        Y = X[:, 0] + X[:, 0] * X[:, 1]
+        X[3, 1] = value
+        got, _ = _compare(X, Y, problem=problem, order=order, on_invalid="propagate")
+    assert np.isfinite(got.S_conf).all() and np.isfinite(got.ST_conf).all()
 
 
 @needs_blood
@@ -204,12 +226,13 @@ def test_an_infinite_input_gives_nan_in_the_same_draws():
 def test_float32_data_is_fitted_in_float64(x64, monkeypatch):
     """The Blood kernel must run, and its draws must be those of the float64 fit."""
     module, dtypes = importlib.import_module("jaxgsa._engines.blood"), []
+    kernel = module.hdmr
 
     def spy(B, *args, **kwargs):
         dtypes.append(B.dtype)
-        return module.hdmr(B, *args, **kwargs)
+        return kernel(B, *args, **kwargs)
 
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", SimpleNamespace(hdmr=spy))
+    monkeypatch.setattr(module, "hdmr", spy)
     with jax.enable_x64(x64):
         got, _ = _compare(*_data((2,), "float32"), tol=1e-6)
     assert dtypes == [np.float64]
@@ -217,14 +240,16 @@ def test_float32_data_is_fitted_in_float64(x64, monkeypatch):
 
 
 @needs_blood
-def test_a_resample_the_kernel_cannot_fit_is_fitted_by_jax(monkeypatch):
+def test_a_fit_the_kernel_cannot_make_is_made_by_jax(monkeypatch):
     """A stand-in kernel that always gives up must give the draws of the JAX engine."""
 
     def give_up(B, Y, rows, *, inputs, **_):
         shape = (len(rows), Y.shape[1], inputs * (inputs + 1) // 2)
         return np.full(shape, np.nan), np.full(shape, np.nan), np.zeros(len(rows), bool)
 
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", SimpleNamespace(hdmr=give_up))
+    module = importlib.import_module("jaxgsa._engines.blood")
+    monkeypatch.setattr(module, "hdmr", give_up)
+    monkeypatch.setattr(module, "hdmr_fit", lambda *_, **__: None)
     with jax.enable_x64(True):
         got, _ = _compare(*_data((3, 2)), n_bootstrap=3)
         assert np.isfinite(got.ci.replicates["ST"]).all()
@@ -257,8 +282,6 @@ def test_the_engine_argument_is_checked(monkeypatch):
         for option in ({"batch_size": 50}, {"slice_chunk_size": 1}):
             with pytest.raises(ValueError, match="engine='blood'"):
                 hdmr.analyze(problem, X, Y, engine="blood", **boot, **option)
-        with pytest.raises(ValueError, match="n_bootstrap"):
-            hdmr.analyze(problem, X, Y, engine="blood", verbose=False)
         monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
         with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*no compiled engine"):
             hdmr.analyze(problem, X, Y, engine="blood", **boot)
