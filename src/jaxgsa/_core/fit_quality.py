@@ -18,8 +18,10 @@ from __future__ import annotations
 import math
 import os
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial, wraps
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -35,6 +37,25 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 # or `result.shapley()` from a fit the caller already holds. A hand-counted
 # stacklevel cannot be right for all three at once.
 PACKAGE_DIR = str(Path(__file__).resolve().parent.parent) + os.sep
+
+
+def _on_either(statistic: Callable[..., Any]) -> Callable[..., Any]:
+    """Compile a function of the array module and some arrays, or run it on NumPy arrays.
+
+    The JAX engine passes JAX arrays and gets one compiled program. The compiled
+    engine passes NumPy arrays only, and then nothing is compiled.
+    """
+    jitted = jax.jit(partial(statistic, jnp))
+
+    @wraps(statistic)
+    def run(*arrays: Any) -> Any:
+        if any(isinstance(a, jax.Array) for a in arrays):
+            return jitted(*arrays)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return statistic(np, *arrays)
+
+    return run
+
 
 # A surrogate that leaves more than half the output variance unaccounted for.
 POORFIT_THRESHOLD = 0.5
@@ -189,8 +210,8 @@ LINEAR_DEPENDENCE_FACTOR = 100.0
 LINEAR_DEPENDENCE_CAP = 1e-3
 
 
-@jax.jit
-def _finite_range(values: Array) -> tuple[Array, Array, Array]:
+@_on_either
+def _finite_range(xp: Any, values: Array) -> tuple[Array, Array, Array]:
     """Count the finite entries and find their smallest and largest.
 
     One compiled program replaces a boolean-mask gather and two reductions,
@@ -204,16 +225,16 @@ def _finite_range(values: Array) -> tuple[Array, Array, Array]:
         ``(count, lowest, highest)``. The extremes are meaningless when the
         count is zero.
     """
-    values = jnp.asarray(values)
-    ok = jnp.isfinite(values)
-    lowest = jnp.min(jnp.where(ok, values, jnp.inf))
-    highest = jnp.max(jnp.where(ok, values, -jnp.inf))
-    return jnp.sum(ok), lowest, highest
+    values = xp.asarray(values)
+    ok = xp.isfinite(values)
+    lowest = xp.min(xp.where(ok, values, xp.inf))
+    highest = xp.max(xp.where(ok, values, -xp.inf))
+    return xp.sum(ok), lowest, highest
 
 
-@jax.jit
+@_on_either
 def _cv_ratio_stats(
-    cv_rmse: Array, std_y: Array, explained: Array | None
+    xp: Any, cv_rmse: Array, std_y: Array, explained: Array | None
 ) -> tuple[Array, Array, Array, Array]:
     """Everything :func:`warn_cv_overfit` reads, from one compiled program.
 
@@ -228,15 +249,15 @@ def _cv_ratio_stats(
         finite in-sample fractions (zero and ``inf`` when ``explained`` is
         ``None``).
     """
-    ratio = jnp.asarray(cv_rmse) / jnp.asarray(std_y)
-    ok = jnp.isfinite(ratio)
-    worst = jnp.max(jnp.where(ok, ratio, -jnp.inf))
+    ratio = xp.asarray(cv_rmse) / xp.asarray(std_y)
+    ok = xp.isfinite(ratio)
+    worst = xp.max(xp.where(ok, ratio, -xp.inf))
     if explained is None:
-        return jnp.sum(ok), worst, jnp.zeros((), jnp.int32), jnp.asarray(jnp.inf, ratio.dtype)
-    in_sample = jnp.asarray(explained)
-    healthy = jnp.isfinite(in_sample)
-    lowest = jnp.min(jnp.where(healthy, in_sample, jnp.inf))
-    return jnp.sum(ok), worst, jnp.sum(healthy), lowest
+        return xp.sum(ok), worst, xp.zeros((), xp.int32), xp.asarray(xp.inf, ratio.dtype)
+    in_sample = xp.asarray(explained)
+    healthy = xp.isfinite(in_sample)
+    lowest = xp.min(xp.where(healthy, in_sample, xp.inf))
+    return xp.sum(ok), worst, xp.sum(healthy), lowest
 
 
 def warn_variance_fit(
@@ -393,8 +414,8 @@ def all_finite(*arrays: Array) -> Array:
     return jnp.all(jnp.stack([jnp.all(jnp.isfinite(a)) for a in arrays]))
 
 
-@jax.jit
-def _input_fingerprints(X: Array, weights: Array) -> tuple[Array, Array]:
+@_on_either
+def _input_fingerprints(xp: Any, X: Array, weights: Array) -> tuple[Array, Array]:
     """Per-column spread and a projection that identical columns share.
 
     Args:
@@ -407,10 +428,10 @@ def _input_fingerprints(X: Array, weights: Array) -> tuple[Array, Array]:
         equal projections up to the summation order. The projection is
         floating point even for integer ``X``.
     """
-    dtype = jnp.result_type(X.dtype, jnp.float32)
+    dtype = xp.result_type(X.dtype, xp.float32)
     values = X.astype(dtype)
-    spread = jnp.max(values, axis=0) - jnp.min(values, axis=0)
-    return spread, jnp.sum(values * weights.astype(dtype)[:, None], axis=0)
+    spread = xp.max(values, axis=0) - xp.min(values, axis=0)
+    return spread, xp.sum(values * weights.astype(dtype)[:, None], axis=0)
 
 
 def _linear_dependence(X: Array, names: Sequence[str]) -> list[tuple[str, list[str]]]:
@@ -499,7 +520,7 @@ def check_degenerate_inputs(namespace: str, X: Array, names: Sequence[str]) -> N
             inputs before it to within rounding error.
     """
     # Drawn with NumPy: a jax.random draw here took 0.1 s to compile.
-    weights = jnp.asarray(np.random.default_rng(0).standard_normal(X.shape[0], np.float32))
+    weights = np.random.default_rng(0).standard_normal(X.shape[0], np.float32)
     spread_dev, projection_dev = _input_fingerprints(X, weights)
     spread = np.asarray(spread_dev)
     constant = [names[int(j)] for j in np.flatnonzero(spread == 0)]
@@ -518,7 +539,7 @@ def check_degenerate_inputs(namespace: str, X: Array, names: Sequence[str]) -> N
     for a, b in zip(order[:-1], order[1:], strict=True):
         if abs(projection[a] - projection[b]) > 1e-4 * scale:
             continue
-        if bool(jnp.array_equal(X[:, a], X[:, b])):
+        if bool((X[:, a] == X[:, b]).all()):
             first, second = sorted((int(a), int(b)))
             duplicates.append((names[first], names[second]))
     if duplicates:
@@ -563,7 +584,7 @@ def check_gram_rank(namespace: str, pivot_share: Array, *, advice: str) -> None:
             :data:`ILL_CONDITIONED_PIVOT_THRESHOLD`, or in float32 below
             :data:`AMBIGUOUS_PIVOT_THRESHOLD_F32`.
     """
-    is_f64 = jnp.asarray(pivot_share).dtype == jnp.float64
+    is_f64 = np.asarray(pivot_share).dtype == np.float64
     share = float(pivot_share)
     precision = (
         ""
@@ -608,9 +629,9 @@ def check_gram_rank(namespace: str, pivot_share: Array, *, advice: str) -> None:
         )
 
 
-@jax.jit
+@_on_either
 def _non_finite_stats(
-    coefficients: Array, cv_rmse: Array, rmse: Array, std_y: Array
+    xp: Any, coefficients: Array, cv_rmse: Array, rmse: Array, std_y: Array
 ) -> tuple[Array, Array]:
     """Count the non-finite fit entries that a constant output cannot explain.
 
@@ -628,9 +649,9 @@ def _non_finite_stats(
     Returns:
         ``(n_bad_coefficients, n_bad_slices)``.
     """
-    spread = jnp.asarray(std_y) > 0
-    bad_slice = spread & ~(jnp.isfinite(cv_rmse) & jnp.isfinite(rmse))
-    return jnp.sum(~jnp.isfinite(coefficients)), jnp.sum(bad_slice)
+    spread = xp.asarray(std_y) > 0
+    bad_slice = spread & ~(xp.isfinite(cv_rmse) & xp.isfinite(rmse))
+    return xp.sum(~xp.isfinite(coefficients)), xp.sum(bad_slice)
 
 
 def check_fit_finite(
@@ -673,9 +694,9 @@ def check_fit_finite(
     check_errors = cv_rmse is not None and rmse is not None
     n_coef, n_slices = _non_finite_stats(
         coefficients,
-        cv_rmse if cv_rmse is not None else jnp.zeros(()),
-        rmse if rmse is not None else jnp.zeros(()),
-        std_y if check_errors else jnp.ones(()),
+        cv_rmse if cv_rmse is not None else np.zeros((), np.float32),
+        rmse if rmse is not None else np.zeros((), np.float32),
+        std_y if check_errors else np.ones((), np.float32),
     )
     if int(n_coef):
         raise ValueError(

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import warnings
 from enum import Enum
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import jax
 import jax.numpy as jnp
@@ -24,7 +24,7 @@ from jaxgsa._core import moments
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from jaxgsa.problem import Problem
 
@@ -179,6 +179,7 @@ def _validate_output(
     n_expected: int | None,
     problem: Problem | None = None,
     expected_from: str = "X",
+    convert: Callable[[Any], Any] = to_device,
 ) -> Array:
     """Validate a model output using the canonical jaxgsa axis layouts.
 
@@ -194,14 +195,16 @@ def _validate_output(
             the caller's input matrix. Any other value names the design
             attribute to evaluate, such as ``"design.samples"``, and the
             error then talks about the design.
+        convert: How to make the array. A compiled engine passes a function
+            that makes a NumPy array.
 
     Returns:
-        The validated JAX array.
+        The validated array.
 
     Raises:
         ValueError: If the rank or leading sample dimension is invalid.
     """
-    Y = to_device(Y)
+    Y = convert(Y)
     if Y.ndim not in (1, 2, 3):
         raise ValueError(f"Y must be 1-D (N,), 2-D (N, K), or 3-D (N, T, K), got ndim={Y.ndim}")
     if Y.shape[0] == 0:
@@ -968,7 +971,7 @@ def _warn_zero_variance_slices(
         return
 
     # Materialize indices eagerly -- this is a rare warning path, not a hot loop.
-    zero_indices = [int(i) for i in jnp.where(zero_mask)[0]]
+    zero_indices = np.flatnonzero(np.asarray(zero_mask)).tolist()
 
     if len(trailing) == 1:  # single-timestep: flat index equals output index k
         labels = _slice_labels(zero_indices, trailing, output_names)

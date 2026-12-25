@@ -39,9 +39,9 @@ PLATFORMS = {
     ),
 }
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
-BLAS_NAME = re.compile(r"\b(cblas_[ds]\w+|[ds](?:potrf|syev)_)\b")
+BLAS_NAME = re.compile(r"\b(cblas_[ds]\w+|[ds](?:potrf|syev|geqrf|ormqr|orgqr)_)\b")
 
-SINGLE_MODULES = ("rows", "point", "boot", "kde", "borgonovo", "blas", "pce")
+SINGLE_MODULES = ("rows", "check", "point", "boot", "summary", "kde", "borgonovo", "blas", "pce", "pce_fit")
 SINGLE_RULES = [
     ("std.simd.f64x4", "std.simd.f32x8"),
     ("/ 4 * 4", "/ 8 * 8"),
@@ -61,10 +61,16 @@ SINGLE_RULES = [
     ("REFINE_BELOW: f64 = 0.0", "REFINE_BELOW: f64 = 1e-2"),
     ("VERY_LARGE: f64 = 3.940200619639448e+115", "VERY_LARGE: f64 = 281474976710656.0"),
     ("SCALE_DOWN: f64 = 2.191809349008403e-193", "SCALE_DOWN: f64 = 8.271806125530277e-25"),
+    # The largest float32 below 1, and no second leave-one-out fit.
+    ("LEVERAGE_GAP: f64 = 1e-13", "LEVERAGE_GAP: f64 = 5.9604645e-8"),
+    ("LOO_GATE: f64 = 1e-6", "LOO_GATE: f64 = 0.0"),
     ("FIXED_RIDGE: f64 = 0.0", "FIXED_RIDGE: f64 = 1e-8"),
     ("RIDGE_LIMIT: f64 = 1e5", "RIDGE_LIMIT: f64 = 100.0"),
     ("f64", "f32"),
-    *[(f"d{name}", f"s{name}") for name in ("gemm", "gemv", "syrk", "trsm", "trmm", "symm", "potrf", "syev")],
+    *[
+        (f"d{name}", f"s{name}")
+        for name in ("gemm", "gemv", "syrk", "trsm", "trmm", "symm", "potrf", "syev", "geqrf", "ormqr", "orgqr")
+    ],
     ('"gsa_', '"gsa32_'),
     ("namespace gsablood", "namespace gsablood.single"),
     # Rounding is 2^29 times larger, so the exact constant test starts earlier.

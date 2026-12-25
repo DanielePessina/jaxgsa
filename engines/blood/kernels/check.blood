@@ -1,0 +1,114 @@
+/// What every method asks about its outputs first: which rows are finite, and which columns vary.
+namespace gsablood
+
+/// Numbers per column, in the order of `out` in [[scan]].
+const ABOUT: u64 = 6
+/// Rows added up before they join the total, so that long sums keep their digits.
+const RUN: u64 = 256
+/// Values per task. The split depends on the data only.
+const SCAN: u64 = 131072
+
+/// What one task finds in its rows. NaN counts in `nans` only.
+struct Extent { low: Vec<f64>, high: Vec<f64>, most: Vec<f64>, nans: Vec<f64>, sum: Vec<f64>, bad: Vec<u64> }
+
+/// Extends the ranges by the row `x`, and adds it to `run`.
+@inline
+fn stretch(mut low: [f64], mut high: [f64], mut most: [f64], mut run: [f64], x: [f64]) {
+    for s in 0..x.len() {
+        let v = x[s]
+        let size = v.abs()
+        low[s] = if v < low[s] { v } else { low[s] }
+        high[s] = if v > high[s] { v } else { high[s] }
+        most[s] = if size > most[s] && size < std.f64.INFINITY { size } else { most[s] }
+        run[s] += v
+    }
+}
+
+fn extent_of(y: [f64], m: u64, first: u64) -> Extent {
+    let e = Extent { low: Vec.filled(m, std.f64.INFINITY), high: Vec.filled(m, std.f64.NEG_INFINITY), most: Vec.filled(m, 0.0), nans: Vec.filled(m, 0.0), sum: Vec.filled(m, 0.0), bad: [] }
+    let run: Vec<f64> = Vec.filled(m, 0.0)
+    let rows = y.len() / m
+    for i in 0..rows {
+        let x = y[i * m..(i + 1) * m]
+        stretch(mut e.low.view_of_mut(), mut e.high.view_of_mut(), mut e.most.view_of_mut(), mut run.view_of_mut(), x)
+        // The sum of `v - v` is 0 for finite values only.
+        let zero: f64 = 0.0
+        for v in x { zero += v - v }
+        if zero != 0.0 {
+            e.bad.push(first + i)
+            for s in 0..m { if x[s].is_nan() { e.nans[s] += 1.0 } }
+        }
+        if (i + 1) % RUN == 0 || i + 1 == rows {
+            for s in 0..m { e.sum[s] += run[s] }
+            fill(mut run.view_of_mut(), 0.0)
+        }
+    }
+    e
+}
+
+/// Per column, the sum of `y - mean` and then, from place `m` on, the sum of its square.
+fn spread_of(y: [f64], m: u64, mean: [f64]) -> Vec<f64> {
+    let (sum, run): (Vec<f64>, Vec<f64>) = (Vec.filled(2 * m, 0.0), Vec.filled(2 * m, 0.0))
+    let rows = y.len() / m
+    for i in 0..rows {
+        let x = y[i * m..(i + 1) * m]
+        for s in 0..m {
+            let e = x[s] - mean[s]
+            run[s] += e
+            run[m + s] += e * e
+        }
+        if (i + 1) % RUN == 0 || i + 1 == rows {
+            for s in 0..2 * m { sum[s] += run[s] }
+            fill(mut run.view_of_mut(), 0.0)
+        }
+    }
+    sum
+}
+
+/// Marks the finite rows of `y`, `(n, m)`, in `ok` and describes each column in `out`, `(m, 6)`: the
+/// lowest and the highest value, the variance about the rounded mean and about the mean, the number of
+/// NaN and the largest finite size. NaN does not count in the range. Returns 0, or 1 when a size does
+/// not match.
+@export("gsa_scan")
+pub fn scan(y: [f64], n: u64, mut ok: [u8], mut out: [f64]) -> i32 {
+    if n == 0 || y.len() == 0 || y.len() % n != 0 || ok.len() != n || out.len() != ABOUT * (y.len() / n) { return 1 }
+    let m = y.len() / n
+    let per = std.num.max(SCAN / m, 1)
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < n {
+        starts.push(at)
+        at += per
+    }
+    ok.fill(1)
+    provide { std.tasks.PoolTasks } {
+        let parts = std.tasks.par_map_dynamic(starts, 1, |a: u64| -> Extent { extent_of(y[a * m..std.num.min(a + per, n) * m], m, a) })
+        let mean: Vec<f64> = Vec.filled(m, 0.0)
+        for s in 0..m {
+            let (low, high, most, nans) = (std.f64.INFINITY, std.f64.NEG_INFINITY, 0.0, 0.0)
+            for t in 0..parts.len() {
+                low = std.f64.min(low, parts[t].low[s])
+                high = std.f64.max(high, parts[t].high[s])
+                most = std.f64.max(most, parts[t].most[s])
+                nans += parts[t].nans[s]
+                mean[s] += parts[t].sum[s] / n.to_f64()
+            }
+            out[ABOUT * s] = low
+            out[ABOUT * s + 1] = high
+            out[ABOUT * s + 4] = nans
+            out[ABOUT * s + 5] = most
+        }
+        for t in 0..parts.len() { for i in parts[t].bad { ok[i] = 0 } }
+        let sums = std.tasks.par_map_dynamic(starts, 1, |a: u64| -> Vec<f64> { spread_of(y[a * m..std.num.min(a + per, n) * m], m, mean) })
+        for s in 0..m {
+            let (shift, square): (f64, f64) = (0.0, 0.0)
+            for t in 0..sums.len() {
+                shift += sums[t][s] / n.to_f64()
+                square += sums[t][m + s] / n.to_f64()
+            }
+            out[ABOUT * s + 2] = square
+            out[ABOUT * s + 3] = square - shift * shift
+        }
+    }
+    0
+}

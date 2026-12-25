@@ -266,6 +266,10 @@ class UniqueDesignSamples:
     # Downsample mechanics (semantics stay per-class)
     # ------------------------------------------------------------------
 
+    def _expand_on_host(self, Y: np.ndarray) -> np.ndarray:
+        """Do the work of :meth:`expand_outputs` on a NumPy array."""
+        return Y if self._expansion_is_identity else Y[self.expanded_to_unique]
+
     def _validate_downsample_Y(self, Y: np.ndarray | None) -> None:
         """Raise if optional co-sliced outputs are misaligned with ``samples``."""
         if Y is not None and Y.shape[0] != self.n_runs:

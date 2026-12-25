@@ -10,6 +10,9 @@ shareable extern service Cblas {
     fn dtrmm(order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr mut b: [f64], ldb: i32) = "cblas_dtrmm";
     fn dsymm(order: i32, side: i32, uplo: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr b: [f64], ldb: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dsymm";
     fn dsyev(@ptr job: [u8], @ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut w: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dsyev_";
+    fn dgeqrf(@ptr rows: [i32], @ptr columns: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut tau: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dgeqrf_";
+    fn dormqr(@ptr side: [u8], @ptr trans: [u8], @ptr rows: [i32], @ptr columns: [i32], @ptr k: [i32], @ptr a: [f64], @ptr lda: [i32], @ptr tau: [f64], @ptr mut c: [f64], @ptr ldc: [i32], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dormqr_";
+    fn dorgqr(@ptr rows: [i32], @ptr columns: [i32], @ptr k: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr tau: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dorgqr_";
     fn dpotrf(@ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut info: [i32]) = "dpotrf_";
 }
 
@@ -74,5 +77,36 @@ fn eigen(mut a: [f64], p: u64, mut w: [f64], mut work: [f64]) -> bool needs { Cb
     let len: Vec<i32> = [work.len().to_i32()]
     let info: Vec<i32> = [0]
     Cblas.dsyev(job, uplo, size, mut a, size, mut w, mut work, len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// Columns per block of the QR routines, which sets the size of their work space.
+const QR_BLOCK: u64 = 64
+
+/// Replaces the `p` columns of length `n` in the rows of `a`, `(p, n)`, by their QR factorization in
+/// LAPACK's form. Returns false when LAPACK fails.
+fn householder(mut a: [f64], p: u64, n: u64, mut tau: [f64]) -> bool needs { Cblas } {
+    let work: Vec<f64> = Vec.filled(p * QR_BLOCK, 0.0)
+    let (rows, columns, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dgeqrf(rows, columns, mut a, rows, mut tau, mut work.view_of_mut(), len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// `b = Q' b` for the `m` columns in the rows of `b`, `(m, n)`, and the `Q` of [[householder]].
+fn apply_householder(a: [f64], p: u64, n: u64, tau: [f64], mut b: [f64], m: u64) -> bool needs { Cblas } {
+    // 76 is "L", 84 is "T".
+    let (side, trans): (Vec<u8>, Vec<u8>) = ([76], [84])
+    // LAPACK also keeps a triangle of 65 by 64 in the work space.
+    let work: Vec<f64> = Vec.filled(m * QR_BLOCK + 65 * QR_BLOCK, 0.0)
+    let (rows, columns, k, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [m.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dormqr(side, trans, rows, columns, k, a, rows, tau, mut b, rows, mut work.view_of_mut(), len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// Replaces the result of [[householder]] by the first `p` columns of `Q`, in the rows of `a`.
+fn form_householder(mut a: [f64], p: u64, n: u64, tau: [f64]) -> bool needs { Cblas } {
+    let work: Vec<f64> = Vec.filled(p * QR_BLOCK, 0.0)
+    let (rows, columns, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dorgqr(rows, columns, columns, mut a, rows, tau, mut work.view_of_mut(), len, mut info.view_of_mut())
     info[0] == 0
 }

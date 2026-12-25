@@ -70,8 +70,12 @@ _BOTH = {
     "draws": "FuuuwFF",
     "borgonovo": "FuuuuIUILufffF",
     "pce": "FFFIBuuuuufF",
+    "scan": "FuBF",
+    "intervals": "FufwF",
 }
 _DOUBLE = {
+    "bins": "FuFI",
+    "classes": "FuIuuI",
     "hdmr": "FFIuuuuufF",
     "hsic": "FFIuuuufF",
     "ot": "FIIIuuuffFF",
@@ -82,7 +86,8 @@ _DOUBLE = {
     "vkoga_eval": "FFFFuufF",
     "vkoga_fit": "FFuffffIF",
 }
-_declare("gsa", ct.c_double, _BOTH | _DOUBLE)
+_DRAWS = {"rows": "uuuuwI", "seeds": "uU"}
+_declare("gsa", ct.c_double, _BOTH | _DOUBLE | _DRAWS)
 _declare("gsa32", ct.c_float, _BOTH)
 
 
@@ -93,7 +98,9 @@ def _run(name, Y, d, second, *args):
 
 def _call(name, Y, *args):
     """Call one kernel in the precision of ``Y``; arrays become a pointer and a length."""
-    kernel = getattr(_LIB, f"{'gsa32' if Y.dtype == np.float32 else 'gsa'}_{name}")
+    kernel = getattr(
+        _LIB, f"{'gsa32' if getattr(Y, 'dtype', None) == np.float32 else 'gsa'}_{name}"
+    )
     flat = []
     for a in (Y, *args):
         if isinstance(a, np.ndarray):
@@ -127,6 +134,100 @@ def _design(Y, d, second):
     if not Y.size or Y.shape[0] % _step(d, second):
         raise ValueError(f"{Y.shape[0]} rows do not fit a Saltelli design with d={d}")
     return Y
+
+
+def scan(Y):
+    """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
+
+    Returns:
+        ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column, ``(6, S)``:
+        the lowest and the highest value, the variance about the rounded mean, the variance, the
+        number of NaN, which the range leaves out, and the largest finite size.
+    """
+    Y = _columns(Y)
+    ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 6), Y.dtype)
+    _call("scan", Y, Y.shape[0], ok, about)
+    return ok.astype(bool), about.T
+
+
+def draw_rows(seed, count, n, *, first=0, keep=None, shuffled=False):
+    """Draw the rows of resamples, ``(count, keep)`` ``int32``.
+
+    Resample ``i`` depends on ``seed`` and ``first + i`` alone, not on the threads or on the other
+    resamples of the call.
+
+    Args:
+        seed: Seed from 0 to ``2**64 - 1``.
+        count: Number of resamples.
+        n: Number of rows to draw from.
+        first: Number of the first resample.
+        keep: Rows of a resample, or None for ``n``.
+        shuffled: Draw without replacement, so ``keep=None`` gives a random order of the rows.
+    """
+    out = np.empty((count, n if keep is None else keep), np.int32)
+    _call("rows", seed, first, n, out.shape[1], int(shuffled), out)
+    return out
+
+
+def split_seed(seed, count):
+    """Return the seeds of ``count`` independent streams, as integers."""
+    out = np.empty(count, np.uint64)
+    _call("seeds", seed, out)
+    return [int(s) for s in out]
+
+
+def classes(X, rows, n_classes):
+    """Split each resample into classes of equal size by each input.
+
+    Args:
+        X: Inputs, ``(N, D)``. NaN is the largest value.
+        rows: Rows of each resample, ``(R, N)``.
+        n_classes: Number of classes ``M``.
+
+    Returns:
+        ``(members, sizes)``: the rows of each class, ``(R, D, M, P)`` with ``P`` the largest size,
+        and the sizes, ``(M,)``. The spare place of a smaller class holds the row after it.
+    """
+    X = np.ascontiguousarray(X, np.float64)
+    rows = np.ascontiguousarray(rows, np.int32)
+    n, d = X.shape
+    if rows.ndim != 2 or rows.shape[1] != n:
+        raise ValueError(f"shapes do not fit: X {X.shape}, rows {rows.shape}")
+    sizes = np.diff(np.arange(n_classes + 1, dtype=np.int64) * n // n_classes)
+    out = np.empty((rows.shape[0], d, n_classes, int(sizes.max())), np.int32)
+    _call("classes", X, n, rows, n_classes, out.shape[-1], out)
+    return out, sizes
+
+
+def bins(U, edges):
+    """Return the class of each value of ``U``, ``(N, D)``, between ascending ``edges`` from 0 to 1.
+
+    An edge starts a class, 1 is in the last class, and a value outside gets -1.
+    """
+    U = np.ascontiguousarray(U, np.float64)
+    out = np.empty(U.shape[::-1], np.int32)
+    _call("bins", U, U.shape[0], np.ascontiguousarray(edges, np.float64), out)
+    return out.T
+
+
+def intervals(draws, *, level, normal=False):
+    """Summarize the draws of each index without their NaNs.
+
+    Args:
+        draws: Draws, ``(R, Q)``.
+        level: Confidence level of the percentile interval.
+        normal: Return the standard deviation of the draws instead of the two percentiles.
+
+    Returns:
+        ``(ends, mean, dropped)``: the percentiles, or twice the standard deviation, ``(2, Q)``, the
+        mean of the draws, ``(Q,)``, and the number of NaN draws, ``(Q,)``, which is 0 where every
+        draw is NaN.
+    """
+    draws = _columns(draws)
+    out = np.empty((draws.shape[1], 4), draws.dtype)
+    if out.size:
+        _call("intervals", draws, draws.shape[0], (1 - level) / 2, int(normal), out)
+    return out[:, :2].T, out[:, 2], out[:, 3].astype(np.int64)
 
 
 def point(Y, d, *, second=False):

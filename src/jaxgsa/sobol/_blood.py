@@ -3,9 +3,9 @@
 :func:`analyze_no_bootstrap` and :func:`analyze_bootstrap` replace
 ``_analyze_no_bootstrap`` and ``_analyze_bootstrap`` for ``engine="blood"``.
 They take the same arguments, return the same ``SobolResult`` and give the
-same warnings. Everything around them is the code both engines share: input
-checks, ``on_invalid``, the output variance, the result checks and the verbose
-summary.
+same warnings. :func:`output_variance` gives the variance of the result. The
+input checks run in Blood too (see :mod:`jaxgsa._core.host`), so a call compiles
+nothing in JAX.
 """
 
 from __future__ import annotations
@@ -13,13 +13,13 @@ from __future__ import annotations
 from types import ModuleType
 from typing import Any, Literal
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
 from jaxgsa._core.bootstrap import CIInfo, warn_dropped_draws
-from jaxgsa._core.engines import load_engine, scaled_outputs
+from jaxgsa._core.engines import host_outputs, load_engine, scaled_outputs
+from jaxgsa._core.host import Columns
 from jaxgsa._core.invalid import InvalidReport
 from jaxgsa.sobol import _analyze as host
 from jaxgsa.sobol._estimators import check_exact_count
@@ -64,6 +64,17 @@ def _point_fields(blood: ModuleType, Y: np.ndarray, D: int, second: bool) -> dic
     }
 
 
+def output_variance(blood: ModuleType, Y: np.ndarray, columns: Columns) -> np.ndarray:
+    """Return the variance of each output over the design, also where the squares overflow."""
+    variance = columns.variance
+    if np.isinf(variance).any():
+        scale = columns.overflow_scale()
+        scaled = host_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
+        with np.errstate(over="ignore"):
+            variance = Columns.of(blood, scaled).variance / scale / scale
+    return variance.reshape(Y.shape[1:])
+
+
 def analyze_no_bootstrap(
     samples: SobolSamples,
     Y: Array,
@@ -71,13 +82,13 @@ def analyze_no_bootstrap(
     slice_chunk_size: int | None,
     estimator: str,
     invalid: InvalidReport,
+    columns: Columns,
     expand_map: Array | None = None,
 ) -> SobolResult:
     """Do the work of ``_analyze_no_bootstrap`` with the Blood kernels."""
     del slice_chunk_size  # rejected by unsupported_reason
-    if expand_map is not None:
-        Y = Y[expand_map]
-    values = scaled_outputs(Y, _METHOD, only_down=True)
+    del expand_map  # the preamble expands a NumPy array itself
+    values = scaled_outputs(Y, _METHOD, only_down=True, columns=columns)
     fields = _point_fields(
         load_engine("blood", _METHOD), values, samples.n_params, samples.calc_second_order
     )
@@ -92,11 +103,12 @@ def analyze_bootstrap(
     n_bootstrap: int,
     conf_level: float,
     ci_method: Literal["quantile", "gaussian"],
-    key: Array,
+    key: int,
     slice_chunk_size: int | None,
     invalid: InvalidReport,
     keep_replicates: bool,
     check_near_constant: bool,
+    columns: Columns,
 ) -> tuple[SobolResult, str | None]:
     """Do the work of ``_analyze_bootstrap`` with the Blood kernels.
 
@@ -107,7 +119,7 @@ def analyze_bootstrap(
     del slice_chunk_size, keep_replicates  # rejected by unsupported_reason
     blood = load_engine("blood", _METHOD)
     D, second = samples.n_params, samples.calc_second_order
-    values = scaled_outputs(Y, _METHOD, only_down=True)
+    values = scaled_outputs(Y, _METHOD, only_down=True, columns=columns)
     check_exact_count(Y.shape[0] // host._saltelli_step(D, second), values.dtype)
     fields = _point_fields(blood, values, D, second)
     ends, (dropped, hit, near) = blood.bootstrap(
@@ -115,7 +127,7 @@ def analyze_bootstrap(
         D,
         second=second,
         n_bootstrap=n_bootstrap,
-        seed=int(jax.random.bits(key, dtype=jnp.uint32)),
+        seed=key,
         level=conf_level,
         with_stats=True,
     )
