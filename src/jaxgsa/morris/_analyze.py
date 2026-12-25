@@ -37,7 +37,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
-from jaxgsa._core.host import resolve_key
+from jaxgsa._core.host import on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -933,7 +933,7 @@ def analyze(
     if not keep.all():
         trailing = Y.shape[1:]
         grouped = Y.reshape(r, rows_per_traj, *trailing)
-        if engine == "blood":
+        if ctx.blood is not None:
             Y = grouped[keep]
         else:
             Y = jnp.take(grouped, jnp.asarray(np.flatnonzero(np.asarray(keep))), axis=0)
@@ -965,12 +965,12 @@ def analyze(
     t0 = _verbose.tic()
     _, T, K = ctx.Y3.shape
     draws: tuple[Any, ...] | None = None
-    if engine == "blood":
-        run = _blood.measures(ctx, Y, idx_after, idx_before, delta, standardize_outputs)
-        mu, mu_star, sigma = _blood.point_estimates(run, remaining)
+    if ctx.blood is not None:
+        run = _blood.kernel(ctx, cast(Any, Y), idx_after, idx_before, delta, standardize_outputs)
+        mu, mu_star, sigma = on_sample(run, remaining)
         if n_bootstrap > 0:
             assert key is not None  # a missing key was refused by prepare
-            draws = _blood.bootstrap_draws(ctx, key, n_bootstrap, remaining, run)
+            draws = over_resamples(ctx.blood, key, n_bootstrap, remaining, run)
     else:
         # Sized on the expanded design whichever path runs below, so the width
         # does not depend on whether the expansion was deferred.

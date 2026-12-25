@@ -208,14 +208,8 @@ pub fn pce_fit(y: [f64], phi: [f64], active: [u8], n: u64, p: u64, m: u64, d: u6
         // Term 0 is 1, so `y = mean` has the right-hand side `mean r[:, 0]`.
         for j in 0..m { z[j] += mean[j] * r[0] }
 
-        let lam = ridge
-        let share = std.f64.NAN
-        if lam.is_nan() && FIXED_RIDGE > 0.0 { lam = FIXED_RIDGE }
-        let floor = lam.is_nan()
-        if floor {
-            share = pivot_share(r, p, 0.0)
-            lam = default_ridge(share) * sum_squares(r, 0.0) / p.to_f64()
-        }
+        let (lam, share) = ridge_of(ridge, r, p)
+        let floor = ridge.is_nan() && !(FIXED_RIDGE > 0.0)
         if !fold_ridge(lam, p, m, mut r.view_of_mut(), mut z.view_of_mut()) { return 2 }
         if !floor { share = pivot_share(r, p, std.f64.NAN) }
         solve(UPPER, NO_TRANS, r, p, mut z.view_of_mut(), m)

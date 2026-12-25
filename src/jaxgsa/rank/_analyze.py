@@ -70,7 +70,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import resolve_key
+from jaxgsa._core.host import on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -447,7 +447,9 @@ def _subsample_draws(
     m = _subsample_size(n)
     scale = (m / (n - m)) ** 0.5
     if ctx.blood is not None:
-        stacked = _blood.subsample_estimates(ctx, key, n_resamples, m)
+        stacked = over_resamples(
+            ctx.blood, key, n_resamples, n, _blood.kernel(ctx), keep=m, shuffled=True
+        )
     else:
         keys = jax.random.split(key, n_resamples)
         n_slices = Y_3d.shape[1] * Y_3d.shape[2]
@@ -729,7 +731,10 @@ def analyze(
     n, T, K = Y_3d.shape
     width = _slice_width(n, T * K, Y_3d.dtype, slice_chunk_size)
     t0 = _verbose.tic()
-    s1_3d = _rank_core(X, Y_3d, width) if engine == "jax" else _blood.point_estimates(ctx)
+    if ctx.blood is None:
+        s1_3d = _rank_core(X, Y_3d, width)
+    else:
+        s1_3d = on_sample(_blood.kernel(ctx), n)
 
     s1_conf: Array | None = None
     ci: CIInfo | None = None

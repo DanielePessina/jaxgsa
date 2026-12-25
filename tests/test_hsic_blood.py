@@ -4,25 +4,17 @@ The compiled engine gets the permutations of the JAX engine. The comparison test
 need the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
-import warnings
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hsic
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hsic")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 
 def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 200, d: int = 3):
@@ -42,10 +34,7 @@ def _compare(X, Y, tol: float = 1e-10, **kwargs: Any) -> tuple[Any, list[str]]:
     kwargs = {"n_perms": 30, "key": 0, "verbose": False} | kwargs
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with jax_draws("hsic"), warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("hsic"), recorded_warnings() as caught:
             results.append(hsic.analyze(_problem(X.shape[1]), X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results

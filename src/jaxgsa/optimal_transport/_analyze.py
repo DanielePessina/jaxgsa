@@ -76,7 +76,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import Columns, resolve_key
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -1701,15 +1701,12 @@ def analyze(
     )
     assert ctx.X is not None
     X, Y, invalid, blood, xp = ctx.X, ctx.Y, ctx.invalid, ctx.blood, ctx.xp
-    columns: Any = ctx.columns
-    if blood is not None and columns is None:  # on_invalid="skip" does not scan
-        columns = Columns.of(blood, np.asarray(Y))
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":
         _warn_joint_zero_variance(
             Y,
             problem.output_names,
             stacklevel=_user_stacklevel(),
-            zero_mask=None if columns is None else columns.zero_variance(),
+            zero_mask=None if blood is None else ctx.scan().zero_variance(),
         )
 
     if mode == "trajectory" and Y.ndim != 3:
@@ -1867,13 +1864,11 @@ def analyze(
         if blood is not None and mode == "univariate":
             if verbose and not slice_widths:
                 slice_widths.append(_blood.univariate_slice_width(Y_3d, slice_chunk_size))
-            found = _blood.univariate(blood, Y_3d, columns, idx, run_groups, slice_chunk_size)
+            found = _blood.univariate(ctx, idx, run_groups, slice_chunk_size)
             return *found, 0, 0
         if blood is not None:
             return _blood.joint(
-                blood,
-                Y_3d,
-                columns,
+                ctx,
                 idx,
                 run_groups,
                 run_levels,

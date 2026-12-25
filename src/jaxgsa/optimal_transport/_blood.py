@@ -8,15 +8,11 @@ arrays, and nothing here runs in JAX.
 
 from __future__ import annotations
 
-from types import ModuleType
-
 import numpy as np
 
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
-from jaxgsa._core.engines import host_outputs, scaled_outputs
-from jaxgsa._core.host import Columns, index_dtype
-
-_METHOD = "jaxgsa.optimal_transport.analyze"
+from jaxgsa._core.entry import Context
+from jaxgsa._core.host import Columns, index_dtype, kernel_outputs, scaled_outputs
 
 # Live float64 ``(N, P)`` blocks of one solve.
 _BLOCKS = 4
@@ -47,9 +43,7 @@ def univariate_slice_width(Y_3d: np.ndarray, slice_chunk_size: int | None) -> in
 
 
 def univariate(
-    blood: ModuleType,
-    Y_3d: np.ndarray,
-    columns: Columns,
+    ctx: Context,
     all_idx: np.ndarray,
     groups: list[_Group],
     slice_chunk_size: int | None,
@@ -57,9 +51,7 @@ def univariate(
     """Do the work of ``_run_univariate``, with the parameters in group order.
 
     Args:
-        blood: The engine.
-        Y_3d: Output promoted to ``(N, T, K)``.
-        columns: The scan of the outputs.
+        ctx: The settled call.
         all_idx: Replicate row indices, shape ``(R, N)``.
         groups: Canonical ``(cls_idx, counts)`` partition groups.
         slice_chunk_size: Output columns per kernel call, or ``None`` for a
@@ -69,14 +61,15 @@ def univariate(
         ``(ot, advective, diffusive, degenerate)`` of shapes ``(R, T, K, D)``
         three times and ``(R, T, K)``.
     """
+    Y_3d, columns = ctx.Y3, ctx.scan()
     n, T, K = Y_3d.shape
-    values = scaled_outputs(Y_3d.reshape(n, -1), _METHOD, columns=columns)
+    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method)
     width = univariate_slice_width(Y_3d, slice_chunk_size)
     named = _named(columns)
     parts = []
     for members, sizes in groups:
         blocks = [
-            blood.ot1d(values[:, at : at + width], all_idx, members, sizes)
+            ctx.blood.ot1d(values[:, at : at + width], all_idx, members, sizes)
             for at in range(0, T * K, width)
         ]
         parts.append([np.concatenate(arrays, axis=1) for arrays in zip(*blocks, strict=True)])
@@ -97,9 +90,7 @@ def _normalized(per_class: np.ndarray, weights: np.ndarray, V: np.ndarray) -> np
 
 
 def joint(
-    blood: ModuleType,
-    Y_3d: np.ndarray,
-    columns: Columns,
+    ctx: Context,
     all_idx: np.ndarray,
     groups: list[_Group],
     group_levels: list[list[int] | None],
@@ -113,9 +104,7 @@ def joint(
     """Do the work of ``_run_joint``, with the parameters in group order.
 
     Args:
-        blood: The engine.
-        Y_3d: Output promoted to ``(N, T, K)``.
-        columns: The scan of the outputs.
+        ctx: The settled call.
         all_idx: Replicate row indices, shape ``(R, N)``.
         groups: Canonical ``(cls_idx, counts)`` partition groups.
         group_levels: Declared level counts per group, ``None`` for the
@@ -130,9 +119,9 @@ def joint(
         ``(ot, advective, diffusive, degenerate, n_bad, n_solves)``, as
         ``_run_joint``.
     """
-    n = Y_3d.shape[0]
-    dtype = index_dtype(Y_3d)
-    values = host_outputs(Y_3d, _METHOD)
+    columns, n = ctx.scan(), ctx.Y3.shape[0]
+    dtype = index_dtype(ctx.Y3)
+    values = kernel_outputs(ctx.Y3, ctx.method)
     # One cloud per entry of the last axis.
     clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values
     if standardize_outputs:
@@ -147,7 +136,7 @@ def joint(
     for k in range(clouds.shape[2]):
         per_group = []
         for members, sizes in groups:
-            cost, shift, error, V = blood.ot(
+            cost, shift, error, V = ctx.blood.ot(
                 clouds[:, :, k],
                 all_idx,
                 members,

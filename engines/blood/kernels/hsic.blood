@@ -317,9 +317,7 @@ pub fn hsic(y: [f64], x: [f64], perms: [i32], n: u64, d: u64, m: u64, b: u64, sc
     let nn = n.to_f64() * n.to_f64()
     provide { std.tasks.PoolTasks, Cblas } {
         let cap = std.num.min(std.num.min(n, (4.0 * n.to_f64()).sqrt().to_u64()), 128)
-        let ids: Vec<u64> = []
-        for v in 0..d + m { ids.push(v) }
-        let kernels = std.tasks.par_map_dynamic(ids, 1, |v: u64| -> Kernel {
+        let kernels = std.tasks.par_map_dynamic(numbers(0, d + m), 1, |v: u64| -> Kernel {
             let column = if v < d { x[v * n..(v + 1) * n] } else { y[(v - d) * n..(v - d + 1) * n] }
             let k = build_kernel(column, scale, cap)
             k.own = own_score(column, k) / nn

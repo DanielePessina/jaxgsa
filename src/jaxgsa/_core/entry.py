@@ -369,13 +369,17 @@ class Context:
     extra: Mapping[str, Any] = field(default_factory=dict)
     deferred_expand: Callable[[Any], Any] | None = None
     zero_mask: Any = None
-    blood: ModuleType | None = None
+    blood: Any = None
     columns: Columns | None = None
 
     @property
     def xp(self) -> Any:
         """The array module of this call: ``numpy`` with a compiled engine, else ``jax.numpy``."""
         return jnp if self.blood is None else np
+
+    def scan(self) -> Columns:
+        """Return the engine's scan of ``Y``. The preamble makes none under ``"skip"``."""
+        return Columns.of(self.blood, self.Y) if self.columns is None else self.columns
 
     def interval(self, points: Mapping[str, Any], draws: Mapping[str, Any], **options: Any) -> Any:
         """Call :func:`jaxgsa._core.bootstrap.interval`, or its NumPy version for this engine."""

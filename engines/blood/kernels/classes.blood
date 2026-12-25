@@ -39,10 +39,8 @@ pub fn classes(x: [f64], n: u64, rows: [i32], m: u64, width: u64, mut out: [i32]
     let (d, r) = (x.len() / n, rows.len() / n)
     let span = d * m * width
     if out.len() != r * span { return 1 }
-    let inputs: Vec<u64> = []
-    for k in 0..d { inputs.push(k) }
     provide { std.tasks.PoolTasks } {
-        let ranks = std.tasks.par_map_dynamic(inputs, 1, |k: u64| -> Vec<u32> { dense_ranks(x, n, d, k) })
+        let ranks = std.tasks.par_map_dynamic(numbers(0, d), 1, |k: u64| -> Vec<u32> { dense_ranks(x, n, d, k) })
         std.tasks.par_for_chunks_mut(mut out, span, |t: u64, mut part: [i32]| -> () {
             let start: Vec<u32> = Vec.filled(n + 1, 0)
             let order: Vec<i32> = Vec.filled(n, 0)

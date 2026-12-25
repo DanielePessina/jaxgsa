@@ -7,15 +7,12 @@ The checks, the draws, the classes and the intervals run in Blood too (see
 
 from __future__ import annotations
 
-from types import ModuleType
 from typing import Any
 
 import numpy as np
 
-from jaxgsa._core.engines import scaled_outputs
-from jaxgsa._core.host import Columns, index_dtype
-
-_METHOD = "jaxgsa.borgonovo.analyze"
+from jaxgsa._core.entry import Context
+from jaxgsa._core.host import index_dtype, scaled_outputs
 
 
 def run_delta_kernel(
@@ -24,8 +21,7 @@ def run_delta_kernel(
     groups: list[tuple[np.ndarray, np.ndarray]],
     col_order: np.ndarray | None,
     *,
-    blood: ModuleType,
-    columns: Columns,
+    ctx: Context,
     slice_chunk_size: int | None,
     **settings: Any,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -35,8 +31,9 @@ def run_delta_kernel(
     values to within rounding. It has no slice batches.
     """
     del slice_chunk_size  # analyze() rejects it
-    values = scaled_outputs(Y_cols, _METHOD, columns=columns)
-    d, s1, degen, floored = blood.borgonovo(values, all_idx, groups, **settings)
+    columns = ctx.scan()
+    values = scaled_outputs(Y_cols, columns, ctx.method)
+    d, s1, degen, floored = ctx.blood.borgonovo(values, all_idx, groups, **settings)
     # The columns that the zero-variance warning names get 0, as in the JAX kernel.
     named = columns.zero_variance()
     d, s1 = (x.astype(index_dtype(Y_cols), copy=False) for x in (d, s1))

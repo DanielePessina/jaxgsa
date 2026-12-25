@@ -17,8 +17,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.bootstrap import CIInfo, warn_dropped_draws
-from jaxgsa._core.engines import host_outputs, load_engine, scaled_outputs
-from jaxgsa._core.host import Columns
+from jaxgsa._core.host import Columns, kernel_outputs, scaled_outputs
 from jaxgsa._core.invalid import InvalidReport
 from jaxgsa._core.validation import to_device
 from jaxgsa.sobol import _analyze as host
@@ -69,7 +68,7 @@ def output_variance(blood: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
     variance = columns.variance
     if np.isinf(variance).any():
         scale = columns.overflow_scale()
-        scaled = host_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
+        scaled = kernel_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
         with np.errstate(over="ignore"):
             variance = Columns.of(blood, scaled).variance / scale / scale
     # ``jnp.var`` gives float32 for the integers of up to 32 bits.
@@ -79,27 +78,26 @@ def output_variance(blood: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
 
 def analyze_no_bootstrap(
     samples: SobolSamples,
-    Y: Array,
+    Y: np.ndarray,
     *,
     slice_chunk_size: int | None,
     estimator: str,
     invalid: InvalidReport,
+    blood: ModuleType,
     columns: Columns,
     expand_map: Array | None = None,
 ) -> SobolResult:
     """Do the work of ``_analyze_no_bootstrap`` with the Blood kernels."""
     del slice_chunk_size  # rejected by unsupported_reason
     del expand_map  # the preamble expands a NumPy array itself
-    values = scaled_outputs(Y, _METHOD, only_down=True, columns=columns)
-    fields = _point_fields(
-        load_engine("blood", _METHOD), values, samples.n_params, samples.calc_second_order
-    )
+    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
+    fields = _point_fields(blood, values, samples.n_params, samples.calc_second_order)
     return SobolResult(**fields, problem=samples.problem, invalid=invalid, estimator=estimator)
 
 
 def analyze_bootstrap(
     samples: SobolSamples,
-    Y: Array,
+    Y: np.ndarray,
     *,
     estimator: str,
     n_bootstrap: int,
@@ -110,6 +108,7 @@ def analyze_bootstrap(
     invalid: InvalidReport,
     keep_replicates: bool,
     check_near_constant: bool,
+    blood: ModuleType,
     columns: Columns,
 ) -> tuple[SobolResult, str | None]:
     """Do the work of ``_analyze_bootstrap`` with the Blood kernels.
@@ -119,9 +118,8 @@ def analyze_bootstrap(
     engine.
     """
     del slice_chunk_size, keep_replicates  # rejected by unsupported_reason
-    blood = load_engine("blood", _METHOD)
     D, second = samples.n_params, samples.calc_second_order
-    values = scaled_outputs(Y, _METHOD, only_down=True, columns=columns)
+    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
     check_exact_count(Y.shape[0] // host._saltelli_step(D, second), values.dtype)
     fields = _point_fields(blood, values, D, second)
     ends, (dropped, hit, near) = blood.bootstrap(
@@ -135,7 +133,7 @@ def analyze_bootstrap(
     )
     names = ("S1", "ST", "S2") if second else ("S1", "ST")
     warn_dropped_draws(
-        "jaxgsa.sobol.analyze",
+        _METHOD,
         {name: int(count) for name, count in zip(names, dropped, strict=False)},
         int(hit.sum()),
         n_bootstrap,

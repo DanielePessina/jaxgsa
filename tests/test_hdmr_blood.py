@@ -13,16 +13,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hdmr
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "hdmr")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 FIELDS = ("Sa", "Sb", "S", "ST")
 
@@ -41,10 +35,7 @@ def _compare(X, Y, tol: float = 1e-7, **kwargs: Any) -> tuple[Any, list[str]]:
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
     results, messages = [], []
     for engine in ("jax", "blood"):
-        with jax_draws("hdmr"), warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            # Not from the engines: two test processes share one compile cache.
-            warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+        with jax_draws("hdmr"), recorded_warnings() as caught:
             results.append(hdmr.analyze(problem, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
     ref, got = results

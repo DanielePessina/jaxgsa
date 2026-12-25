@@ -12,12 +12,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.engines import scaled_outputs
 from jaxgsa._core.entry import Context
-from jaxgsa._core.host import Columns
+from jaxgsa._core.host import scaled_outputs
 from jaxgsa._core.transforms import host_unit_interval
-
-_METHOD = "jaxgsa.hsic.analyze"
 
 # The permutations and factors of one kernel call may take this part of the memory budget.
 _BUDGET_SHARE = 8
@@ -40,13 +37,12 @@ def hsic_values(ctx: Context, seed: int, *, n_perms: int, bandwidth: float) -> t
         the first seven arguments of ``_combine``.
     """
     blood = ctx.blood
-    assert blood is not None and ctx.X is not None
-    X = host_unit_interval(np.asarray(ctx.X), ctx.problem.input_specs)
-    Y = np.asarray(ctx.Y3).reshape(X.shape[0], -1)
+    X = host_unit_interval(ctx.X, ctx.problem.input_specs)
+    Y = ctx.Y3.reshape(len(X), -1)
     if not jnp.issubdtype(Y.dtype, jnp.floating):  # counts and yes/no outputs
         Y = Y.astype(X.dtype)
-    columns = Columns.of(blood, Y) if ctx.columns is None else ctx.columns
-    Y = scaled_outputs(Y, _METHOD, columns=columns)
+    columns = ctx.scan()
+    Y = scaled_outputs(Y, columns, ctx.method)
 
     n, total = Y.shape
     seeds = blood.split_seed(seed, total)

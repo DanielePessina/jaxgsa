@@ -4,7 +4,6 @@ The other ``*_blood.py`` files compare the two engines on the same resamples. Th
 tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import warnings
 from typing import Any
 
@@ -12,16 +11,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood
 from scipy import stats
 
 import jaxgsa
 
-try:
-    importlib.import_module("jaxgsa._engines.blood")
-    _MISSING = False
-except (ImportError, OSError):
-    _MISSING = True
-pytestmark = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
+pytestmark = needs_blood
 
 PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 SMALL: dict[str, Any] = {"gamma": 5.0, "ridge": 1e-4, "max_centers": 30, "n_folds": 3}

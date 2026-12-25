@@ -4,7 +4,6 @@ The compiled engine gets the bootstrap draws of the JAX engine, so every draw mu
 agree. The comparison tests need the compiled engine and are skipped without it.
 """
 
-import importlib
 import sys
 import warnings
 from typing import Any
@@ -13,16 +12,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _jax_draws import jax_draws
+from _blood_support import jax_draws, needs_blood
 
 import jaxgsa
 from jaxgsa import shapley
-
-try:
-    _MISSING = not hasattr(importlib.import_module("jaxgsa._engines.blood"), "pce")
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 FIELDS = ("Sh", "S1", "ST")
 PCE: dict[str, Any] = {"backend": "pce"}

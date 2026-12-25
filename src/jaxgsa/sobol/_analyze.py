@@ -1572,7 +1572,9 @@ def analyze(
     t0 = _verbose.tic()
     if blood is not None:
         columns = Columns.of(blood, Y) if columns is None else columns
-        no_bootstrap_kernel, bootstrap_kernel = (partial(k, columns=columns) for k in kernels)
+        no_bootstrap_kernel, bootstrap_kernel = (
+            partial(k, blood=blood, columns=columns) for k in kernels
+        )
     large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=

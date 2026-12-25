@@ -4,27 +4,19 @@ The comparison tests need the compiled engine and are skipped without it. The
 argument checks always run.
 """
 
-import importlib
 import re
 import sys
-import warnings
 from typing import Any, Literal, cast
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import needs_blood, recorded_warnings
 
 import jaxgsa
 from jaxgsa.benchmarks import sobol_g
 from jaxgsa.sobol import SobolResult
-
-try:
-    importlib.import_module("jaxgsa._engines.blood")
-    _MISSING = False
-except (ImportError, OSError):
-    _MISSING = True
-needs_blood = pytest.mark.skipif(_MISSING, reason="the compiled engine is not installed")
 
 FIELDS = ("S1", "ST", "S2", "variance", "S1_conf", "ST_conf", "S2_conf")
 
@@ -45,10 +37,7 @@ def _outputs(design, shape: tuple[int, ...], dtype: str):
 def _run(
     design, Y, engine: Literal["jax", "blood"], **kwargs: Any
 ) -> tuple[SobolResult, list[str]]:
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        # Not from the engines: two test processes share one compile cache.
-        warnings.filterwarnings("ignore", message="Error (read|writ)ing persistent")
+    with recorded_warnings() as caught:
         r = jaxgsa.sobol.analyze(design, Y, verbose=False, engine=engine, **kwargs)
     assert isinstance(r, SobolResult)
     return r, [str(w.message) for w in caught]

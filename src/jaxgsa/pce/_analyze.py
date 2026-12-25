@@ -1733,7 +1733,7 @@ def analyze(
     if blood is None:
         y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
     else:
-        columns = Columns.of(blood, ctx.Y3) if ctx.columns is None else ctx.columns
+        columns = ctx.scan()
         y_scale = columns.overflow_scale().reshape(T, K)
     scaled = bool((y_scale != 1).any())
     Y3 = ctx.Y3 * y_scale if scaled else ctx.Y3

@@ -77,7 +77,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import Columns, resolve_key
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -1352,8 +1352,7 @@ def analyze(
     group_shapes: list[tuple[jax.ShapeDtypeStruct, ...]] = []
     run_kernel: Callable[..., Any] = _run_delta_kernel
     if ctx.blood is not None:
-        columns = Columns.of(ctx.blood, Y) if ctx.columns is None else ctx.columns
-        run_kernel = partial(_blood.run_delta_kernel, blood=ctx.blood, columns=columns)
+        run_kernel = partial(_blood.run_delta_kernel, ctx=ctx)
     col_order = plan.col_order
     d_parts, s1_parts, degen_parts = [], [], []
     floored_cols = None
