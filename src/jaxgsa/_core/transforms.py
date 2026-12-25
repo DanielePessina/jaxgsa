@@ -222,8 +222,12 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
             )
         if isinstance(spec, UniformSpec):  # affine map (x - lo)/(hi - lo) is the CDF of U(lo, hi)
             if host is not None and isinstance(spec.low, float) and isinstance(spec.high, float):
-                # The same two float operations, without a program for each.
-                cols.append((host[:, d] - spec.low) / (spec.high - spec.low))
+                # The digits of the line below, without a program for each step. XLA
+                # multiplies by the reciprocal. A division differs in the last bit, and an
+                # ill-conditioned float32 fit of vkoga then moves by 4e-3.
+                one = host.dtype.type(1)
+                scale = one / host.dtype.type(spec.high - spec.low)
+                cols.append((host[:, d] - spec.low) * scale)
             else:
                 cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
             continue
