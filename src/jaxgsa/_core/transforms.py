@@ -95,7 +95,8 @@ def host_unit_interval(X: np.ndarray, specs: Sequence[Any]) -> np.ndarray:
         ``(N, D)`` array with the values that :func:`cdf_to_unit_interval` gives,
         the ones outside ``[0, 1]`` included.
     """
-    X = X.astype(jnp.result_type(X.dtype, jnp.float32), copy=False)
+    if not np.issubdtype(X.dtype, np.floating):
+        X = X.astype(jnp.result_type(X.dtype, float))
     clip_lo, clip_hi = unit_clip_bounds(UNIT_CLIP, X.dtype)
     out = np.empty_like(X)
     for d, spec in enumerate(specs):

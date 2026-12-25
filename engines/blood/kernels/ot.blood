@@ -299,6 +299,24 @@ fn unit_of(most: f64) -> (f64, f64) {
     (std.f64.from_bits(up << 52), std.f64.from_bits((2046 - up) << 52))
 }
 
+/// Fills `to` with one coordinate times `factor`, with a mean of zero, and with `standardize` divided by
+/// its standard deviation. A coordinate without variance is not divided.
+fn centred_coordinate(row: [f64], factor: f64, standardize: bool, mut to: [f64]) {
+    let n = row.len().to_f64()
+    for i in 0..row.len() { to[i] = factor * row[i] }
+    let mean = sum_of(to) / n
+    let width = if standardize { (sum_squares(to, mean) / n).sqrt() } else { 1.0 }
+    if width == 0.0 { width = 1.0 }
+    for i in 0..row.len() { to[i] = (to[i] - mean) / width }
+}
+
+/// Whether all values of `x` are equal. False for NaN.
+fn all_equal(x: [f64]) -> bool {
+    let same = true
+    for v in x { same = same && v == x[0] }
+    same
+}
+
 /// The points of one replicate times `unit`, one coordinate per row, and `back = 1 / unit`. `norms` holds
 /// their squared lengths and `scale` twice their total variance.
 struct Cloud { z: Vec<f64>, norms: Vec<f64>, scale: f64, unit: f64, back: f64 }
@@ -321,7 +339,8 @@ fn cloud_of(sample: [f64], rows: [i32]) -> Cloud {
     for c in 0..e {
         for i in 0..n { z[c * n + i] *= unit }
         let row = z.view_of()[c * n..(c + 1) * n]
-        scale += 2.0 * sum_squares(row, sum_of(row) / n.to_f64()) / (n - 1).to_f64()
+        // The variance of equal values can round to a little above 0.
+        if !all_equal(row) { scale += 2.0 * sum_squares(row, sum_of(row) / n.to_f64()) / (n - 1).to_f64() }
         for i in 0..n { norms[i] += row[i] * row[i] }
     }
     Cloud { z, norms, scale, unit, back }
@@ -365,29 +384,30 @@ fn class_cost(sample: [f64], cloud: Cloud, members: [i32], epsilon: f64, max_ite
     (cost * scale * epsilon, apart, error)
 }
 
-/// `z` is `(e, n)`, one coordinate per row. Replicate `r` is the cloud of the points `rows[r]`, and
-/// `members`, `(r, classes, p)`, holds the points of each class, also as columns of `z`; the first
-/// `counts`, `(r, classes)`, are valid. `out` is `(3, r, classes)`: cost, squared distance of the means, last error. `scales`
-/// receives twice the total variance of each replicate. At most `workers` solves
-/// are in memory at a time. Returns 0, or 1 when a size does not match.
+/// `z` is `(e, n)`, one coordinate per row. Each is multiplied by its value of `factors`, `(e)`, where 0
+/// leaves it out, and with `standardize` divided by its standard deviation. Replicate `r` is the cloud of
+/// the points `rows[r]`, and `members`, `(r, classes, p)`, holds the points of each class, also as columns
+/// of `z`; the first `counts`, `(r, classes)`, are valid. `out` is `(3, r, classes)`: cost, squared
+/// distance of the means, last error. `scales` receives twice the total variance of each replicate. Below
+/// `least` it is 0, and so are the costs. At most `workers` solves are in memory at a time. Returns 0, or
+/// 1 when a size does not match.
 @export("gsa_ot")
-pub fn ot(z: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, max_iter: u64, workers: u64, epsilon: f64, tol: f64, mut out: [f64], mut scales: [f64]) -> i32 {
+pub fn ot(z: [f64], factors: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, max_iter: u64, workers: u64, standardize: u32, epsilon: f64, tol: f64, least: f64, mut out: [f64], mut scales: [f64]) -> i32 {
     let total = counts.len()
     if n < 2 || workers == 0 || z.len() == 0 || z.len() % n != 0 || rows.len() % n != 0 || total == 0 || members.len() % total != 0 || out.len() != 3 * total { return 1 }
     let (e, r, p) = (z.len() / n, rows.len() / n, members.len() / total)
-    if r == 0 || total % r != 0 || scales.len() != r { return 1 }
+    if r == 0 || total % r != 0 || scales.len() != r || factors.len() != e { return 1 }
     let classes = total / r
     for c in counts { if c < 0 || c.to_u64() > p { return 1 } }
     let sample: Vec<f64> = Vec.filled(e * n, 0.0)
-    for c in 0..e {
-        let row = z[c * n..(c + 1) * n]
-        let mean = sum_of(row) / n.to_f64()
-        for i in 0..n { sample[c * n + i] = row[i] - mean }
-    }
     provide { std.tasks.PoolTasks, Cblas } {
+        std.tasks.par_for_chunks_mut(mut sample.view_of_mut(), n, |c: u64, mut own: [f64]| -> () {
+            centred_coordinate(z[c * n..(c + 1) * n], factors[c], standardize == 1, mut own)
+        })
         for at in 0..r {
             let cloud = cloud_of(sample, rows[at * n..(at + 1) * n])
-            let (scale, back) = (cloud.scale, cloud.back)
+            let back = cloud.back
+            let scale = if cloud.scale * back * back < least { 0.0 } else { cloud.scale }
             scales[at] = scale * back * back
             let first: u64 = 0
             while first < classes {

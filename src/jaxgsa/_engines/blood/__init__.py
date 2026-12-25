@@ -78,7 +78,8 @@ _DOUBLE = {
     "classes": "FuIuuI",
     "hdmr": "FFIuuuuufF",
     "hsic": "FFIuuuufF",
-    "ot": "FIIIuuuffFF",
+    "near_ties": "FufI",
+    "ot": "FFIIIuuuwfffFF",
     "ot1d": "FIIIuuuF",
     "pawn": "FIIuuuF",
     "rank": "FFIuufF",
@@ -452,6 +453,17 @@ def hsic(X, Y, perms, *, bandwidth=1.0):
     return own_y, own_x, raw, counts, out[:, 2 * d : 3 * d], out[:, -2]
 
 
+def near_ties(V, ratio):
+    """Return which columns of ``V``, ``(N, C)``, hold mostly near-equal values, ``(C,)``.
+
+    Their median non-zero squared distance is below ``ratio`` times their variance. Values that are
+    not finite do not count.
+    """
+    out = np.empty(V.shape[1], np.int32)
+    _call("near_ties", _rows(V), V.shape[0], ratio, out)
+    return out.astype(bool)
+
+
 def _rows(a):
     """Return the columns of ``a`` as contiguous float64 rows."""
     return np.ascontiguousarray(np.asarray(a, np.float64).T)
@@ -540,7 +552,20 @@ def vkoga_eval(U, centers, coef, mean, gamma, *, group=1):
     return out
 
 
-def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
+def ot(
+    Z,
+    rows,
+    classes,
+    counts,
+    *,
+    epsilon,
+    max_iter,
+    tol,
+    factors=None,
+    standardize=False,
+    least=0.0,
+    workers=None,
+):
     """Return the transport cost of a point cloud onto each class, by jaxgsa's Sinkhorn iteration.
 
     Args:
@@ -551,6 +576,10 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         epsilon: Regularisation, relative to twice the total variance.
         max_iter: Most iterations.
         tol: Largest L1 error of the class weights at which an iteration stops.
+        factors: Multiplier of each coordinate, ``(E,)``, where 0 leaves it out, or None for 1.
+        standardize: Divide each coordinate by its standard deviation over the ``N`` points. The
+            factor of a constant coordinate must then be 0.
+        least: Twice a total variance below this counts as 0, and its costs are 0.
         workers: Most solves to hold in memory at a time, or None for as many as the cores can run.
 
     Returns:
@@ -564,20 +593,24 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
             f"shapes do not fit: Z {Z.shape}, rows {rows.shape}, "
             f"classes {classes.shape}, counts {counts.shape}"
         )
+    factors = np.ones(Z.shape[1]) if factors is None else np.ascontiguousarray(factors, np.float64)
     if workers is None or workers >= os.cpu_count():
         workers = max(counts.size, 1)
     out, scale = np.empty((3, *counts.shape)), np.empty(len(rows))
     _call(
         "ot",
         _rows(Z),
+        factors,
         rows,
         classes,
         counts,
         Z.shape[0],
         max_iter,
         workers,
+        int(standardize),
         epsilon,
         tol,
+        least,
         out,
         scale,
     )

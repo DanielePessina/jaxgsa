@@ -210,3 +210,35 @@ def test_a_cloud_of_three_points_does_not_alternate_between_two_bad_plans(max_it
     exact, _, _ = reference(Z, members[0, 0, 0], 0.03, 20000, 1e-12)
     assert error[0, 0, 0] <= 1e-9
     np.testing.assert_allclose(cost[0, 0, 0], exact, rtol=1e-6)
+
+
+@pytest.mark.parametrize("e", [3, 30])
+def test_the_kernel_scales_the_coordinates(e):
+    x, Z = data(e=e)
+    members, counts = split(x, 4)
+    factors = 2.0 ** (np.arange(e) % 5 - 2)
+    want = solve(Z * factors, members, counts)
+    for a, b in zip(solve(Z, members, counts, factors=factors), want):
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
+    want = solve(Z / Z.std(axis=0), members, counts)
+    for a, b in zip(solve(Z, members, counts, factors=factors, standardize=True), want):
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
+
+
+def test_a_factor_of_zero_leaves_a_coordinate_out():
+    x, Z = data()
+    members, counts = split(x, 4)
+    wide = np.column_stack([np.full(len(Z), 0.1), Z])
+    got = solve(wide, members, counts, factors=np.r_[0, 1, 1, 1], standardize=True)
+    for a, b in zip(got, solve(Z, members, counts, standardize=True)):
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
+
+
+def test_a_small_variance_and_a_resample_of_equal_points_count_as_zero():
+    x, Z = data()
+    members, counts = split(x, 4)
+    for got in (
+        solve(1e-20 * Z, members, counts, least=1e-38),
+        solve(Z, np.full_like(members, 7), counts, np.full((1, len(Z)), 7)),
+    ):
+        assert not any(a.any() for a in got)
