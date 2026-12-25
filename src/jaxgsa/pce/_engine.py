@@ -788,8 +788,14 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
     Cholesky factor for :func:`hat_diagonal`, and :func:`r_pivot_share`
     reads the rank diagnostic off it.
 
+    The solve runs on ``Y`` without its mean, and the mean is put back exactly.
+    The rounding error of the factorization is multiplied by the size of the
+    right-hand side. Without this, a float32 output with an offset of 1e5 times
+    its spread moved ``S1`` and ``ST`` by up to 0.04.
+
     Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
+        Phi: Design matrix, shape ``(N, n_terms)``. Its first column is the
+            constant term: 1, or 0 in a padded row, where ``Y`` is 0 too.
         Y: Outputs, shape ``(N, M)``, one column per output slice, in the
             dtype of ``Phi``.
         ridge: Tikhonov parameter, at least 0, or ``None`` for the default of
@@ -802,10 +808,13 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
         share for the rank check (see :func:`resolve_ridge`).
     """
     n_terms = Phi.shape[1]
+    mean = jnp.sum(Y, axis=0) / jnp.sum(Phi[:, 0])
+    Y = Y - Phi[:, :1] * mean
     if ridge is None and Phi.dtype == jnp.float64:
         R0, z0 = qr_with_rhs(Phi, Y)
         lam, share = resolve_ridge(None, R0)
-        R, z = fold_ridge(R0, z0, lam)
+        # Y = mean * Phi[:, 0] has the right-hand side mean * R0[:, 0].
+        R, z = fold_ridge(R0, z0 + R0[:, :1] * mean, lam)
     else:
         lam, _ = resolve_ridge(ridge, jnp.zeros((1, 1), Phi.dtype))
         # The ridge rows go below Phi, with zero right-hand side rows.
@@ -813,6 +822,10 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
             jnp.concatenate([Phi, jnp.sqrt(lam) * jnp.eye(n_terms, dtype=Phi.dtype)], axis=0),
             jnp.concatenate([Y, jnp.zeros((n_terms, Y.shape[1]), dtype=Y.dtype)], axis=0),
         )
+        # Phi^T Phi = R^T R - lam * I here, so the mean has the right-hand side
+        # mean * (R[:, 0] - lam * R^-T e_0).
+        e_0 = jnp.eye(n_terms, 1, dtype=R.dtype)
+        z = z + (R[:, :1] - lam * solve_triangular(R, e_0, lower=False, trans=1)) * mean
         share = r_pivot_share(R)
     coefficients = solve_triangular(R, z, lower=False)
     return coefficients, R, lam, share
@@ -955,7 +968,13 @@ def loo_residuals(
     Returns:
         ``(loo, residuals)``, each ``(b, M)``.
     """
-    residuals = Y - Phi @ coefficients
+
+    def misfit(c: Array) -> Array:
+        # The constant term first: it takes the offset of Y away, so the sum
+        # over the other terms rounds at the size of the spread.
+        return (Y - Phi[:, :1] * c[:1]) - Phi @ c.at[0].set(0.0)
+
+    residuals = misfit(coefficients)
     # One leverage serves the shortcut and the margin test.
     raw = _raw_leverage(Phi, R.T)
     _, high = unit_clip_bounds(_LEVERAGE_CLIP, raw.dtype)
@@ -971,7 +990,7 @@ def loo_residuals(
     def with_fallback() -> Array:
         c2, R2, R_double = fallback()
         made = (margin < tiny) | (margin < (1.0 - _raw_leverage(Phi, R_double.T)) / 1.5)
-        loo2 = (Y - Phi @ c2) / (1.0 - hat_diagonal(Phi, R2.T))[:, None]
+        loo2 = misfit(c2) / (1.0 - hat_diagonal(Phi, R2.T))[:, None]
         return jnp.where(made[:, None], loo2, loo)
 
     # No row can be made by the ridge unless its margin is tiny, so a fit
