@@ -310,7 +310,7 @@ def test_bootstrap_refuses_counts_the_dtype_cannot_hold():
 
 
 def _exact_rule_draw(A, AB, BA, B, estimator):
-    """Lean's ``isDefined`` for one resample, read off the drawn outputs.
+    """The exact rule for one resample, read off the drawn outputs.
 
     Every comparison is exact equality of floats, so this is the exact-
     arithmetic rule: a variance is 0 when its values are all equal.
@@ -341,7 +341,7 @@ def _exact_rule_draw(A, AB, BA, B, estimator):
 @pytest.mark.parametrize("estimator", ESTIMATORS)
 @pytest.mark.parametrize("second", [False, True])
 def test_draws_are_nan_exactly_where_the_exact_rule_says(estimator, second):
-    """Every draw, for every estimator, has NaN exactly where Lean's rule does.
+    """Every draw, for every estimator, has NaN exactly where the exact rule does.
 
     The outputs are a 0/1 flag, so many resamples have an exact zero
     variance somewhere. Before the exact tests covered Janon-Monod and
