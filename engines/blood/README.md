@@ -29,7 +29,7 @@ source. There, `engine="blood"` raises an error that says so. It never changes t
 
 ## Methods
 
-Sobol indices, Borgonovo, PCE and HDMR fits and bootstraps, Shapley effects from both, HSIC, VKOGA, optimal
+Sobol indices, Morris, eFAST, Borgonovo, PCE and HDMR fits and bootstraps, Shapley effects from both, HSIC, VKOGA, optimal
 transport, rank and PAWN.
 Sobol, Borgonovo and PCE run in float32 or float64, as your outputs do. The others always calculate
 in float64. The kernels have their own random generator, so intervals and p-values agree with

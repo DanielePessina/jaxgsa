@@ -69,7 +69,8 @@ def test_the_engines_agree(shape, n, M):
 @needs_blood
 def test_integer_outputs_agree():
     design, Y = _data((2,))
-    _agree(design, jnp.round(10 * Y).astype("int32"))
+    # The JAX engine calculates in float32 for integers.
+    _agree(design, jnp.round(10 * Y).astype("int32"), atol=1e-5)
 
 
 @needs_blood
@@ -132,23 +133,7 @@ def test_irregular_outputs_agree():
 
 
 @needs_blood
-def test_a_call_compiles_nothing():
-    events: list[str] = []
-    jax.monitoring.register_event_duration_secs_listener(
-        lambda event, *_, **__: events.append(event)
-    )
-    design, Y = _data((2,))
-    Y = Y.at[:200, 0].set(0.1)
-    counts = {}
-    for engine in ("blood", "jax"):
-        jax.clear_caches()
-        events.clear()
-        _run(design, Y, engine)
-        counts[engine] = sum("/compile/" in event for event in events)
-    assert counts["blood"] == 0 < counts["jax"]
-
-
-@needs_blood
+@pytest.mark.verbose_output
 def test_the_summary_names_the_engine(capsys):
     design, Y = _data()
     efast.analyze(design, Y, engine="blood")

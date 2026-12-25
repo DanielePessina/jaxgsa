@@ -34,11 +34,11 @@ def given_data(module: Any, n: int, **options: Any) -> Callable[[Any], Any]:
     return lambda engine: module.analyze(PROBLEM, *data, key=0, verbose=False, engine=engine, **options)
 
 
-def sobol() -> Callable[[Any], Any]:
-    """Return a function of the engine that analyses a Sobol design."""
-    design = jaxgsa.sobol.sample(PROBLEM, base_n=2048, calc_second_order=False, seed=1, verbose=False)
+def designed(module: Any, n: int, **options: Any) -> Callable[[Any], Any]:
+    """Return a call of ``analyze`` on a design of ``module`` that takes the engine."""
+    design = module.sample(PROBLEM, n, seed=0, verbose=False)
     Y = jnp.asarray(model(np.asarray(design.samples)))
-    return lambda engine: jaxgsa.sobol.analyze(design, Y, n_bootstrap=200, key=0, verbose=False, engine=engine)
+    return lambda engine: module.analyze(design, Y, verbose=False, engine=engine, **options)
 
 
 def timed(call: Callable[[Any], Any], engine: str, repeats: int) -> tuple[float, dict[str, np.ndarray]]:
@@ -56,7 +56,9 @@ def main(repeats: int) -> None:
     """Compare every method."""
     small = {"max_centers": 80, "n_folds": 4, "n_outer": 64, "n_inner": 32, "n_variance": 1024}
     calls = {
-        "sobol": sobol(),
+        "sobol": designed(jaxgsa.sobol, 16384, n_bootstrap=200, key=0),
+        "morris": designed(jaxgsa.morris, 256, n_bootstrap=200, key=0),
+        "efast": designed(jaxgsa.efast, 1024),
         "borgonovo": given_data(jaxgsa.borgonovo, 2000, n_bootstrap=50),
         "pce": given_data(jaxgsa.pce, 1000, n_bootstrap=50),
         "shapley": given_data(jaxgsa.shapley, 1000, n_bootstrap=50),

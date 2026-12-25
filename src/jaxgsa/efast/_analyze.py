@@ -61,6 +61,7 @@ from jaxgsa._core.validation import (
     _layout_of,
     _zero_variance_mask,
     row_count_message,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.efast import _blood
@@ -303,7 +304,7 @@ def _mask_zero_slices(
     )
 
 
-def _warn_zero_variance_curves(no_variance: Array, *, stacklevel: int) -> None:
+def _warn_zero_variance_curves(no_variance: Array | np.ndarray, *, stacklevel: int) -> None:
     """Warn about the search curves whose indices are NaN for lack of variance.
 
     The flags come from the kernel itself (:func:`_compute_indices`). The
@@ -673,8 +674,8 @@ def analyze(
         _warn_zero_variance_curves(no_variance, stacklevel=_user_stacklevel())
 
     result = EFASTResult(
-        S1=jnp.asarray(S1),
-        ST=jnp.asarray(ST),
+        S1=to_device(S1),
+        ST=to_device(ST),
         problem=problem,
         invalid=invalid,
         omega_0=omega_0,

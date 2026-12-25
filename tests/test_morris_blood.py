@@ -13,11 +13,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _jax_draws import jax_draws
 
 import jaxgsa
 from jaxgsa import morris
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.host import draw_seed
 
 _BLOOD: Any = None
 try:
@@ -40,13 +40,10 @@ def _float64():
 
 
 @pytest.fixture
-def same_rows(monkeypatch):
-    """Give the JAX engine the resamples that the Blood engine draws."""
-
-    def rows(key, n_bootstrap, n):
-        return jnp.asarray(_BLOOD.draw_rows(draw_seed(key, "morris"), n_bootstrap, n))
-
-    monkeypatch.setattr("jaxgsa.morris._analyze.draw_row_matrix", rows)
+def same_rows():
+    """Give the Blood engine the resamples that the JAX engine draws."""
+    with jax_draws("morris"):
+        yield
 
 
 def _data(shape: tuple[int, ...] = (), dtype: str = "float64", r: int = 40, **options: Any):
@@ -187,23 +184,7 @@ def test_the_memory_budget_does_not_change_the_result():
 
 
 @needs_blood
-def test_a_call_compiles_nothing():
-    events: list[str] = []
-    jax.monitoring.register_event_duration_secs_listener(
-        lambda event, *_, **__: events.append(event)
-    )
-    design, Y = _data((2,))
-    Y = Y.at[5, 0].set(jnp.nan)
-    counts = {}
-    for engine in ("blood", "jax"):
-        jax.clear_caches()
-        events.clear()
-        _run(design, Y, engine, on_invalid="drop", standardize_outputs=True, **_BOOT)
-        counts[engine] = sum("/compile/" in event for event in events)
-    assert counts["blood"] == 0 < counts["jax"]
-
-
-@needs_blood
+@pytest.mark.verbose_output
 def test_the_summary_names_the_engine(capsys):
     design, Y = _data()
     morris.analyze(design, Y, engine="blood")

@@ -33,6 +33,13 @@ def _model(x: np.ndarray) -> np.ndarray:
 # Method, its options, then for each field the power of the output's unit it has.
 METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
     "sobol": ("sobol", BOOT, {"S1": 0, "ST": 0, "S2": 0, "S1_conf": 0, "variance": 2}),
+    "morris": ("morris", BOOT, {"mu": 1, "mu_star": 1, "sigma": 1, "mu_star_conf": 1}),
+    "morris-scaled": (
+        "morris",
+        BOOT | {"standardize_outputs": True},
+        {"mu": 0, "mu_star": 0, "sigma": 0, "mu_star_conf": 0},
+    ),
+    "efast": ("efast", {}, {"S1": 0, "ST": 0}),
     "borgonovo": ("borgonovo", BOOT, {"delta": 0, "S1": 0, "delta_conf": 0}),
     "pce": (
         "pce",
@@ -73,7 +80,7 @@ def test_very_large_outputs(name, dtype, exponent):
     module = getattr(jaxgsa, method)
     factor = 2.0**exponent
     with jax.enable_x64(True):
-        if method == "sobol":
+        if method in ("sobol", "morris", "efast"):
             design = module.sample(PROBLEM, 256, seed=0, verbose=False)
             data, Y = (design,), _model(np.asarray(design.samples))
         else:

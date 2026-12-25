@@ -37,7 +37,7 @@ from jaxgsa._core.entry import (
     prepare,
     require,
 )
-from jaxgsa._core.host import draw_seed
+from jaxgsa._core.host import resolve_key
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -53,7 +53,7 @@ from jaxgsa._core.validation import (
     _prepare_Y,
     _standardize_outputs,
     _validate_output,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.morris import _blood
@@ -683,7 +683,7 @@ def indices(
 
 def _reindex_after_drop(
     samples: MorrisSamples, keep: np.ndarray, xp: Any = jnp
-) -> tuple[Array, Array, Array]:
+) -> tuple[Any, Any, Any]:
     """Rebuild the elementary-effect bookkeeping against the compacted layout.
 
     Removing whole trajectories shifts every later block down, so the global
@@ -869,7 +869,7 @@ def analyze(
             warning runs under every ``on_invalid`` policy.
     """
     require_design(samples, MorrisSamples, "jaxgsa.morris.analyze", "jaxgsa.morris.sample")
-    key = draw_seed(key, "morris") if engine == "blood" else as_key(key, "morris")
+    key = resolve_key(key, "morris", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1069,13 +1069,13 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        confs = {name: jnp.asarray(value) for name, value in ends.items()}
+        confs = {name: to_device(value) for name, value in ends.items()}
         ctx.report_dropped_draws(named_draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
 
     result = MorrisResult(
-        mu=jnp.asarray(points["mu"]),
-        mu_star=jnp.asarray(points["mu_star"]),
-        sigma=jnp.asarray(points["sigma"]),
+        mu=to_device(points["mu"]),
+        mu_star=to_device(points["mu_star"]),
+        sigma=to_device(points["sigma"]),
         problem=samples.problem,
         invalid=invalid,
         mu_conf=confs["mu"],

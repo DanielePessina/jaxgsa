@@ -9,7 +9,7 @@ import numpy as np
 
 from jaxgsa._core.engines import host_outputs
 from jaxgsa._core.entry import Context
-from jaxgsa._core.host import Columns
+from jaxgsa._core.host import Columns, index_dtype
 
 _METHOD = "jaxgsa.efast.analyze"
 
@@ -37,7 +37,9 @@ def indices_from_outputs(
     if slice_zero is None:
         slice_zero = Columns.of(blood, Y).zero_variance()
     S1, ST = (
-        np.where(slice_zero, np.nan, a).T.reshape(*Y.shape[1:], D).astype(values.dtype, copy=False)
+        np.where(slice_zero, np.nan, a)
+        .T.reshape(*Y.shape[1:], D)
+        .astype(index_dtype(Y), copy=False)
         for a in (S1, ST)
     )
     return S1, ST, flat & ~slice_zero

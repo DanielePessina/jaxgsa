@@ -31,6 +31,9 @@ JOINT: dict[str, Any] = {"mode": "multivariate", "epsilon": 0.1}
 # A name, the module, its options, and the fields with intervals.
 METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     "sobol": ("sobol", {}, ("S1", "ST")),
+    "morris": ("morris", {}, ("mu", "mu_star", "sigma")),
+    "morris-scaled": ("morris", {"standardize_outputs": True}, ("mu", "mu_star", "sigma")),
+    "efast": ("efast", {}, ()),
     "borgonovo": ("borgonovo", {}, ("delta", "S1")),
     "pawn": ("pawn", {}, ("pawn",)),
     "rank": ("rank", {}, ("S1",)),
@@ -45,12 +48,14 @@ METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     "hsic": ("hsic", {}, ()),
 }
 
+RANDOM = [name for name in METHODS if name != "efast"]
+
 
 def _data(method: str, n: int = 256) -> tuple[tuple[Any, ...], np.ndarray]:
     """Return the first arguments of ``analyze`` and two outputs."""
     rng = np.random.default_rng(0)
-    if method == "sobol":
-        design = jaxgsa.sobol.sample(PROBLEM, n, seed=0, verbose=False)
+    if method in ("sobol", "morris", "efast"):
+        design = getattr(jaxgsa, method).sample(PROBLEM, n, seed=0, verbose=False)
         first, X = (design,), np.asarray(design.samples)
     else:
         X = rng.random((n, 3))
@@ -63,11 +68,15 @@ def _analyze(name: str, engine: str = "blood", count: int = 0, Y: Any = None, **
     method, options, _ = METHODS[name]
     first, outputs = _data(method)
     size = {"n_perms": count or 20} if method == "hsic" else {"n_bootstrap": count}
-    kwargs = {"key": 3, "verbose": False} | options | size | kwargs
+    kwargs = {"key": 3} | options | size | kwargs
+    if method == "efast":
+        kwargs = {name: kwargs[name] for name in kwargs if name not in ("key", "n_bootstrap")}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         module = getattr(jaxgsa, method)
-        return module.analyze(*first, outputs if Y is None else Y, engine=engine, **kwargs)
+        return module.analyze(
+            *first, outputs if Y is None else Y, engine=engine, verbose=False, **kwargs
+        )
 
 
 def _randomized(name: str) -> tuple[str, ...]:
@@ -120,7 +129,14 @@ def test_nothing_is_compiled_for_a_jax_key_or_irregular_outputs(name):
     assert _count_compiles(run) == 0
 
 
-@pytest.mark.parametrize("name", METHODS)
+@pytest.mark.parametrize("name", ["morris", "sobol", "pawn", "pce"])
+def test_nothing_is_compiled_when_rows_are_dropped(name):
+    _, Y = _data(METHODS[name][0])
+    Y[5, 0] = np.nan
+    assert _count_compiles(lambda: _analyze(name, count=5, Y=Y, on_invalid="drop")) == 0
+
+
+@pytest.mark.parametrize("name", RANDOM)
 def test_a_key_sets_the_draws(name):
     keys = (3, jax.random.key(3), np.int64(3), 4)
     # The p-values are fractions of the count, and they are all near 0 for the outputs of _data.
@@ -134,7 +150,7 @@ def test_a_key_sets_the_draws(name):
         assert not np.allclose(getattr(other, field), want, rtol=1e-6, atol=1e-7)
 
 
-@pytest.mark.parametrize("name", ["borgonovo", "pawn", "rank", "ot", "hsic"])
+@pytest.mark.parametrize("name", ["morris", "borgonovo", "pawn", "rank", "ot", "hsic"])
 def test_the_memory_budget_does_not_change_the_draws(name):
     with jax.enable_x64(True):
         want = _analyze(name, count=8)
@@ -149,7 +165,7 @@ def test_the_memory_budget_does_not_change_the_draws(name):
 
 
 # HSIC has no intervals, and Sobol with Blood does not keep its draws.
-@pytest.mark.parametrize("name", [name for name in METHODS if name not in ("hsic", "sobol")])
+@pytest.mark.parametrize("name", [name for name in RANDOM if name not in ("hsic", "sobol")])
 def test_the_bootstrap_draws_have_the_distribution_of_the_jax_draws(name):
     """The other files compare the intervals that both engines read off the same draws."""
     count = 60 if name in ("vkoga", "ot-joint") else 1000

@@ -7,6 +7,7 @@ their measures, on the sample and on resamples of its trajectories.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 
@@ -34,7 +35,7 @@ def _standard_deviations(ctx: Context, values: np.ndarray) -> tuple[np.ndarray, 
 
 def measures(
     ctx: Context,
-    Y: np.ndarray,
+    Y: Any,
     idx_after: np.ndarray,
     idx_before: np.ndarray,
     delta: np.ndarray,
