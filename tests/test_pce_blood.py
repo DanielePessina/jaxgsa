@@ -65,6 +65,40 @@ def test_same_result(dtype, shape):
 
 @needs_blood
 @pytest.mark.parametrize(
+    ("n", "options"),
+    [(300, {}), (300, {"ridge": 1e-3}), (300, {"order": 6}), (12, {"fit_ratio": 1.0})],
+    ids=["default", "ridge", "order-6", "qr"],
+)
+@pytest.mark.parametrize("shape", [(), (4,)])
+@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
+def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
+    """The refits lost the digits of the offset. A draw was wrong by 0.07 at an offset of 1e5.
+
+    With 12 rows, JAX refits every resample by QR.
+    """
+    with jax.enable_x64(True):
+        X, Y = _data(shape, "float32", n=n)
+        Y = Y + jnp.float32(offset)
+        kwargs: dict[str, Any] = {"n_bootstrap": 20, "key": 0, "keep_replicates": True} | options
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            exact, got = (
+                pce.analyze(
+                    PROBLEM, X.astype(d), Y.astype(d), engine=engine, verbose=False, **kwargs
+                )
+                for engine, d in (("jax", "float64"), ("blood", "float32"))
+            )
+    for name in ("S1", "ST"):
+        for a, b in (
+            (getattr(exact, f"{name}_conf"), getattr(got, f"{name}_conf")),
+            (exact.ci.replicates[name], got.ci.replicates[name]),
+        ):
+            # An order-6 fit in JAX has the same error of 8e-5 in float32.
+            np.testing.assert_allclose(b, a, rtol=0, atol=1e-4, err_msg=name)
+
+
+@needs_blood
+@pytest.mark.parametrize(
     "options",
     [
         {"order": 1},
