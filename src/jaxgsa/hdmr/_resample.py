@@ -86,6 +86,12 @@ def build_basis(X_n: Array, c2: Array, beta2: Array, *, n_intervals: int) -> Arr
     return jnp.concatenate([B1.reshape(N, -1), B2.transpose(0, 2, 1).reshape(N, -1)], axis=1)
 
 
+@partial(jax.jit, static_argnames=("n_intervals",))
+def build_first_order_basis(X_n: Array, *, n_intervals: int) -> Array:
+    """Return the first ``P`` columns of :func:`build_basis`, for an order-1 fit."""
+    return _build_B1(X_n, n_intervals).reshape(X_n.shape[0], -1)
+
+
 def refit(
     rows: Array,
     B: Array,

@@ -29,7 +29,8 @@ source. There, `engine="blood"` raises an error that says so. It never changes t
 
 ## Methods
 
-Sobol indices, Borgonovo, PCE and HDMR bootstraps, HSIC, VKOGA, optimal transport, rank and PAWN.
+Sobol indices, Borgonovo, PCE and HDMR bootstraps, Shapley effects from both, HSIC, VKOGA, optimal
+transport, rank and PAWN.
 Sobol, Borgonovo and PCE run in float32 or float64, as your outputs do. The others always calculate
 in float64. Sobol bootstrap intervals use another random generator than jaxgsa, so they agree
 statistically and not digit by digit.
@@ -60,6 +61,7 @@ build for this computer, `uv sync` in the jaxgsa folder uses the library. Run bo
 ```sh
 uv run pytest engines/blood/tests -c engines/blood/pytest.ini
 uv run pytest tests/test_*_blood.py
+(cd engines/blood/kernels && blood test)        # unit tests of single functions
 uv run python engines/blood/bench/compare.py    # times and differences of both engines
 ```
 
@@ -67,12 +69,13 @@ uv run python engines/blood/bench/compare.py    # times and differences of both 
 |---|---|
 | `kernels/rows.blood`, `point.blood`, `boot.blood` | Vector loops, Sobol estimates and bootstrap |
 | `kernels/kde.blood`, `borgonovo.blood` | Densities on an even grid, delta and S1 |
-| `kernels/pce.blood`, `blas.blood` | PCE refits by Cholesky, and the BLAS and LAPACK calls |
-| `kernels/hdmr.blood` | Order-2 HDMR refits from one Gram matrix per resample |
+| `kernels/pce.blood`, `blas.blood` | PCE refits by Cholesky with their Shapley effects, and the BLAS and LAPACK calls |
+| `kernels/hdmr.blood` | Order-1 and order-2 HDMR refits from one Gram matrix per resample |
 | `kernels/hsic.blood` | HSIC from compressed kernels, permutation counts, total indices |
 | `kernels/vkoga.blood` | Choice of centres, ridge solves, evaluation of the surrogate |
 | `kernels/ot.blood` | Sinkhorn iterations, damped Newton steps, decreasing `epsilon` |
-| `kernels/rank.blood`, `pawn.blood` | One pass over the sorted sample per resample |
+| `kernels/ot1d.blood` | Univariate transport: one pass over the sorted output per resample |
+| `kernels/order.blood`, `rank.blood`, `pawn.blood` | Sorting rows; one pass over the sorted sample per resample |
 | `../../src/jaxgsa/_engines/blood/__init__.py` | The NumPy functions that jaxgsa calls |
 | `build.py`, `linux_cc.sh`, `hatch_build.py` | Library, float32 kernels, Linux linker, contents and tag of the wheel |
 

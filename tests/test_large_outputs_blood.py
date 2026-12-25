@@ -40,6 +40,8 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
         {"S1": 0, "ST_conf": 0, "S2_conf": 0, "coefficients": 1, "cv_rmse": 1},
     ),
     "hdmr": ("hdmr", BOOT, {"S": 0, "ST": 0, "S_conf": 0, "ST_conf": 0, "rmse": 1}),
+    "shapley": ("shapley", BOOT, {"Sh": 0, "Sh_conf": 0, "ST_conf": 0}),
+    "shapley-hdmr": ("shapley", BOOT | {"backend": "hdmr"}, {"Sh": 0, "Sh_conf": 0}),
     "hsic": ("hsic", {"key": 3, "n_perms": 20}, {"R2": 0, "T": 0, "p_values": 0}),
     "vkoga": (
         "vkoga",
@@ -47,6 +49,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
         {"S_TC": 0, "S_TU_conf": 0, "explained_variance": 0, "rmse": 1, "variance": 2},
     ),
     "ot": ("optimal_transport", BOOT | {"mode": "multivariate"}, {"ot": 0, "ot_conf": 0}),
+    "ot-univariate": ("optimal_transport", BOOT, {"ot": 0, "S1": 0, "ot_conf": 0}),
     "ot-raw": (
         "optimal_transport",
         BOOT | {"mode": "multivariate", "standardize_outputs": False},

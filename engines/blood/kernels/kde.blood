@@ -146,7 +146,7 @@ fn add_powers(power: [f64], ratio: [f64], mut lanes: [f64]) {
 
 /// The density of the samples `x` with bandwidth `h`, or zero everywhere when `h` is zero.
 fn density(x: [f64], h: f64, grid: Grid, mut w: Scratch, mut out: [f64]) {
-    for v in mut out { v = 0.0 }
+    out.fill(0.0)
     if !(h > 0.0) || x.len() == 0 { return }
     let inv = 1.0 / h
     let gap = grid.step * inv

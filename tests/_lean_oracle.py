@@ -1,6 +1,6 @@
-"""Run the jaxgsa_lean exact oracle on Saltelli design outputs.
+"""Run the exact Lean oracle on Saltelli design outputs.
 
-The oracle is a Lean 4 program in a sibling repository, ``jaxgsa_lean``
+The oracle is a Lean 4 program in a separate repository
 (``JaxgsaLean/Oracle/Main.lean``). It reads the expanded outputs and inputs of
 a Saltelli design as exact rationals, checks the Saltelli row pattern of the
 inputs, and evaluates the Lean definition of jaxgsa's Sobol pipeline
@@ -17,8 +17,8 @@ the harness builds the oracle modules, scans their sources for ``sorry``,
 imports. Any constant that depends on ``sorryAx`` or on an axiom other than
 ``propext``, ``Classical.choice`` and ``Quot.sound`` fails the test.
 
-The oracle repository is found at ``$JAXGSA_LEAN_DIR``, or at ``../jaxgsa_lean``
-next to this repository. If it or the ``lake`` tool is missing, the test is
+The oracle repository is found at ``$JAXGSA_LEAN_DIR``, or in its default folder
+next to this repository (see :func:`lean_dir`). If it or the ``lake`` tool is missing, the test is
 skipped, unless ``JAXGSA_REQUIRE_LEAN_ORACLE=1`` is set, in which case it fails.
 """
 
@@ -50,11 +50,11 @@ _audited: set[Path] = set()
 
 
 def lean_dir() -> Path:
-    """Return the jaxgsa_lean checkout this test uses.
+    """Return the checkout of the oracle repository that this test uses.
 
     Returns:
-        ``$JAXGSA_LEAN_DIR`` when set, else the ``jaxgsa_lean`` directory next to
-        this repository.
+        ``$JAXGSA_LEAN_DIR`` when set, else the default directory next to this
+        repository.
     """
     env = os.environ.get("JAXGSA_LEAN_DIR")
     if env:

@@ -158,7 +158,7 @@ pub fn borgonovo(y: [f64], n: u64, cols: u64, reps: u64, d: u64, rows: [i32], la
     let g = Delta { n, cols, reps, d, points, factor, tol, floor }
     let len = 2 * d + 2
     if !g.valid(y.len(), rows.len(), layout, classes.len(), counts) || out.len() != reps * cols * len { return 1 }
-    for v in mut out { v = 0.0 }
+    out.fill(0.0)
     // Each column is stored as its description, then its values.
     let span = COLUMN + n
     let columns: Vec<f64> = Vec.filled(cols * span, 0.0)

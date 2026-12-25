@@ -27,18 +27,10 @@ struct Ladder {
 
 fn ladder_of(y: [f64], class: [i32], d: u64) -> Ladder {
     let n = y.len()
-    let pairs: Vec<(f64, u64)> = []
-    for i in 0..n { pairs.push((y[i], i)) }
-    pairs.sort_by(|a: (f64, u64), b: (f64, u64)| {
-        let (u, i) = a
-        let (v, j) = b
-        let (left, right) = (u != u, v != v)
-        if u < v || (right && !left) { .Less } else if u > v || (left && !right) { .Greater } else if i < j { .Less } else { .Greater }
-    })
     let rows: Vec<u64> = []
     let ends: Vec<u64> = []
     let before: f64 = std.f64.NAN
-    for (v, i) in pairs {
+    for (v, i) in sorted_places(y) {
         if rows.len() > 0 && v != before { ends.push(rows.len()) }
         rows.push(i)
         before = v
@@ -69,8 +61,8 @@ fn draw_of(rows: [i32], class: [i32], d: u64, classes: u64) -> Draw {
 /// class, the gap is `|at size - below n|`, an exact integer.
 fn gaps(counts: [i64], class: [i32], ends: [u64], sizes: [i64], mut below: [i64], mut out: [i64]) {
     let n = counts.len().to_i64()
-    for v in mut below { v = 0 }
-    for v in mut out { v = 0 }
+    below.fill(0)
+    out.fill(0)
     let at: i64 = 0
     if ends.len() == 0 {
         // A row that was not drawn changes nothing, and a look at it does no harm.

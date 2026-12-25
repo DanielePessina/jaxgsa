@@ -13,16 +13,9 @@ struct Order {
     groups: u64
 }
 
-/// Sorts the sample by the input `x`. NaN comes last, and all NaN are ties, as in JAX.
+/// Sorts the sample by the input `x`. All NaN are ties, as in JAX.
 fn order_of(x: [f64]) -> Order {
-    let pairs: Vec<(f64, u64)> = []
-    for i in 0..x.len() { pairs.push((x[i], i)) }
-    pairs.sort_by(|a: (f64, u64), b: (f64, u64)| {
-        let (u, i) = a
-        let (v, j) = b
-        let (left, right) = (u != u, v != v)
-        if u < v || (right && !left) { .Less } else if u > v || (left && !right) { .Greater } else if i < j { .Less } else { .Greater }
-    })
+    let pairs = sorted_places(x)
     let rows: Vec<u64> = []
     let group: Vec<u64> = Vec.filled(x.len(), 0)
     let last: u64 = 0
@@ -30,7 +23,7 @@ fn order_of(x: [f64]) -> Order {
     for k in 0..pairs.len() {
         let (v, i) = pairs[k]
         rows.push(i)
-        if k > 0 && (v > before || (v != v && before == before)) { last += 1 }
+        if k > 0 && (v > before || (v.is_nan() && !before.is_nan())) { last += 1 }
         group[i] = last
         before = v
     }
@@ -73,10 +66,8 @@ fn suborders(orders: [Order], drawn: [i32], n: u64) -> Vec<u64> {
     for i in drawn { kept[i.to_u64()] = 1 }
     let next: Vec<u64> = []
     let all: Vec<u64> = Vec.filled(orders.len() * wide, 0)
-    let own: Vec<u64> = Vec.filled(wide, 0)
     for d in 0..orders.len() {
-        suborder(orders[d], drawn, kept, mut next, mut own.view_of_mut())
-        for j in 0..wide { all[d * wide + j] = own[j] }
+        suborder(orders[d], drawn, kept, mut next, mut all[d * wide..(d + 1) * wide])
     }
     all
 }
@@ -99,14 +90,14 @@ fn lag_sum(x: [f64]) -> f64 {
     total
 }
 
-/// LagRoom for one slice: the centred output by row of the sample, and in some order.
+/// Buffers for one slice: the centred output by row of the sample, and in some order.
 struct LagRoom { centred: Vec<f64>, row: Vec<f64> }
 
 /// The index of the output `y` for each input, over the rows `drawn` with their `orders`. NaN for a
 /// variance below `least`.
 fn slice_indices(y: [f64], least: f64, drawn: [i32], orders: [u64], mut w: LagRoom, mut out: [f64]) {
     let m = drawn.len()
-    let (low, high): (f64, f64) = (std.f64.INFINITY, -std.f64.INFINITY)
+    let (low, high): (f64, f64) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
     for j in 0..m {
         let v = y[drawn[j].to_u64()]
         w.row[j] = v
@@ -120,7 +111,7 @@ fn slice_indices(y: [f64], least: f64, drawn: [i32], orders: [u64], mut w: LagRo
     }
     let total = sum_squares(w.row, 0.0)
     if low == high || total / m.to_f64() < least {
-        for v in mut out { v = std.f64.NAN }
+        out.fill(std.f64.NAN)
         return
     }
     for j in 0..m { w.centred[drawn[j].to_u64()] = w.row[j] }

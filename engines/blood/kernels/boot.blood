@@ -23,7 +23,7 @@ fn Design.indices(g: Design) -> u64 { 2 * g.d + g.pairs() }
 /// `n` draws with replacement, two from each splitmix64 word, counted into `row`.
 @overflow(wrap)
 fn count_row(seed: u64, n: u64, mut row: [f64]) {
-    for i in 0..n { row[i] = 0.0 }
+    fill(mut row[0..n], 0.0)
     let x = seed
     for i in 0..(n + 1) / 2 {
         x += 0x9E3779B97F4A7C15
@@ -147,9 +147,9 @@ fn select(mut xs: [f64], k: u64) {
     let hi = xs.len() - 1
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        if xs[mid] < xs[lo] { swap(mut xs, mid, lo) }
-        if xs[hi] < xs[lo] { swap(mut xs, hi, lo) }
-        if xs[hi] < xs[mid] { swap(mut xs, hi, mid) }
+        if xs[mid] < xs[lo] { xs.swap(mid, lo) }
+        if xs[hi] < xs[lo] { xs.swap(hi, lo) }
+        if xs[hi] < xs[mid] { xs.swap(hi, mid) }
         let pivot = xs[mid]
         let i = lo
         let j = hi
@@ -157,7 +157,7 @@ fn select(mut xs: [f64], k: u64) {
             while xs[i] < pivot { i += 1 }
             while xs[j] > pivot { j -= 1 }
             if i <= j {
-                swap(mut xs, i, j)
+                xs.swap(i, j)
                 i += 1
                 if j == 0 { break }
                 j -= 1
@@ -165,13 +165,6 @@ fn select(mut xs: [f64], k: u64) {
         }
         if k <= j { hi = j } else if k >= i { lo = i } else { return }
     }
-}
-
-@inline
-fn swap(mut xs: [f64], i: u64, j: u64) {
-    let t = xs[i]
-    xs[i] = xs[j]
-    xs[j] = t
 }
 
 /// The linear-interpolation quantile, NumPy's default. Reorders `xs`.
@@ -236,7 +229,7 @@ fn draw_slices(y: [f64], g: Design, lo: u64, hi: u64, mean: [f64], r: u64, rb: u
             }
         }
         let c = counts[0..len * n]
-        Cblas.dgemm(101, 111, 111, len.to_i32(), width.to_i32(), n.to_i32(), 1.0, c, n.to_i32(), feats, width.to_i32(), 0.0, mut m.view_of_mut(), width.to_i32())
+        multiply(NO_TRANS, NO_TRANS, len, width, n, 1.0, c, n, feats, width, 0.0, mut m.view_of_mut(), width)
         std.tasks.par_for_chunks_mut(mut inv, r, |s: u64, mut part: [f64]| -> () {
             inverse_variance(y, g, lo + s, s, w, m, c, mut part[r0..r0 + len])
         })
@@ -279,7 +272,7 @@ pub fn bootstrap(y: [f64], n: u64, d: u64, st: u64, second: u32, r: u64, seed: u
     let q = g.indices()
     let rb = std.num.clamp(MATRIX / n, 1, r)
     let sb = std.num.clamp(MATRIX / (std.num.max(n, r) * g.features()), 1, st)
-    for x in mut stats { x = 0.0 }
+    stats.fill(0.0)
     let counts: Vec<f64> = Vec.filled(rb * n, 0.0)
     let lo: u64 = 0
     provide { std.tasks.PoolTasks, Cblas } {

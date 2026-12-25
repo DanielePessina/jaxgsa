@@ -44,55 +44,46 @@ _LIB = ct.CDLL(str(_LIBRARY))
 # makes them up to five times slower. This does not touch the OpenBLAS of numpy or SciPy.
 if hasattr(_LIB, "scipy_openblas_set_num_threads"):
     _LIB.scipy_openblas_set_num_threads(1)
-_Z, _U = ct.c_size_t, ct.c_uint64
-_REAL = {"gsa": ct.c_double, "gsa32": ct.c_float}
-for _name, _r in _REAL.items():
-    _p, _design_args = ct.POINTER(_r), [ct.POINTER(_r), _Z, _U, _U, _U, ct.c_uint32]
-    getattr(_LIB, f"{_name}_point").argtypes = [*_design_args, _p, _Z]
-    getattr(_LIB, f"{_name}_bootstrap").argtypes = [*_design_args, _U, _U, _r, _p, _Z, _p, _Z]
-    getattr(_LIB, f"{_name}_draws").argtypes = [*_design_args, _p, _Z, _p, _Z]
-    _ints = [a for c in (ct.c_int32, _U, ct.c_int32, ct.c_int64) for a in (ct.POINTER(c), _Z)]
-    getattr(_LIB, f"{_name}_borgonovo").argtypes = [
-        _p,
-        _Z,
-        _U,
-        _U,
-        _U,
-        _U,
-        *_ints,
-        _U,
-        _r,
-        _r,
-        _r,
-        _p,
-        _Z,
-    ]
-    _arrays = [a for c in (_r, _r, _r, ct.c_int32, ct.c_uint8) for a in (ct.POINTER(c), _Z)]
-    getattr(_LIB, f"{_name}_pce").argtypes = [*_arrays, _U, _U, _U, _U, _r, _p, _Z]
-_arrays = [a for c in (ct.c_double, ct.c_double, ct.c_int32) for a in (ct.POINTER(c), _Z)]
-_LIB.gsa_hsic.argtypes = [*_arrays, _U, _U, _U, _U, ct.c_double, ct.POINTER(ct.c_double), _Z]
-_D, _F = [ct.POINTER(ct.c_double), _Z], ct.c_double
-_LIB.gsa_vkoga_cv.argtypes = [
-    *_D,
-    *_D,
-    ct.POINTER(ct.c_int32),
-    _Z,
-    *_D,
-    *_D,
-    _U,
-    _U,
-    _U,
-    _F,
-    _F,
-    *_D,
-]
-_LIB.gsa_vkoga_fit.argtypes = [*_D, *_D, _U, _F, _F, _F, _F, ct.POINTER(ct.c_int32), _Z, *_D]
-_LIB.gsa_vkoga_eval.argtypes = [*_D, *_D, *_D, *_D, _U, _U, _F, *_D]
-_I = [ct.POINTER(ct.c_int32), _Z]
-_LIB.gsa_pawn.argtypes = [*_D, *_I, *_I, _U, _U, _U, *_D]
-_LIB.gsa_rank.argtypes = [*_D, *_D, *_I, _U, _U, _F, *_D]
-_LIB.gsa_ot.argtypes = [*_D, *_I, *_I, *_I, _U, _U, _U, _F, _F, *_D, *_D]
-_LIB.gsa_hdmr.argtypes = [*_arrays, _U, _U, _U, _U, _U, ct.c_double, ct.POINTER(ct.c_double), _Z]
+
+
+def _array(kind):
+    """Return the C types of an array argument: a pointer and a length."""
+    return [ct.POINTER(kind), ct.c_size_t]
+
+
+def _declare(prefix, real, signatures):
+    """Set the argument types of the kernels ``prefix_name``, whose numbers are ``real``."""
+    kinds = {
+        **{"F": _array(real), "I": _array(ct.c_int32), "L": _array(ct.c_int64)},
+        **{"U": _array(ct.c_uint64), "B": _array(ct.c_uint8)},
+        **{"f": [real], "u": [ct.c_uint64], "w": [ct.c_uint32]},
+    }
+    for name, signature in signatures.items():
+        getattr(_LIB, f"{prefix}_{name}").argtypes = [t for key in signature for t in kinds[key]]
+
+
+# One letter per argument. Arrays: F real, I int32, L int64, U uint64, B uint8. Numbers: f real,
+# u uint64, w uint32.
+_BOTH = {
+    "point": "FuuuwF",
+    "bootstrap": "FuuuwuufFF",
+    "draws": "FuuuwFF",
+    "borgonovo": "FuuuuIUILufffF",
+    "pce": "FFFIBuuuuufF",
+}
+_DOUBLE = {
+    "hdmr": "FFIuuuuufF",
+    "hsic": "FFIuuuufF",
+    "ot": "FIIIuuuffFF",
+    "ot1d": "FIIIuuuF",
+    "pawn": "FIIuuuF",
+    "rank": "FFIuufF",
+    "vkoga_cv": "FFIFFuuuffF",
+    "vkoga_eval": "FFFFuufF",
+    "vkoga_fit": "FFuffffIF",
+}
+_declare("gsa", ct.c_double, _BOTH | _DOUBLE)
+_declare("gsa32", ct.c_float, _BOTH)
 
 
 def _run(name, Y, d, second, *args):
@@ -233,7 +224,7 @@ def borgonovo(
     )
 
 
-def pce(Q, R0, Y, rows, active, *, ridge=None):
+def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
     """Refit a polynomial chaos expansion on row resamples and return the indices of each refit.
 
     Args:
@@ -243,14 +234,17 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         rows: Sample rows of each resample, ``(R, N)``.
         active: Whether each term holds each input, ``(P, D)``.
         ridge: Tikhonov parameter, or None for jaxgsa's default rule.
+        second: Whether to return ``S2``, by far the largest array for many inputs.
 
     Returns:
-        ``(S1, ST, S2, share, ratio, margin)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M, D,
-        D)``, ``(R,)``, ``(R,)`` and ``(R,)``. ``share`` is the smallest pivot share of the design
-        and ``ratio`` the largest change of a total index when the ridge doubles. ``margin`` is a
-        lower bound on the smallest eigenvalue of ``Q' diag(w) Q``. Refit a resample by QR when
-        its margin is not above 1e-7 in float64 or 3e-5 in float32. A NaN margin, with NaN in the
-        rest, asks for that too.
+        ``(S1, ST, S2, share, ratio, margin, Sh)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M,
+        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``S2`` is None without
+        ``second``. ``Sh`` holds the Shapley effects:
+        the variance of each term, split equally between its inputs. ``share`` is the smallest
+        pivot share of the design and ``ratio`` the largest change of a total index when the ridge
+        doubles. ``margin`` is a lower bound on the smallest eigenvalue of ``Q' diag(w) Q``.
+        Refit a resample by QR when its margin is not above 1e-7 in float64 or 3e-5 in float32. A
+        NaN margin, with NaN in the rest, asks for that too.
     """
     Y = _columns(Y)
     Q, R0 = (np.ascontiguousarray(a, dtype=Y.dtype) for a in (Q, R0))
@@ -261,30 +255,33 @@ def pce(Q, R0, Y, rows, active, *, ridge=None):
         raise ValueError(
             f"shapes do not fit: Q {Q.shape}, R0 {R0.shape}, Y {Y.shape}, rows {rows.shape}, P={p}"
         )
-    out = np.empty((r, m * (2 * d + d * d) + 3), Y.dtype)
-    _call("pce", Y, Q, R0, rows, active, n, p, m, d, float("nan") if ridge is None else ridge, out)
-    s1, st, s2 = (out[:, i * m * d : (i + 1) * m * d if i < 2 else -3] for i in range(3))
+    out = np.empty((r, m * d * (3 + d * second) + 3), Y.dtype)
+    lam = float("nan") if ridge is None else ridge
+    _call("pce", Y, Q, R0, rows, active, n, p, m, d, second, lam, out)
+    s1, st, sh, s2 = np.split(out[:, :-3], np.array([1, 2, 3]) * m * d, axis=1)
     return (
         s1.reshape(r, m, d),
         st.reshape(r, m, d),
-        s2.reshape(r, m, d, d),
+        s2.reshape(r, m, d, d) if second else None,
         out[:, -3],
         out[:, -2],
         out[:, -1],
+        sh.reshape(r, m, d),
     )
 
 
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
-    """Refit an order-2 HDMR expansion on row resamples and return the indices of each refit.
+    """Refit an HDMR expansion on row resamples and return the indices of each refit.
 
-    It runs in float64.
+    It has order 1 or 2, and runs in float64.
 
     Args:
         B: Bases of every row from jaxgsa's ``build_basis``, ``(N, P + pairs * m1**2)`` with
-            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``.
+            ``m1 = n_intervals + 3`` and ``P = m1 * inputs``. Only the first ``P`` columns give
+            an order-1 fit, whose terms are the inputs.
         Y: Outputs ``(N, M)``.
         rows: Sample rows of each resample, ``(R, N)``.
-        inputs: Number of inputs, at least 2.
+        inputs: Number of inputs.
         n_intervals: B-spline intervals per input.
         max_iter: Most backfitting sweeps.
         ridge: Relative Tikhonov ridge.
@@ -297,14 +294,12 @@ def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
     """
     Y, B = (np.ascontiguousarray(a, dtype=np.float64) for a in (Y, B))
     rows = np.ascontiguousarray(rows, dtype=np.int32)
-    m1, terms = n_intervals + 3, inputs * (inputs + 1) // 2
+    m1 = n_intervals + 3
+    pairs = 0 if B.shape[1] == m1 * inputs else inputs * (inputs - 1) // 2
+    terms = inputs + pairs
     n, m = Y.shape
     r = rows.shape[0]
-    if (
-        inputs < 2
-        or B.shape != (n, m1 * inputs + m1**2 * (terms - inputs))
-        or rows.shape != (r, n)
-    ):
+    if inputs < 1 or B.shape != (n, m1 * inputs + m1**2 * pairs) or rows.shape != (r, n):
         raise ValueError(
             f"shapes do not fit: B {B.shape}, Y {Y.shape}, rows {rows.shape}, inputs={inputs}"
         )
@@ -486,6 +481,34 @@ def ot(Z, rows, classes, counts, *, epsilon, max_iter, tol, workers=None):
         scale,
     )
     return *out, scale
+
+
+def ot1d(Y, rows, classes, counts):
+    """Return the optimal-transport indices of each output, by joining equal quantiles.
+
+    Args:
+        Y: Outputs, ``(N, S)``, whose squares neither overflow nor vanish. The kernel runs in
+            float64.
+        rows: Rows of each resample, ``(R, N)``.
+        classes: Members of each class as rows of ``Y``, ``(R, D, M, P)``, padded with any row.
+            The classes of one input split the resample.
+        counts: Members per class, ``(R, D, M)``.
+
+    Returns:
+        ``(total, advective, diffusive, degenerate)``: three arrays ``(R, S, D)`` and, ``(R, S)``,
+        whether the output has no variance in the resample. Its indices are then 0, or NaN if the
+        output has a non-finite value.
+    """
+    rows, classes, counts = (np.ascontiguousarray(a, np.int32) for a in (rows, classes, counts))
+    if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Y.shape[0]):
+        raise ValueError(
+            f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, "
+            f"classes {classes.shape}, counts {counts.shape}"
+        )
+    r, d, m = counts.shape
+    out = np.empty((r, Y.shape[1], 3 * d + 1))
+    _call("ot1d", _rows(Y), rows, classes, counts, Y.shape[0], d, m, out)
+    return *(out[..., i * d : (i + 1) * d] for i in range(3)), out[..., -1] != 0
 
 
 def rank(X, Y, rows):
