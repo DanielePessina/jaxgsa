@@ -146,13 +146,14 @@ def draw_order(key: Any, n: int) -> Array:
     """Draw a permutation of ``range(n)`` from one entry of :func:`shuffle_keys`.
 
     Returns:
-        ``jax.random.permutation(k, n)`` for the key ``k`` of the draw, as
-        ``int32``, shape ``(n,)``.
+        ``jax.random.permutation(k, n)`` for the key ``k`` of the draw,
+        shape ``(n,)``.
     """
     if key.dtype != jnp.uint32 or key.ndim != 2:
         return jax.random.permutation(key, n)
-    # The same sorts by random bits. The splits between them are already made.
-    items = jnp.arange(n, dtype=jnp.int32)
+    # The same sorts by random bits. The splits between them are already made. The items
+    # have JAX's default integer type: under x64, int32 makes `rank` 40% slower.
+    items = jnp.arange(n)
     for i in range(_shuffle_rounds(n)):
         word = jax.random.wrap_key_data(key[i], impl="threefry2x32")
         _, items = jax.lax.sort_key_val(jax.random.bits(word, (n,), jnp.uint32), items)
