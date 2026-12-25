@@ -90,7 +90,6 @@ from jaxgsa._core.validation import (
     _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_mask,
-    to_device,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.rank import _blood
@@ -799,7 +798,7 @@ def analyze(
         s1_conf = _hull(confs["S1"], corrected_confs["S1"])
 
     result = RankResult(
-        S1=to_device(ctx.squeeze(s1_3d)),
+        S1=ctx.to_device(ctx.squeeze(s1_3d)),
         S1_conf=s1_conf,
         problem=problem,
         invalid=invalid,

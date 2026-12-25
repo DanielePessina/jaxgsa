@@ -99,7 +99,7 @@ from jaxgsa._core.partition import _extract_categorical_codes
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output, to_device
+from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pawn import _blood
 from jaxgsa.pawn._result import PAWNResult
@@ -1306,17 +1306,17 @@ def analyze(
             keep_replicates=keep_replicates,
         )
         if keep_replicates:
-            ci = dataclasses.replace(ci, replicates={"pawn": to_device(draws_sq)})
-        pawn_conf = to_device(confs["pawn"])
+            ci = dataclasses.replace(ci, replicates={"pawn": ctx.to_device(draws_sq)})
+        pawn_conf = ctx.to_device(confs["pawn"])
 
-    pawn_out = to_device(ctx.squeeze(pawn_3d))
+    pawn_out = ctx.to_device(ctx.squeeze(pawn_3d))
 
     result = PAWNResult(
         pawn=pawn_out,
         pawn_conf=pawn_conf,
         # Constant across the output axes (bin occupancy never reads Y);
         # broadcast to pawn's shape so the exported dataset aligns the two.
-        n_valid_classes=to_device(np.broadcast_to(n_valid_classes_per_param, pawn_out.shape)),
+        n_valid_classes=ctx.to_device(np.broadcast_to(n_valid_classes_per_param, pawn_out.shape)),
         problem=problem,
         invalid=invalid,
         ci=ci,

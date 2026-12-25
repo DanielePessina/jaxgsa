@@ -34,6 +34,7 @@ __all__ = [
     "dropped_draws",
     "interval_ends",
     "nan_mean",
+    "placed",
     "put",
     "readable",
     "seed_key",
@@ -99,13 +100,24 @@ def put(values: Any, like: Any = None) -> Array:
     Args:
         values: The values. Their dtype must be one that JAX keeps. A JAX array comes
             back as it is.
-        like: An array whose placement the result gets. Only a committed JAX array
-            has one; the result is otherwise free to move.
+        like: An array whose device the result gets. Only a committed JAX array on one
+            device has one; the result is otherwise free to move.
     """
     if isinstance(values, jax.Array):
         return values
-    committed = isinstance(like, jax.Array) and getattr(like, "committed", False)
-    return jax.device_put(values, like.sharding if committed else None)
+    return jax.device_put(values, next(iter(like.devices())) if _is_placed(like) else None)
+
+
+def _is_placed(a: Any) -> bool:
+    """Return whether ``a`` is a JAX array that the caller put on one device."""
+    if not isinstance(a, jax.Array) or isinstance(a, Tracer):
+        return False
+    return bool(getattr(a, "committed", False)) and len(a.devices()) == 1
+
+
+def placed(*arrays: Any) -> Any:
+    """Return the first array that has a device for :func:`put`, or ``None``."""
+    return next((a for a in arrays if _is_placed(a)), None)
 
 
 @dataclass(frozen=True)

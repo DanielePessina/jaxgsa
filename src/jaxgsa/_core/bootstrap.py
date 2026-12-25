@@ -490,6 +490,7 @@ def ci_array(
     *,
     conf_level: float,
     ci_method: Literal["quantile", "gaussian"],
+    like: Any = None,
 ) -> Array:
     """Return the interval of :func:`_bootstrap_ci_endpoints` as one array.
 
@@ -501,6 +502,8 @@ def ci_array(
         draws: Draws with the resample axis first.
         conf_level: Two-sided confidence level.
         ci_method: Endpoint rule.
+        like: An array whose device the interval of NumPy draws goes to, see
+            :func:`jaxgsa._core.cpu.put`.
 
     Returns:
         ``[lower, upper]``, shape ``(2, *estimate.shape)``.
@@ -508,7 +511,7 @@ def ci_array(
     found = cpu.views(estimate, draws)
     if found is not None:
         ends = cpu.interval_ends(*found, conf_level=conf_level, ci_method=ci_method)
-        return cpu.put(ends, like=draws)
+        return cpu.put(ends, like=cpu.placed(draws, like))
     # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
     alpha = (1.0 - conf_level) / 2.0
     if ci_method == "quantile":
@@ -527,6 +530,7 @@ def interval(
     method: Literal["quantile", "gaussian"],
     n_bootstrap: int,
     keep_replicates: bool,
+    like: Any = None,
 ) -> tuple[dict[str, Array], CIInfo]:
     """Turn named point estimates and bootstrap draws into ``*_conf`` arrays and a ``CIInfo``.
 
@@ -569,6 +573,8 @@ def interval(
         n_bootstrap: Number of bootstrap resamples drawn, as recorded on the
             returned ``CIInfo`` (see the contract above).
         keep_replicates: Whether ``ci.replicates`` carries ``draws``.
+        like: An array whose device NumPy draws go to, see
+            :func:`jaxgsa._core.cpu.put`.
 
     Returns:
         ``(conf, ci)``. ``conf`` maps each name in ``points`` to a
@@ -577,14 +583,16 @@ def interval(
         :class:`~jaxgsa._core.result.CIInfo` to store on the result.
     """
     conf = {
-        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method)
+        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method, like=like)
         for name in points
     }
     ci = CIInfo(
         level=level,
         method=method,
         n_bootstrap=n_bootstrap,
-        replicates={n: cpu.put(v) for n, v in draws.items()} if keep_replicates else None,
+        replicates={n: cpu.put(v, like=like) for n, v in draws.items()}
+        if keep_replicates
+        else None,
     )
     return conf, ci
 

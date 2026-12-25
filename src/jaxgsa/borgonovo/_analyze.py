@@ -98,7 +98,6 @@ from jaxgsa._core.validation import (
     _reshape_without_copy,
     _validate_output,
     _zero_variance_mask,
-    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.borgonovo import _blood
@@ -1443,7 +1442,7 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        delta_conf, S1_conf = (to_device(confs[name]) for name in ("delta", "S1"))
+        delta_conf, S1_conf = (ctx.to_device(confs[name]) for name in ("delta", "S1"))
     else:
         delta = d_hat
 
@@ -1480,9 +1479,9 @@ def analyze(
         _warn_conf_out_of_range(problem, delta_conf, allow_non_finite=propagated)
 
     result = BorgonovoResult(
-        delta=to_device(ctx.squeeze(delta)),
+        delta=ctx.to_device(ctx.squeeze(delta)),
         delta_conf=delta_conf,
-        S1=to_device(ctx.squeeze(S1)),
+        S1=ctx.to_device(ctx.squeeze(S1)),
         S1_conf=S1_conf,
         problem=problem,
         invalid=invalid,

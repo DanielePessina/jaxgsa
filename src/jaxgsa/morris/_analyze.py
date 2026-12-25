@@ -54,7 +54,6 @@ from jaxgsa._core.validation import (
     _prepare_Y,
     _standardize_outputs,
     _validate_output,
-    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.morris import _blood
@@ -1061,13 +1060,13 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        confs = {name: to_device(value) for name, value in ends.items()}
+        confs = {name: ctx.to_device(value) for name, value in ends.items()}
         ctx.report_dropped_draws(named_draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE)
 
     result = MorrisResult(
-        mu=to_device(points["mu"]),
-        mu_star=to_device(points["mu_star"]),
-        sigma=to_device(points["sigma"]),
+        mu=ctx.to_device(points["mu"]),
+        mu_star=ctx.to_device(points["mu_star"]),
+        sigma=ctx.to_device(points["sigma"]),
         problem=samples.problem,
         invalid=invalid,
         mu_conf=confs["mu"],

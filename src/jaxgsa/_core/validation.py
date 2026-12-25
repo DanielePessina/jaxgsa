@@ -115,7 +115,7 @@ def _validate_x(problem: Problem, X: AnyArray) -> None:
         )
 
 
-def to_device(a: object) -> Array:
+def to_device(a: object, *, like: Any = None) -> Array:
     """Bring an array-like onto the device without compiling a copy.
 
     ``jnp.asarray`` on a NumPy array stages a small compiled program
@@ -126,6 +126,8 @@ def to_device(a: object) -> Array:
 
     Args:
         a: Anything ``jnp.asarray`` accepts.
+        like: An array whose device a NumPy array goes to, see
+            :func:`jaxgsa._core.cpu.put`. ``None`` means the default device.
 
     Returns:
         The array on the device, in the dtype ``jnp.asarray`` would give it.
@@ -136,7 +138,7 @@ def to_device(a: object) -> Array:
         target = jax.dtypes.canonicalize_dtype(a.dtype)
         if target != a.dtype:
             a = np.asarray(a, dtype=target)
-        return jax.device_put(a)
+        return cpu.put(a, like=like)
     return jnp.asarray(a)
 
 

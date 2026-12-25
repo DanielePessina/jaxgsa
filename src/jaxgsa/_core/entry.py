@@ -395,8 +395,12 @@ class Context:
     def interval(self, points: Mapping[str, Any], draws: Mapping[str, Any], **options: Any) -> Any:
         """Call :func:`jaxgsa._core.bootstrap.interval`, or its NumPy version for this engine."""
         if self.blood is None:
-            return bootstrap.interval(points, draws, **options)
+            return bootstrap.interval(points, draws, like=cpu.placed(self.Y, self.X), **options)
         return host.interval(self.blood, points, draws, **options)
+
+    def to_device(self, value: Any) -> Array:
+        """Bring one result field to the device of the data, if the caller chose one."""
+        return to_device(value, like=cpu.placed(self.Y, self.X))
 
     def mean_of_draws(self, draws: Any) -> Any:
         """Return the mean over the resamples, the first axis, without the NaN draws."""

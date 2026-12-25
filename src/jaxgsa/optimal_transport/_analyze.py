@@ -106,7 +106,6 @@ from jaxgsa._core.validation import (
     _standardize_outputs,
     _validate_output,
     _zero_variance_stats,
-    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.optimal_transport import _blood
@@ -2028,7 +2027,7 @@ def analyze(
         above_dummy = xp.maximum(hats["ot"] - ot_dummy, 0.0)
 
     def _device(arr: Any) -> Any:
-        return None if arr is None else to_device(arr)
+        return None if arr is None else ctx.to_device(arr)
 
     result = OTResult(
         ot=_device(hats["ot"]),
