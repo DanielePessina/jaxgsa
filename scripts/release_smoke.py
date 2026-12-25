@@ -24,7 +24,8 @@ def check_engine(expected: str) -> None:
     problem = jaxgsa.Problem.from_dict({"x1": (-1.0, 1.0), "x2": (-1.0, 1.0)})
     X = jnp.asarray(jaxgsa.sampling.monte_carlo(problem, 512, seed=3))
     Y = X[:, 0] + 2 * X[:, 1]
-    assert not any(name.startswith("jaxgsa._engines") for name in sys.modules)
+    # The import of jaxgsa loads the engine, or stays silent without it.
+    assert ("jaxgsa._engines.blood" in sys.modules) == (expected == "engine")
     want = jaxgsa.borgonovo.analyze(problem, X, Y, engine="jax", verbose=False)
     if expected == "pure":
         try:

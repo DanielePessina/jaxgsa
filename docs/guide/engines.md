@@ -35,8 +35,9 @@ result = jaxgsa.borgonovo.analyze(
 
 `engine="jax"` is the default. If this installation has no compiled engine, or
 the engine does not load on this computer, `engine="blood"` raises an
-`ImportError` that says so. It never changes to JAX by itself. jaxgsa loads the
-engine only when you use it.
+`ImportError` that says so. It never changes to JAX by itself. `import jaxgsa`
+loads the engine if it can, which takes a few milliseconds. If it cannot, the
+import still works and gives no message.
 
 ## What the engine runs
 

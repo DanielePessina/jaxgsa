@@ -1,18 +1,30 @@
 """Find the optional compiled engines behind ``engine="blood"``.
 
-jaxgsa imports an engine on first use. So a library that is missing or does
-not fit this computer affects neither ``import jaxgsa`` nor ``engine="jax"``.
+``import jaxgsa`` loads them with :func:`preload_engines`, so that the first call
+does not wait for it. A library that is missing or does not fit this computer
+affects neither ``import jaxgsa`` nor ``engine="jax"``.
 """
 
 from __future__ import annotations
 
 import platform
 import sys
+from contextlib import suppress
 from importlib import import_module
 from types import ModuleType
 
 # The module of each engine name. An engine can move to its own package with a change here.
 _ENGINES = {"blood": "jaxgsa._engines.blood"}
+
+
+def preload_engines() -> None:
+    """Import every engine that works here, and ignore the others.
+
+    :func:`load_engine` imports a failed engine again, so its error has the reason.
+    """
+    for module in _ENGINES.values():
+        with suppress(Exception):  # a broken library can raise anything
+            import_module(module)
 
 
 def load_engine(name: str, method: str) -> ModuleType:
