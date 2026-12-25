@@ -63,7 +63,12 @@ pub fn basis(x: [f64], centre: [f64], width: [f64], alpha: [f64], beta: [f64], d
 
 /// Writes the transpose of `from`, `(n, m)`, to `to`, whose rows start every `step` values.
 fn transpose(from: [f64], n: u64, m: u64, step: u64, mut to: [f64]) {
-    for i in 0..n { for j in 0..m { to[j * step + i] = from[i * m + j] } }
+    // Blocks of 32 rows keep the lines of `to` in the cache.
+    for block in 0..(n + 31) / 32 {
+        for j in 0..m {
+            for i in block * 32..std.num.min(n, block * 32 + 32) { to[j * step + i] = from[i * m + j] }
+        }
+    }
 }
 
 /// Replaces the columns of a matrix, given as the rows of `a`, `(p, n)`, by their Householder
@@ -188,7 +193,8 @@ pub fn pce_fit(y: [f64], phi: [f64], active: [u8], n: u64, p: u64, m: u64, d: u6
         }
     }
     let b: Vec<f64> = Vec.filled(m * n, 0.0)
-    for i in 0..n { for j in 0..m { b[j * n + i] = y[i * m + j] - mean[j] } }
+    transpose(y, n, m, n, mut b.view_of_mut())
+    for j in 0..m { for i in 0..n { b[j * n + i] -= mean[j] } }
     let r: Vec<f64> = Vec.filled(p * p, 0.0)
     let z: Vec<f64> = Vec.filled(p * m, 0.0)
     provide { Cblas } {

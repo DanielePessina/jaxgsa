@@ -86,8 +86,13 @@ def fit(
     ridge: float | None = None,
     fit_ratio: float = 0.5,
     second: bool = True,
+    factors: bool = True,
 ) -> Fit:
-    """Fit the expansion on the full sample. The arguments are those of ``_fit_pce_core``."""
+    """Fit the expansion on the full sample.
+
+    The other arguments are those of ``_fit_pce_core``. :func:`bootstrap_indices` needs a
+    fit with ``factors``, which take about as long as the fit itself.
+    """
     work = np.dtype(jnp.result_type(X.dtype, Y_3d.dtype))
     if not np.issubdtype(work, np.floating):
         work = np.dtype(jnp.result_type(float))
@@ -96,7 +101,14 @@ def fit(
     order = host._auto_order(D, N, order, fit_ratio)
     multi_index = build_multi_index(D, order)
     Phi = _design_matrix(blood, problem, X, multi_index, order)
-    fields = blood.pce_fit(Phi, Y_3d.reshape(N, -1), multi_index > 0, ridge=ridge, second=second)
+    fields = blood.pce_fit(
+        Phi,
+        Y_3d.reshape(N, -1),
+        multi_index > 0,
+        ridge=ridge,
+        second=second,
+        factors=factors,
+    )
     return Fit(Y_3d, Phi, multi_index, order, ridge, _with_slices(fields, Y_3d.shape[1:]))
 
 
@@ -150,7 +162,12 @@ def bootstrap_indices(
             Y = values[rows[r]]
             scale = scale_down(np, np.where(np.isfinite(Y), np.abs(Y), 0).max(axis=0))
             by_qr = blood.pce_fit(
-                fit.Phi[rows[r]], Y * scale, active, ridge=fit.ridge, second=second
+                fit.Phi[rows[r]],
+                Y * scale,
+                active,
+                ridge=fit.ridge,
+                second=second,
+                factors=False,
             )
             for name in fields:
                 draws[name][r] = by_qr[name]

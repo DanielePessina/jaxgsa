@@ -30,9 +30,9 @@ fn multiply(ta: i32, tb: i32, m: u64, n: u64, k: u64, alpha: f64, a: [f64], lda:
     Cblas.dgemm(ROW_MAJOR, ta, tb, m.to_i32(), n.to_i32(), k.to_i32(), alpha, a, lda.to_i32(), b, ldb.to_i32(), beta, mut c, ldc.to_i32())
 }
 
-/// `y = op(a) x` for a row-major `(m, n)` matrix `a`.
-fn times_vector(trans: i32, m: u64, n: u64, a: [f64], x: [f64], mut y: [f64]) needs { Cblas } {
-    Cblas.dgemv(ROW_MAJOR, trans, m.to_i32(), n.to_i32(), 1.0, a, n.to_i32(), x, 1, 0.0, mut y, 1)
+/// `y = a x` for a row-major `(m, n)` matrix `a`.
+fn times_vector(m: u64, n: u64, a: [f64], x: [f64], mut y: [f64]) needs { Cblas } {
+    Cblas.dgemv(ROW_MAJOR, NO_TRANS, m.to_i32(), n.to_i32(), 1.0, a, n.to_i32(), x, 1, 0.0, mut y, 1)
 }
 
 /// `c = alpha op(a) op(a)' + beta c` on and below the diagonal of `c`, `(n, n)`. `op(a)` is `(n, k)`.
@@ -81,7 +81,7 @@ fn eigen(mut a: [f64], p: u64, mut w: [f64], mut work: [f64]) -> bool needs { Cb
 }
 
 /// Columns per block of the QR routines, which sets the size of their work space.
-const QR_BLOCK: u64 = 64
+const QR_BLOCK: u64 = 32
 
 /// Replaces the `p` columns of length `n` in the rows of `a`, `(p, n)`, by their QR factorization in
 /// LAPACK's form. Returns false when LAPACK fails.

@@ -79,7 +79,8 @@ _compiled: list[str] = []
 
 
 def _listen(event: str, seconds: float, **_: Any) -> None:
-    if event == "/jax/core/compile/backend_compile_duration":
+    # Tracing, lowering and compiling each report one.
+    if event.startswith("/jax/core/compile/"):
         _compiled.append(event)
 
 
@@ -87,7 +88,7 @@ jax.monitoring.register_event_duration_secs_listener(_listen)
 
 
 def _count_compiles(run: Any) -> int:
-    """Return how many programs JAX compiles, or loads from its disk cache, for ``run()``."""
+    """Return how many times JAX traces, lowers or compiles a program for ``run()``."""
     jax.clear_caches()
     _compiled.clear()
     run()

@@ -1742,7 +1742,16 @@ def analyze(
             problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
         )
     else:
-        fit = _blood.fit(blood, problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio)
+        fit = _blood.fit(
+            blood,
+            problem,
+            X,
+            Y3,
+            order=order,
+            ridge=ridge,
+            fit_ratio=fit_ratio,
+            factors=n_bootstrap > 0,
+        )
     fit = cast(Any, fit)  # one of two classes; `blood` tells which
     # Messages name the public entry point the caller used: jaxgsa.shapley
     # runs this function under its own alias.

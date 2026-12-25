@@ -398,7 +398,7 @@ def basis(X, centre, width, alpha, beta, degrees):
     return out
 
 
-def pce_fit(Phi, Y, active, *, ridge=None, second=True):
+def pce_fit(Phi, Y, active, *, ridge=None, second=True, factors=True):
     """Fit a polynomial chaos expansion by QR.
 
     Args:
@@ -407,18 +407,19 @@ def pce_fit(Phi, Y, active, *, ridge=None, second=True):
         active: Whether each term holds each input, ``(P, D)``.
         ridge: Tikhonov parameter, or None for jaxgsa's default rule.
         second: Whether to return ``S2``.
+        factors: Whether to return ``Q``. It takes about as long as the fit.
 
     Returns:
         A dict with the fields of :func:`pce` for this one fit, without the replicate axis and
         without ``margin``, and ``coefficients`` ``(M, P)``, the leave-one-out error ``loo``
-        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors of ``Phi``, ``Q`` ``(N, P)`` and
-        ``R0`` ``(P, P)``.
+        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors of ``Phi``, ``Q`` ``(N, P)``, empty
+        without ``factors``, and ``R0`` ``(P, P)``.
     """
     Y = _columns(Y)
     Phi = np.ascontiguousarray(Phi, Y.dtype)
     active = np.ascontiguousarray(active, np.uint8)
     (n, m), (p, d) = Y.shape, active.shape
-    c, q, r0 = (np.empty(shape, Y.dtype) for shape in ((p, m), (n, p), (p, p)))
+    c, q, r0 = (np.empty(shape, Y.dtype) for shape in ((p, m), (n * factors, p), (p, p)))
     n_indices = m * d * (3 + d * second)
     out = np.empty(n_indices + 2 * m + 2, Y.dtype)
     lam = float("nan") if ridge is None else ridge

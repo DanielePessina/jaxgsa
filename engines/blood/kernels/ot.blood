@@ -85,12 +85,36 @@ fn log_step(t: Transport, mut p: State) {
 
 /// `y = plan u`, one value per class member.
 fn onto_class(t: Transport, plan: [f64], u: [f64], mut y: [f64]) needs { Cblas } {
-    times_vector(NO_TRANS, t.q, t.n, plan, u, mut y)
+    times_vector(t.q, t.n, plan, u, mut y)
 }
 
-/// `y = plan' v`, one value per point of the cloud.
-fn onto_cloud(t: Transport, plan: [f64], v: [f64], mut y: [f64]) needs { Cblas } {
-    times_vector(TRANS, t.q, t.n, plan, v, mut y)
+/// `y = plan' v`, one value per point of the cloud. Accelerate spreads this product over threads of its
+/// own, beside those of the pool, and still takes longer than this loop over four rows at a time.
+fn onto_cloud(t: Transport, plan: [f64], v: [f64], mut y: [f64]) {
+    let (n, q) = (t.n, t.q)
+    y.fill(0.0)
+    let k: u64 = 0
+    while k < q / 4 * 4 {
+        let (a, b, c, d) = (plan[k * n..(k + 1) * n], plan[(k + 1) * n..(k + 2) * n], plan[(k + 2) * n..(k + 3) * n], plan[(k + 3) * n..(k + 4) * n])
+        let (va, vb, vc, vd) = (std.simd.f64x4.splat(v[k]), std.simd.f64x4.splat(v[k + 1]), std.simd.f64x4.splat(v[k + 2]), std.simd.f64x4.splat(v[k + 3]))
+        let i: u64 = 0
+        while i < n / 4 * 4 {
+            let s = va.fma(std.simd.f64x4.load_slice(a, i), std.simd.f64x4.load_slice(y, i))
+            s = vb.fma(std.simd.f64x4.load_slice(b, i), s)
+            s = vc.fma(std.simd.f64x4.load_slice(c, i), s)
+            std.simd.f64x4.store_slice(vd.fma(std.simd.f64x4.load_slice(d, i), s), mut y, i)
+            i += 4
+        }
+        while i < n {
+            y[i] += v[k] * a[i] + v[k + 1] * b[i] + v[k + 2] * c[i] + v[k + 3] * d[i]
+            i += 1
+        }
+        k += 4
+    }
+    while k < q {
+        for i in 0..n { y[i] += v[k] * plan[k * n + i] }
+        k += 1
+    }
 }
 
 /// Whether every factor is in the range that keeps its products accurate. False for NaN.
