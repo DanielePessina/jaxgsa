@@ -16,8 +16,7 @@ from jax.scipy.linalg import solve_triangular
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
-from jaxgsa._core.bootstrap import bootstrap_draws, interval, report_dropped_draws
-from jaxgsa._core.engines import load_engine
+from jaxgsa._core.bootstrap import bootstrap_draws
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
@@ -40,6 +39,7 @@ from jaxgsa._core.fit_quality import (
     warn_ridge_dominance,
     warn_variance_fit,
 )
+from jaxgsa._core.host import Columns, draw_seed
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -1325,11 +1325,6 @@ def _pce_replicate(
     return S1, ST, S2, share, ratio
 
 
-_pce_replicate_jit = jax.jit(
-    _pce_replicate, static_argnames=("problem", "order", "ridge", "fit_ratio", "batch_size")
-)
-
-
 def _bootstrap_indices(
     problem: Problem,
     X: Array,
@@ -1341,7 +1336,6 @@ def _bootstrap_indices(
     ridge: float | None,
     fit_ratio: float,
     batch_size: int | None,
-    engine: Literal["jax", "blood"] = "jax",
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Refit the expansion on ``n_bootstrap`` row resamples.
 
@@ -1364,7 +1358,6 @@ def _bootstrap_indices(
         ridge: Tikhonov parameter, or ``None`` for the dtype default.
         fit_ratio: Terms-to-samples cap.
         batch_size: Rows per fit batch, or ``None``.
-        engine: As in :func:`analyze`.
 
     Returns:
         ``(S1, ST, S2, pivot_share, ridge_ratio)`` draws, each with a
@@ -1383,17 +1376,7 @@ def _bootstrap_indices(
         ("fit_ratio", fit_ratio),
         ("batch_size", batch_size),
     )
-    if engine == "jax":
-        return bootstrap_draws(key, n_bootstrap, _pce_replicate, operands, static=static)
-    from jaxgsa.pce import _blood
-
-    N, D = X.shape
-    multi_index = build_multi_index(D, _auto_order(D, N, order, fit_ratio))
-    by_qr = partial(_pce_replicate_jit, X=operands[0], Y_3d=operands[1], **dict(static))
-    S1, ST, S2, share, ratio = _blood.bootstrap_indices(
-        key, n_bootstrap, operands, multi_index, ridge, by_qr
-    )
-    return S1, ST, S2, share, ratio
+    return bootstrap_draws(key, n_bootstrap, _pce_replicate, operands, static=static)
 
 
 def indices(
@@ -1638,10 +1621,10 @@ def analyze(
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            bootstrap. ``"blood"`` runs the bootstrap in a compiled CPU kernel.
-            It uses the same draws and gives the same values to within
-            rounding. The point estimates come from JAX either way, so it needs
-            ``n_bootstrap`` above 0. It does not take ``batch_size``.
+            code. ``"blood"`` runs the fit and the bootstrap in compiled CPU kernels.
+            It gives the same estimates to within rounding. It makes its own
+            bootstrap draws, so its intervals differ by their Monte Carlo
+            error. It does not take ``batch_size``.
 
     Returns:
         PCEResult holding S1 and ST, shape ``(D,)`` / ``(K, D)`` /
@@ -1674,7 +1657,7 @@ def analyze(
             the fitted coefficients are not finite: the indices are then
             undefined. A near-singular design only warns.
     """
-    key = as_key(key, "pce")
+    key = draw_seed(key, "pce") if engine == "blood" else as_key(key, "pce")
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1688,7 +1671,7 @@ def analyze(
         )
     Y = cast(Array, Y)
 
-    from jaxgsa.pce import _SPEC
+    from jaxgsa.pce import _SPEC, _blood
 
     # The non-finite check runs here, in the public entry point only.
     # Everything downstream (`_fit_pce_core`, and Shapley routing through
@@ -1709,15 +1692,12 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("engine", engine, ("jax", "blood")),
             require(
-                engine == "jax" or (n_bootstrap > 0 and batch_size is None),
-                "engine='blood' only runs the bootstrap: it needs n_bootstrap above 0 and "
-                "does not support batch_size",
+                engine == "jax" or batch_size is None,
+                "engine='blood' does not support batch_size; it has no row batches",
             ),
         ),
         min_kept=_MIN_ROWS,
     )
-    if engine != "jax":
-        load_engine(engine, "jaxgsa.pce.analyze")  # before any work, in case it is missing
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
 
@@ -1734,7 +1714,7 @@ def analyze(
             f"cannot fit even the order-1 expansion ({_min_terms} terms for "
             f"D={_D} parameters); raise fit_ratio or provide more rows"
         )
-    _itemsize = jnp.result_type(X, Y, float).itemsize
+    _itemsize = jnp.result_type(X.dtype, Y.dtype, float).itemsize
     if engine == "blood" and not _keeps_design_factors(
         _N, _D, ctx.Y3[0].size, _itemsize, order=order, fit_ratio=fit_ratio, batch_size=None
     ):
@@ -1747,13 +1727,21 @@ def analyze(
     t0 = _verbose.tic()
     # The squares of very large outputs overflow. Such an output is fitted at
     # another scale, and the fields with its unit are scaled back below.
-    y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
-    scaled = bool(jnp.any(y_scale != 1))
+    blood, xp = ctx.blood, ctx.xp
+    T, K = ctx.Y3.shape[1:]
+    if blood is None:
+        y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
+    else:
+        columns = Columns.of(blood, ctx.Y3) if ctx.columns is None else ctx.columns
+        y_scale = columns.overflow_scale().reshape(T, K)
+    scaled = bool((y_scale != 1).any())
     Y3 = ctx.Y3 * y_scale if scaled else ctx.Y3
-    fit = _fit_pce_core(
-        problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
-    )
-    T, K = fit.coefficients.shape[:2]
+    if blood is None:
+        fit = _fit_pce_core(
+            problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
+        )
+    else:
+        fit = _blood.fit(blood, problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio)
     # Messages name the public entry point the caller used: jaxgsa.shapley
     # runs this function under its own alias.
     namespace = _METHOD_ALIAS.get() or "jaxgsa.pce"
@@ -1777,49 +1765,56 @@ def analyze(
     # _fit_pce_core ran with its default diagnostics=True here, so both
     # fields are populated. The extraction is two jitted calls; the warnings
     # below then read their outputs on the host.
-    assert fit.loo_flat is not None
-    assert fit.rmse_flat is not None
-    Y_p, n_rows = _pad_y(Y3)
-    S1, ST, S2 = _sobol_from_fit(
-        fit.coefficients,
-        Y_p,
-        n_rows,
-        D=problem.n_params,
-        order=fit.order,
-        budget=get_memory_budget(),
-    )  # S1/ST (T,K,D), S2 (T,K,D,D)
-    loo, rmse, explained_variance, y_std, is_constant = _fit_summary(
-        fit.loo_flat, fit.rmse_flat, Y_p, n_rows
-    )
+    if isinstance(fit, _PCEFit):
+        assert fit.loo_flat is not None
+        assert fit.rmse_flat is not None
+        Y_p, n_rows = _pad_y(Y3)
+        S1, ST, S2 = _sobol_from_fit(
+            fit.coefficients,
+            Y_p,
+            n_rows,
+            D=problem.n_params,
+            order=fit.order,
+            budget=get_memory_budget(),
+        )  # S1/ST (T,K,D), S2 (T,K,D,D)
+        loo, rmse, explained_variance, y_std, is_constant = _fit_summary(
+            fit.loo_flat, fit.rmse_flat, Y_p, n_rows
+        )
+        coeffs, share = fit.coefficients, fit.pivot_share
+        finite_data = bool(all_finite(X, ctx.Y3))
+    else:
+        names = ("S1", "ST", "S2", "loo", "rmse", "coefficients", "share")
+        S1, ST, S2, loo, rmse, coeffs, share = (fit.fields[name] for name in names)
+        columns = Columns.of(blood, Y3) if scaled else columns
+        explained_variance, y_std = _blood.fit_summary(fit, columns)
+        finite_data = bool(columns.ok.all() and Columns.of(blood, X).ok.all())
 
     # Non-finite numbers come first: the two checks below skip them, so a
     # failed fit would otherwise pass as a clean one.
     # Skipped when non-finite rows were let through (`on_invalid="propagate"`):
     # NaN coefficients are then the documented outcome, already warned about,
     # and not a sign of a singular design.
-    finite_data = bool(all_finite(X, ctx.Y3))
     if finite_data:
         # The rank checks come first. A singular design leaves every number
         # finite and wrong, so they read the inputs and the QR factor.
         # Constant and duplicated inputs are the provable cases, so they are
         # read off the inputs; the pivot share covers the rest.
         check_degenerate_inputs(namespace, X, problem.names)
-        assert fit.pivot_share is not None
+        assert share is not None
         check_gram_rank(
             namespace,
-            fit.pivot_share,
+            share,
             advice="Remove duplicated or constant inputs, lower order, or add rows.",
         )
-        assert fit.R is not None and fit.lam is not None
-        warn_ridge_dominance(
-            namespace,
-            ridge_sensitivity(fit.R, fit.coefficients, fit.lam, fit.multi_index, is_constant),
-            fit.pivot_share,
-            advice=_RIDGE_ADVICE,
-        )
+        if isinstance(fit, _PCEFit):
+            assert fit.R is not None and fit.lam is not None
+            ratio = ridge_sensitivity(fit.R, coeffs, fit.lam, fit.multi_index, is_constant)
+        else:
+            ratio = fit.fields["ratio"]
+        warn_ridge_dominance(namespace, ratio, share, advice=_RIDGE_ADVICE)
         check_fit_finite(
             namespace,
-            fit.coefficients,
+            coeffs,
             loo,
             rmse,
             y_std,
@@ -1864,18 +1859,21 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the fit ran
-        S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = _bootstrap_indices(
-            problem,
-            X,
-            Y3,
-            key,
-            n_bootstrap=n_bootstrap,
-            order=order,
-            ridge=ridge,
-            fit_ratio=fit_ratio,
-            batch_size=batch_size,
-            engine=engine,
-        )
+        if isinstance(fit, _PCEFit):
+            draws = _bootstrap_indices(
+                problem,
+                X,
+                Y3,
+                key,
+                n_bootstrap=n_bootstrap,
+                order=order,
+                ridge=ridge,
+                fit_ratio=fit_ratio,
+                batch_size=batch_size,
+            )
+        else:
+            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit)
+        S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = draws
         # Every resample is its own fit, and its rank is not the point
         # estimate's. Resampling repeats rows, which can only lose rank.
         if finite_data:
@@ -1899,7 +1897,7 @@ def analyze(
             "ST": ctx.squeeze(ST_draws),
             "S2": ctx.squeeze(S2_draws, n_trailing=2),
         }
-        field_conf, ci = interval(
+        field_conf, ci = ctx.interval(
             points,
             draws_sq,
             level=conf_level,
@@ -1909,22 +1907,24 @@ def analyze(
         )
         # One warning for the NaN draws the intervals leave out. Under the
         # shapley alias the message names the shapley entry point.
-        report_dropped_draws(
-            _METHOD_ALIAS.get() or "jaxgsa.pce.analyze", draws_sq, n_bootstrap, pairs=("S2",)
+        ctx.report_dropped_draws(
+            draws_sq,
+            n_bootstrap,
+            method=_METHOD_ALIAS.get() or "jaxgsa.pce.analyze",
+            pairs=("S2",),
         )
-        S1_conf, ST_conf, S2_conf = field_conf["S1"], field_conf["ST"], field_conf["S2"]
+        S1_conf, ST_conf, S2_conf = (jnp.asarray(field_conf[n]) for n in ("S1", "ST", "S2"))
 
-    coeffs = fit.coefficients
     if scaled:
-        coeffs = _moments.undo_scale(coeffs, y_scale[..., None])
-        loo, rmse = (_moments.undo_scale(value, y_scale) for value in (loo, rmse))
-    S1 = ctx.squeeze(S1)
-    ST = ctx.squeeze(ST)
-    coeffs = ctx.squeeze(coeffs)
-    S2 = ctx.squeeze(S2, n_trailing=2)
-    loo = ctx.squeeze(loo, n_trailing=0)
-    rmse = ctx.squeeze(rmse, n_trailing=0)
-    explained_variance = ctx.squeeze(explained_variance, n_trailing=0)
+        coeffs = xp.divide(coeffs, y_scale[..., None])
+        loo, rmse = (xp.divide(value, y_scale) for value in (loo, rmse))
+    S1 = jnp.asarray(ctx.squeeze(S1))
+    ST = jnp.asarray(ctx.squeeze(ST))
+    coeffs = jnp.asarray(ctx.squeeze(coeffs))
+    S2 = jnp.asarray(ctx.squeeze(S2, n_trailing=2))
+    loo = jnp.asarray(ctx.squeeze(loo, n_trailing=0))
+    rmse = jnp.asarray(ctx.squeeze(rmse, n_trailing=0))
+    explained_variance = jnp.asarray(ctx.squeeze(explained_variance, n_trailing=0))
 
     result = PCEResult(
         S1=S1,
@@ -1937,7 +1937,7 @@ def analyze(
         rmse=rmse,
         cv_rmse=loo,
         explained_variance=explained_variance,
-        streamed=fit.streamed,
+        streamed=isinstance(fit, _PCEFit) and fit.streamed,
         invalid=invalid,
         S1_conf=S1_conf,
         ST_conf=ST_conf,
@@ -1966,8 +1966,7 @@ def analyze(
             notes=[
                 f"order: {order}",
                 f"fit: {'streamed' if result.streamed else 'single-pass'}",
-                batch_note,
-                *(["bootstrap engine: blood"] if engine == "blood" else []),
+                "engine: blood" if engine == "blood" else batch_note,
             ],
             index_name="ST",
             values=result.ST,

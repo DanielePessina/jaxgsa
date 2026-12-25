@@ -390,11 +390,16 @@ class Context:
         return host.mean_of_draws(self.blood, draws)
 
     def report_dropped_draws(
-        self, draws: Mapping[str, Any], n_bootstrap: int, **options: Any
+        self,
+        draws: Mapping[str, Any],
+        n_bootstrap: int,
+        *,
+        method: str | None = None,
+        **options: Any,
     ) -> None:
         """Call :func:`jaxgsa._core.bootstrap.report_dropped_draws`, or its NumPy version."""
         module = bootstrap if self.blood is None else host
-        module.report_dropped_draws(self.method, draws, n_bootstrap, **options)
+        module.report_dropped_draws(method or self.method, draws, n_bootstrap, **options)
 
     def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
         """Undo the promotion :func:`prepare` applied, for one result field.

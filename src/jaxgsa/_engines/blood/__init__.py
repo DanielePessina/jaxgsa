@@ -69,7 +69,9 @@ _BOTH = {
     "bootstrap": "FuuuwuufFF",
     "draws": "FuuuwFF",
     "borgonovo": "FuuuuIUILufffF",
+    "basis": "FFFFFIF",
     "pce": "FFFIBuuuuufF",
+    "pce_fit": "FFBuuuuufFFFF",
     "scan": "FuBF",
     "intervals": "FufwF",
 }
@@ -339,10 +341,10 @@ def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
         second: Whether to return ``S2``, by far the largest array for many inputs.
 
     Returns:
-        ``(S1, ST, S2, share, ratio, margin, Sh)`` of shapes ``(R, M, D)``, ``(R, M, D)``, ``(R, M,
-        D, D)``, ``(R,)``, ``(R,)``, ``(R,)`` and ``(R, M, D)``. ``S2`` is None without
-        ``second``. ``Sh`` holds the Shapley effects:
-        the variance of each term, split equally between its inputs. ``share`` is the smallest
+        A dict. ``S1``, ``ST`` and ``Sh`` have the shape ``(R, M, D)``, and ``S2`` has ``(R, M, D,
+        D)`` or is None without ``second``. ``Sh`` holds the Shapley effects: the variance of each
+        term, split equally between its inputs. ``share``, ``ratio`` and ``margin`` have the shape
+        ``(R,)``. ``share`` is the smallest
         pivot share of the design and ``ratio`` the largest change of a total index when the ridge
         doubles. ``margin`` is a lower bound on the smallest eigenvalue of ``Q' diag(w) Q``.
         Refit a resample by QR when its margin is not above 1e-7 in float64 or 3e-5 in float32. A
@@ -360,16 +362,72 @@ def pce(Q, R0, Y, rows, active, *, ridge=None, second=True):
     out = np.empty((r, m * d * (3 + d * second) + 3), Y.dtype)
     lam = float("nan") if ridge is None else ridge
     _call("pce", Y, Q, R0, rows, active, n, p, m, d, second, lam, out)
-    s1, st, sh, s2 = np.split(out[:, :-3], np.array([1, 2, 3]) * m * d, axis=1)
-    return (
-        s1.reshape(r, m, d),
-        st.reshape(r, m, d),
-        s2.reshape(r, m, d, d) if second else None,
-        out[:, -3],
-        out[:, -2],
-        out[:, -1],
-        sh.reshape(r, m, d),
-    )
+    draws = _pce_indices(out[:, :-3], m, d, second)
+    return draws | {"share": out[:, -3], "ratio": out[:, -2], "margin": out[:, -1]}
+
+
+def _pce_indices(flat, m, d, second):
+    """Name the indices that the kernel wrote for each fit, ``(R, m (3 d + d^2))``."""
+    s1, st, sh, s2 = np.split(flat, np.array([1, 2, 3]) * m * d, axis=1)
+    out = {name: a.reshape(-1, m, d) for name, a in (("S1", s1), ("ST", st), ("Sh", sh))}
+    return out | {"S2": s2.reshape(-1, m, d, d) if second else None}
+
+
+def basis(X, centre, width, alpha, beta, degrees):
+    """Return products of orthonormal polynomials, ``(N, P)``, in the precision of ``X``.
+
+    Args:
+        X: Inputs, ``(N, D)``. Input ``j`` enters as ``(X[:, j] - centre[j]) / width[j]``.
+        centre: Shift of each input, ``(D,)``.
+        width: Scale of each input, ``(D,)``.
+        alpha: Recurrence coefficients of each input, ``(D, q)``.
+        beta: The others, so that ``t[k+1] = ((x - alpha[k]) t[k] - beta[k] t[k-1]) / beta[k+1]``.
+        degrees: Degree of each input in each term, ``(P, D)``, below ``q``.
+    """
+    X = _columns(X)
+    tables = (np.ascontiguousarray(a, X.dtype) for a in (centre, width, alpha, beta))
+    out = np.empty((X.shape[0], degrees.shape[0]), X.dtype)
+    _call("basis", X, *tables, np.ascontiguousarray(degrees, np.int32), out)
+    return out
+
+
+def pce_fit(Phi, Y, active, *, ridge=None, second=True):
+    """Fit a polynomial chaos expansion by QR.
+
+    Args:
+        Phi: Design matrix, ``(N, P)``. Term 0 is the constant.
+        Y: Outputs ``(N, M)``. Its precision is the one the fit runs in.
+        active: Whether each term holds each input, ``(P, D)``.
+        ridge: Tikhonov parameter, or None for jaxgsa's default rule.
+        second: Whether to return ``S2``.
+
+    Returns:
+        A dict with the fields of :func:`pce` for this one fit, without the replicate axis and
+        without ``margin``, and ``coefficients`` ``(M, P)``, the leave-one-out error ``loo``
+        ``(M,)``, the error ``rmse`` ``(M,)`` and the factors ``Q`` ``(N, P)`` and ``R0`` ``(P, P)``
+        of ``Phi``.
+    """
+    Y = _columns(Y)
+    Phi = np.ascontiguousarray(Phi, Y.dtype)
+    active = np.ascontiguousarray(active, np.uint8)
+    (n, m), (p, d) = Y.shape, active.shape
+    c, q, r0 = (np.empty(shape, Y.dtype) for shape in ((p, m), (n, p), (p, p)))
+    n_indices = m * d * (3 + d * second)
+    out = np.empty(n_indices + 2 * m + 2, Y.dtype)
+    lam = float("nan") if ridge is None else ridge
+    _call("pce_fit", Y, Phi, active, n, p, m, d, int(second), lam, c, out, q, r0)
+    indices = _pce_indices(out[None, :n_indices], m, d, second)
+    fields = {name: a[0] for name, a in indices.items() if a is not None}
+    loo, rmse = out[n_indices:-2].reshape(2, m)
+    return fields | {
+        "coefficients": c.T,
+        "loo": loo,
+        "rmse": rmse,
+        "share": out[-2],
+        "ratio": out[-1],
+        "Q": q,
+        "R0": r0,
+    }
 
 
 def hdmr(B, Y, rows, *, inputs, n_intervals=2, max_iter=100, ridge=1e-6):
