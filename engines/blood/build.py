@@ -86,7 +86,8 @@ def stage_sources(stage: Path, linux: bool) -> None:
         stage: Empty folder to fill.
         linux: Whether to use the names of the OpenBLAS build, which start with ``scipy_``.
     """
-    shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True)
+    # `blood test` leaves a cache folder there.
+    shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".blood"))
     (stage / "single").mkdir()
     for name in SINGLE_MODULES:
         text = (stage / f"{name}.blood").read_text()
