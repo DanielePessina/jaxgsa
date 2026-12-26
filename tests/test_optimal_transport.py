@@ -1593,3 +1593,45 @@ def test_drop_matches_analysis_of_kept_rows_multi_output(mode, x64):
                 atol=atol,
                 equal_nan=True,
             )
+
+
+@pytest.mark.parametrize("big", [1e10, 1e100])
+def test_joint_bootstrap_rare_event_lost_matches_small_event(big):
+    """A float64 resample that loses a rare large event keeps the other output."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(0)
+        n = 96
+        X = rng.random((n, 2))
+        y = X[:, 0] + X[:, 1]
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        key = jax.random.key(0)
+        rows = np.asarray(draw_row_matrix(jax.random.split(key)[0], 8, n))
+        lost = np.all(rows != 0, axis=1)
+        assert lost.any()
+        options = {
+            "mode": "multivariate",
+            "n_classes": 4,
+            "standardize_outputs": False,
+            "n_bootstrap": 8,
+            "key": key,
+            "keep_replicates": True,
+            "max_iter": 2000,
+            "verbose": False,
+        }
+
+        def run(event):
+            ev = np.zeros(n)
+            ev[0] = event
+            Y = jnp.asarray(np.stack([y, ev], axis=1), dtype=jnp.float64)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+                return analyze(problem, jnp.asarray(X, dtype=jnp.float64), Y, **options)
+
+        small = run(1.0)
+        large = run(big)
+        assert small.ci is not None and small.ci.replicates is not None
+        assert large.ci is not None and large.ci.replicates is not None
+        ref = np.asarray(small.ci.replicates["ot"])[lost]
+        got = np.asarray(large.ci.replicates["ot"])[lost]
+        assert np.any(ref > 0.05)
+        np.testing.assert_allclose(got, ref, rtol=1e-3, atol=1e-4)

@@ -407,6 +407,11 @@ Keep `n_bootstrap` modest in the point-cloud modes. Each replicate re-solves
 `D * n_classes` transport problems, so 200 replicates on 4 inputs and 25
 classes is 20000 Sinkhorn solves.
 
+A resample whose joint output cloud is constant carries no information. Its
+draw is the point estimate instead of a spurious zero. In the joint modes this
+can also happen above the dtype's overflow limit, when a resample loses a rare
+output whose magnitude sets the cloud scale; such a draw takes the same path.
+
 ## Conditioning classes
 
 `n_classes` sets how many equal-frequency conditioning classes each

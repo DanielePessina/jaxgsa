@@ -682,12 +682,44 @@ def _make_cloud(
         # One factor for the whole cloud cancels in the indices.
         Z = Z * _moments.overflow_scale(Z.reshape(-1))
     Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
-    # See the matching comment in _ot_1d_kernel: the cost and the advective
-    # mean shift are both differences of Z values, so centering each output
-    # coordinate first keeps that cancellation accurate in float32 when the
-    # raw output sits far from 0.
-    Z = Z - Z.mean(axis=0, keepdims=True)
+    if standardize_outputs:
+        Z = Z - Z.mean(axis=0, keepdims=True)
+    else:
+        # See the matching comment in _ot_1d_kernel: the cost and the
+        # advective mean shift are both differences of Z values, so a shift
+        # keeps that cancellation accurate when the raw output sits far from
+        # 0. A robust shift keeps a bootstrap resample that lost a rare large
+        # event centred on its own constant value instead of the event's.
+        Z = Z - _cloud_shift(Z)
     return _Cloud(Z, (Z**2).sum(axis=-1), Z @ Z.T if with_gram else None)
+
+
+# Rows of the full cloud whose median sets its per-column shift. An odd count
+# keeps a rare outlier from moving it, and it is far cheaper than a full sort.
+_SHIFT_ROWS = 17
+
+
+def _cloud_shift(Z: Array) -> Array:
+    """Return one shift per column, robust to a rare large value.
+
+    Args:
+        Z: Cloud points, shape ``(N, E)``.
+
+    Returns:
+        The column-wise median of an evenly spaced subset of rows, shape ``(E,)``.
+        No gradient flows through it: every distance and variance is unchanged
+        by a constant shift per column.
+    """
+    N = Z.shape[0]
+    count = min(N, _SHIFT_ROWS)
+    if count % 2 == 0:
+        count -= 1
+    if count >= N:
+        rows = Z
+    else:
+        idx = jnp.asarray(np.round(np.linspace(0, N - 1, count)).astype(np.int32))
+        rows = Z[idx]
+    return jax.lax.stop_gradient(jnp.median(rows, axis=0))
 
 
 @jax.jit
@@ -1571,7 +1603,11 @@ def analyze(
             intervals. ``0`` (default) skips them, and the ``*_conf``
             fields are ``None``. Joint modes solve
             ``n_bootstrap * D * n_classes`` transport problems, so keep
-            the value modest there.
+            the value modest there. A resample whose joint cloud is
+            constant carries no information, so its draw is the point
+            estimate instead of a spurious zero. Above the dtype's overflow
+            limit a resample that lost a rare large output can be constant
+            for the same reason and take that path too.
         conf_level: Confidence level for the bootstrap intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
