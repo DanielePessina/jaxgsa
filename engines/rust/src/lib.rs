@@ -10,6 +10,7 @@ mod classes;
 mod design;
 mod efast;
 mod hdmr;
+mod hsic;
 mod intervals;
 mod kde;
 mod morris;
@@ -578,6 +579,61 @@ pub extern "C" fn gsa_efast(
         )
     })
 }
+
+/// The HSIC of each output with each input, the permutation counts and the total-index values.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_hsic(
+    y: *const f64,
+    y_len: usize,
+    x: *const f64,
+    x_len: usize,
+    perms: *const i32,
+    perms_len: usize,
+    n: u64,
+    d: u64,
+    m: u64,
+    b: u64,
+    scale: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        hsic::hsic(
+            as_slice(y, y_len),
+            as_slice(x, x_len),
+            as_slice(perms, perms_len),
+            n as usize,
+            d as usize,
+            m as usize,
+            b as usize,
+            scale,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+
+/// Which variables hold mostly near-equal values.
+#[no_mangle]
+pub extern "C" fn gsa_near_ties(
+    x: *const f64,
+    x_len: usize,
+    n: u64,
+    ratio: f64,
+    out: *mut i32,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        hsic::near_ties(
+            as_slice(x, x_len),
+            n as usize,
+            ratio,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
 
 macro_rules! basis_export {
     ($name:ident, $t:ty) => {

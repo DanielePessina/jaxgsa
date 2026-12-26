@@ -10,39 +10,6 @@ type Pm<T> = *mut T;
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_hsic(
-    y: P<F>,
-    y_len: usize,
-    x: P<F>,
-    x_len: usize,
-    perms: P<i32>,
-    perms_len: usize,
-    n: u64,
-    d: u64,
-    m: u64,
-    b: u64,
-    bandwidth: F,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_near_ties(
-    v: P<F>,
-    v_len: usize,
-    n: u64,
-    ratio: F,
-    out: Pm<i32>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_vkoga_cv(
     x: P<F>,
     x_len: usize,

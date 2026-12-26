@@ -12,6 +12,28 @@ use crate::vector::Vector;
 const SQRT_2PI: f64 = 2.5066282746310002;
 /// Exponents below `-EXP_LIMIT` count as it, so that `exp_normal` stays normal.
 pub const EXP_LIMIT: f64 = 700.0;
+/// 1 / k! from k = 12 down to 0.
+const TERMS: [f64; 13] = [
+    2.08767569878681e-9,
+    2.505210838544172e-8,
+    2.755731922398589e-7,
+    2.7557319223985893e-6,
+    2.48015873015873e-5,
+    1.984126984126984e-4,
+    1.388888888888889e-3,
+    8.333333333333333e-3,
+    4.1666666666666664e-2,
+    1.6666666666666666e-1,
+    0.5,
+    1.0,
+    1.0,
+];
+/// Adding this leaves the nearest whole number in the low bits.
+const ROUND: f64 = 6755399441055744.0;
+const LN2_HIGH: f64 = 0.6931471803691238;
+const LN2_LOW: f64 = 1.9082149292705877e-10;
+const EXP_BIAS: u64 = 1023;
+const EXP_SHIFT: u32 = 52;
 /// Vectors of samples that `add_powers` takes at a time.
 const TOGETHER: usize = 4;
 
@@ -43,22 +65,6 @@ macro_rules! impl_density {
 
             #[inline(always)]
             fn exp_normal(self) -> Self {
-                // 1 / k! from k = 12 down to 0.
-                const TERMS: [f64; 13] = [
-                    2.08767569878681e-9,
-                    2.505210838544172e-8,
-                    2.755731922398589e-7,
-                    2.7557319223985893e-6,
-                    2.48015873015873e-5,
-                    1.984126984126984e-4,
-                    1.388888888888889e-3,
-                    8.333333333333333e-3,
-                    4.1666666666666664e-2,
-                    1.6666666666666666e-1,
-                    0.5,
-                    1.0,
-                    1.0,
-                ];
                 // Adding `round` leaves the nearest whole number in the low bits.
                 let t = self * std::f64::consts::LOG2_E as $t + $round;
                 let k = t - $round;
@@ -74,14 +80,28 @@ macro_rules! impl_density {
 }
 
 impl_density!(
-    f64, lanes: 4, reach: 8.5, half: 20.0, round: 6755399441055744.0,
-    ln2: 0.6931471803691238, 1.9082149292705877e-10, bias: 1023, shift: 52
+    f64, lanes: 4, reach: 8.5, half: 20.0, round: ROUND,
+    ln2: LN2_HIGH, LN2_LOW, bias: EXP_BIAS, shift: EXP_SHIFT
 );
 // exp(-6^2 / 2) is 2e-8, and exponents must stay below 87.
 impl_density!(
     f32, lanes: 8, reach: 6.0, half: 5.0, round: 12582912.0,
     ln2: 355.0 / 512.0, -2.121_944_4e-4, bias: 127, shift: 23
 );
+
+/// `exp(x) - 1` with a small relative error also near 0, for the same `x` as `exp_normal`.
+#[inline(always)]
+pub fn expm1_normal(x: f64) -> f64 {
+    let t = x * std::f64::consts::LOG2_E + ROUND;
+    let k = t - ROUND;
+    let r = x - k * LN2_HIGH - k * LN2_LOW;
+    let mut p = TERMS[0];
+    for &term in &TERMS[1..12] {
+        p = p * r + term;
+    }
+    let s = f64::from_bits(t.to_bits().wrapping_add(EXP_BIAS) << EXP_SHIFT);
+    s * (p * r) + (s - 1.0)
+}
 
 /// `points` evenly spaced values from `low`.
 #[derive(Clone, Copy)]

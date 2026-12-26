@@ -608,3 +608,13 @@ impl_real!(
     sormqr_,
     sorgqr_
 );
+
+/// The power of two that brings `most`, which is not negative, to about 1. 1 for infinity and NaN.
+/// Its inverse is also a normal number.
+pub fn unit_of(most: f64) -> f64 {
+    if !most.is_finite() {
+        return 1.0;
+    }
+    let up = (2046 - (most.to_bits() >> 52).min(2045)).min(2045);
+    f64::from_bits(up << 52)
+}
