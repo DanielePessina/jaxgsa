@@ -746,3 +746,20 @@ def test_float32_warns_when_high_order_leave_one_out_is_unreliable():
         pce.analyze(
             problem, jnp.asarray(X), jnp.asarray(Y), order=12, fit_ratio=1.0, verbose=False
         )
+
+
+@pytest.mark.parametrize("on_invalid", ["propagate", "skip"])
+def test_a_nan_output_leaves_the_others_alone(on_invalid):
+    """126 terms: outputs 0 and 1 share a LAPACK block with the basis, and 2 and 3 come later."""
+    with jax.enable_x64():
+        problem = jaxgsa.Problem.from_dict({f"x{i}": (-np.pi, np.pi) for i in range(4)})
+        X = np.pi * (2 * np.random.default_rng(0).random((300, 4)) - 1)
+        y = np.sin(X[:, 0]) + X[:, 1] * X[:, 2]
+        Y = np.stack([y * (k + 1) + X[:, 3] * k for k in range(4)], axis=1)
+        clean = pce.analyze(problem, X, Y, order=5, verbose=False)
+        Y[5, 0] = np.nan
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", JaxgsaWarning)
+            result = pce.analyze(problem, X, Y, order=5, on_invalid=on_invalid, verbose=False)
+    assert np.isnan(result.S1[0]).all()
+    np.testing.assert_allclose(result.S1[1:], clean.S1[1:], rtol=1e-8, atol=1e-10)
