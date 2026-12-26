@@ -27,12 +27,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import NamedTuple
 
-import jax.numpy as jnp
 from jax import Array
 
 from jaxgsa._core.batching import apply_batched, resolve_batch_size
 from jaxgsa._core.entry import check_scalars, positive_int
-from jaxgsa._core.validation import _validate_x
+from jaxgsa._core.validation import _validate_x, to_device
 from jaxgsa.problem import Problem
 
 
@@ -105,7 +104,7 @@ class SurrogateResult(ABC):
         # The same rule as every analysis keyword: a float, a bool or a value
         # below 1 raises ValueError naming the keyword, before any work.
         check_scalars((positive_int("batch_size", batch_size),))
-        X = jnp.asarray(X)
+        X = to_device(X)
         _validate_x(self.problem, X)
         plan = self._predict_plan(X)
         batch = resolve_batch_size(plan.bytes_per_row, plan.X.shape[0], batch_size)

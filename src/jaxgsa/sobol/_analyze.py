@@ -74,6 +74,7 @@ from jaxgsa._core.validation import (
     _layout_of,
     _slice_labels,
     _standardize_outputs,
+    _validate_output,
     to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
@@ -901,6 +902,7 @@ def indices(
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.indices", "jaxgsa.sobol.sample")
     check_scalars(_estimator_checks(estimator, samples.calc_second_order))
+    Y = _validate_output(Y, None, None)
     S1, ST, S2 = _indices_from_expanded(
         samples.expand_outputs(Y),
         samples.n_params,

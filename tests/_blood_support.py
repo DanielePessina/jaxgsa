@@ -50,6 +50,9 @@ ENGINE_PARAMS = [
 ]
 """A parameter for each compiled engine, skipped without its library."""
 
+# For a test that runs with each engine (JAX and each available compiled engine).
+ENGINES = ["jax", *ENGINE_PARAMS]
+
 
 @contextlib.contextmanager
 def recorded_warnings() -> Iterator[list[warnings.WarningMessage]]:

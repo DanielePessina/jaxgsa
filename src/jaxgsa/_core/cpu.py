@@ -34,6 +34,7 @@ __all__ = [
     "dropped_draws",
     "interval_ends",
     "nan_mean",
+    "native",
     "placed",
     "put",
     "readable",
@@ -46,6 +47,27 @@ __all__ = [
 ]
 
 _KINDS = frozenset("fiub")
+
+
+def native(a: Any) -> Any:
+    """Return a NumPy array in native byte order, without copying an ordinary one.
+
+    JAX ignores the byte order of a NumPy dtype on a cache hit, so a big-endian
+    array can reach a compiled program as native bytes. Convert it once at the
+    boundary; arrays that are already native, and JAX arrays and tracers, come
+    back as the same object.
+
+    Args:
+        a: Any value passed as an input.
+
+    Returns:
+        The value, or a native-byte-order copy of a non-native NumPy array.
+    """
+    dtype = getattr(a, "dtype", None)
+    if isinstance(a, np.ndarray) and dtype is not None and dtype.kind in "fiubc":
+        if not dtype.isnative:
+            return a.astype(dtype.newbyteorder("="))
+    return a
 
 
 def view(a: Any) -> np.ndarray | None:

@@ -100,6 +100,12 @@ also accept output channels with separate, irregular time grids. See the
 and [irregular-output](https://danielepessina.github.io/jaxgsa/examples/irregular-outputs)
 examples.
 
+An experimental compiled engine is available for twelve methods. Pass
+`engine="blood"` to `analyze`; it runs compiled CPU kernels on macOS on Apple
+silicon and on Linux (x86-64 and arm64). The engine is experimental and its
+keyword can still change; see the
+[engine guide](https://danielepessina.github.io/jaxgsa/guide/engines).
+
 ## More to read
 
 - [Concepts](https://danielepessina.github.io/jaxgsa/guide/concepts): what

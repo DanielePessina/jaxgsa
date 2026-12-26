@@ -35,6 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
@@ -60,6 +61,7 @@ from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     YLayout,
     _layout_of,
+    _validate_output,
     _zero_variance_mask,
     row_count_message,
     to_device,
@@ -482,15 +484,13 @@ def indices(
     N = samples.n_per_curve
     M = samples.M
 
-    Y_arr = jnp.asarray(Y)
-    rank_ok = Y_arr.ndim in (1, 2, 3)
+    Y_arr = _validate_output(Y, None, None)
     check_scalars(
         (
             positive_int("slice_chunk_size", slice_chunk_size),
-            require(rank_ok, f"Y must have 1, 2 or 3 dimensions, got {Y_arr.ndim}"),
             require(
-                not rank_ok or Y_arr.shape[0] == samples.n_runs,
-                _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
+                Y_arr.shape[0] == samples.n_runs,
+                _row_count_message(Y_arr.shape[0], N, D, samples.n_runs),
             ),
         )
     )
@@ -610,10 +610,10 @@ def analyze(
     D = problem.n_params
     N = samples.n_per_curve
 
-    Y_arr = host_array(Y) if engine in COMPILED_ENGINES else jnp.asarray(Y)
+    Y_arr = host_array(Y) if engine in COMPILED_ENGINES else jnp.asarray(cpu.native(Y))
     # A row-count complaint reads better in the design's own terms than in the
     # generic one, so it is phrased here and handed to prepare as a check.
-    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] == samples.n_runs
+    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] in (0, samples.n_runs)
 
     ctx = prepare(
         _SPEC,

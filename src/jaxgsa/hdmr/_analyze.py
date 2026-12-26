@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
@@ -55,6 +56,7 @@ from jaxgsa._core.validation import (
     YLayout,
     _centred_zero_variance_stats_of,
     _prepare_Y,
+    _validate_output,
     _warn_zero_variance_slices,
     to_device,
 )
@@ -438,6 +440,7 @@ def check_blood_fit(
         ValueError: If the kernel does not serve the fit.
     """
     N, D = X.shape
+    _check_rows(N, D, order, n_intervals)
     if min(order, D) > 1 and not can_resample(
         N,
         D,
@@ -1269,6 +1272,8 @@ def indices(
     # The same registry gates analyze applies in its preamble. problem is
     # static host-side metadata, so they run at trace time.
     gates(_SPEC, problem, method="jaxgsa.hdmr.indices")
+    X = cpu.native(X)
+    Y = _validate_output(Y, None, None)
     core = _hdmr_core(
         problem,
         X,
