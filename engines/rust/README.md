@@ -87,7 +87,7 @@ python engines/rust/check_wheel.py dist macosx_15_0_arm64 rust       # files and
 ```
 
 The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`. If the Blood
-engine is built too, name both engines: `blood rust`. `engines/blood/hatch_build.py` selects the
+engine is built too, name both engines: `blood rust`. `engines/hatch_build.py` selects the
 files. `check_wheel.py` needs Rust, because it takes the licences that the wheel must have from
 `Cargo.lock` too. `wheel_smoke.py` runs the engines of an installed wheel.
 

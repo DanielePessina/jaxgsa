@@ -68,7 +68,7 @@ build-backend = "hatchling.build"
 
 # Adds the compiled engines to a wheel, but only when a build script sets JAXGSA_ENGINE_TAG.
 [tool.hatch.build.targets.wheel.hooks.custom]
-path = "engines/blood/hatch_build.py"
+path = "engines/hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
 # Ship the Python package and its reproducible tests, examples and documentation.
@@ -80,7 +80,7 @@ include = [
     "/docs",
     "/goldens",
     "/skills/jaxgsa",
-    "/engines/blood/hatch_build.py",
+    "/engines/hatch_build.py",
     "/README.md",
     "/LICENSE",
     "/CHANGELOG.md",

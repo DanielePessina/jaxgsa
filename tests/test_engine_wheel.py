@@ -11,7 +11,7 @@ from types import ModuleType
 
 import pytest
 
-HOOK = Path(__file__).parents[1] / "engines/blood/hatch_build.py"
+HOOK = Path(__file__).parents[1] / "engines/hatch_build.py"
 # A platform tag, the library of an engine and the OpenBLAS copy next to it.
 SYSTEMS = [
     ("macosx_15_0_arm64", "libjaxgsa_{}.dylib", None),
@@ -78,7 +78,7 @@ def test_a_build_without_an_engine_or_its_licences_stops(hook, tmp_path):
 @pytest.fixture
 def check_wheel(monkeypatch):
     """Load the check of a built wheel. Its folder is no package."""
-    folder = HOOK.parents[1] / "rust"
+    folder = HOOK.parent / "rust"
     if not folder.is_dir():
         pytest.skip("the source distribution has no Rust engine")
     monkeypatch.syspath_prepend(folder)
