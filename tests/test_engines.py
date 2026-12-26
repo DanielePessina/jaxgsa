@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from _blood_support import AVAILABLE
 
@@ -168,3 +169,11 @@ if child == 0:
     os._exit(2)
 assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
 """)
+
+
+@pytest.mark.skipif("rust" not in AVAILABLE, reason="needs the Rust engine")
+def test_a_failed_memory_request_raises_memory_error():
+    """The kernel asks for 700 TB here, more than any process can have."""
+    zeros = [np.zeros(shape) for shape in ((1, 1), (1, 40_000), (1, 1))]
+    with pytest.raises(MemoryError, match="'pawn' of engine='rust'"):
+        AVAILABLE["rust"].pawn(*zeros, n_classes=2**31 - 1, statistic="max")

@@ -54,11 +54,14 @@ use std::cell::Cell;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::rng::random_word;
 
+const PANIC: i32 = 1;
+const NO_MEMORY: i32 = 2;
+
 thread_local! {
     static LAST_TRAP: Cell<i32> = const { Cell::new(0) };
 }
 
-/// The trap code of the last call on this thread. 0 means no trap.
+/// The trap code of the last call on this thread: 0 for no trap, [`PANIC`] or [`NO_MEMORY`].
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C" fn blood_last_trap_code() -> i32 {
@@ -69,8 +72,9 @@ fn guard(f: impl FnOnce() -> i32) -> i32 {
     LAST_TRAP.with(|c| c.set(0));
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(code) => code,
-        Err(_) => {
-            LAST_TRAP.with(|c| c.set(1));
+        Err(cause) => {
+            let no_memory = cause.is::<alloc::OutOfMemory>();
+            LAST_TRAP.with(|c| c.set(if no_memory { NO_MEMORY } else { PANIC }));
             1
         }
     }

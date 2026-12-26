@@ -13,6 +13,7 @@
 use crate::order::sorted_places;
 use crate::par;
 use crate::rows::{sum_of, sum_squares};
+use crate::series::make_room;
 
 /// Resamples that are in memory at a time.
 const BATCH: usize = 32;
@@ -38,10 +39,9 @@ struct Sorted {
 fn sorted_output(y: &[f64]) -> Sorted {
     let mean = sum_of(y) / y.len() as f64;
     let sorted = sorted_places(y.iter().copied());
-    let (value, row) = sorted.into_iter().map(|(v, i)| (v - mean, i)).unzip();
     Sorted {
-        value,
-        row,
+        value: crate::alloc::collected(sorted.iter().map(|(v, _)| v - mean)),
+        row: crate::alloc::collected(sorted.iter().map(|&(_, i)| i)),
         finite: y.iter().all(|v| v.is_finite()),
     }
 }
@@ -209,7 +209,7 @@ fn ot_indices(y: &Sorted, r: &Resample, g: Split, w: &mut Room, out: &mut [f64])
     let scale = 2.0 * sum_squares(&w.value, mean) / (n - 1.0);
 
     // The slots of all class sizes, one size after the other.
-    w.centre.resize(r.sizes.iter().sum(), 0.0);
+    make_room(&mut w.centre, r.sizes.iter().sum());
     w.spread.clear();
     w.first.clear();
     let mut from = 0;

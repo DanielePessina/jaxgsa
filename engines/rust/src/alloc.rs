@@ -1,25 +1,37 @@
-//! Fallible allocations for user-sized buffers.
+//! Fallible allocations for buffers whose length depends on the data. Without memory, `vec!`,
+//! `collect` and `push` abort the Python process. The functions here only end the kernel.
 
-/// Returns a vector of `len` copies of `value`.
-///
-/// A failed or overflowing reservation panics, which the FFI guard catches and reports as a trap,
-/// instead of aborting the Python process.
-pub fn filled<T: Clone>(len: usize, value: T) -> Vec<T> {
+/// What a failed allocation unwinds with. The FFI guard reports it as a code of its own.
+pub struct OutOfMemory;
+
+/// Returns an empty vector with room for `len` values.
+pub fn with_capacity<T>(len: usize) -> Vec<T> {
     let mut out = Vec::new();
     if out.try_reserve_exact(len).is_err() {
-        panic!("allocation of {len} elements failed");
+        // Unlike a panic, this prints nothing.
+        std::panic::resume_unwind(Box::new(OutOfMemory));
     }
+    out
+}
+
+/// Returns a vector of `len` copies of `value`.
+pub fn filled<T: Clone>(len: usize, value: T) -> Vec<T> {
+    let mut out = with_capacity(len);
     out.resize(len, value);
     out
 }
 
-/// Returns a copy of `src` using a fallible reservation.
+/// Returns a copy of `src`.
 pub fn copied<T: Copy>(src: &[T]) -> Vec<T> {
-    let mut out = Vec::new();
-    if out.try_reserve_exact(src.len()).is_err() {
-        panic!("allocation of {} elements failed", src.len());
-    }
+    let mut out = with_capacity(src.len());
     out.extend_from_slice(src);
+    out
+}
+
+/// Returns the values of an iterator of known length.
+pub fn collected<T>(values: impl ExactSizeIterator<Item = T>) -> Vec<T> {
+    let mut out = with_capacity(values.len());
+    out.extend(values);
     out
 }
 

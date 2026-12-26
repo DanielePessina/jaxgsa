@@ -21,7 +21,7 @@ struct Order {
 /// Sorts the sample by the input `x`. All NaN are ties, as in JAX.
 fn order_of(x: &[f64]) -> Order {
     let sorted = sorted_places(x.iter().copied());
-    let mut rows = Vec::with_capacity(x.len());
+    let mut rows = crate::alloc::with_capacity(x.len());
     let mut group = crate::alloc::filled(x.len(), 0);
     let mut last = 0;
     let mut before = sorted[0].0;
@@ -87,7 +87,7 @@ fn suborders(orders: &[Order], drawn: &[i32], n: usize) -> Vec<usize> {
     for &i in drawn {
         kept[i as usize] = 1;
     }
-    let mut next = Vec::new();
+    let mut next = crate::alloc::with_capacity(n);
     let mut all = crate::alloc::filled(orders.len() * wide, 0);
     for (order, out) in orders.iter().zip(all.chunks_exact_mut(wide)) {
         suborder(order, drawn, &kept, &mut next, out);

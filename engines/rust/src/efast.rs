@@ -38,9 +38,8 @@ struct Spectrum {
 
 impl Spectrum {
     fn new(n: usize, omega: usize, harmonics: usize, low: usize) -> Self {
-        let wanted: Vec<usize> = (1..=low)
-            .chain((1..=harmonics).map(|p| p * omega))
-            .collect();
+        let mut wanted: Vec<usize> = crate::alloc::with_capacity(low + harmonics);
+        wanted.extend((1..=low).chain((1..=harmonics).map(|p| p * omega)));
         // The two sums take about this many steps per point, the least near the root of the count.
         let steps = |split: usize| split / 2 + wanted.len() / split;
         let mut split = 1;
@@ -49,9 +48,9 @@ impl Spectrum {
                 split = p;
             }
         }
-        let turn = (0..n)
-            .map(|r| (2.0 * std::f64::consts::PI * r as f64 / n as f64).sin_cos())
-            .collect();
+        let turn = crate::alloc::collected(
+            (0..n).map(|r| (2.0 * std::f64::consts::PI * r as f64 / n as f64).sin_cos()),
+        );
         Self {
             n,
             split,

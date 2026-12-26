@@ -9,6 +9,9 @@ import os
 
 import numpy as np
 
+# The trap code of a memory request that failed.
+_NO_MEMORY = 2
+
 
 def _step(d, second):
     return 2 * d + 2 if second else d + 2
@@ -130,6 +133,8 @@ class Kernels:
                 flat.append(a)
         code = kernel(*flat)
         trap = self._library.blood_last_trap_code()
+        if trap == _NO_MEMORY:
+            raise MemoryError(f"the kernel {name!r} of engine={self.engine!r} needs more memory")
         if trap or code and not (may_fail and code == 2):
             raise RuntimeError(
                 f"{self.engine.capitalize()} kernel failed: code {code}, trap {trap}"
