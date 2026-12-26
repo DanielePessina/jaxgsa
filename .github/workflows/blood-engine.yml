@@ -16,7 +16,7 @@ on:
       - "scripts/release_smoke.py"
       - "src/jaxgsa/**"
       - "tests/test_engines.py"
-      - "tests/test_*_blood.py"
+      - "tests/*blood*.py"
   pull_request:
     paths:
       - ".github/workflows/blood-engine.yml"
@@ -25,11 +25,11 @@ on:
       - "scripts/release_smoke.py"
       - "pyproject.toml"
       - "src/jaxgsa/_engines/**"
-      - "src/jaxgsa/_core/engines.py"
-      - "src/jaxgsa/_core/bootstrap.py"
+      - "src/jaxgsa/_core/**"
       - "src/jaxgsa/*/_blood.py"
+      - "src/jaxgsa/*/_host.py"
       - "tests/test_engines.py"
-      - "tests/test_*_blood.py"
+      - "tests/*blood*.py"
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -192,7 +192,7 @@ jobs:
         run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
       - name: Test the engine keyword of jaxgsa
         if: matrix.wheel == 'engine'
-        run: uv run --no-sync pytest -q -n auto tests/test_*_blood.py
+        run: uv run --no-sync pytest -q -n auto tests/test_*blood*.py
       # For information: shared machines give rough times.
       - name: Compare the times and numbers of both engines
         if: matrix.wheel == 'engine'
