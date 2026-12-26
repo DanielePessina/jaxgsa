@@ -186,7 +186,7 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
     await expect(other.alerts).toHaveCount(0);
     await expect(other.counts).toContainText("3 inputs, 1 output");
     await other.page.getByRole("button", { name: /note/ }).click();
-    await expect(other.page.getByText("This file may come from a sampling design.")).toBeVisible();
+    await expect(other.page.getByText(/rows are not a random sample, so the results of the general methods can be wrong\. Opening runs\.xlsx restores the study\./)).toBeVisible();
     other.expectClean();
     await context.close();
   });

@@ -128,9 +128,40 @@ export function useStudy(engine: EngineKey) {
     [sheet, view.headerRow, view.decimalMark],
   );
 
-  const guesses = useMemo(
+  const baseGuesses = useMemo(
     () => (sheet && table ? guessRoles(sheet, table, recipe ? { inputs: recipe.problem.names, outputs: recipe.outputs } : undefined) : null),
     [sheet, table, recipe],
+  );
+
+  const baseRoles = useMemo(
+    () => new Map<number, Role>((table?.columns ?? []).map((c) => [c.index, view.roles.get(c.index) ?? baseGuesses?.get(c.index)?.role ?? "ignore"])),
+    [table, view.roles, baseGuesses],
+  );
+
+  const guessedProblems = useMemo(
+    () => (table ? findColumnProblems(table, baseRoles, recipe !== null, raw?.format === "text") : []),
+    [table, baseRoles, recipe, raw],
+  );
+
+  const rowProblems = useMemo(
+    () => (sheet && table && !recipe && guessedProblems.length === 0 && table.error === null ? findRowProblems(sheet, table, baseRoles) : []),
+    [sheet, table, baseRoles, recipe, guessedProblems, table],
+  );
+
+  const usedRows = useMemo(() => {
+    if (!table) return [];
+
+    if (!view.leaveOut || rowProblems.length === 0) return table.dataRows;
+    const skip = new Set(rowProblems.map((p) => p.row));
+
+    return table.dataRows.filter((r) => !skip.has(r));
+  }, [table, rowProblems, view.leaveOut]);
+
+  const guesses = useMemo(
+    () => (sheet && table && view.leaveOut && rowProblems.length > 0
+      ? guessRoles(sheet, table, recipe ? { inputs: recipe.problem.names, outputs: recipe.outputs } : undefined, usedRows)
+      : baseGuesses),
+    [sheet, table, recipe, view.leaveOut, rowProblems.length, usedRows, baseGuesses],
   );
 
   const roles = useMemo(
@@ -138,11 +169,9 @@ export function useStudy(engine: EngineKey) {
     [table, view.roles, guesses],
   );
 
-  const baseColumnProblems = useMemo(() => (table ? findColumnProblems(table, roles, recipe !== null) : []), [table, roles, recipe]);
-
-  const rowProblems = useMemo(
-    () => (sheet && table && !recipe && baseColumnProblems.length === 0 ? findRowProblems(sheet, table, roles) : []),
-    [sheet, table, roles, recipe, baseColumnProblems],
+  const baseColumnProblems = useMemo(
+    () => (table ? [...(table.error ? [table.error] : []), ...findColumnProblems(table, roles, recipe !== null, raw?.format === "text")] : []),
+    [table, roles, recipe, raw],
   );
 
   // --------------------------------------------------------------- the study
@@ -221,7 +250,9 @@ export function useStudy(engine: EngineKey) {
       }),
       ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
       ...(table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
-      ...(view.designCsv && !view.recipe ? ["This file may come from a sampling design."] : []),
+      ...(view.designCsv && !view.recipe
+        ? ["This file has a run_id column, so it may come from a sampling design. The rows are not a random sample, so the results of the general methods can be wrong. Opening runs.xlsx restores the study."]
+        : []),
       ...(match?.notes ?? []),
     ];
   }, [table, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
@@ -388,7 +419,7 @@ export function useStudy(engine: EngineKey) {
     engine: ENGINES[engine].title,
     view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
     making: recipe !== null && (making.isPending || (view.filling && !making.isError)),
-    error: saveError ?? opening.error ?? making.error?.message ?? null,
+    error: saveError ?? opening.error ?? making.error?.message ?? table?.error ?? null,
     opening: opening.pending ? opening.name : null,
     columnProblems, rowProblems, notes, inputRanges, badRange, problem, orderError: parsedOrder.ok ? null : parsedOrder.message,
 

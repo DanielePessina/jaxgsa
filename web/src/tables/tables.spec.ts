@@ -506,9 +506,20 @@ describe("a design CSV without its study", () => {
 
     const sorted = readText("run_id,x1,y\n2,5,6\n0,1,2\n1,3,4\n", "runs.csv");
     expect(looksLikeDesignCsv(sorted.sheets[0], interpretSheet(sorted.sheets[0]))).toBe(true);
+  });
 
-    const ordinary = readText("run_id,x1,y\n0,1,2\n2,3,4\n", "other.csv");
-    expect(looksLikeDesignCsv(ordinary.sheets[0], interpretSheet(ordinary.sheets[0]))).toBe(false);
+  it("accepts missing runs and run_id at any position, but not ordinary tables", () => {
+    const missing = readText("run_id,x1,y\n0,1,2\n2,3,4\n", "runs.csv");
+    expect(looksLikeDesignCsv(missing.sheets[0], interpretSheet(missing.sheets[0]))).toBe(true);
+
+    const gap = readText("run_id,x1,y\n0,1,2\n1,3,4\n3,5,6\n4,7,8\n", "runs.csv");
+    expect(looksLikeDesignCsv(gap.sheets[0], interpretSheet(gap.sheets[0]))).toBe(true);
+
+    const moved = readText("note,run_id,x1,y\nok,0,1,2\nok,1,3,4\nok,2,5,6\n", "runs.csv");
+    expect(looksLikeDesignCsv(moved.sheets[0], interpretSheet(moved.sheets[0]))).toBe(true);
+
+    const high = readText("run_id,x1,y\n10,1,2\n20,3,4\n", "other.csv");
+    expect(looksLikeDesignCsv(high.sheets[0], interpretSheet(high.sheets[0]))).toBe(false);
 
     const noId = readText("a,x1,y\n0,1,2\n1,3,4\n", "other.csv");
     expect(looksLikeDesignCsv(noId.sheets[0], interpretSheet(noId.sheets[0]))).toBe(false);

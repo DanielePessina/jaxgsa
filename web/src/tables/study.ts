@@ -24,26 +24,27 @@ export interface RowProblem {
 
 /**
  * True when a table looks like the CSV that the studio writes for a sampling
- * design: `run_id` names the first column and its values are the runs 0 to N-1,
- * in any order. The Excel file of the design also holds the study settings;
- * a plain CSV does not.
+ * design: a `run_id` column anywhere holds distinct non-negative run numbers,
+ * in any order, with some runs possibly missing. The Excel file of the design
+ * also holds the study settings; a plain CSV does not.
  */
 export function looksLikeDesignCsv(sheet: RawSheet, table: Interpretation): boolean {
-  const first = table.columns[0];
-
-  if (!first || matchName(first.name) !== RUN_ID || table.dataRows.length === 0) return false;
+  const id = table.columns.find((c) => matchName(c.name) === RUN_ID);
   const n = table.dataRows.length;
-  const seen = new Uint8Array(n);
+
+  if (!id || n === 0) return false;
+  const seen = new Set<number>();
+  let highest = 0;
 
   for (const row of table.dataRows) {
-    const value = readNumber(sheet.rows[row][first.index], table.decimalMark);
+    const value = readNumber(sheet.rows[row][id.index], table.decimalMark);
 
-    if (!isNumber(value) || !Number.isInteger(value) || value < 0 || value >= n || seen[value] === 1) return false;
-
-    seen[value] = 1;
+    if (!isNumber(value) || !Number.isInteger(value) || value < 0 || seen.has(value)) return false;
+    seen.add(value);
+    highest = Math.max(highest, value);
   }
 
-  return true;
+  return highest < 2 * n;
 }
 
 const columnsWith = (roles: Map<number, Role>, table: Interpretation, role: Role): TableColumn[] =>
@@ -120,6 +121,8 @@ export function findColumnProblems(
   roles: Map<number, Role>,
   /** A returned sampling design: the study says what the inputs are. */
   returned = false,
+  /** Text files have the Decimals setting under Reading options. */
+  canSetDecimals = true,
 ): string[] {
   const out: string[] = [];
   const inputs = columnsWith(roles, table, "input");
@@ -127,9 +130,10 @@ export function findColumnProblems(
 
   for (const c of [...inputs, ...outputs]) {
     if (c.decimalAmbiguous) {
+      const action = canSetDecimals ? "Set Decimals under Reading options, or ignore the column." : "Ignore the column to continue.";
       out.push(
         `"${c.name}" mixes whole numbers such as "${c.decimalAmbiguous.whole}" with numbers such as "${c.decimalAmbiguous.point}", ` +
-          `so the point can mean decimals or thousands. Set Decimals under Reading options, or ignore the column.`,
+          `so the point can mean decimals or thousands. ${action}`,
       );
     }
   }
