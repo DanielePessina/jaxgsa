@@ -9,7 +9,7 @@ jaxgsa studio is the WASM/React browser app in `web/` (live at
 https://danielepessina.github.io/jaxgsa/studio/; the old workbench URL is only
 a redirect page at `web/redirect/workbench.html`). It computes in the browser
 with float64 math and keeps all data on the page. The product name is
-"jaxgsa studio"; the header writes "jaxgsa studio".
+"jaxgsa studio".
 
 ## The one-page flow
 
@@ -71,8 +71,9 @@ reading and exports in `web/src/tables/`, and engine adapters in
   `ignore`; the user can change roles, decimal mark, header row and sheet, and
   set/round input ranges. Blank, text, date, ragged or summary rows are
   reported; rows are left out only after the user agrees. Validation requires
-  at least one input and one output; input/output columns must hold numbers
-  and cannot be constant (a constant output is left out for PCE/Shapley).
+  at least one input and one output; chosen input and output columns must hold
+  numbers. A constant input or output column stops the table and asks you to
+  ignore it (for a returned study, constant output columns are checked too).
   Time-resolved output names use `_t<number>` (`classifyYColumn` /
   `yColumnLabel` in `web/src/site/model.ts`), e.g. `y_t0`, `y_t2.5`; a bare
   name is time 0. A literal `foo_t2` must be written `foo_t2_t0`.
@@ -104,9 +105,10 @@ reading and exports in `web/src/tables/`, and engine adapters in
   setting is 100 to 10,000 (default 1,000).
 - **Borgonovo scaling**: delta and S1 are scale-free. The JAX port scales and
   centres the raw output with an exact power of two, and returns 0 when the raw
-  variance is below the smallest normal float64, 2**-1022 (as Python does);
-  the Blood wrapper passes raw outputs to its kernel. Expected values are
-  checked against Python in the method specs.
+  variance is below the smallest normal float64, 2**-1022 (as Python does).
+  `web/src/site/bloodKernels.ts` passes raw outputs; the Blood engine itself
+  scales large outputs first (`engines/blood/web/src/index.ts`). Expected
+  values are checked against Python in the method specs.
 
 ## Tests and checks
 

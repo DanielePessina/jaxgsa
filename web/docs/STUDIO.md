@@ -105,6 +105,8 @@ In the files, `low` and `high` stay empty for an interval that is not computed. 
 
 The user switches between JAX and Blood in the header. JAX is the default. The Blood kernels come from `engines/blood/web`, and load only when Blood is first used. The build also holds the licence texts of Blood (`vite.config.ts`), and the footer links them when Blood is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The sampling designs do not depend on the engine.
 
+If an engine module cannot load, the results pane shows one short message with the technical reason, and when WebAssembly is available it offers `Use JAX` and `Try again`; the table and existing results stay. When WebAssembly itself is missing, the message says that neither engine can compute.
+
 The colours follow the engine through `data-engine` on the root element (`src/index.css`). With Blood, red is the accent, so problems are orange. Every problem also has an icon or text.
 
 `engines.ts` lists the engines and the methods each one has. The page passes one engine key to `useStudy`. The key goes with every calculation, and it is part of the query key, so a change of engine computes again. A method that the engine does not have is left out with a reason. It never moves to another engine. The page and the exports name the engine and the calculation time. That time leaves out the start of the worker.
