@@ -148,7 +148,7 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
       <Alert className="border-destructive/40 bg-destructive/10">
         <CircleAlert aria-hidden />
         <AlertTitle>{state.status === "failed" ? failure : `${state.title} has no result for ${output}: ${failure}`}</AlertTitle>
-        <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.start}>Try again</Button></AlertDescription>
+        <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.retry}>Try again</Button></AlertDescription>
       </Alert>
     );
   }
@@ -280,7 +280,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         {state.failures.size > 0 && (
           <p>
             {plural(state.failures.size, "output")} {state.failures.size === 1 ? "has" : "have"} no result: {[...state.failures].slice(0, 3).map(([name, reason]) => `${name} (${reason})`).join("; ")}{state.failures.size > 3 && ` and ${state.failures.size - 3} more`}.{" "}
-            <Button variant="outline" size="sm" onClick={state.start}>Try again</Button>
+            <Button variant="outline" size="sm" onClick={state.retry}>Try again</Button>
           </p>
         )}
         {state.status === "stopped" && (

@@ -68,6 +68,7 @@ function manyOutputs(): Grid {
 declare global {
   interface Window {
     pceRuns: string[][];
+    failPce: boolean;
   }
 }
 
@@ -105,6 +106,47 @@ test("worker: Compute all outputs goes on to the outputs that wait when a comput
   const asked = await page.evaluate(() => window.pceRuns.flat());
   expect(asked).not.toContain("y1");
   expect(asked).not.toContain("y2");
+});
+
+test("worker: Try again repeats only the failed part", async ({ studio, page }) => {
+  await page.evaluate(() => {
+    const Real = window.Worker;
+    const runs: string[][] = [];
+    window.pceRuns = runs;
+    window.failPce = true;
+    window.Worker = class extends Real {
+      override postMessage(message: { kind: string; job?: { methods?: string[]; y?: { columns: { output: string; values: Float64Array }[] } } }, ...rest: Transferable[]) {
+        if (message.kind === "run" && message.job?.methods?.includes("pce") && message.job.y) {
+          const columns = message.job.y.columns;
+          runs.push(columns.map((c) => c.output));
+
+          if (window.failPce) {
+            message = {
+              ...message,
+              job: { ...message.job, y: { ...message.job.y, columns: columns.map((c) => (c.output === "y1" ? { ...c, values: c.values.slice(1) } : c)) } },
+            };
+          }
+        }
+
+        super.postMessage(message, ...rest);
+      }
+    };
+  });
+
+  await studio.open(file("many.csv", toText(manyOutputs())));
+  await studio.done();
+  await studio.method("PCE");
+  await expect(page.getByText(/PCE has no result for y1/)).toBeVisible();
+
+  await page.evaluate(() => {
+    window.failPce = false;
+    window.pceRuns.length = 0;
+  });
+  await studio.button("Try again").click();
+  await expect.poll(() => page.evaluate(() => window.pceRuns.flat())).toContain("y1");
+  const asked = await page.evaluate(() => window.pceRuns.flat());
+  expect(asked).toContain("y1");
+  expect(asked).not.toContain("y3");
 });
 
 test("worker: a crash is reported, and trying again works", async ({ studio, page }) => {

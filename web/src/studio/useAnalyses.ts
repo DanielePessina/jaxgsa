@@ -65,7 +65,10 @@ export interface MethodState {
   skipped: ReadonlyMap<string, string>;
   /** It takes much longer than expected. */
   late: boolean;
+  /** Compute the output(s) that are waiting. */
   start: () => void;
+  /** Repeat only the parts that failed. */
+  retry: () => void;
   /** The user started it, or it runs for longer than a moment. */
   canStop: boolean;
   stop: () => void;
@@ -413,12 +416,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
         intervals, failures,
         skipped: task.skipped,
         late: running.includes("late"),
-        start: () => {
-          const again = own.filter((p) => p.query.isError || p.query.data?.some((r) => (r.failed ?? []).length > 0));
-          const waiting = done + failures.size < task.columns.length;
-
-          if (!waiting && again.length > 0) for (const p of again) void p.query.refetch();
-          else choose(task.methods[0], "started");
+        start: () => choose(task.methods[0], "started"),
+        retry: () => {
+          for (const p of own) if (p.query.isError || p.query.data?.some((r) => (r.failed ?? []).length > 0)) void p.query.refetch();
         },
         canStop: pending && (choice(task.methods[0]) === "started" || running.length > 0),
         stop: () => choose(task.methods[0], "stopped"),
