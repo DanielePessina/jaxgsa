@@ -10,6 +10,8 @@ use crate::real::Real;
 use crate::vector::Vector;
 
 const SQRT_2PI: f64 = 2.5066282746310002;
+/// Exponents below `-EXP_LIMIT` count as it, so that `exp_normal` stays normal.
+pub const EXP_LIMIT: f64 = 700.0;
 /// Vectors of samples that `add_powers` takes at a time.
 const TOGETHER: usize = 4;
 

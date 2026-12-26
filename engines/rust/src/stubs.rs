@@ -60,54 +60,6 @@ pub extern "C" fn gsa_near_ties(
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_ot(
-    z: P<F>,
-    z_len: usize,
-    factors: P<F>,
-    factors_len: usize,
-    rows: P<i32>,
-    rows_len: usize,
-    classes: P<i32>,
-    classes_len: usize,
-    counts: P<i32>,
-    counts_len: usize,
-    n: u64,
-    max_iter: u64,
-    workers: u64,
-    standardize: u32,
-    epsilon: F,
-    tol: F,
-    least: F,
-    out: Pm<F>,
-    out_len: usize,
-    scale: Pm<F>,
-    scale_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_ot1d(
-    y: P<F>,
-    y_len: usize,
-    rows: P<i32>,
-    rows_len: usize,
-    classes: P<i32>,
-    classes_len: usize,
-    counts: P<i32>,
-    counts_len: usize,
-    n: u64,
-    d: u64,
-    m: u64,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_vkoga_cv(
     x: P<F>,
     x_len: usize,

@@ -13,6 +13,8 @@ mod intervals;
 mod kde;
 mod morris;
 mod order;
+mod ot;
+mod ot1d;
 mod par;
 mod pawn;
 mod pce;
@@ -462,6 +464,86 @@ pub extern "C" fn gsa_rank(
             n as usize,
             m as usize,
             least,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// The entropic transport cost of a point cloud onto each class, by Sinkhorn's iteration.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_ot(
+    z: *const f64,
+    z_len: usize,
+    factors: *const f64,
+    factors_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    classes: *const i32,
+    classes_len: usize,
+    counts: *const i32,
+    counts_len: usize,
+    n: u64,
+    max_iter: u64,
+    workers: u64,
+    standardize: u32,
+    epsilon: f64,
+    tol: f64,
+    least: f64,
+    out: *mut f64,
+    out_len: usize,
+    scale: *mut f64,
+    scale_len: usize,
+) -> i32 {
+    guard(|| {
+        ot::ot(
+            as_slice(z, z_len),
+            as_slice(factors, factors_len),
+            as_slice(rows, rows_len),
+            as_slice(classes, classes_len),
+            as_slice(counts, counts_len),
+            n as usize,
+            workers as usize,
+            standardize == 1,
+            ot::Rule {
+                epsilon,
+                max_iter: max_iter as usize,
+                tol,
+            },
+            least,
+            as_slice_mut(out, out_len),
+            as_slice_mut(scale, scale_len),
+        )
+    })
+}
+
+/// The transport indices of each output, by joining equal quantiles.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_ot1d(
+    y: *const f64,
+    y_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    classes: *const i32,
+    classes_len: usize,
+    counts: *const i32,
+    counts_len: usize,
+    n: u64,
+    d: u64,
+    m: u64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        ot1d::ot1d(
+            as_slice(y, y_len),
+            as_slice(rows, rows_len),
+            as_slice(classes, classes_len),
+            as_slice(counts, counts_len),
+            n as usize,
+            d as usize,
+            m as usize,
             as_slice_mut(out, out_len),
         )
     })
