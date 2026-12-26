@@ -195,8 +195,9 @@ def refit(
 
     # NaN on the slices the zero-variance test flags, as in _get_finalize.
     V = jnp.where(zero_var, jnp.nan, V_Y)[:, None] * N
-    Sa = jnp.maximum(jnp.concatenate([var1, var2], axis=1), 0.0) / V
     S = jnp.concatenate([cov1, cov2], axis=1) / V
+    Sa = jnp.maximum(jnp.concatenate([var1, var2], axis=1), 0.0) / V
+    Sa = jnp.where(jnp.isnan(S), jnp.nan, Sa)
     return Sa, S - Sa, S
 
 
@@ -244,7 +245,9 @@ def refit_first_order(
         var = jnp.einsum("lmj,jmn,lnj->lj", C1, G1_diag, C1) - N * mean**2
         # NaN on the slices the zero-variance test flags, as in _get_finalize.
         V = jnp.where(zero_var, jnp.nan, V_Y)[:, None] * N
-        return jnp.maximum(var, 0.0) / V, per_input(c1 * Ht) / V
+        S = per_input(c1 * Ht) / V
+        Sa = jnp.where(jnp.isnan(S), jnp.nan, jnp.maximum(var, 0.0) / V)
+        return Sa, S
 
     # All blocks have one width. The last one ends at the last output, so it can repeat
     # outputs of the block before it.

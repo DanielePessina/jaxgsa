@@ -461,7 +461,7 @@ def test_float32_cheap_s_tc_matches_a_float64_evaluation(monkeypatch):
     a float32 block-mean product shifted S_TC by about 4e-2 against the
     reference, against about 6e-3 for the plain path. The block mean and
     product now run in float64, which matched the plain path (2e-2 against
-    2.1e-2 at the larger reviewer budget). Both errors are rounding noise, so
+    2.1e-2 at the larger budget). Both errors are rounding noise, so
     the bound allows the cheap path 1.5 times the plain path's error plus 2e-3:
     the worst correct run measured 4.7e-4 above 1.5 times that error, while
     the smallest value with the real float32 block-mean fault is 5.2e-3 above

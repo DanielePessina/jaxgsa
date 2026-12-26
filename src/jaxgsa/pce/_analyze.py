@@ -13,6 +13,7 @@ import numpy as np
 from jax import Array
 from jax.scipy.linalg import solve_triangular
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
@@ -54,6 +55,7 @@ from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import GROUPED_MIN_D, _in_column_order, family_cdf_block
 from jaxgsa._core.validation import (
     _prepare_Y,
+    _validate_output,
     to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
@@ -1501,6 +1503,7 @@ def indices(
     """
     from jaxgsa.pce import _SPEC
 
+    X = cpu.native(X)
     D = problem.n_params
     N = X.shape[0]
     min_terms = D + 1  # term count of the order-1 expansion
@@ -1524,6 +1527,7 @@ def indices(
     # problem.dependence is static host-side metadata, so the check
     # runs at trace time and the core still composes with jit/vmap/grad.
     gates(_SPEC, problem, method="jaxgsa.pce.indices")
+    Y = _validate_output(Y, None, None)
     Y_3d, layout = _prepare_Y(Y)
     S1, ST, S2 = _indices_3d(
         problem,

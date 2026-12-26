@@ -18,8 +18,7 @@ from jaxgsa._core.partition import (
 )
 
 # Blocking changes the order of sums, so results agree to rounding, not
-# bitwise: 1 float32 ulp was measured on Linux CI (Daniele, 2026-10-20: no
-# bitwise checks on floats).
+# bitwise: 1 float32 ulp was measured on Linux CI.
 _RTOL = {False: 1e-5, True: 1e-12}
 _ATOL = {False: 1e-6, True: 1e-14}
 

@@ -1771,8 +1771,8 @@ def _get_finalize(n: int, n1: int, n2: int, m1: int, m2: int, m3: int, N: int):
         # inf and of a NaN gradient.
         zero_var = zero_var[:, None]
         V_Y_safe = jnp.where(zero_var, 1.0, V_Y[:, None])
-        Sa = jnp.where(zero_var, jnp.nan, (acc_var_f / N) / V_Y_safe)
         S = jnp.where(zero_var, jnp.nan, (acc_cov_fy / N) / V_Y_safe)
+        Sa = jnp.where(zero_var | jnp.isnan(S), jnp.nan, (acc_var_f / N) / V_Y_safe)
         Sb = jnp.where(zero_var, jnp.nan, (acc_cov_fy0m / N) / V_Y_safe)
 
         # The per-term order map comes from _engine.term_order_map, so the
