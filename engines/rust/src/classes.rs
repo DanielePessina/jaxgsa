@@ -4,10 +4,10 @@ use crate::order::sorted_places;
 use crate::par;
 
 /// The place of each value of column `k` among its different values. NaN is the last.
-fn dense_ranks(x: &[f64], n: usize, d: usize, k: usize) -> Vec<usize> {
+fn dense_ranks(x: &[f64], n: usize, d: usize, k: usize) -> Vec<u32> {
     let sorted = sorted_places((0..n).map(|i| x[i * d + k]));
     let mut ranks = vec![0; n];
-    let mut rank = 0;
+    let mut rank = 0u32;
     let mut before = sorted[0].0;
     for (v, i) in sorted {
         if v != before && !(v.is_nan() && before.is_nan()) {
@@ -20,16 +20,16 @@ fn dense_ranks(x: &[f64], n: usize, d: usize, k: usize) -> Vec<usize> {
 }
 
 /// Fills `out` with the rows of a resample by ascending rank. Equal ranks keep the order of the draw.
-fn order_rows(rows: &[i32], ranks: &[usize], start: &mut [usize], out: &mut [i32]) {
+fn order_rows(rows: &[i32], ranks: &[u32], start: &mut [usize], out: &mut [i32]) {
     start.fill(0);
     for &r in rows {
-        start[ranks[r as usize] + 1] += 1;
+        start[ranks[r as usize] as usize + 1] += 1;
     }
     for i in 0..start.len() - 1 {
         start[i + 1] += start[i];
     }
     for &r in rows {
-        let at = &mut start[ranks[r as usize]];
+        let at = &mut start[ranks[r as usize] as usize];
         out[*at] = r;
         *at += 1;
     }
@@ -50,8 +50,13 @@ pub fn classes(x: &[f64], n: usize, rows: &[i32], m: usize, width: usize, out: &
         return 1;
     }
     let (d, r) = (x.len() / n, rows.len() / n);
-    let span = d * m * width;
-    if out.len() != r * span {
+    let Some(span) = d.checked_mul(m).and_then(|v| v.checked_mul(width)) else {
+        return 1;
+    };
+    let Some(total) = r.checked_mul(span) else {
+        return 1;
+    };
+    if out.len() != total {
         return 1;
     }
     let inputs: Vec<usize> = (0..d).collect();
