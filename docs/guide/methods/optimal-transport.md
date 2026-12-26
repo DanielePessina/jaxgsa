@@ -158,6 +158,10 @@ iterative solver in pure JAX: Sinkhorn updates, then Newton steps. They are
 considerably slower. That is
 the price of a joint answer.
 
+In the joint modes, `max_iter` caps each solve. In a class of more than 1024
+samples, Sinkhorn updates and Newton steps each count up to `max_iter`
+separately.
+
 Here is a small pharmacokinetic model where the choice matters. Two outputs,
 a plasma curve and a tissue curve, over twelve timepoints:
 

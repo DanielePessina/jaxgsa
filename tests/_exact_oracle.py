@@ -1,13 +1,13 @@
 """Run an external exact oracle on Saltelli design outputs.
 
-The oracle is a separate program that is not part of jaxgsa. It reads the
-expanded outputs and inputs of a Saltelli design as exact rationals, checks the
-Saltelli row pattern of the inputs, and evaluates jaxgsa's Sobol pipeline in
-exact rational arithmetic on the same outputs: the values themselves for five
-estimators, and intervals of width ``2^-200`` around them for Martinez, whose
-correlation needs a square root.
+The oracle is a separate program. Its runner is not part of this repository.
+The program reads the expanded outputs and inputs of a Saltelli design as
+exact rationals, checks the Saltelli row pattern of the inputs, and evaluates
+jaxgsa's Sobol pipeline in exact rational arithmetic on the same outputs: the
+values themselves for five estimators, and intervals of width ``2^-200``
+around them for Martinez, whose correlation needs a square root.
 
-``$JAXGSA_ORACLE`` is the path of the program. It gets the path of a JSON file
+``$JAXGSA_ORACLE`` is the path of the runner. It gets the path of a JSON file
 with the cases as its only argument, and prints the results as JSON. If the
 variable is not set, the test is skipped, unless ``JAXGSA_REQUIRE_ORACLE=1`` is
 set, in which case it fails.
@@ -78,7 +78,10 @@ def run_exact_oracle(cases: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     program = os.environ.get("JAXGSA_ORACLE")
     if not program:
-        message = "the exact oracle is not available: JAXGSA_ORACLE is not set"
+        message = (
+            "the exact oracle runner is not included in this repository: "
+            "set JAXGSA_ORACLE to the path of a runner that implements its interface"
+        )
         if os.environ.get("JAXGSA_REQUIRE_ORACLE") == "1":
             pytest.fail(message)
         pytest.skip(message)
