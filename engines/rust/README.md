@@ -38,8 +38,8 @@ uv run pytest engines/blood/tests/test_shared.py engines/blood/tests/test_agains
 | `aarch64-unknown-linux-gnu` | `libscipy_openblas.so` | Armv8.2 with dot product and LSE atomics |
 | `x86_64-pc-windows-msvc` | `scipy_openblas.dll` | Haswell or Zen, as on Linux |
 
-On Linux and Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by its
-hash. It copies the shared library next to the engine, which needs it there at run time, and the
+On Windows, `build.py` expects the MSVC Rust toolchain (`x86_64-pc-windows-msvc`). On Linux and
+Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by its hash. It copies the shared library next to the engine, which needs it there at run time, and the
 licence to `licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
 To run `cargo build` directly, set `JAXGSA_OPENBLAS_DIR` to the folder of the file to link.
 

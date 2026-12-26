@@ -9,7 +9,8 @@ const ABOUT: usize = 6;
 const RUN: usize = 256;
 /// Values per task. The split depends on the data only.
 const SCAN: usize = 131072;
-/// Bytes of part results held at once. Parts run in batches, so memory does not grow with the rows.
+/// Bytes of part results held at once. Parts run in batches, so the column data does not grow with
+/// the rows (the list of non-finite rows still does).
 const HELD: usize = 32 << 20;
 /// Smallest batch, so that very wide outputs still run in parallel.
 const LEAST: usize = 8;
