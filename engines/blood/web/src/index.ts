@@ -387,6 +387,43 @@ export interface AnalyzeSobolOptions {
 }
 
 /** S1 and ST (`saltelli-jansen`) of a design with `(D + 2)` rows per base point. */
+/** `_standardize_outputs` of the JAX engine, so one huge row cannot leave a finite wrong index. */
+function standardize(values: Float64Array): Float64Array {
+  const n = values.length;
+  const [low, high] = extremes(values);
+  // The power of 2 that brings a spread above 1 into [0.5, 1), or 1.
+  const half = high / 2 - low / 2;
+  const spread = high - low;
+  const useHalf = spread === Infinity && Number.isFinite(half);
+  const size = useHalf ? half : Number.isFinite(spread) ? spread : 0;
+  const exponent = size > 0 ? Math.floor(Math.log2(size)) + 1 + (useHalf ? 1 : 0) : 0;
+  const shrink = exponent > 0 ? 2 ** -Math.min(exponent, 1022) : 1;
+  const bits = Math.floor(Math.log2(Math.max(n, 1))) + 1;
+  const small = 2 ** -bits;
+  let sum = 0;
+
+  for (let i = 0; i < n; i++) sum += values[i] * small;
+
+  const mean = sum / (n * small);
+  const centred = new Float64Array(n);
+  let squares = 0;
+
+  for (let i = 0; i < n; i++) {
+    const v = values[i] * shrink - mean * shrink;
+
+    centred[i] = v;
+    squares += v * v;
+  }
+
+  const variance = squares / n;
+  const constant = values.every((v) => v === values[0]);
+  const scale = constant || variance === 0 ? 1 : Math.sqrt(variance);
+
+  for (let i = 0; i < n; i++) centred[i] /= scale;
+
+  return centred;
+}
+
 export function analyzeSobol(y: Values, nParams: number, options: AnalyzeSobolOptions = {}): Result<Floats<"S1" | "ST">, "S1" | "ST"> {
   if (options.calcSecondOrder) throw new Error("jaxgsa.sobol.analyze: calcSecondOrder=true is not supported yet");
   requireWhole("jaxgsa.sobol.analyze: nParams", nParams, 1);
@@ -394,7 +431,7 @@ export function analyzeSobol(y: Values, nParams: number, options: AnalyzeSobolOp
   const own = floats(y);
 
   if (map) requireIndices("jaxgsa.sobol.analyze: expandedToUnique", map, own.length);
-  const expanded = scaled(map ? gather(own, map) : own);
+  const expanded = standardize(map ? gather(own, map) : own);
   const n = expanded.length / (nParams + 2);
 
   if (!Number.isInteger(n) || n === 0) {
@@ -927,7 +964,7 @@ export function analyzeMorris(
   options: { bootstrap?: BootstrapOptions } = {},
 ): Result<Floats<"mu" | "mu_star" | "sigma">, "mu" | "mu_star" | "sigma"> {
   const d = design.nParams;
-  const [ys, scale] = limited(floats(y));
+  const ys = floats(y);
 
   const { expandedToUnique, eeIdxAfter, eeIdxBefore, eeDelta } = design;
   requireWhole("morris: nParams", d, 1);
@@ -943,7 +980,7 @@ export function analyzeMorris(
     const out = new Float64Array(3 * d);
     check("morris", call("gsa_morris", [ys, expandedToUnique, after, before, delta, BigInt(d)], out));
 
-    return out.map((v) => v / scale);
+    return out;
   };
 
   const out = run(eeIdxAfter, eeIdxBefore, eeDelta);

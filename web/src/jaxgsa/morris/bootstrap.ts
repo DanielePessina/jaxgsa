@@ -11,17 +11,42 @@ export function bootstrapMorris(design: MorrisDesign, y: Float64Array, options: 
     const mu = new Float64Array(D);
     const mu_star = new Float64Array(D);
     const sigma = new Float64Array(D);
+    const scales = new Float64Array(D);
+
+    for (let d = 0; d < D; d++) {
+      let most = 0;
+
+      for (const t of rows) {
+        const size = Math.abs(effects[t * D + d]);
+
+        if (size > most && size < Infinity) most = size;
+      }
+
+      scales[d] = most > 2 ** 384 ? 2 ** -640 : 1;
+    }
 
     for (const t of rows) {
       for (let d = 0; d < D; d++) {
-        mu[d] += effects[t * D + d] / r;
-        mu_star[d] += Math.abs(effects[t * D + d]) / r;
+        const e = effects[t * D + d] * scales[d];
+
+        mu[d] += e / r;
+        mu_star[d] += Math.abs(e) / r;
       }
     }
 
-    for (const t of rows) for (let d = 0; d < D; d++) sigma[d] += (effects[t * D + d] - mu[d]) ** 2;
+    for (const t of rows) {
+      for (let d = 0; d < D; d++) {
+        const e = effects[t * D + d] * scales[d];
 
-    for (let d = 0; d < D; d++) sigma[d] = Math.sqrt(sigma[d] / (r - 1));
+        sigma[d] += (e - mu[d]) ** 2;
+      }
+    }
+
+    for (let d = 0; d < D; d++) {
+      mu[d] /= scales[d];
+      mu_star[d] /= scales[d];
+      sigma[d] = Math.sqrt(sigma[d] / (r - 1)) / scales[d];
+    }
 
     return { mu, mu_star, sigma };
   });

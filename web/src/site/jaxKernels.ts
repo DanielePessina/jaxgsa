@@ -8,7 +8,6 @@
  */
 
 import { defaultDevice, init, numpy as np } from "@jax-js/jax";
-import type { Interval } from "@/jaxgsa/bootstrap";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
 import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
@@ -56,19 +55,11 @@ function limited(y: Float64Array): [Float64Array, number] {
   return [y.map((v) => v * scale), scale];
 }
 
-/** Undo the scale for numbers with the unit of the output. The others do not depend on it. */
-const unscaled = (values: Float64Array, scale: number) => (scale === 1 ? values : values.map((v) => v / scale));
-
 const small = (y: Float64Array) => limited(y)[0];
 
 export const jaxKernels: Kernels = {
   sobol: (design, y) => analyzeSobol(small(y), design.nParams, { expandedToUnique: design.expandedToUnique }),
-  morris: (design, y) => {
-    const [ys, scale] = limited(y);
-    const { mu, mu_star, sigma } = analyzeMorris(design, ys);
-
-    return { mu: unscaled(mu, scale), mu_star: unscaled(mu_star, scale), sigma: unscaled(sigma, scale) };
-  },
+  morris: (design, y) => analyzeMorris(design, y),
   efast: (design, y) => analyzeEfast(design, small(y)),
   kucherenko: (samples, y, nParams) => {
     // The variance of the port has the squared unit of the scaled output, so it stays here.
@@ -91,13 +82,7 @@ export const jaxKernels: Kernels = {
   pawn: analyzePawn,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
-    morris: (design, y, options) => {
-      const [ys, scale] = limited(y);
-      const { conf, droppedDraws } = bootstrapMorris(design, ys, options);
-      const back = ({ low, high }: Interval): Interval => ({ low: unscaled(low, scale), high: unscaled(high, scale) });
-
-      return { conf: { mu: back(conf.mu), mu_star: back(conf.mu_star), sigma: back(conf.sigma) }, droppedDraws };
-    },
+    morris: (design, y, options) => bootstrapMorris(design, y, options),
     kucherenko: (y, nParams, options) => bootstrapKucherenko(small(y), nParams, options),
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
     borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
