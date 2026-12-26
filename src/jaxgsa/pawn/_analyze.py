@@ -1367,15 +1367,21 @@ def analyze(
         itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
         if ctx.blood is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
             shape = (N, problem.n_params, T * K)
-            cs = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size).outputs
-            origin = "one output per thread"
+            layout = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size)
+            cs = 1 if layout.split else layout.outputs
+            if layout.split:
+                origin = "threads share the resamples"
+            elif slice_chunk_size is not None:
+                origin = "user-set"
+            else:
+                origin = "one output per thread"
         else:
             cs = resolve_batch_size(
                 2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
             )
             origin = "resolved from the memory budget"
-        if slice_chunk_size is not None:
-            cs, origin = min(slice_chunk_size, T * K), "user-set"
+            if slice_chunk_size is not None:
+                cs, origin = min(slice_chunk_size, T * K), "user-set"
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",
             problem=problem,

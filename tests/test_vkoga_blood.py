@@ -111,6 +111,17 @@ def test_float32_inputs_with_non_unit_bounds_use_the_jax_mapping():
 
 
 @needs_blood
+@pytest.mark.verbose_output
+def test_verbose_names_the_blood_engine_instead_of_batch_size(capsys):
+    X, Y = _data()
+    with recorded_warnings():
+        vkoga.analyze(_problem(), X, Y, engine="blood", verbose=True, **_SMALL, key=0, gamma=5.0)
+    out = capsys.readouterr().out
+    assert "engine: blood" in out
+    assert "batch_size:" not in out
+
+
+@needs_blood
 def test_same_grid_choice():
     X, Y = _data((2,))
     (ref, _), (got, _) = (_run(X, Y, engine) for engine in ("jax", "blood"))

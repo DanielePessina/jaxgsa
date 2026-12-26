@@ -706,9 +706,12 @@ def analyze(
         elapsed = _verbose.stop(t0, result.S_TC)
         # The rows per surrogate call the index estimators queued, the
         # same resolver they ran.
-        rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-        origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-        batching = f"batch_size: {rows} ({origin})"
+        if engine == "blood":
+            batching = "engine: blood"
+        else:
+            rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
+            origin = "user-set" if batch_size is not None else "resolved from the memory budget"
+            batching = f"batch_size: {rows} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,

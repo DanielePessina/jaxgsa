@@ -143,6 +143,21 @@ def test_few_outputs_share_the_threads_only_with_enough_resamples(monkeypatch):
 
 
 @pytest.mark.verbose_output
+@pytest.mark.parametrize("chunk", [None, 2])
+def test_the_summary_reports_the_split_width(chunk, capsys, monkeypatch):
+    """When resamples take the threads, one output runs at a time."""
+    monkeypatch.setattr(_resample, "usable_cpus", lambda: 4)
+    monkeypatch.setattr(_resample, "worker_count", lambda size, tasks: 4)
+    problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+    rng = np.random.default_rng(0)
+    X = rng.random((200, 2))
+    Y = X[:, :1] + rng.random((200, 2))
+    jaxgsa.pawn.analyze(problem, X, Y, n_bootstrap=48, key=0, slice_chunk_size=chunk)
+    out = capsys.readouterr().out
+    assert "slice_chunk_size: 1 (threads share the resamples)" in out
+
+
+@pytest.mark.verbose_output
 @pytest.mark.parametrize(
     "chunk, text", [(2, "2 (user-set)"), (9, "3 (user-set)"), (None, "(one output per thread)")]
 )
