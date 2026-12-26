@@ -10,7 +10,7 @@ import math
 import warnings
 from collections.abc import Callable, Mapping
 from functools import lru_cache, partial
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Any, Literal, NamedTuple, cast
 
 import jax
@@ -348,6 +348,31 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
     if dtype != np.float32 or min(order, X.shape[1]) < 2 or not runs_on_cpu(X, Y):
         return dtype
     return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
+
+
+def _blood_zero_variance(
+    blood: ModuleType,
+    Y: Any,
+    fit_dtype: np.dtype,
+    columns: Columns | None = None,
+) -> np.ndarray:
+    """Return the zero-variance mask of ``Y`` as the fit computes it.
+
+    The point estimate and the bootstrap must share one decision, taken in
+    the dtype the fit divides by, not in the dtype of the caller's data.
+
+    Args:
+        blood: The compiled engine.
+        Y: Outputs, samples first.
+        fit_dtype: The dtype the fit runs in.
+        columns: Scan of ``Y`` already in ``fit_dtype``, or ``None``.
+
+    Returns:
+        Boolean mask over the flattened output slices.
+    """
+    if columns is None or np.dtype(Y.dtype) != np.dtype(fit_dtype):
+        columns = Columns.of(blood, Y.astype(fit_dtype))
+    return columns.zero_variance(centred=True)
 
 
 def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
@@ -787,10 +812,7 @@ def analyze(
     assert ctx.X is not None
     fit_dtype = _fit_dtype(ctx.X, ctx.Y, order)
     if ctx.blood is not None:
-        columns = ctx.columns
-        if columns is None or fit_dtype != ctx.Y.dtype:
-            columns = Columns.of(ctx.blood, ctx.Y.astype(fit_dtype))
-        zero_mask = columns.zero_variance(centred=True)
+        zero_mask = _blood_zero_variance(ctx.blood, ctx.Y, fit_dtype, ctx.columns)
         zero_stats = zero_mask, zero_mask.sum()
     elif ctx.policy != "skip":
         constant = ctx.constant_slices()

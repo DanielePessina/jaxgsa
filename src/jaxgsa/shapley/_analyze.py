@@ -39,7 +39,7 @@ from jaxgsa._core.entry import (
     positive_int,
     require,
 )
-from jaxgsa._core.host import Columns, host_array, promote, resolve_key
+from jaxgsa._core.host import host_array, promote, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -597,7 +597,6 @@ def _blood_draws(
     The arguments are those of that function, as NumPy arrays and with a seed. The
     point estimate has already checked that the engine serves the fit.
     """
-    columns = Columns.of(blood, Y_3d)
     if backend == "pce":
         from jaxgsa.pce import _blood as pce_blood
 
@@ -608,7 +607,7 @@ def _blood_draws(
         return dict(zip(_INDEX_FIELDS, draws, strict=True))
 
     from jaxgsa.hdmr import _blood as hdmr_blood
-    from jaxgsa.hdmr._analyze import _get_hdmr_static_data
+    from jaxgsa.hdmr._analyze import _blood_zero_variance, _fit_dtype, _get_hdmr_static_data
 
     # The defaults are those of hdmr.analyze.
     options: dict[str, Any] = {
@@ -618,6 +617,8 @@ def _blood_draws(
         "ridge": 1e-6,
     } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
+    fit_dtype = _fit_dtype(X, Y_3d, order)
+    zero_var = _blood_zero_variance(blood, Y_3d, fit_dtype)
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
     fields = hdmr_blood.bootstrap_indices(
         blood,
@@ -627,7 +628,7 @@ def _blood_draws(
         X,
         Y_3d,
         hdmr_blood.bases(blood, problem, X, order=order, n_intervals=n_intervals),
-        zero_var=columns.zero_variance(centred=True),
+        zero_var=zero_var,
         **options,
     )
     D = X.shape[1]
