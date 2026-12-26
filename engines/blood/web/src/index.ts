@@ -9,7 +9,7 @@
  * themselves are the same with and without it.
  */
 
-import { classEdges } from "./pawnEdges";
+import { classEdges } from "./pawnEdges.ts";
 
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }

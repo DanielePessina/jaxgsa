@@ -16,7 +16,7 @@
 
 import type { MarginalSpec, ProblemSpec } from "@/jaxgsa/sampling";
 import { normalCdf } from "@/jaxgsa/sampling";
-import { classEdges } from "../../../../engines/blood/web/src/pawnEdges";
+import { classEdges } from "../../../../engines/rust/web/src/pawnEdges";
 
 const UNIT_CLIP = 1e-12;
 
