@@ -164,6 +164,37 @@ export function findColumnProblems(
   return out;
 }
 
+/** Problems that show only over the rows in use, such as a column that is now constant. */
+export function findUsedColumnProblems(table: Interpretation, roles: Map<number, Role>, data: TableData): string[] {
+  const out: string[] = [];
+  const D = data.inputNames.length;
+
+  for (let j = 0; j < D; j++) {
+    const constant = data.rows.every((_, i) => data.x[i * D + j] === data.x[j]);
+
+    if (constant) out.push(`"${data.inputNames[j]}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
+  }
+
+  const outputName = (output: string, time: number) => {
+    const column = table.columns.find((c) => {
+      if (roles.get(c.index) !== "output") return false;
+      const parsed = classifyYColumn(c.name);
+
+      return parsed.output === output && parsed.time === time;
+    });
+
+    return column?.name ?? yColumnLabel(output, time);
+  };
+
+  for (const c of data.outputs) {
+    const constant = c.values.every((v) => v === c.values[0]);
+
+    if (constant) out.push(`"${outputName(c.output, c.time)}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
+  }
+
+  return out;
+}
+
 /** Read the chosen columns, leaving out `skip`. Throws on any unusable cell. */
 export function readData(
   sheet: RawSheet,
@@ -202,6 +233,25 @@ export function readData(
 // ---------------------------------------------------------------------------
 // Facts about the data that change how results read
 // ---------------------------------------------------------------------------
+
+/** Lowest and highest value of each input, over the rows in use only. */
+export function inputExtents(data: TableData): { low: number; high: number }[] {
+  const D = data.inputNames.length;
+  const low = Array.from({ length: D }, () => Infinity);
+  const high = Array.from({ length: D }, () => -Infinity);
+
+  for (let i = 0; i < data.rows.length; i++) {
+    for (let j = 0; j < D; j++) {
+      const value = data.x[i * D + j];
+
+      if (value < low[j]) low[j] = value;
+
+      if (value > high[j]) high[j] = value;
+    }
+  }
+
+  return low.map((lo, j) => ({ low: lo, high: high[j] }));
+}
 
 /** How many rows fall outside a stated range. */
 export function countOutside(data: TableData, column: number, low: number, high: number): number {

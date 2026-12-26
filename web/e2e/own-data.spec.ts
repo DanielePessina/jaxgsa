@@ -1,7 +1,8 @@
 /** "I already have data": one table with inputs and results. */
 
 import { readFile } from "node:fs/promises";
-import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, seededRandom, test, toText, values, type Grid, type UploadFile } from "./helpers";
+import { readXlsx } from "hucre/xlsx";
+import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, seededRandom, test, toText, values, type Grid, type ResultRow, type UploadFile } from "./helpers";
 
 declare global {
   interface Window {
@@ -38,6 +39,94 @@ for (const [name, make] of FILES) {
 
 /** From the comma-separated version. The point is that all versions agree. */
 const REFERENCE_ST = [0.5412651613160521, 0.15620798588410648, 0.3135641740113275, 0.0020278559029636503];
+
+/** Python (jaxgsa, float64, order 3) on the clean rows, with ranges from those rows. */
+const DROPPED_ROWS = {
+  "sd.csv": {
+    "Yield (%)": {
+      S1: [0.523943134311982, 0.1443520767952454, 0.3207344396808326, 0.0017020615116490807],
+      ST: [0.5325571427875861, 0.14953965929174265, 0.3286985929430325, 0.001730650056564447],
+      Sh: [0.5277086127665364, 0.14640302888882323, 0.32417355919423835, 0.0017147991504020965],
+      PAWN: [0.3667898193760263, 0.21434902644580064, 0.28177865612648223, 0.17],
+    },
+    "Purity (%)": {
+      S1: [0.9163035115330643, 0.012918820464796062, 0.02870990359861912, 0.04123723585778834],
+      ST: [0.9170757578019786, 0.013383445830705264, 0.02942364679500184, 0.04123978509265173],
+      Sh: [0.9166410791316092, 0.013102458953767021, 0.029018091335621426, 0.04123837057900237],
+      PAWN: [0.5588095238095239, 0.188003663003663, 0.19815004262574593, 0.15442528735632183],
+    },
+  },
+  "runaway.csv": {
+    "Yield (%)": {
+      S1: [0.5239436574879327, 0.14435947333837337, 0.3207267984808973, 0.0017044998904383452],
+      ST: [0.5325557574841732, 0.14954668477178365, 0.328689313438823, 0.0017329266087131796],
+      Sh: [0.5277079443800424, 0.14641001665848002, 0.324164873279357, 0.001717165682120787],
+      PAWN: [0.36490683229813664, 0.22669085712563974, 0.2821019560149995, 0.16080036904624612],
+    },
+    "Purity (%)": {
+      S1: [0.9163046602070793, 0.012918946802650865, 0.02870814958915774, 0.04123797652925696],
+      ST: [0.9170767153891516, 0.013383522854017648, 0.029421726643484955, 0.041240512227484996],
+      Sh: [0.9166421140602273, 0.013102543624632569, 0.029016237061623245, 0.04123910525351687],
+      PAWN: [0.5590659340659341, 0.18669374104156714, 0.1967342120794806, 0.15458136316457155],
+    },
+  },
+} as const;
+
+test("own data: left-out rows no longer set the input ranges", async ({ studio }) => {
+  for (const [name, golden] of Object.entries(DROPPED_ROWS)) {
+    const text = await readFile(`e2e/fixtures/${name}`, "utf8");
+    const lines = text.trimEnd().split(/\r?\n/);
+    const clean = lines.filter((line, i) => i === 0 || (name === "sd.csv" ? !/^(?:Average|SD),/.test(line) : !line.includes(",failed,")));
+    expect(clean.length).toBe(lines.length - (name === "sd.csv" ? 2 : 1));
+
+    await studio.open(file(name, text));
+    await studio.button(name === "sd.csv" ? "Leave them out" : "Leave it out").click();
+    await studio.done();
+
+    if (name === "sd.csv") {
+      await expect(studio.header("pH")).toContainText("6.03 to 8");
+
+      const { bytes } = await studio.export("Excel");
+      const about = (await readXlsx(new Uint8Array(bytes))).sheets.find((s) => s.name === "About");
+      const range = about?.rows.find((r) => r[0] === "pH" && r[1] === "uniform");
+      expect(Number(range?.[2])).toBeCloseTo(6.033, 9);
+      expect(Number(range?.[3])).toBeCloseTo(7.995, 9);
+    }
+
+    const leftOut = await studio.results();
+
+    await studio.open(file(`clean-${name}`, `${clean.join("\n")}\n`));
+    const withoutRows = await studio.results();
+
+    const pick = (rows: ResultRow[]) =>
+      rows.flatMap((r) =>
+        r.method === "pce" || r.method === "shapley" || r.method === "pawn"
+          ? [[r.method, r.output, r.input, r.index, r.value] as const]
+          : [],
+      );
+
+    const [got, want] = [pick(leftOut), pick(withoutRows)];
+    expect(got.map((r) => r.slice(0, 4))).toEqual(want.map((r) => r.slice(0, 4)));
+    got.forEach((r, i) => expect(Math.abs(r[4] - want[i][4]), `${name} ${r.slice(0, 4).join(" ")}`).toBeLessThan(1e-9));
+
+    for (const [output, indexes] of Object.entries(golden)) {
+      expectClose(values(leftOut, "pce", "S1", output), [...indexes.S1], 1e-9, `${name} ${output} PCE S1`);
+      expectClose(values(leftOut, "pce", "ST", output), [...indexes.ST], 1e-9, `${name} ${output} PCE ST`);
+      expectClose(values(leftOut, "shapley", "Sh", output), [...indexes.Sh], 1e-9, `${name} ${output} Shapley Sh`);
+      expectClose(values(leftOut, "pawn", "PAWN", output), [...indexes.PAWN], 1e-9, `${name} ${output} PAWN`);
+    }
+
+    studio.expectClean();
+  }
+});
+
+test("own data: a column that becomes constant after leaving rows out stops the calculation", async ({ studio }) => {
+  const rows = Array.from({ length: 30 }, (_, i) => [i + 1, 7, i % 5]);
+  await studio.open(file("constant.csv", toText([["T", "pH", "Yield"], ...rows, ["Average", 7, 2]])));
+  await studio.button("Leave them out").click();
+  await expect(studio.alerts).toContainText('"pH" has the same value in every row, so it cannot show an effect. Ignore it to continue.');
+  await expect(studio.grid).toHaveCount(0);
+});
 
 test("own data: an Excel workbook with several sheets and title rows", async ({ studio, page }) => {
   await studio.open("e2e/fixtures/campaign.xlsx");
