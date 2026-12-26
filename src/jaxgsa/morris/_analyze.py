@@ -30,6 +30,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, resample_counts
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -866,7 +867,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> MorrisResult | IrregularResult:
     """Compute Morris elementary-effects screening measures using JAX.
 
@@ -950,14 +951,15 @@ def analyze(
             large: ``n_bootstrap`` copies of all three measure arrays. Turn
             it on to recompute an interval at another level without
             re-running the analysis.
-        engine: Experimental; this keyword can still change. ``"jax"`` (default)
-            runs the JAX kernels. ``"blood"`` runs a compiled CPU kernel. The
-            measures agree to rounding. The bootstrap uses another random
-            generator, so the same ``key`` gives different draws, and the
-            intervals agree statistically, not digit by digit. It has no
-            batches, so it refuses ``slice_chunk_size`` and
-            ``resample_chunk_size``. It works in float64 for float32 outputs
-            too. :func:`jaxgsa.morris.indices` always uses JAX.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the JAX kernels. ``"blood"`` and ``"rust"`` run
+            compiled CPU kernels. The measures agree to rounding. The bootstrap
+            of the compiled engines uses another random generator, so the same
+            ``key`` gives different draws, and the intervals agree
+            statistically, not digit by digit. They have no batches, so they
+            refuse ``slice_chunk_size`` and ``resample_chunk_size``. They work
+            in float64 for float32 outputs too. :func:`jaxgsa.morris.indices`
+            always uses JAX.
 
     Returns:
         A :class:`MorrisResult` holding:
@@ -970,8 +972,8 @@ def analyze(
             invalid  — what the non-finite check found, and what it did
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``Y`` does not have 1, 2, or 3 dimensions; if ``Y``'s
             first axis does not match ``samples.n_runs``; if
             ``on_invalid`` is not one of the three policies; if the sample
@@ -981,7 +983,7 @@ def analyze(
             ``(0, 1)``; if ``n_bootstrap > 0`` but ``key`` is ``None``; if
             ``resample_chunk_size`` is given and below 1; if
             ``slice_chunk_size`` is given and is not an integer of at least 1;
-            or if ``engine`` is not a known name, or is ``"blood"`` with one of
+            or if ``engine`` is not a known name, or is a compiled engine with one of
             these two sizes.
 
     Warns:
@@ -1028,10 +1030,10 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("resample_chunk_size", resample_chunk_size),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or (slice_chunk_size is None and resample_chunk_size is None),
-                "engine='blood' does not support slice_chunk_size or resample_chunk_size; "
+                f"engine={engine!r} does not support slice_chunk_size or resample_chunk_size; "
                 "it has no batches",
             ),
         ),
@@ -1204,12 +1206,13 @@ def analyze(
         sigma_conf=confs["sigma"],
         space="unit",
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.mu, result.mu_star, result.sigma)
-        if engine == "blood":
-            notes = ["engine: blood"]
+        if engine != "jax":
+            notes = [f"engine: {engine}"]
         else:
             origin = (
                 "user-set" if slice_chunk_size is not None else "resolved from the memory budget"

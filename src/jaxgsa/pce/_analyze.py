@@ -17,6 +17,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
 from jaxgsa._core.bootstrap import bootstrap_draws
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
@@ -1555,7 +1556,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> PCEResult | IrregularResult:
     """Compute Sobol indices via polynomial chaos expansion (PCE).
 
@@ -1661,11 +1662,12 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            code. ``"blood"`` runs the fit and the bootstrap in compiled CPU kernels.
-            It gives the same estimates to within rounding. It makes its own
-            bootstrap draws, so its intervals differ by their Monte Carlo
-            error. It does not take ``batch_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"blood"`` and ``"rust"`` run the fit and the bootstrap
+            in compiled CPU kernels. They give the same estimates to within
+            rounding. They make their own bootstrap draws, so their intervals
+            differ from those of JAX by their Monte Carlo error. They do not
+            take ``batch_size``.
 
     Returns:
         PCEResult holding S1 and ST, shape ``(D,)`` / ``(K, D)`` /
@@ -1677,8 +1679,8 @@ def analyze(
         intervals when ``n_bootstrap > 0``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``X`` fails validation against ``problem``, ``Y``'s
             layout cannot be resolved against ``X``'s row count,
             ``batch_size`` is given and not a positive integer,
@@ -1731,10 +1733,10 @@ def analyze(
             require(fit_ratio <= 1.0, f"fit_ratio must be <= 1, got {fit_ratio}"),
             positive_int("batch_size", batch_size),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or batch_size is None,
-                "engine='blood' does not support batch_size; it has no row batches",
+                f"engine={engine!r} does not support batch_size; it has no row batches",
             ),
         ),
         min_kept=_MIN_ROWS,
@@ -1757,11 +1759,11 @@ def analyze(
             f"D={_D} parameters); raise fit_ratio or provide more rows"
         )
     _itemsize = jnp.result_type(X.dtype, Y.dtype, float).itemsize
-    if engine == "blood" and not _keeps_design_factors(
+    if engine != "jax" and not _keeps_design_factors(
         _N, _D, ctx.Y3[0].size, _itemsize, order=order, fit_ratio=fit_ratio, batch_size=None
     ):
         raise ValueError(
-            f"{ctx.method}: engine='blood' does not support a fit in row batches, and "
+            f"{ctx.method}: engine={engine!r} does not support a fit in row batches, and "
             "this fit does not fit the memory budget in one pass. Raise the budget with "
             "jaxgsa.config.set_memory_budget, or use engine='jax'."
         )
@@ -1995,6 +1997,7 @@ def analyze(
         ST_conf=ST_conf,
         S2_conf=S2_conf,
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -2018,7 +2021,7 @@ def analyze(
             notes=[
                 f"order: {order}",
                 f"fit: {'streamed' if result.streamed else 'single-pass'}",
-                "engine: blood" if engine == "blood" else batch_note,
+                f"engine: {engine}" if engine != "jax" else batch_note,
             ],
             index_name="ST",
             values=result.ST,

@@ -1,7 +1,8 @@
-"""The ``engine="blood"`` of ``pce.analyze`` against JAX.
+"""The compiled engines of ``pce.analyze`` against JAX.
 
-The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests need the compiled engine and are skipped without it.
+A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests run once for each compiled engine, and skip a
+missing one.
 """
 
 import re
@@ -13,7 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, needs_blood, recorded_warnings
+from _blood_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import pce
@@ -28,11 +29,13 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 300):
     return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
 
 
-def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[str]]:
+def _compare(
+    compiled_engine, X, Y, tol: float | None = None, **kwargs: Any
+) -> tuple[Any, list[str]]:
     """Assert equal results, draws and warnings; return the result and the warnings."""
     kwargs = {"n_bootstrap": 20, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
     results, messages = [], []
-    for engine in ("jax", "blood"):
+    for engine in ("jax", compiled_engine):
         with jax_draws("pce"), recorded_warnings() as caught:
             results.append(pce.analyze(PROBLEM, X, Y, engine=engine, **kwargs))
         messages.append([str(w.message) for w in caught])
@@ -53,15 +56,13 @@ def _compare(X, Y, tol: float | None = None, **kwargs: Any) -> tuple[Any, list[s
     return got, messages[0]
 
 
-@needs_blood
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
-def test_same_result(dtype, shape):
+def test_same_result(compiled_engine, dtype, shape):
     with jax.enable_x64(dtype == "float64"):
-        assert not _compare(*_data(shape, dtype))[1]
+        assert not _compare(compiled_engine, *_data(shape, dtype))[1]
 
 
-@needs_blood
 @pytest.mark.parametrize(
     ("n", "options"),
     [(300, {}), (300, {"ridge": 1e-3}), (300, {"order": 6}), (12, {"fit_ratio": 1.0})],
@@ -69,7 +70,7 @@ def test_same_result(dtype, shape):
 )
 @pytest.mark.parametrize("shape", [(), (4,)])
 @pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
-def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
+def test_a_large_offset_in_float32_keeps_its_digits(compiled_engine, n, options, shape, offset):
     """The refits lost the digits of the offset. A draw was wrong by 0.07 at an offset of 1e5.
 
     With 12 rows, JAX refits every resample by QR.
@@ -84,7 +85,7 @@ def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
                 pce.analyze(
                     PROBLEM, X.astype(d), Y.astype(d), engine=engine, verbose=False, **kwargs
                 )
-                for engine, d in (("jax", "float64"), ("blood", "float32"))
+                for engine, d in (("jax", "float64"), (compiled_engine, "float32"))
             )
     for name in ("S1", "ST"):
         for a, b in (
@@ -95,7 +96,6 @@ def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
             np.testing.assert_allclose(b, a, rtol=0, atol=1e-4, err_msg=name)
 
 
-@needs_blood
 @pytest.mark.parametrize(
     "options",
     [
@@ -107,74 +107,70 @@ def test_a_large_offset_in_float32_keeps_its_digits(n, options, shape, offset):
     ],
     ids=str,
 )
-def test_same_result_with_options(options):
+def test_same_result_with_options(compiled_engine, options):
     with jax.enable_x64(True):
-        _compare(*_data((2,)), **options)
+        _compare(compiled_engine, *_data((2,)), **options)
 
 
-@needs_blood
-def test_inputs_that_do_not_fill_their_bounds():
+def test_inputs_that_do_not_fill_their_bounds(compiled_engine):
     with jax.enable_x64(True):
         X, Y = _data((2,), n=600)
-        _compare(0.3 * X, Y, tol=1e-7, order=5)
+        _compare(compiled_engine, 0.3 * X, Y, tol=1e-7, order=5)
 
 
-@needs_blood
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-def test_resamples_that_the_kernel_cannot_fit_are_fitted_by_qr(dtype):
+def test_resamples_that_the_kernel_cannot_fit_are_fitted_by_qr(compiled_engine, dtype):
     """20 terms on 24 rows: most resamples hold fewer distinct rows than terms."""
     with jax.enable_x64(dtype == "float64"):
         X, Y = _data((), dtype, n=24)
-        got, _ = _compare(X, Y, tol=1e-2 if dtype == "float32" else 1e-6, fit_ratio=1.0)
+        got, _ = _compare(
+            compiled_engine, X, Y, tol=1e-2 if dtype == "float32" else 1e-6, fit_ratio=1.0
+        )
         assert np.isfinite(got.ci.replicates["ST"]).all()
 
 
-@needs_blood
-def test_a_singular_design():
+def test_a_singular_design(compiled_engine):
     """A two-level input at order 3: the ridge decides some directions."""
     with jax.enable_x64(True):
         X, Y = _data((2,))
-        _compare(X.at[:, 0].set(jnp.round(X[:, 0])), Y, tol=1e-6)
+        _compare(compiled_engine, X.at[:, 0].set(jnp.round(X[:, 0])), Y, tol=1e-6)
 
 
-@needs_blood
-def test_a_constant_resample_is_nan():
+def test_a_constant_resample_is_nan(compiled_engine):
     with jax.enable_x64(True):
         X, Y = _data((2,), n=60)
         Y = Y.at[:, 1].set(0.1).at[7, 1].set(0.3)
-        got, messages = _compare(X, Y, order=2)
+        got, messages = _compare(compiled_engine, X, Y, order=2)
         nan = np.isnan(got.ci.replicates["ST"])
         assert nan[:, 1].any() and not nan[:, 0].any()
         assert any("NaN" in m for m in messages)
 
 
-@needs_blood
 @pytest.mark.parametrize("policy", ["drop", "propagate", "skip"])
-def test_same_handling_of_invalid_outputs(policy):
+def test_same_handling_of_invalid_outputs(compiled_engine, policy):
     with jax.enable_x64(True):
         X, Y = _data((3,))
-        _compare(X, Y.at[5, 1].set(jnp.nan), on_invalid=policy)
+        _compare(compiled_engine, X, Y.at[5, 1].set(jnp.nan), on_invalid=policy)
 
 
-@needs_blood
-def test_a_fit_over_the_memory_budget_is_refused():
+def test_a_fit_over_the_memory_budget_is_refused(compiled_engine):
     X, Y = _data((), "float32", n=2000)
     old = jaxgsa.config.get_memory_budget()
     jaxgsa.config.set_memory_budget(200_000, unit="b")
     try:
         with pytest.raises(ValueError, match="row batches"):
-            pce.analyze(PROBLEM, X, Y, engine="blood", n_bootstrap=3, key=0, verbose=False)
+            pce.analyze(PROBLEM, X, Y, engine=compiled_engine, n_bootstrap=3, key=0, verbose=False)
     finally:
         jaxgsa.config.set_memory_budget(old)
 
 
-@needs_blood
 @pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
-def test_one_very_large_value_leaves_the_other_resamples_alone(dtype, outlier):
+def test_one_very_large_value_leaves_the_other_resamples_alone(compiled_engine, dtype, outlier):
     with jax.enable_x64(dtype == "float64"):
         X, Y = _data((2,), dtype)
         Y = Y.at[7, 0].set(outlier)
         got, _ = _compare(
+            compiled_engine,
             X,
             Y,
             tol=1e-9 if dtype == "float64" else 1e-4,
@@ -183,13 +179,13 @@ def test_one_very_large_value_leaves_the_other_resamples_alone(dtype, outlier):
     assert np.isfinite(got.ci.replicates["S1"]).all()
 
 
-def test_the_engine_argument_is_checked(monkeypatch):
+def test_the_engine_argument_is_checked(engine_name, monkeypatch):
     X, Y = _data((), "float32")
     boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
     with pytest.raises(ValueError, match="engine"):
-        pce.analyze(PROBLEM, X, Y, engine="rust", **boot)  # ty: ignore[invalid-argument-type]
+        pce.analyze(PROBLEM, X, Y, engine="cuda", **boot)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="batch_size"):
-        pce.analyze(PROBLEM, X, Y, engine="blood", batch_size=50, **boot)
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+        pce.analyze(PROBLEM, X, Y, engine=engine_name, batch_size=50, **boot)
+    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
     with pytest.raises(ImportError, match=r"jaxgsa\.pce.*no compiled engine"):
-        pce.analyze(PROBLEM, X, Y, engine="blood", **boot)
+        pce.analyze(PROBLEM, X, Y, engine=engine_name, **boot)

@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from jaxgsa._engines import blood as gb
 
 
 def reference(y, rows, parts):
@@ -38,7 +37,7 @@ def layout(x, resamples, sizes):
 @pytest.mark.parametrize("sizes", [(30, 30, 30), (31, 0, 30, 29), (1, 88, 1), (90,)])
 @pytest.mark.parametrize("ties", [False, True])
 @pytest.mark.parametrize("r", [1, 40])
-def test_matches_the_definition(sizes, ties, r):
+def test_matches_the_definition(gb, sizes, ties, r):
     rng = np.random.default_rng(3)
     x = rng.random((90, 2))
     Y = np.stack([x[:, 0] + 0.1 * rng.normal(size=90), 1e6 + x[:, 1] ** 2, rng.normal(size=90)], axis=1)
@@ -55,7 +54,7 @@ def test_matches_the_definition(sizes, ties, r):
                 np.testing.assert_allclose([a[i, s, j] for a in got], want, rtol=1e-9, atol=1e-10)
 
 
-def test_flat_and_non_finite_outputs():
+def test_flat_and_non_finite_outputs(gb):
     x = np.random.default_rng(0).random((40, 2))
     rows = np.arange(40, dtype=np.int32)[None]
     Y = np.stack([np.full(40, 0.1), x[:, 0], np.where(x[:, 1] > 0.9, np.nan, 1), np.r_[np.inf, x[1:, 0]]], axis=1)
@@ -65,7 +64,7 @@ def test_flat_and_non_finite_outputs():
         assert not a[0, 0].any() and np.isfinite(a[0, 1]).all() and np.isnan(a[0, 2:]).all()
 
 
-def test_a_wrong_layout_is_refused():
+def test_a_wrong_layout_is_refused(gb):
     x = np.random.default_rng(0).random((40, 1))
     rows = np.arange(40, dtype=np.int32)[None]
     members, counts = layout(x, rows, (20, 20))

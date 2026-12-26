@@ -36,6 +36,7 @@ class EFASTResult(SchemaResult):
         ci: Always ``None``. eFAST has no bootstrap by design: its resampling
             unit is a search curve, which cannot be resampled. The field exists
             so generic code can read ``result.ci`` on any result.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     S1: Array
@@ -45,9 +46,10 @@ class EFASTResult(SchemaResult):
     omega_0: int
     M: int
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="S1",
         fields=(FieldSpec("S1"), FieldSpec("ST")),
-        meta=("omega_0", "M"),
+        meta=("omega_0", "M", "engine"),
     )

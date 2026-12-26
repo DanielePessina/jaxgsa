@@ -141,6 +141,7 @@ def _shapley_result_from_variances(
     order: int,
     invalid: InvalidReport,
     include_correlative: bool = False,
+    engine: str = "jax",
 ) -> ShapleyResult:
     """Finish a Shapley analysis from a surrogate's variance decomposition.
 
@@ -165,6 +166,7 @@ def _shapley_result_from_variances(
             itself; the backend already did, exactly once.
         include_correlative: Whether the correlative ANCOVA part was folded
             into ``partial`` (HDMR only).
+        engine: Name of the engine that fitted the surrogate.
 
     Returns:
         ShapleyResult with ``Sh``/``S1``/``ST``, the diagnostic, and
@@ -186,4 +188,5 @@ def _shapley_result_from_variances(
         order=order,
         invalid=invalid,
         include_correlative=include_correlative,
+        engine=engine,
     )

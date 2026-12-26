@@ -1,7 +1,7 @@
-"""Adapter: the delta kernel of ``analyze`` in Blood, a systems language.
+"""Adapter: the delta kernel of ``analyze`` in a compiled engine.
 
-:func:`run_delta_kernel` replaces ``_run_delta_kernel`` for ``engine="blood"``.
-The checks, the draws, the classes and the intervals run in Blood too (see
+:func:`run_delta_kernel` replaces ``_run_delta_kernel`` for a compiled engine.
+The checks, the draws, the classes and the intervals run in the engine too (see
 :mod:`jaxgsa._core.host`).
 """
 
@@ -25,14 +25,14 @@ def run_delta_kernel(
     slice_chunk_size: int | None,
     **settings: Any,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Do the work of ``_run_delta_kernel`` with the Blood kernel.
+    """Do the work of ``_run_delta_kernel`` with the compiled kernel.
 
     It takes the same draws and the same classes, so it returns the same
     values to within rounding. It has no slice batches.
     """
     del slice_chunk_size  # analyze() rejects it
     columns = ctx.scan()
-    values = scaled_outputs(Y_cols, columns, ctx.method)
+    values = scaled_outputs(Y_cols, columns, ctx.method, ctx.engine)
     d, s1, degen, floored = ctx.blood.borgonovo(values, all_idx, groups, **settings)
     # The columns that the zero-variance warning names get 0, as in the JAX kernel.
     named = columns.zero_variance()

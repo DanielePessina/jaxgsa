@@ -1,4 +1,4 @@
-"""Adapter: the Morris screening measures in Blood, a systems language.
+"""Adapter: the Morris screening measures in a compiled engine.
 
 The kernel gives the elementary effects and their measures. The outputs are
 standardized here.
@@ -22,7 +22,7 @@ def _standard_deviations(ctx: Context, values: np.ndarray) -> tuple[np.ndarray, 
     # A drop of trajectories leaves the context without a scan of these rows.
     columns = Columns.of(ctx.blood, values) if ctx.columns is None else ctx.columns
     if np.isinf(columns.rounded_variance).any():
-        values = scaled_outputs(values, columns, ctx.method, only_down=True)
+        values = scaled_outputs(values, columns, ctx.method, ctx.engine, only_down=True)
         columns = Columns.of(ctx.blood, values)
     variance = np.where(columns.zero_variance(), 1, columns.rounded_variance)
     return values, np.sqrt(variance)
@@ -52,7 +52,7 @@ def kernel(
     Returns:
         A function that returns ``(mu, mu_star, sigma)``, each ``(R, T, K, D)``.
     """
-    values, spread = kernel_outputs(Y, ctx.method).reshape(len(Y), -1), None
+    values, spread = kernel_outputs(Y, ctx.method, ctx.engine).reshape(len(Y), -1), None
     shape, dtype = (-1, *Y.shape[1:], delta.shape[1]), values.dtype
     if standardize_outputs:
         values, spread = _standard_deviations(ctx, values)

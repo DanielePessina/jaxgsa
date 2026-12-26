@@ -39,6 +39,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, draws_for
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
@@ -174,7 +175,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> VKOGAResult | IrregularResult:
     """Correlated variance-based sensitivity indices via a VKOGA surrogate.
 
@@ -291,29 +292,29 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``S_TC``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs the cross-validation, the fit and the
-            surrogate evaluations in compiled CPU kernels. It works in float64
-            for float32 data too, and so does ``result.predict``, which returns
-            float32. Inside ``jax.jit`` or ``jax.grad``, ``result.predict``
-            runs in float32. With a small ``gamma``, given or chosen by
-            cross-validation, it can then be much worse than ``rmse`` says: in
-            one test at ``gamma=0.05`` its error was 7.1. Float64 data avoids
-            this. The engine does not take
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"blood"`` and ``"rust"`` run the cross-validation,
+            the fit and the surrogate evaluations in compiled CPU kernels. They
+            work in float64 for float32 data too, and so does
+            ``result.predict``, which returns float32. Inside ``jax.jit`` or
+            ``jax.grad``, ``result.predict`` runs in float32. With a small
+            ``gamma``, given or chosen by cross-validation, it can then be much
+            worse than ``rmse`` says: in one test at ``gamma=0.05`` its error
+            was 7.1. Float64 data avoids this. The compiled engines do not take
             ``batch_size`` or ``greedy_update="incremental"``. With an integer
-            ``key`` below ``2**32``, the point estimates of the two engines
-            agree to within rounding while the kernel matrix is well
-            conditioned. For a small ``gamma``, rounding decides the last
-            centres in both engines, and the indices then differ far less than
-            their Monte-Carlo error.
+            ``key`` below ``2**32``, the point estimates of all engines agree
+            to within rounding while the kernel matrix is well conditioned. For
+            a small ``gamma``, rounding decides the last centres in every
+            engine, and the indices then differ far less than their Monte-Carlo
+            error.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
         ``S_IU`` shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)`` to mirror ``Y``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``X``/``Y`` violate the output contract, if the problem
             has fewer than two parameters or any categorical parameter, if
             the custom sampler returns rows outside a declared bounded
@@ -333,8 +334,8 @@ def analyze(
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
             The JAX surrogate is fitted in single precision (float32 inputs, or
             JAX without x64), where the greedy centre selection stops early
-            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The Blood engine
-            always fits in float64 and does not warn. The cross-validated
+            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The compiled
+            engines always fit in float64 and do not warn. The cross-validated
             surrogate error is a large fraction of the output standard
             deviation, which makes every index untrustworthy. ``S_U`` had to be
             clipped to ``S_TU`` by a wide margin, which says the additive
@@ -368,14 +369,14 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
             ),
             require(
                 engine == "jax" or (greedy_update == "exact" and batch_size is None),
-                "engine='blood' does not support batch_size or greedy_update='incremental'",
+                f"engine={engine!r} does not support batch_size or greedy_update='incremental'",
             ),
             require(
                 n_folds >= 2,
@@ -411,7 +412,7 @@ def analyze(
     # outright (categorical parameters) still reports that, not a missing key.
     if key is None:
         raise ValueError("key is required for the Monte-Carlo index estimate")
-    # The seed of Blood's draws is an integer already.
+    # The seed of a compiled engine is an integer already.
     seed = key if isinstance(key, int) else _seed_from_key(key)
     xp, blood = ctx.xp, ctx.blood
     assert ctx.X is not None  # a given-data method always passes X to prepare()
@@ -698,6 +699,7 @@ def analyze(
         S_C_conf=confs["S_C"],
         S_IU_conf=confs["S_IU"],
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -706,8 +708,8 @@ def analyze(
         elapsed = _verbose.stop(t0, result.S_TC)
         # The rows per surrogate call the index estimators queued, the
         # same resolver they ran.
-        if engine == "blood":
-            batching = "engine: blood"
+        if engine != "jax":
+            batching = f"engine: {engine}"
         else:
             rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
             origin = "user-set" if batch_size is not None else "resolved from the memory budget"
@@ -848,7 +850,7 @@ def _output_mean(Y: Any) -> Any:
     one number after the other, which loses digits in float32.
 
     Args:
-        Y: Outputs, shape ``(N, S)``, a NumPy array with the Blood engine.
+        Y: Outputs, shape ``(N, S)``, a NumPy array with a compiled engine.
 
     Returns:
         The means, shape ``(S,)``, of the same array type.
@@ -909,7 +911,7 @@ def _bootstrap_replicates(
 
     Each replicate gets its own quasi-random stream, split off the caller's
     key rather than made by adding to a seed, so the streams are independent
-    rather than merely different (:func:`_resamples` and its Blood version).
+    rather than merely different (:func:`_resamples` and its version for a compiled engine).
 
     The point estimate has already warned about a poor fit or a wide ``S_U``
     clip. A replicate warning about the same thing tells the caller nothing
@@ -931,7 +933,7 @@ def _bootstrap_replicates(
         n_inner: Inner (conditional) sample size per outer point.
         n_variance: Sample size for the variance and the component fit.
         key: PRNG key the per-replicate streams are folded out of, or the seed
-            of Blood's stream.
+            of a compiled engine's stream.
         n_bootstrap: Number of replicates.
         batch_size: Sample rows per device call, or ``None`` for the budget.
         stacklevel: ``stacklevel`` for the replicate warnings, from
@@ -1120,6 +1122,7 @@ def _all_nan_result(
         _fit=None,
         _y_mean=to_device(y_mean),
         _output_shape=per_slice.shape,
+        engine=ctx.engine,
     )
 
 
@@ -1578,7 +1581,9 @@ def _vkoga_predict_plan(result: VKOGAResult, X_new: Array) -> _PredictPlan:
     exact = result._exact_coefficients
     if exact is not None and not is_traced(U):
         try:
-            unit_kernel = _blood.exact_kernel(state, exact, result._y_mean, result.gamma)
+            unit_kernel = _blood.exact_kernel(
+                result.engine, state, exact, result._y_mean, result.gamma
+            )
         except ImportError:  # a pickled result on a computer without the engine
             _warn_single_precision(state.centers.dtype)
     output_shape = result._output_shape

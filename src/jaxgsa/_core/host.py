@@ -1,8 +1,9 @@
 """The steps around the kernels of a compiled engine, without JAX.
 
-A call with ``engine="blood"`` compiles nothing in JAX: NumPy arrays go in, the
-loops over samples, outputs and resamples run in Blood, and only the result holds
-JAX arrays. This module is the Python side of the steps that all methods share. The
+A call with ``engine="blood"`` or ``engine="rust"`` compiles nothing in JAX: NumPy
+arrays go in, the loops over samples, outputs and resamples run in that engine, and
+only the result holds JAX arrays. Arguments named ``blood`` take the module of either
+engine. This module is the Python side of the steps that all methods share. The
 JAX engine does not use it.
 
 :class:`Columns` answers what the shared checks ask about an array.
@@ -27,6 +28,7 @@ import numpy.typing as npt
 from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.engines import COMPILED_ENGINES
 from jaxgsa._core.moments import scale_down
 from jaxgsa._core.precision import x64_enabled
 from jaxgsa._core.result import CIInfo
@@ -119,7 +121,7 @@ class Columns:
         return scale_down(np, self.largest)
 
 
-def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
+def kernel_outputs(Y: np.ndarray, method: str, engine: str) -> np.ndarray:
     """Return ``Y`` in a dtype that the kernels have. Integers become floats.
 
     A non-finite value needs no care here. The kernels make every index of
@@ -128,6 +130,7 @@ def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
     Args:
         Y: Model outputs.
         method: Name of the calling method, for the message.
+        engine: Name of the compiled engine, for the message.
 
     Raises:
         ValueError: If the dtype is float16 or another that the kernels lack.
@@ -136,13 +139,13 @@ def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
         Y = Y.astype(jnp.result_type(Y, float))
     if Y.dtype not in (np.float32, np.float64):
         raise ValueError(
-            f"{method}: engine='blood' needs float32 or float64 outputs, got {Y.dtype}"
+            f"{method}: engine={engine!r} needs float32 or float64 outputs, got {Y.dtype}"
         )
     return Y
 
 
 def scaled_outputs(
-    Y: np.ndarray, columns: Columns, method: str, *, only_down: bool = False
+    Y: np.ndarray, columns: Columns, method: str, engine: str, *, only_down: bool = False
 ) -> np.ndarray:
     """Return :func:`kernel_outputs` with each column times a power of 2.
 
@@ -153,22 +156,24 @@ def scaled_outputs(
         Y: Model outputs, samples first.
         columns: The scan of ``Y``.
         method: Name of the calling method, for the message.
+        engine: Name of the compiled engine, for the message.
         only_down: Leave columns with a small spread as they are.
     """
-    values = kernel_outputs(Y, method)
+    values = kernel_outputs(Y, method, engine)
     scale = columns.power_of_two_scale().reshape(Y.shape[1:])
     scale = np.minimum(scale, 1) if only_down else scale
     return values if (scale == 1).all() else values * scale.astype(values.dtype)
 
 
 class _BloodSeed(int):
-    """A 64-bit seed that Blood has already split from a key."""
+    """A 64-bit seed that a compiled engine has already split from a key."""
 
 
 def resolve_key(key: object, method: str, engine: str) -> Any:
-    """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
+    """Return what an engine draws from: a JAX key, or the seed of a compiled engine.
 
-    ``k`` and ``jax.random.key(k)`` give the same seed.
+    ``k`` and ``jax.random.key(k)`` give the same seed. The compiled engines get the same seed
+    for one key, and so make the same draws.
 
     Args:
         key: The value the user passed as ``key=``. ``None`` stays ``None``.
@@ -183,7 +188,7 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
     if isinstance(key, _BloodSeed):
         return int(key)
     if (
-        engine == "blood"
+        engine in COMPILED_ENGINES
         and isinstance(key, int | np.integer)
         and not isinstance(key, bool | np.bool_)
     ):
@@ -193,7 +198,7 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
         bits = 64 if x64_enabled() else 32
         return value & (2**bits - 1)
     checked = as_key(key, method)
-    if engine != "blood" or checked is None:
+    if engine not in COMPILED_ENGINES or checked is None:
         return checked
     if jnp.issubdtype(checked.dtype, jax.dtypes.prng_key):
         checked = jax.random.key_data(checked)

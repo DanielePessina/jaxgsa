@@ -6,9 +6,11 @@ dist/
 wheels/
 *.egg-info
 
-# The compiled engine, which engines/blood/build.py puts here
-src/jaxgsa/_engines/blood/*.so
-src/jaxgsa/_engines/blood/*.dylib
+# The compiled engines, which engines/blood/build.py and engines/rust/build.py put here
+src/jaxgsa/_engines/*/*.so
+src/jaxgsa/_engines/*/*.dylib
+src/jaxgsa/_engines/*/*.dll
+src/jaxgsa/_engines/rust/licenses/
 
 # Virtual environments
 .venv

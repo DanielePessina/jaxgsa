@@ -1,6 +1,6 @@
-"""Adapter: the surrogate work of ``vkoga.analyze`` in Blood, a systems language.
+"""Adapter: the surrogate work of ``vkoga.analyze`` in a compiled engine.
 
-For ``engine="blood"`` this gives the scores of the cross-validation grid, the
+For a compiled engine this gives the scores of the cross-validation grid, the
 fit, the evaluation of the surrogate and the bootstrap resamples. The fold
 assignment, the grid choice, the quasi-random index samples and the index
 estimators run in NumPy and SciPy for both engines.
@@ -68,7 +68,7 @@ def cross_validate(
     Returns:
         The held-out RMSE per slice, ``(G, R, S)``, and over all slices, ``(G, R)``.
     """
-    y = kernel_outputs(Y, _METHOD)
+    y = kernel_outputs(Y, _METHOD, blood.ENGINE)
     n, n_slices = y.shape
     n_folds = min(n_folds, n)
     n_tasks = len(gammas) * n_folds
@@ -118,7 +118,7 @@ def fit(
         to ``(rows, S)`` outputs; ``group_mean(points, g)`` returns the means
         over consecutive groups of ``g`` rows.
     """
-    x, y = np.asarray(U, dtype=np.float64), kernel_outputs(Y, _METHOD)
+    x, y = np.asarray(U, dtype=np.float64), kernel_outputs(Y, _METHOD, blood.ENGINE)
     picks, coef = blood.vkoga_fit(x, y, gamma, ridge, max_centers=max_centers)
     centers = x[picks]
     if not len(picks):
@@ -143,7 +143,7 @@ def fit(
 
 
 def exact_kernel(
-    state: _VKOGAState, coefficients: np.ndarray, y_mean: Array, gamma: float
+    engine: str, state: _VKOGAState, coefficients: np.ndarray, y_mean: Array, gamma: float
 ) -> Callable[[Array], Array]:
     """Return an evaluator that works in float64 and returns the dtype of the state.
 
@@ -151,6 +151,7 @@ def exact_kernel(
     at a small ``gamma``, and a sum with them in float32 loses most digits.
 
     Args:
+        engine: Name of the compiled engine that made the fit.
         state: Fitted surrogate in float32. The centres are exact.
         coefficients: The float64 coefficients, shape ``(m, S)``.
         y_mean: Training mean to add back, shape ``(S,)``.
@@ -161,9 +162,9 @@ def exact_kernel(
         needs concrete arrays.
 
     Raises:
-        ImportError: If this installation has no Blood engine.
+        ImportError: If this installation does not have that engine.
     """
-    blood = load_engine("blood", "jaxgsa.vkoga.VKOGAResult.predict")
+    blood = load_engine(engine, "jaxgsa.vkoga.VKOGAResult.predict")
     dtype = state.centers.dtype
     centers = np.asarray(state.centers, dtype=np.float64)
 

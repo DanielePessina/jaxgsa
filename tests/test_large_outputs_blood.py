@@ -1,6 +1,6 @@
-"""Very large outputs with ``engine="blood"``, in every method that has it.
+"""Very large outputs with each compiled engine, in every method that has them.
 
-The tests need the compiled engine and are skipped without it.
+The tests skip an engine that is missing here.
 """
 
 from typing import Any
@@ -9,11 +9,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import needs_blood
 
 import jaxgsa
-
-pytestmark = needs_blood
 
 PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 X = np.random.default_rng(0).random((200, 3))
@@ -66,7 +63,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
     ("dtype", "exponent"), [("float64", 515), ("float64", 664), ("float32", 83)]
 )
 @pytest.mark.parametrize("name", METHODS)
-def test_very_large_outputs(name, dtype, exponent):
+def test_very_large_outputs(compiled_engine, name, dtype, exponent):
     """T4: an index does not change, and a field with the unit of Y is scaled with it.
 
     The outputs are near 1e155, 1e200 and 1e25. Their squares do not fit the dtype.
@@ -82,7 +79,7 @@ def test_very_large_outputs(name, dtype, exponent):
             data, Y = (PROBLEM, jnp.asarray(X, dtype)), _model(X)
         ordinary, large = (
             module.analyze(
-                *data, jnp.asarray(Y * f, dtype), engine="blood", verbose=False, **options
+                *data, jnp.asarray(Y * f, dtype), engine=compiled_engine, verbose=False, **options
             )
             for f in (1.0, factor)
         )

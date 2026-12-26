@@ -46,6 +46,7 @@ class PAWNResult(SchemaResult):
             endpoint rule, the resample count, and the bootstrap draws when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     pawn: Array
@@ -54,6 +55,7 @@ class PAWNResult(SchemaResult):
     problem: Problem
     invalid: InvalidReport
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="pawn",
@@ -61,4 +63,5 @@ class PAWNResult(SchemaResult):
             FieldSpec("pawn", "param", interval=True),
             FieldSpec("n_valid_classes", "param"),
         ),
+        meta=("engine",),
     )

@@ -47,6 +47,7 @@ from jaxgsa._core.bootstrap import (
     resample_keys,
     warn_dropped_draws,
 )
+from jaxgsa._core.engines import COMPILED_ENGINES, ENGINE_NAMES
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -1368,7 +1369,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> SobolResult | IrregularResult:
     """Compute Sobol sensitivity indices from model outputs using JAX.
 
@@ -1479,15 +1480,16 @@ def analyze(
             symmetrised, with a NaN diagonal, exactly as the ``S2`` point
             estimate is. Off by default, because the draws are ``n_bootstrap``
             copies of every index array.
-        engine: Experimental; the name and the place of this keyword can still change.
-            ``"jax"`` (default) runs the kernels described here. ``"blood"``
-            runs compiled CPU kernels. The checks, warnings and result fields
-            are the same. The point estimates agree to rounding. The bootstrap
-            uses another random generator, so the same ``key`` gives different
-            draws, and the intervals agree statistically, not digit by digit.
-            It supports ``estimator="saltelli-jansen"`` and
-            ``ci_method="quantile"``, and not ``keep_replicates`` or
-            ``slice_chunk_size``. :func:`jaxgsa.sobol.indices` always uses JAX.
+        engine: Experimental; the name and the place of this keyword can still
+            change. ``"jax"`` (default) runs the kernels described here.
+            ``"blood"`` and ``"rust"`` run compiled CPU kernels. The checks,
+            warnings and result fields are the same. The point estimates agree
+            to rounding. The bootstrap of the compiled engines uses another
+            random generator, so the same ``key`` gives different draws, and
+            the intervals agree statistically, not digit by digit. They support
+            ``estimator="saltelli-jansen"`` and ``ci_method="quantile"``, and
+            not ``keep_replicates`` or ``slice_chunk_size``.
+            :func:`jaxgsa.sobol.indices` always uses JAX.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
@@ -1505,8 +1507,8 @@ def analyze(
 
     Raises:
         TypeError: If ``samples`` is not a ``SobolSamples``.
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``estimator`` is not a known name, or needs the BA
             blocks and the design has none; if ``on_invalid`` is not one of
             the three policies; if
@@ -1517,7 +1519,7 @@ def analyze(
             Saltelli groups survive a drop; or if ``n_bootstrap > 0`` and the
             surviving ``base_n`` is above ``2**24`` with float32 outputs, where
             the bootstrap's resample counts are not exact. Also if
-            ``engine`` is not a known name, or ``"blood"`` does not support
+            ``engine`` is not a known name, or a compiled engine does not support
             one of the other arguments.
 
     Warns:
@@ -1550,8 +1552,8 @@ def analyze(
 
     # Which of the two kernels a call needs; see _blood for the seam.
     kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
-    engine_checks = [one_of("engine", engine, ("jax", "blood"))]
-    if engine == "blood":
+    engine_checks = [one_of("engine", engine, ENGINE_NAMES)]
+    if engine in COMPILED_ENGINES:
         from jaxgsa.sobol import _blood
 
         kernels = cast(Any, (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap))
@@ -1562,7 +1564,9 @@ def analyze(
             keep_replicates=keep_replicates,
             slice_chunk_size=slice_chunk_size,
         )
-        engine_checks.append(require(reason is None, f"engine='blood' does not support {reason}"))
+        engine_checks.append(
+            require(reason is None, f"engine={engine!r} does not support {reason}")
+        )
     no_bootstrap_kernel, bootstrap_kernel = kernels
 
     D = samples.n_params
@@ -1699,8 +1703,8 @@ def analyze(
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        if engine == "blood":
-            notes = ["engine: blood"]
+        if engine != "jax":
+            notes = [f"engine: {engine}"]
         else:
             # The same resolvers the kernels ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.

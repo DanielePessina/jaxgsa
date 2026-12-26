@@ -1,8 +1,8 @@
-"""Adapter: the transport indices in Blood, a systems language.
+"""Adapter: the transport indices in a compiled engine.
 
-For ``engine="blood"`` :func:`univariate` replaces ``_run_univariate`` and
+For a compiled engine :func:`univariate` replaces ``_run_univariate`` and
 :func:`joint` replaces ``_run_joint``. The checks, the draws, the classes and the
-intervals run in Blood too (see :mod:`jaxgsa._core.host`). All arrays are NumPy
+intervals run in the engine too (see :mod:`jaxgsa._core.host`). All arrays are NumPy
 arrays, and nothing here runs in JAX.
 """
 
@@ -63,7 +63,7 @@ def univariate(
     """
     Y_3d, columns = ctx.Y3, ctx.scan()
     n, T, K = Y_3d.shape
-    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method)
+    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method, ctx.engine)
     width = univariate_slice_width(Y_3d, slice_chunk_size)
     named = _named(columns)
     parts = []
@@ -123,7 +123,7 @@ def joint(
     # The division by the standard deviation gives JAX its default float type.
     wide = (np.integer, np.bool_) if standardize_outputs else ()
     dtype = index_dtype(ctx.Y3, *wide)
-    values = kernel_outputs(ctx.Y3, ctx.method)
+    values = kernel_outputs(ctx.Y3, ctx.method, ctx.engine)
     # One cloud per entry of the last axis.
     clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values
     named = _named(columns).reshape(clouds.shape[1:])

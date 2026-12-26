@@ -77,6 +77,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import chain_keys, draw_rows
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
@@ -1091,7 +1092,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> PAWNResult | IrregularResult:
     """Compute PAWN sensitivity indices.
 
@@ -1195,12 +1196,13 @@ def analyze(
             large: ``n_bootstrap`` copies of the index array. Turn it on to
             recompute an interval at another level without re-running the
             analysis.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs compiled CPU kernels. The estimates
-            agree to within rounding. Each engine has its own random numbers, so the intervals
-            differ by their sampling error. ``"blood"`` has no slice
-            batches, so it refuses ``slice_chunk_size``. It works in float64 for
-            float32 data too.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"blood"`` and ``"rust"`` run compiled CPU kernels.
+            The estimates agree to within rounding. The compiled engines share
+            their random numbers and JAX has others, so the intervals of JAX
+            differ from theirs by sampling error. The compiled engines have no
+            slice batches, so they refuse ``slice_chunk_size``. They work in
+            float64 for float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -1210,8 +1212,8 @@ def analyze(
         ``invalid``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``statistic`` is
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,
@@ -1262,10 +1264,10 @@ def analyze(
             at_least("n_classes", n_classes, 2),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or slice_chunk_size is None,
-                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
             ),
         ),
         min_kept=_MIN_KEPT,
@@ -1307,7 +1309,7 @@ def analyze(
         pawn_3d = on_sample(run, len(bin_idx))
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
-    # The Blood adapter takes care of a bad output itself.
+    # The adapter of the compiled engines takes care of a bad output itself.
     bad_output = ctx.blood is None and "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
         pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
@@ -1356,6 +1358,7 @@ def analyze(
         problem=problem,
         invalid=invalid,
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -1390,7 +1393,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
-                "engine: blood" if engine == "blood" else f"slice_chunk_size: {cs} ({origin})",
+                f"engine: {engine}" if engine != "jax" else f"slice_chunk_size: {cs} ({origin})",
                 f"statistic: {statistic}",
                 f"n_classes: {n_classes}",
             ],

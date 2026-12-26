@@ -1,6 +1,6 @@
-"""Adapter: the expansion and its bootstrap refits in Blood, a systems language.
+"""Adapter: the expansion and its bootstrap refits in a compiled engine.
 
-For ``engine="blood"``, :func:`fit` replaces ``_hdmr_core`` and
+For a compiled engine, :func:`fit` replaces ``_hdmr_core`` and
 :func:`bootstrap_indices` replaces the replicate loop of ``_bootstrap_indices``,
 in ``hdmr.analyze`` and in ``shapley.analyze``. NumPy arrays go in and come out,
 and the fits run in float64.

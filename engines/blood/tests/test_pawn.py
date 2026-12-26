@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from jaxgsa._engines import blood as gb
 
 STATISTICS = {"median": np.median, "max": np.max, "mean": np.mean}
 
@@ -18,7 +17,7 @@ def reference(y, classes, n_classes, statistic):
     return STATISTICS[statistic](gaps) if gaps else np.nan
 
 
-def compare(Y, classes, rows, n_classes, statistic):
+def compare(gb, Y, classes, rows, n_classes, statistic):
     got = gb.pawn(Y, classes, rows, n_classes=n_classes, statistic=statistic)
     want = [
         [
@@ -38,26 +37,27 @@ def data(n=150, s=2, d=3, n_classes=6):
 @pytest.mark.parametrize("statistic", STATISTICS)
 @pytest.mark.parametrize("digits", [None, 1, 0])
 @pytest.mark.parametrize("r", [1, 3, 12])
-def test_resamples_with_and_without_ties(statistic, digits, r):
+def test_resamples_with_and_without_ties(gb, statistic, digits, r):
     rng, Y, classes = data()
     Y = Y if digits is None else np.round(Y, digits)
-    compare(Y, classes, rng.integers(0, 150, (r, 150)), 6, statistic)
+    compare(gb, Y, classes, rng.integers(0, 150, (r, 150)), 6, statistic)
 
 
-def test_the_whole_sample_and_more_outputs_than_one_block():
+def test_the_whole_sample_and_more_outputs_than_one_block(gb):
     _, Y, classes = data(n=60, s=70)
-    compare(Y, classes, np.arange(60)[None], 6, "median")
+    compare(gb, Y, classes, np.arange(60)[None], 6, "median")
 
 
-def test_a_constant_output_is_zero():
+def test_a_constant_output_is_zero(gb):
     _, Y, classes = data()
     assert not gb.pawn(np.full_like(Y, 0.1), classes, np.arange(150)[None], n_classes=6, statistic="max").any()
 
 
-def test_classes_with_fewer_than_two_rows_are_left_out():
+def test_classes_with_fewer_than_two_rows_are_left_out(gb):
     rng, Y, _ = data(n=12)
     classes = np.stack([np.arange(12), np.repeat([0, 1, 2], 4), np.full(12, -1)], axis=1)
     compare(
+        gb,
         Y,
         classes,
         np.concatenate([np.arange(12)[None], rng.integers(0, 12, (6, 12))]),
@@ -68,7 +68,7 @@ def test_classes_with_fewer_than_two_rows_are_left_out():
 
 
 @pytest.mark.parametrize("scale", [1e-300, 1e300])
-def test_extreme_scales(scale):
+def test_extreme_scales(gb, scale):
     _, Y, classes = data()
     rows = np.arange(150)[None]
     a, b = (gb.pawn(y, classes, rows, n_classes=6, statistic="mean") for y in (Y, Y * scale))
@@ -76,12 +76,12 @@ def test_extreme_scales(scale):
 
 
 @pytest.mark.parametrize("n", [1, 2, 3])
-def test_tiny_samples(n):
+def test_tiny_samples(gb, n):
     _, Y, classes = data(n=n, n_classes=2)
-    compare(Y, classes, np.arange(n)[None], 2, "max")
+    compare(gb, Y, classes, np.arange(n)[None], 2, "max")
 
 
-def test_values_out_of_range_are_refused():
+def test_values_out_of_range_are_refused(gb):
     _, Y, classes = data()
     with pytest.raises(ValueError):
         gb.pawn(Y, classes, np.full((1, 150), 150), n_classes=6, statistic="max")

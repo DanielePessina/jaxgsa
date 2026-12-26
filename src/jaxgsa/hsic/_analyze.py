@@ -63,6 +63,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.dispatch import AnyArray
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
@@ -1811,7 +1812,7 @@ def indices(
 def _blood_indices(
     ctx: Context, constant_input: np.ndarray, seed: int, *, n_perms: int, bandwidth: float
 ) -> HSICIndices:
-    """Do the work of :func:`indices` in Blood, each field of shape ``(T, K, D)``.
+    """Do the work of :func:`indices` in a compiled engine, each field of shape ``(T, K, D)``.
 
     Args:
         ctx: The settled call.
@@ -1840,7 +1841,7 @@ def analyze(
     bandwidth: float = 1.0,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> HSICResult | IrregularResult:
     """Compute HSIC (Hilbert-Schmidt Independence Criterion) sensitivity indices.
 
@@ -1951,13 +1952,13 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``T``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs them in a compiled CPU kernel. It gives
-            the same ``R2``, ``T`` and ``hsic_raw`` to within rounding. It
-            draws other permutations for the same ``key``, so its p-values
-            differ by the noise of the permutation test. It works in float64
-            for float32 data too. A permutation that ties with the data in
-            exact arithmetic always counts.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"blood"`` and ``"rust"`` run compiled CPU kernels.
+            They give the same ``R2``, ``T`` and ``hsic_raw`` to within
+            rounding. They draw other permutations than JAX for the same
+            ``key``, so their p-values differ by the noise of the permutation
+            test. They work in float64 for float32 data too. A permutation that
+            ties with the data in exact arithmetic always counts.
 
     Returns:
         An :class:`HSICResult` with ``R2``, ``T``, ``p_values``, and
@@ -1968,8 +1969,8 @@ def analyze(
         without it.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``n_perms < 1``,
             ``N < 4``, ``bandwidth`` is non-positive or non-finite,
@@ -2017,7 +2018,7 @@ def analyze(
                 bandwidth > 0 and math.isfinite(bandwidth),
                 f"bandwidth must be positive and finite, got {bandwidth}",
             ),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
         ),
         min_kept=_MIN_SAMPLES,
         engine=engine,
@@ -2069,6 +2070,7 @@ def analyze(
         invalid=invalid,
         bandwidth=bandwidth,
         n_perms=n_perms,
+        engine=engine,
     )
 
     if verbose:
@@ -2083,6 +2085,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
+                *([f"engine: {engine}"] if engine != "jax" else []),
                 f"n_perms: {n_perms}",
                 f"bandwidth: {bandwidth} (median-heuristic multiplier)",
             ],

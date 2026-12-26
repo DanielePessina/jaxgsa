@@ -18,7 +18,7 @@ need no compiler.
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
 
 On other systems, such as Windows, and after an installation from source,
-jaxgsa has no compiled engine. Everything else works the same there.
+jaxgsa comes without a compiled engine. Everything else works the same there.
 
 ## Use
 
@@ -93,3 +93,23 @@ With a small `gamma`, given or chosen by cross-validation, it can then be much
 worse than `result.rmse` says. In one test at `gamma=0.05` its error was 7.1,
 against 0.16 with `engine="jax"`. The indices are not affected. Float64 data
 avoids it.
+
+## Rust engine (experimental)
+
+A second set of compiled kernels, written in Rust, is in development. Select it
+with `engine="rust"`. It runs the same twelve methods and refuses the same
+options as `engine="blood"`. For one `key`, both compiled engines draw the same
+resamples and permutations.
+
+It runs on macOS 15 or later on Apple silicon; on Linux with glibc on x86-64
+(AVX2, Haswell or Zen and newer) and arm64 (Armv8.2 with dot product); and on
+Windows on x86-64 (AVX2, Haswell or Zen and newer).
+
+The wheels do not contain it yet. Build it in a source checkout, with Rust
+installed:
+
+```bash
+uv run --script engines/rust/build.py
+```
+
+Without this build, `engine="rust"` raises an `ImportError`.

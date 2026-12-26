@@ -1,18 +1,19 @@
-"""The ``engine="blood"`` of ``sobol.analyze`` against the JAX kernels.
+"""The compiled engines of ``sobol.analyze`` against the JAX kernels.
 
-The comparison tests need the compiled engine and are skipped without it. The
+The comparison tests run once for each compiled engine, and skip a
+missing one. The
 argument checks always run.
 """
 
 import re
 import sys
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import needs_blood, recorded_warnings
+from _blood_support import recorded_warnings
 
 import jaxgsa
 from jaxgsa.benchmarks import sobol_g
@@ -34,19 +35,19 @@ def _outputs(design, shape: tuple[int, ...], dtype: str):
     return Y.reshape(-1, *shape).astype(dtype)
 
 
-def _run(
-    design, Y, engine: Literal["jax", "blood"], **kwargs: Any
-) -> tuple[SobolResult, list[str]]:
+def _run(design, Y, engine: Any, **kwargs: Any) -> tuple[SobolResult, list[str]]:
     with recorded_warnings() as caught:
         r = jaxgsa.sobol.analyze(design, Y, verbose=False, engine=engine, **kwargs)
     assert isinstance(r, SobolResult)
     return r, [str(w.message) for w in caught]
 
 
-def _compare(design, Y, conf_tol: float | None = 0.15, **kwargs: Any) -> list[str]:
+def _compare(
+    compiled_engine, design, Y, conf_tol: float | None = 0.15, **kwargs: Any
+) -> list[str]:
     """Assert equal fields and equal warnings, and return the warnings."""
     ref, ref_warnings = _run(design, Y, "jax", **kwargs)
-    got, got_warnings = _run(design, Y, "blood", **kwargs)
+    got, got_warnings = _run(design, Y, compiled_engine, **kwargs)
     tol = 1e-9 if Y.dtype == jnp.float64 else 1e-4
     for name in FIELDS:
         a, b = getattr(ref, name), getattr(got, name)
@@ -72,71 +73,69 @@ def _compare(design, Y, conf_tol: float | None = 0.15, **kwargs: Any) -> list[st
     return ref_warnings
 
 
-@needs_blood
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
 @pytest.mark.parametrize("second", [False, True])
 @pytest.mark.parametrize("n_bootstrap", [0, 2000])
-def test_same_result(dtype, shape, second, n_bootstrap):
+def test_same_result(compiled_engine, dtype, shape, second, n_bootstrap):
     with jax.enable_x64(dtype == "float64"):
         design = _design(second)
         Y = _outputs(design, shape, dtype)
-        assert not _compare(design, Y, n_bootstrap=n_bootstrap, key=0)
+        assert not _compare(compiled_engine, design, Y, n_bootstrap=n_bootstrap, key=0)
 
 
-@needs_blood
 @pytest.mark.parametrize("policy", ["drop", "propagate", "skip"])
 @pytest.mark.parametrize("shape", [(), (3,)])
 @pytest.mark.parametrize("n_bootstrap", [0, 2000])
 @pytest.mark.parametrize("row", [0, 3])  # an A row and an AB row
 @pytest.mark.parametrize("bad", [jnp.nan, jnp.inf])
-def test_same_handling_of_invalid_outputs(policy, shape, n_bootstrap, row, bad):
+def test_same_handling_of_invalid_outputs(compiled_engine, policy, shape, n_bootstrap, row, bad):
     with jax.enable_x64(True):
         design = _design()
         Y = _outputs(design, shape, "float64")
         Y = Y.at[(row, *([0] * len(shape)))].set(bad)
-        _compare(design, Y, n_bootstrap=n_bootstrap, key=0, on_invalid=policy)
+        _compare(compiled_engine, design, Y, n_bootstrap=n_bootstrap, key=0, on_invalid=policy)
 
 
-@needs_blood
 @pytest.mark.parametrize("second", [False, True])
-def test_same_warnings_for_constant_and_nearly_constant_outputs(second):
+def test_same_warnings_for_constant_and_nearly_constant_outputs(compiled_engine, second):
     with jax.enable_x64(True):
         design = _design(second, n=32)
         X = jnp.asarray(design.samples)
         flag = (X[:, 0] > 0.96).astype("float64")
         constant = jnp.stack([flag * 0 + 0.1, X[:, 0]], axis=1)
-        assert _compare(design, constant, n_bootstrap=2000, key=0)
+        assert _compare(compiled_engine, design, constant, n_bootstrap=2000, key=0)
         # A resample that misses the flag has a zero or a tiny variance.
         for Y in (flag, flag + 1e-4 * X[:, 2]):
-            assert _compare(design, Y, conf_tol=None, n_bootstrap=2000, key=0)
+            assert _compare(compiled_engine, design, Y, conf_tol=None, n_bootstrap=2000, key=0)
 
 
-@needs_blood
 @pytest.mark.parametrize(
     ("dtype", "scale"),
     [("float32", 1e19), ("float32", 1e21), ("float64", 1e155), ("float64", 1e-170)],
 )
-def test_same_result_for_very_large_and_small_outputs(dtype, scale):
+def test_same_result_for_very_large_and_small_outputs(compiled_engine, dtype, scale):
     """The variance of the last case underflows, so both engines give NaN there."""
     with jax.enable_x64(dtype == "float64"):
         design = _design()
-        _compare(design, _outputs(design, (2,), dtype) * scale, n_bootstrap=2000, key=0)
+        _compare(
+            compiled_engine, design, _outputs(design, (2,), dtype) * scale, n_bootstrap=2000, key=0
+        )
 
 
-@needs_blood
-def test_integer_outputs_agree():
+def test_integer_outputs_agree(compiled_engine):
     with jax.enable_x64(True):
         design = _design()
         Y = jnp.round(10 * _outputs(design, (2,), "float64")).astype("int32")
-        _compare(design, Y, n_bootstrap=2000, key=0)
+        _compare(compiled_engine, design, Y, n_bootstrap=2000, key=0)
 
 
-@needs_blood
-def test_the_key_sets_the_draws():
+def test_the_key_sets_the_draws(compiled_engine):
     design = _design()
     Y = _outputs(design, (), "float32")
-    a, b, c = (_run(design, Y, "blood", n_bootstrap=200, key=k)[0].S1_conf for k in (0, 0, 1))
+    a, b, c = (
+        _run(design, Y, compiled_engine, n_bootstrap=200, key=k)[0].S1_conf for k in (0, 0, 1)
+    )
     np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-6)
     assert not np.allclose(np.asarray(a), np.asarray(c), rtol=1e-6)
 
@@ -150,10 +149,10 @@ def test_the_key_sets_the_draws():
         ({"slice_chunk_size": 4}, "slice_chunk_size"),
     ],
 )
-def test_an_unsupported_request_is_refused(kwargs, named):
+def test_an_unsupported_request_is_refused(engine_name, kwargs, named):
     design = _design()
-    with pytest.raises(ValueError, match="engine='blood' does not support") as err:
-        _run(design, _outputs(design, (), "float32"), "blood", **kwargs)
+    with pytest.raises(ValueError, match=f"engine={engine_name!r} does not support") as err:
+        _run(design, _outputs(design, (), "float32"), engine_name, **kwargs)
     assert named in str(err.value)
 
 
@@ -163,8 +162,8 @@ def test_an_unknown_engine_is_refused():
         _run(design, _outputs(design, (), "float32"), cast(Any, "numpy"))
 
 
-def test_a_missing_module_is_named(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+def test_a_missing_module_is_named(engine_name, monkeypatch):
+    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
     design = _design()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(design, _outputs(design, (), "float32"), "blood")
+        _run(design, _outputs(design, (), "float32"), engine_name)

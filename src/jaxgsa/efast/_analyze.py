@@ -38,6 +38,7 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
+from jaxgsa._core.engines import COMPILED_ENGINES, ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     check_scalars,
@@ -510,7 +511,7 @@ def analyze(
     slice_chunk_size: int | None = None,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> EFASTResult | IrregularResult:
     """Compute eFAST first- and total-order sensitivity indices.
 
@@ -565,11 +566,12 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` (default)
-            runs the JAX kernels. ``"blood"`` runs a compiled CPU kernel. The
-            indices agree to rounding. It has no slice chunks, so it refuses
-            ``slice_chunk_size``. It works in float64 for float32 outputs too.
-            :func:`indices` always uses JAX.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the JAX kernels. ``"blood"`` and ``"rust"`` run
+            compiled CPU kernels. The indices agree to rounding. The compiled
+            engines have no slice chunks, so they refuse ``slice_chunk_size``.
+            They work in float64 for float32 outputs too. :func:`indices`
+            always uses JAX.
 
     Returns:
         An ``EFASTResult`` with ``S1`` and ``ST``, shape ``(D,)`` /
@@ -577,13 +579,13 @@ def analyze(
         ``invalid`` report.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``Y``'s leading dimension does not equal
             ``samples.n_runs``, or ``Y`` has an invalid rank; if
             ``on_invalid`` is not one of the three policies or is ``"drop"``;
             if ``slice_chunk_size`` is given and is not a positive integer; if
-            ``engine`` is not a known name, or is ``"blood"`` with a
+            ``engine`` is not a known name, or is a compiled engine with a
             ``slice_chunk_size``; or if the sample holds a non-finite value under
             ``on_invalid="raise"``.
     """
@@ -608,7 +610,7 @@ def analyze(
     D = problem.n_params
     N = samples.n_per_curve
 
-    Y_arr = host_array(Y) if engine == "blood" else jnp.asarray(Y)
+    Y_arr = host_array(Y) if engine in COMPILED_ENGINES else jnp.asarray(Y)
     # A row-count complaint reads better in the design's own terms than in the
     # generic one, so it is phrased here and handed to prepare as a check.
     rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] == samples.n_runs
@@ -624,10 +626,10 @@ def analyze(
                 rows_match,
                 _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
             ),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or slice_chunk_size is None,
-                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
             ),
         ),
         n_expected=samples.n_runs,
@@ -680,12 +682,13 @@ def analyze(
         invalid=invalid,
         omega_0=omega_0,
         M=M,
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        if engine == "blood":
-            engine_note = "engine: blood"
+        if engine != "jax":
+            engine_note = f"engine: {engine}"
         else:
             # Same resolver the kernel loop ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.

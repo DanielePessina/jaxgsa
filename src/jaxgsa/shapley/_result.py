@@ -102,6 +102,7 @@ class ShapleyResult(SchemaResult):
             endpoint rule, the resample count, and the draws themselves when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     Sh: Array
@@ -117,6 +118,7 @@ class ShapleyResult(SchemaResult):
     S1_conf: Array | None = None
     ST_conf: Array | None = None
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="Sh",
@@ -126,5 +128,5 @@ class ShapleyResult(SchemaResult):
             FieldSpec("ST", interval=True),
             FieldSpec("explained_variance", "slice"),
         ),
-        meta=("backend", "order", "include_correlative"),
+        meta=("backend", "order", "include_correlative", "engine"),
     )

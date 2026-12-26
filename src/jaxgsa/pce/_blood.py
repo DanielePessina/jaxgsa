@@ -1,6 +1,6 @@
-"""Adapter: the expansion and its bootstrap refits in Blood, a systems language.
+"""Adapter: the expansion and its bootstrap refits in a compiled engine.
 
-For ``engine="blood"``, :func:`fit` replaces ``_fit_pce_core`` and what
+For a compiled engine, :func:`fit` replaces ``_fit_pce_core`` and what
 ``analyze`` reads off the fit, and :func:`bootstrap_indices` replaces the
 replicate loop of ``_bootstrap_indices``, in ``pce.analyze`` and in
 ``shapley.analyze``. NumPy arrays go in and come out.
