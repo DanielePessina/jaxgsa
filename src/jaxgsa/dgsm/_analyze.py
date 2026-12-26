@@ -781,7 +781,7 @@ def analyze(
     )
     unit = _SPEC.invalid_unit
     assert unit is not None  # dgsm declares InvalidUnit.ROW
-    resolve_policy(
+    policy = resolve_policy(
         on_invalid,
         method=_METHOD,
         unit=unit,
@@ -820,7 +820,14 @@ def analyze(
         full_counts = (
             draw_counts(key, n_bootstrap, N) if n_bootstrap > 0 and key is not None else None
         )
-        moments = jacobian_sums(fn, X, batch_size, n_outputs=n_outputs, counts=full_counts)
+        moments = jacobian_sums(
+            fn,
+            X,
+            batch_size,
+            n_outputs=n_outputs,
+            counts=full_counts,
+            need_kept=policy == "drop",
+        )
         # The Jacobian never leaves the device whole, so it reaches the check
         # as a per-row verdict rather than as its own array. The verdict is
         # the same one the batch loop masked with. It rides in as an extra

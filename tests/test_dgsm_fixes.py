@@ -344,3 +344,43 @@ def test_lower_bound_warning_does_not_claim_upper_bound_for_truncated_gaussian()
     assert "every supported marginal" not in message
     assert "truncated Gaussian" in message
     assert "not a proven bound" in message
+
+
+def test_dgsm_drop_after_earlier_good_batches():
+    """The kept sums must be copied from earlier batches when the bad row comes later."""
+    with jax.enable_x64(False):
+        rng = np.random.default_rng(0)
+        X = jnp.asarray(rng.random((64, 2)) * 0.03, dtype=jnp.float32)
+        X = X.at[45, 0].set(0.4).at[45, 1].set(jnp.nan)
+        keep = np.arange(64) != 45
+        kwargs = {"on_invalid": "drop", "n_bootstrap": 6, "key": 0, "batch_size": 16}
+        result = dgsm.analyze(
+            PROBLEM,
+            X,
+            fn=lambda x: jnp.exp(200.0 * x[0]),
+            verbose=False,
+            **kwargs,
+        )
+        kept = dgsm.analyze(
+            PROBLEM,
+            X[keep],
+            fn=lambda x: jnp.exp(200.0 * x[0]),
+            verbose=False,
+            **kwargs,
+        )
+    for name in (
+        "nu",
+        "mu",
+        "upper_bound",
+        "lower_bound",
+        "variance",
+        "nu_conf",
+        "upper_bound_conf",
+    ):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=1e-4,
+            atol=1e-4,
+            equal_nan=True,
+        )
