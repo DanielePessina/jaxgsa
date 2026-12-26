@@ -141,26 +141,38 @@ def test_a_crate_without_a_licence_file_stops_the_build(check_wheel, tmp_path):
         check_wheel.notices.crates_of(metadata)
 
 
+# The first bytes of a library for each tag, up to the number of the processor.
+HEADERS = {
+    "macosx_15_0_arm64": bytes.fromhex("cffaedfe 0c000001"),
+    "manylinux_2_27_x86_64": b"\x7fELF" + bytes(14) + b"\x3e\0",
+    "manylinux_2_27_aarch64": b"\x7fELF" + bytes(14) + b"\xb7\0",
+    "win_amd64": b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86",
+}
+
+
 @pytest.mark.parametrize(("tag", "library", "openblas"), SYSTEMS)
-def test_the_check_finds_a_missing_licence(check_wheel, tmp_path, tag, library, openblas):
+def test_the_check_finds_a_wrong_wheel(check_wheel, tmp_path, tag, library, openblas):
     crates = check_wheel.notices.crates_of(_metadata(tmp_path))
     files = check_wheel.expected_files(tag, ["rust"], crates)
     for name in filter(None, (library.format("rust"), openblas)):
         assert f"jaxgsa/_engines/rust/{name}" in files
 
-    def check(folder: str, *missing: str) -> None:
-        dist = tmp_path / folder
-        dist.mkdir()
-        with zipfile.ZipFile(dist / f"jaxgsa-1-py3-none-{tag}.whl", "w") as wheel:
+    def check(folder: str, *missing: str, header: bytes = HEADERS[tag]) -> None:
+        (tmp_path / folder).mkdir()
+        path = tmp_path / folder / f"jaxgsa-1-py3-none-{tag}.whl"
+        with zipfile.ZipFile(path, "w") as wheel:
             settings = f"Tag: py3-none-{tag}\nRoot-Is-Purelib: false\n"
             wheel.writestr("jaxgsa-1.dist-info/WHEEL", settings)
             for name in files - {f"jaxgsa/_engines/rust/licenses/{name}" for name in missing}:
-                wheel.writestr(name, "text")
-        check_wheel.check(dist, tag, ["rust"], crates)
+                wheel.writestr(name, header if "/licenses/" not in name else "text")
+        check_wheel.check(path, tag, ["rust"], crates)
 
     check("whole")
     with pytest.raises(ValueError, match=r"crate two 1\.2\.3: COPYING\."):
         check("crate", "crates/two-1.2.3/COPYING")
     with pytest.raises(ValueError, match=r"missing: .*Rust-std-COPYRIGHT-library\.html"):
         check("std", "Rust-std-COPYRIGHT-library.html")
+    for other in HEADERS.keys() - {tag}:
+        with pytest.raises(ValueError, match=f"is not for the processor of {tag}"):
+            check(other, header=HEADERS[other])
     assert check_wheel.rust_target(tag) in check_wheel.TARGETS.values()

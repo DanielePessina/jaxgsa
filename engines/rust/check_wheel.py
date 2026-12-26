@@ -36,6 +36,9 @@ TARGETS = {
     ("manylinux", "aarch64"): "aarch64-unknown-linux-gnu",
     ("win", "amd64"): "x86_64-pc-windows-msvc",
 }
+# The number of the processor in the header of a library, by the last part of the tag: two numbers
+# of ELF, one of Mach-O and one of PE.
+PROCESSORS = {"x86_64": 0x3E, "aarch64": 0xB7, "arm64": 0x0100000C, "amd64": 0x8664}
 
 
 def rust_target(tag: str) -> str:
@@ -51,6 +54,15 @@ def rust_target(tag: str) -> str:
         if tag.startswith(f"{system}_") and tag.endswith(f"_{machine}"):
             return target
     raise ValueError(f"no Rust engine for the tag {tag}")
+
+
+def linked_crates(tag: str) -> list[notices.Crate]:
+    """Return the crates in the Rust engine for a platform tag.
+
+    Args:
+        tag: Platform tag of a wheel.
+    """
+    return notices.linked_crates(rust_target(tag))
 
 
 def expected_files(tag: str, engines: list[str], crates: list[notices.Crate]) -> set[str]:
@@ -76,6 +88,18 @@ def needed_glibc(library: bytes) -> tuple[int, ...]:
     return max((tuple(map(int, version.split(b"."))) for version in versions), default=())
 
 
+def processor(library: bytes) -> int:
+    """Return the number of the processor in the header of a library, or 0 for another file."""
+    if library.startswith(b"\x7fELF"):
+        return int.from_bytes(library[18:20], "little")
+    if library.startswith(b"\xcf\xfa\xed\xfe"):  # Mach-O
+        return int.from_bytes(library[4:8], "little")
+    if library.startswith(b"MZ"):  # PE, whose header starts at the number in byte 60
+        start = int.from_bytes(library[60:64], "little")
+        return int.from_bytes(library[start + 4 : start + 6], "little")
+    return 0
+
+
 def check_crates(names: list[str], crates: list[notices.Crate]) -> None:
     """Raise an error if the wheel lacks a licence of a crate in the Rust engine.
 
@@ -95,31 +119,31 @@ def check_crates(names: list[str], crates: list[notices.Crate]) -> None:
             )
 
 
-def check(folder: Path, tag: str, engines: list[str], crates: list[notices.Crate]) -> None:
-    """Raise an error unless ``folder`` holds one wheel with exactly these engines.
+def check(path: Path, tag: str, engines: list[str], crates: list[notices.Crate]) -> None:
+    """Raise an error unless a wheel has exactly these engines.
 
     Args:
-        folder: Folder with the wheel.
+        path: The wheel.
         tag: Platform tag that the wheel must have.
         engines: Engines that the wheel must contain.
         crates: The crates in the Rust engine.
 
     Raises:
-        ValueError: If a file is missing, empty, unexpected or needs a newer system than the tag.
+        ValueError: If a file is missing, empty or unexpected, or if a library needs a newer
+            system than the tag or another processor.
     """
-    (path,) = folder.glob("*.whl")
     if not re.fullmatch(rf"jaxgsa-[^-]+-py3-none-{re.escape(tag)}\.whl", path.name):
         raise ValueError(f"{path.name} does not have the tag {tag}")
     with zipfile.ZipFile(path) as wheel:
         entries = [entry for entry in wheel.infolist() if entry.filename.startswith(PACKAGE)]
         (metadata,) = (n for n in wheel.namelist() if n.endswith(".dist-info/WHEEL"))
         settings = wheel.read(metadata).decode().splitlines()
-        libraries = {e.filename: wheel.read(e) for e in entries if e.filename.endswith(".so")}
+        names = [entry.filename for entry in entries]
+        libraries = {n: wheel.read(n) for n in names if n.endswith((".so", ".dylib", ".dll"))}
     for line in (f"Tag: py3-none-{tag}", f"Root-Is-Purelib: {str(not engines).lower()}"):
         if line not in settings:
             raise ValueError(f"no line {line!r} in {settings}")
 
-    names = [entry.filename for entry in entries]
     check_crates(names, crates)
     wanted = expected_files(tag, engines, crates)
     if sorted(names) != sorted(wanted):
@@ -127,6 +151,9 @@ def check(folder: Path, tag: str, engines: list[str], crates: list[notices.Crate
         raise ValueError(f"missing: {missing}, unexpected: {more}, or a file is there twice")
     if empty := [entry.filename for entry in entries if not entry.file_size]:
         raise ValueError(f"empty: {empty}")
+    for name, library in libraries.items():
+        if processor(library) != next(n for m, n in PROCESSORS.items() if tag.endswith(f"_{m}")):
+            raise ValueError(f"{name} is not for the processor of {tag}")
     if glibc := re.match(r"manylinux_(\d+)_(\d+)_", tag):
         for name, library in libraries.items():
             if (needed := needed_glibc(library)) > tuple(map(int, glibc.groups())):
@@ -144,6 +171,6 @@ def check(folder: Path, tag: str, engines: list[str], crates: list[notices.Crate
 
 if __name__ == "__main__":
     _, dist, platform_tag, *wanted_engines = sys.argv
-    has_rust = "rust" in wanted_engines
-    linked = notices.linked_crates(rust_target(platform_tag)) if has_rust else []
-    check(Path(dist), platform_tag, wanted_engines, linked)
+    linked = linked_crates(platform_tag) if "rust" in wanted_engines else []
+    (built,) = Path(dist).glob("*.whl")
+    check(built, platform_tag, wanted_engines, linked)

@@ -24,7 +24,7 @@ def _raise(error: Exception) -> None:
 # Where the message of a missing engine says that the engine comes from.
 _SOURCES = {
     "blood": r"wheels on PyPI for macOS .* Linux",
-    "rust": r"no wheel on PyPI has it.*engines/rust/build\.py.*macOS .* Linux .* Windows",
+    "rust": r"wheels on PyPI for macOS .* Linux .* Windows",
 }
 
 

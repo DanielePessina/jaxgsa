@@ -110,7 +110,8 @@ dev = []
 # suppression at each import site. `tests/` is listed for the same reason in
 # the other direction: `scripts/dump_result_schema.py` builds the schema
 # snapshot from `tests/_result_fixtures.py`, the module the test reads it with.
-extra-paths = ["scripts", "tests"]
+# `scripts/check_dist.py` imports `engines/rust/check_wheel.py`.
+extra-paths = ["scripts", "tests", "engines/rust"]
 
 [tool.pytest.ini_options]
 # engines/blood has its own pytest.ini and needs the engine installed.
