@@ -89,6 +89,7 @@ def fit(
     static = host._get_hdmr_static_data(D, min(order, D), n_intervals)
     m1, m2 = static.m1, static.m2
     Sa, S = (np.where(zero_var[:, None], np.nan, found[name]) for name in ("Sa", "S"))
+    Sa = np.where(np.isnan(S), np.nan, Sa)
 
     # The F-test of each term against the residuals of the terms of the lower orders.
     total, first, left = found["squares"]
@@ -176,6 +177,7 @@ def bootstrap_indices(
 
     draws = over_resamples(blood, seed, n_bootstrap, N, refit)
     Sa, S = (np.where(no_index[:, None], np.nan, a).reshape(n_bootstrap, T, K, -1) for a in draws)
+    Sa = np.where(np.isnan(S), np.nan, Sa)
     # The warning about NaN draws lists the fields in this order, as with the JAX engine.
     fields = {"S": S, "ST": totals(S, D), "Sa": Sa, "Sb": S - Sa}
     return {name: a.astype(Y_3d.dtype) for name, a in fields.items()}
