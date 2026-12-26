@@ -46,8 +46,8 @@ def load_engine(name: str, method: str) -> ModuleType:
     except ModuleNotFoundError as err:
         raise ImportError(
             f"{method}: this installation of jaxgsa has no compiled engine {name!r}. It is "
-            "experimental and comes only with the wheels on PyPI for macOS on Apple silicon and "
-            "for Linux with glibc on x86-64 and arm64. This computer is "
+            "experimental and comes only with the wheels on PyPI for macOS 15 or later on Apple "
+            "silicon and for Linux with glibc on x86-64 and arm64. This computer is "
             f"{sys.platform} {platform.machine()}. Use engine='jax' instead."
         ) from err
     except Exception as err:  # a broken library can raise anything, for example an OSError

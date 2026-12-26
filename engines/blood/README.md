@@ -20,7 +20,7 @@ where this engine gives values.
 
 | Platform | Needs |
 |---|---|
-| macOS on Apple silicon | macOS 11 (tested on macOS 15 only) |
+| macOS on Apple silicon | macOS 15 |
 | Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
 
@@ -46,7 +46,7 @@ error was 7.1, against 0.16 with `engine="jax"`. The indices are not affected. F
 
 Nobody needs this folder to work on jaxgsa. To change the kernels you need:
 
-1. [Blood](https://github.com/anomalyco/blood) 0.0.19 in `~/.blood` or on `PATH`
+1. [Blood](https://github.com/anomalyco/blood) 0.0.23 on `PATH` or in `~/.blood`
 2. clang 16 or newer (on a Mac, Xcode's command line tools)
 3. [uv](https://docs.astral.sh/uv/)
 

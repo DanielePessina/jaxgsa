@@ -71,7 +71,7 @@ def unfuse(text: str) -> str:
 
 def main() -> None:
     """Build the module."""
-    os.environ["PATH"] = f"{Path.home() / '.blood/bin'}{os.pathsep}{os.environ['PATH']}"
+    os.environ["PATH"] = f"{os.environ['PATH']}{os.pathsep}{Path.home() / '.blood/bin'}"
     blood = shutil.which("blood")
     if blood is None:
         sys.exit("Blood is missing; see README.md")
@@ -96,6 +96,7 @@ def main() -> None:
         run(
             *(blood, "build", ".", *target, "-o", str(out / "jaxgsa_blood.wasm")),
             folder=stage,
+            BLOOD_CACHE_DIR=str(Path(temporary) / "cache"),
             BLOOD_CC=str(tools["clang"]),
             BLOOD_WASM_LD=str(tools["wasm-ld"]),
             JAXGSA_BLOOD_PYTHON=sys.executable,
