@@ -5,8 +5,9 @@
 
 Usage: uv run --script engines/rust/build.py [target]
 
-A Linux target also fetches the SciPy OpenBLAS wheel and copies its shared library next to the
-engine, so the engine can link and load it. `uv` must be on PATH for that step.
+Without a target it builds for this computer. The targets for Linux and Windows are the keys of
+OPENBLAS_WHEELS. They also fetch the SciPy OpenBLAS wheel and copy its shared library next to the
+engine, which loads it from there. `uv` must be on PATH for that step.
 """
 
 import os
@@ -21,8 +22,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 LIB_DIR = ROOT / "src/jaxgsa/_engines/blood"
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
-# Linux cargo target -> (uv platform, SHA-256 of the scipy-openblas32 wheel).
-LINUX_PLATFORMS = {
+# Cargo target -> (uv platform, SHA-256 of the scipy-openblas32 wheel).
+OPENBLAS_WHEELS = {
     "x86_64-unknown-linux-gnu": (
         "x86_64-manylinux_2_28",
         "b55275763ab5653836fd8fe309792a1d47aa92baccb894471db327a6b0613def",
@@ -31,11 +32,22 @@ LINUX_PLATFORMS = {
         "aarch64-manylinux_2_28",
         "95041a3b7d184e3e86966f03b0b5be9bc9e1a640492bdb5c96a9a2033c2b473f",
     ),
+    "x86_64-pc-windows-msvc": (
+        "x86_64-pc-windows-msvc",
+        "fea9579f792e1ec4d8cd231894f767199da10d725aee10b10275d7fb75a13693",
+    ),
 }
+# The files to load and to link. On Linux they are one file.
+OPENBLAS_FILES = {
+    "linux": ("libscipy_openblas.so", "libscipy_openblas.so"),
+    "windows": ("scipy_openblas.dll", "scipy_openblas.lib"),
+}
+# The import library of Windows is only for the linker, so it stays out of the package.
+IMPORT_DIR = HERE / "target/openblas"
 
 
 def fetch_openblas(folder: Path, uv_platform: str, digest: str) -> tuple[Path, Path]:
-    """Download the OpenBLAS that SciPy's developers publish and return it and its licence."""
+    """Download the OpenBLAS of SciPy's developers and return its library folder and licence."""
     folder.mkdir()
     wanted = folder / "requirements.txt"
     wanted.write_text(f"{OPENBLAS} --hash=sha256:{digest}\n")
@@ -57,9 +69,34 @@ def fetch_openblas(folder: Path, uv_platform: str, digest: str) -> tuple[Path, P
         ],
         check=True,
     )
-    (library,) = folder.glob("wheel/scipy_openblas32/lib/libscipy_openblas.so")
     (licence,) = folder.glob("wheel/*.dist-info/licenses/LICENSE.txt")
-    return library, licence
+    return folder / "wheel/scipy_openblas32/lib", licence
+
+
+def add_openblas(target: str, system: str) -> Path:
+    """Copy OpenBLAS next to the engine and return the folder that the linker searches."""
+    uv_platform, digest = OPENBLAS_WHEELS[target]
+    loaded, linked = OPENBLAS_FILES[system]
+    link_dir = LIB_DIR if loaded == linked else IMPORT_DIR
+    license_dir = HERE / "licenses"
+    link_dir.mkdir(parents=True, exist_ok=True)
+    license_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        libraries, licence = fetch_openblas(Path(temporary) / "openblas", uv_platform, digest)
+        shutil.copy2(libraries / loaded, LIB_DIR / loaded)
+        if loaded != linked:
+            shutil.copy2(libraries / linked, link_dir / linked)
+        shutil.copy2(licence, license_dir / "OpenBLAS-LICENSE.txt")
+    return link_dir
+
+
+def host_target() -> str:
+    """Return the cargo target of this computer, for Linux and Windows."""
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(
+        platform.machine().lower(), platform.machine().lower()
+    )
+    system = "pc-windows-msvc" if platform.system() == "Windows" else "unknown-linux-gnu"
+    return f"{machine}-{system}"
 
 
 def target_os(target: str | None) -> str:
@@ -91,18 +128,12 @@ def main() -> None:
     name = f"jaxgsa_blood{suffix}" if system == "windows" else f"libjaxgsa_blood{suffix}"
     LIB_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Fetch OpenBLAS before cargo builds: build.rs links against the copy next to the engine.
-    if system == "linux":
-        if target not in LINUX_PLATFORMS:
-            sys.exit(f"unknown Linux target {target!r}")
-        license_dir = HERE / "licenses"
-        license_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory() as temporary:
-            uv_platform, digest = LINUX_PLATFORMS[target]
-            library, licence = fetch_openblas(Path(temporary) / "openblas", uv_platform, digest)
-            shutil.copy2(library, LIB_DIR / "libscipy_openblas.so")
-            shutil.copy2(licence, license_dir / "OpenBLAS-LICENSE.txt")
-        env["JAXGSA_OPENBLAS_DIR"] = str(LIB_DIR)
+    # Fetch OpenBLAS before cargo builds, because build.rs links against it.
+    if system != "macos":
+        openblas_target = target or host_target()
+        if openblas_target not in OPENBLAS_WHEELS:
+            sys.exit(f"no OpenBLAS for {openblas_target}; use one of {', '.join(OPENBLAS_WHEELS)}")
+        env["JAXGSA_OPENBLAS_DIR"] = str(add_openblas(openblas_target, system))
 
     cmd = [cargo, "build", "--release", "--manifest-path", str(HERE / "Cargo.toml")]
     if target:
@@ -110,7 +141,7 @@ def main() -> None:
     subprocess.run(cmd, check=True, env=env, cwd=HERE)
     base = HERE / "target" / (f"{target}/" if target else "")
     built = base / "release" / name
-    # Remove only the engine library, never a bundled libscipy_openblas.so.
+    # Remove only the engine library, never the OpenBLAS copy next to it.
     for old in (
         LIB_DIR / "libjaxgsa_blood.dylib",
         LIB_DIR / "libjaxgsa_blood.so",

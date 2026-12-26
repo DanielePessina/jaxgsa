@@ -1,7 +1,10 @@
 # Match the CPU floors of the Blood engine and of the Python loader's _CPU_NEEDS check:
-# x86-64 Linux needs Haswell (AVX2, FMA); arm64 Linux needs Armv8.2 with dot product and LSE
+# x86-64 Linux and Windows need Haswell (AVX2, FMA); arm64 Linux needs Armv8.2 with dot product and LSE
 # atomics (Neoverse N1). The macOS arm64 default already has NEON FMA.
 [target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=haswell"]
+
+[target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-cpu=haswell"]
 
 [target.aarch64-unknown-linux-gnu]

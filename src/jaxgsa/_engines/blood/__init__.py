@@ -21,9 +21,13 @@ _CPU_NEEDS = {
 }
 
 
-def _check_cpu(info):
+# The bits of the same x86-64 names in jaxgsa_cpu_features(), a function of the Windows library.
+_CPU_BITS = {"bmi1": 3, "avx2": 5, "bmi2": 8, "fma": 12, "f16c": 29}
+
+
+def _check_cpu(info, machine):
     """Raise ImportError if this processor would stop the process with an illegal instruction."""
-    field, needs = _CPU_NEEDS.get(platform.machine(), ("", set()))
+    field, needs = _CPU_NEEDS.get(machine, ("", set()))
     line = next((line for line in info.splitlines() if field and line.startswith(field)), None)
     missing = needs - set(line.split()) if line else set()
     if missing:
@@ -33,12 +37,17 @@ def _check_cpu(info):
 
 
 _LIBRARY = Path(__file__).with_name(
-    f"libjaxgsa_blood.{'dylib' if sys.platform == 'darwin' else 'so'}"
+    {"darwin": "libjaxgsa_blood.dylib", "win32": "jaxgsa_blood.dll"}.get(
+        sys.platform, "libjaxgsa_blood.so"
+    )
 )
 if not _LIBRARY.exists():
     raise ModuleNotFoundError(f"{_LIBRARY.name} is not part of this installation")
 if sys.platform == "linux":
-    _check_cpu(Path("/proc/cpuinfo").read_text())
+    _check_cpu(Path("/proc/cpuinfo").read_text(), platform.machine())
+if sys.platform == "win32":
+    # The OpenBLAS copy is in this folder. Windows searches it while this object exists.
+    _DLL_FOLDER = os.add_dll_directory(str(_LIBRARY.parent))
 # The kernels already use every core. With its own threads too, the OpenBLAS copy in a Linux wheel
 # makes them up to five times slower. It reads this variable and starts its threads while it loads.
 # The OpenBLAS copies of numpy and SciPy are other libraries, and keep their threads.
@@ -51,6 +60,10 @@ finally:
         del os.environ["OPENBLAS_NUM_THREADS"]
     else:
         os.environ["OPENBLAS_NUM_THREADS"] = _before
+if sys.platform == "win32":
+    # Loading the library runs no kernel, and this function runs on every x86-64 processor.
+    _bits = _LIB.jaxgsa_cpu_features()
+    _check_cpu("flags " + " ".join(n for n, b in _CPU_BITS.items() if _bits >> b & 1), "x86_64")
 
 
 def _array(kind):

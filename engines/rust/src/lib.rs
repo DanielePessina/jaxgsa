@@ -10,6 +10,8 @@ mod blas;
 mod boot;
 mod borgonovo;
 mod classes;
+#[cfg(target_arch = "x86_64")]
+mod cpu;
 mod design;
 mod efast;
 mod hdmr;

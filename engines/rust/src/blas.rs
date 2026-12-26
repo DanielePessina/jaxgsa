@@ -1,8 +1,12 @@
-//! The BLAS and LAPACK routines the kernels call: Accelerate on macOS, OpenBLAS on Linux.
+//! The BLAS and LAPACK routines the kernels call: Accelerate on macOS, OpenBLAS on Linux
+//! and Windows. SciPy's build of OpenBLAS puts `scipy_` before every name.
 //! The parameter conventions are those of the CBLAS interface and Fortran LAPACK.
 
 extern "C" {
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dgemm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dgemm"
+    )]
     pub fn cblas_dgemm(
         order: i32,
         ta: i32,
@@ -19,7 +23,10 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_sgemm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_sgemm"
+    )]
     pub fn cblas_sgemm(
         order: i32,
         ta: i32,
@@ -36,7 +43,10 @@ extern "C" {
         c: *mut f32,
         ldc: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dgemv")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dgemv"
+    )]
     pub fn cblas_dgemv(
         order: i32,
         trans: i32,
@@ -51,7 +61,10 @@ extern "C" {
         y: *mut f64,
         incy: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dsyrk")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dsyrk"
+    )]
     pub fn cblas_dsyrk(
         order: i32,
         uplo: i32,
@@ -65,7 +78,10 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_ssyrk")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_ssyrk"
+    )]
     pub fn cblas_ssyrk(
         order: i32,
         uplo: i32,
@@ -79,7 +95,10 @@ extern "C" {
         c: *mut f32,
         ldc: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dtrsm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dtrsm"
+    )]
     pub fn cblas_dtrsm(
         order: i32,
         side: i32,
@@ -94,7 +113,10 @@ extern "C" {
         b: *mut f64,
         ldb: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_strsm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_strsm"
+    )]
     pub fn cblas_strsm(
         order: i32,
         side: i32,
@@ -109,7 +131,10 @@ extern "C" {
         b: *mut f32,
         ldb: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dtrmm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dtrmm"
+    )]
     pub fn cblas_dtrmm(
         order: i32,
         side: i32,
@@ -124,7 +149,10 @@ extern "C" {
         b: *mut f64,
         ldb: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_strmm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_strmm"
+    )]
     pub fn cblas_strmm(
         order: i32,
         side: i32,
@@ -139,7 +167,10 @@ extern "C" {
         b: *mut f32,
         ldb: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dsymm")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dsymm"
+    )]
     pub fn cblas_dsymm(
         order: i32,
         side: i32,
@@ -155,11 +186,20 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_dpotrf_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_dpotrf_"
+    )]
     pub fn dpotrf_(uplo: *const u8, n: *const i32, a: *mut f64, lda: *const i32, info: *mut i32);
-    #[cfg_attr(target_os = "linux", link_name = "scipy_spotrf_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_spotrf_"
+    )]
     pub fn spotrf_(uplo: *const u8, n: *const i32, a: *mut f32, lda: *const i32, info: *mut i32);
-    #[cfg_attr(target_os = "linux", link_name = "scipy_dsyev_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_dsyev_"
+    )]
     pub fn dsyev_(
         job: *const u8,
         uplo: *const u8,
@@ -171,7 +211,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_dgeqrf_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_dgeqrf_"
+    )]
     pub fn dgeqrf_(
         rows: *const i32,
         cols: *const i32,
@@ -182,7 +225,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_sgeqrf_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_sgeqrf_"
+    )]
     pub fn sgeqrf_(
         rows: *const i32,
         cols: *const i32,
@@ -193,7 +239,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_dormqr_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_dormqr_"
+    )]
     pub fn dormqr_(
         side: *const u8,
         trans: *const u8,
@@ -209,7 +258,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_sormqr_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_sormqr_"
+    )]
     pub fn sormqr_(
         side: *const u8,
         trans: *const u8,
@@ -225,7 +277,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_dorgqr_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_dorgqr_"
+    )]
     pub fn dorgqr_(
         rows: *const i32,
         cols: *const i32,
@@ -237,7 +292,10 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    #[cfg_attr(target_os = "linux", link_name = "scipy_sorgqr_")]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_sorgqr_"
+    )]
     pub fn sorgqr_(
         rows: *const i32,
         cols: *const i32,

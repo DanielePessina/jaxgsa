@@ -1,0 +1,83 @@
+# Builds the Rust port of the compiled engine, engines/rust, and runs every engine test with it on
+# each platform. It publishes nothing, and the release does not use it.
+name: Rust engine
+
+on:
+  push:
+    branches: [master, dev]
+    paths:
+      - ".github/workflows/rust-engine.yml"
+      - "engines/rust/**"
+      - "engines/blood/tests/**"
+      - "engines/blood/pytest.ini"
+      - "src/jaxgsa/_engines/**"
+      - "src/jaxgsa/_core/engines.py"
+      - "src/jaxgsa/*/_blood.py"
+      - "tests/_blood_support.py"
+      - "tests/test_engines.py"
+      - "tests/test_*_blood.py"
+      - "tests/test_blood_draws.py"
+      - "pyproject.toml"
+      - "uv.lock"
+  pull_request:
+    paths:
+      - ".github/workflows/rust-engine.yml"
+      - "engines/rust/**"
+      - "engines/blood/tests/**"
+      - "engines/blood/pytest.ini"
+      - "src/jaxgsa/_engines/**"
+      - "src/jaxgsa/_core/engines.py"
+      - "src/jaxgsa/*/_blood.py"
+      - "tests/_blood_support.py"
+      - "tests/test_engines.py"
+      - "tests/test_*_blood.py"
+      - "tests/test_blood_draws.py"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check the format
+        run: cargo fmt --check
+        working-directory: engines/rust
+      - name: Lint
+        run: cargo clippy --locked --release -- -D warnings
+        working-directory: engines/rust
+      - name: Build the engine
+        run: uv run --script engines/rust/build.py
+      - name: Install jaxgsa and the test tools
+        run: uv sync --locked --extra dev
+      - name: Test how jaxgsa finds the engine
+        run: uv run --no-sync pytest -q tests/test_engines.py
+      # The engine tests skip without the engine, so check first that it loads.
+      - name: Load the engine
+        run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('blood', 'ci'))"
+      - name: Test the kernels
+        run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
+      - name: Test the engine keyword of jaxgsa
+        run: uv run --no-sync pytest -q -n auto tests/test_blood_draws.py tests/test_*_blood.py

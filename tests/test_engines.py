@@ -1,8 +1,13 @@
 """How jaxgsa finds a compiled engine, with stand-ins for its module."""
 
+import ctypes
+import importlib.util
+import os
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from _blood_support import needs_blood
@@ -99,3 +104,25 @@ assert len(os.listdir("/proc/self/task")) == before
 assert os.environ.get("OPENBLAS_NUM_THREADS") == {value!r}
 assert blood._LIB.scipy_openblas_get_num_threads() == 1
 """)
+
+
+@pytest.mark.parametrize(
+    ("bits", "missing"),
+    [(0x20001128, None), (0x108, "avx2, f16c, fma"), (0, "avx2, bmi1, bmi2, f16c, fma")],
+)
+def test_the_windows_loader_checks_the_processor(monkeypatch, bits, missing):
+    """The real loader runs here with a stand-in for the library."""
+    spec = importlib.util.find_spec("jaxgsa._engines.blood")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    library = MagicMock()
+    library.jaxgsa_cpu_features.return_value = bits
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "add_dll_directory", lambda folder: folder, raising=False)
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: library)
+    monkeypatch.setattr(Path, "exists", lambda self: self.name == "jaxgsa_blood.dll")
+    if missing is None:
+        spec.loader.exec_module(module)
+    else:
+        with pytest.raises(ImportError, match=f"this one has no {missing}"):
+            spec.loader.exec_module(module)

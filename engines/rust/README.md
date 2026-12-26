@@ -29,15 +29,33 @@ uv run pytest tests/test_sobol_blood.py tests/test_blood_draws.py -k "sobol or s
 uv run pytest engines/blood/tests/test_shared.py engines/blood/tests/test_against_jaxgsa.py
 ```
 
-The library links Accelerate on macOS. On Linux it links OpenBLAS (`scipy_openblas`, from the
-wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its folder).
+## Platforms
+
+| Target | BLAS | Oldest processor |
+|---|---|---|
+| macOS arm64 | Accelerate, part of macOS | Every Apple silicon Mac |
+| `x86_64-unknown-linux-gnu` | `libscipy_openblas.so` | Haswell or Zen: AVX2, FMA, F16C, BMI1, BMI2 |
+| `aarch64-unknown-linux-gnu` | `libscipy_openblas.so` | Armv8.2 with dot product and LSE atomics |
+| `x86_64-pc-windows-msvc` | `scipy_openblas.dll` | Haswell or Zen, as on Linux |
+
+On Linux and Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by its
+hash. It copies the shared library next to the engine, which needs it there at run time, and the
+licence to `licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
+To run `cargo build` directly, set `JAXGSA_OPENBLAS_DIR` to the folder of the file to link.
+
+An older processor gets an `ImportError` that names the missing features. On Linux the loader
+reads `/proc/cpuinfo` before it loads the library. On Windows it loads the library and calls
+`jaxgsa_cpu_features` before any kernel.
+
+`.github/workflows/rust-engine.yml` builds and tests all four.
 
 ## Layout
 
 | File | Contents |
 |---|---|
 | `src/real.rs` | The scalar trait (`f32`/`f64`), with the constants each precision uses |
-| `src/blas.rs` | The BLAS and LAPACK calls: Accelerate on macOS, OpenBLAS on Linux |
+| `src/blas.rs` | The BLAS and LAPACK calls: Accelerate on macOS, OpenBLAS on Linux and Windows |
+| `src/cpu.rs` | The processor check that the Windows loader calls |
 | `src/alloc.rs` | Fallible allocations for user-sized buffers |
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
 | `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
