@@ -39,6 +39,8 @@ PLATFORMS = {
         "95041a3b7d184e3e86966f03b0b5be9bc9e1a640492bdb5c96a9a2033c2b473f",
     ),
 }
+# Another version can need another macOS or other options. blood-engine.yml names it too.
+BLOOD_VERSION = "0.0.23"
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
 BLAS_NAME = re.compile(r"\b(cblas_[ds]\w+|[ds](?:potrf|syev|geqrf|ormqr|orgqr)_)\b")
 
@@ -153,10 +155,10 @@ def main(name: str) -> None:
     blood = shutil.which("blood")
     if blood is None:
         sys.exit("Blood is missing; see README.md")
+    toolchain = toolchain_folder(Path(blood))
     for old in [*PACKAGE.glob("*.so"), *PACKAGE.glob("*.dylib"), *NOTICES.glob("*")]:
         old.unlink()
     NOTICES.mkdir(exist_ok=True)
-    toolchain = toolchain_folder(Path(blood))
     for notice in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
         shutil.copy(toolchain / notice, NOTICES / f"Blood-{notice}")
     with tempfile.TemporaryDirectory() as temporary:
@@ -196,7 +198,7 @@ def main(name: str) -> None:
 
 
 def toolchain_folder(blood: Path) -> Path:
-    """Return the folder of the Blood release in use, which holds its licences.
+    """Check the version of Blood and return the folder of its release, which holds its licences.
 
     Args:
         blood: The ``blood`` program or launcher.
@@ -206,6 +208,8 @@ def toolchain_folder(blood: Path) -> Path:
     """
     version = subprocess.run([blood, "--version"], check=True, capture_output=True, text=True)
     (number,) = re.findall(r"\d+\.\d+\.\d+", version.stdout)[:1]
+    if number != BLOOD_VERSION:
+        sys.exit(f"{blood} is Blood {number}, but this build needs {BLOOD_VERSION}; see README.md")
     for folder in (blood.resolve().parent, Path.home() / f".blood/toolchains/v{number}"):
         if (folder / "THIRD-PARTY-NOTICES.md").exists():
             return folder
