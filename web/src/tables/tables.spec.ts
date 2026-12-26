@@ -389,6 +389,18 @@ describe("text tables", () => {
     expect(() => readText("x1 x2\none two\n", "words.txt")).not.toThrow();
   });
 
+  it("names R write.table with quotes or without, and leaves single columns and text alone", () => {
+    const quoted = '"T" "c" "Yield"\n"1" 87 2.416 43.182\n"2" 68 1.064 17.377\n';
+    const noQuote = "T c y\n1 60 0.00 0\n2 61 0.10 1\n3 62 0.20 4\n";
+    expect(() => readText(quoted, "r.txt")).toThrow("columns separated by spaces");
+    expect(() => readText(noQuote, "r.txt")).toThrow("columns separated by spaces");
+
+    const single = readText("y\n1\n2\n3\n", "one.csv");
+    expect(single.sheets[0].rows).toEqual([["y"], ["1"], ["2"], ["3"]]);
+    const text = readText("note\nhello world\nfoo bar\n", "text.txt");
+    expect(text.sheets[0].rows).toEqual([["note"], ["hello world"], ["foo bar"]]);
+  });
+
   it("picks the delimiter from the body, not the title", () => {
     expect(detectDelimiter("Runs; exported, today, by, me\na\tb\n1\t2\n3\t4\n5\t6\n")).toBe("\t");
   });
