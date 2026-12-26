@@ -169,7 +169,7 @@ export function readText(text: string, source: string, notes: string[] = []): Ra
 
   checkTableSize(rows.length, Math.max(widest, 1), source);
 
-  const sheet: RawSheet = { name: "Table", hidden: false, rows, raggedRows };
+  const sheet: RawSheet = { name: "Table", hidden: false, rows, raggedRows, delimiter };
 
   return {
     source,

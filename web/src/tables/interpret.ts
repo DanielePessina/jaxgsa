@@ -64,6 +64,9 @@ const COMMA_RE = /^[+-]?(?:\d+,?\d*|,\d+)(?:[eE][+-]?\d+)?$/;
 /** Digits grouped in threes by commas: "1,234" is 1234 or 1.234. */
 const GROUPED_RE = /^[+-]?\d{1,3}(?:,\d{3})+$/;
 
+/** Digits grouped in threes by points: "1.234" is 1234 or 1.234. A leading 0 is a decimal. */
+const POINT_GROUPED_RE = /^[+-]?[1-9]\d{0,2}(?:\.\d{3})+$/;
+
 const shorten = (s: string) => (s.length > 40 ? `${s.slice(0, 39)}…` : s);
 
 /** Read one cell as a number, or say in plain words why it is not one. */
@@ -111,11 +114,17 @@ export function readNumber(cell: Cell | undefined, mark: DecimalMark): number | 
   return `holds ${quoted}, not a number`;
 }
 
-/** Choose the decimal mark from all text cells of the sheet. */
-export function guessDecimalMark(rows: Cell[][]) {
+/**
+ * Choose the decimal mark from all text cells of the sheet. On a text table
+ * with a delimiter other than a comma, a point in threes ("1.234") can be
+ * thousands or decimals, as a comma in threes can in any table.
+ */
+export function guessDecimalMark(rows: Cell[][], delimiter?: string) {
   let points = 0;
   let commas = 0;
   let grouped = 0;
+  let pointGroups = 0;
+  const pointsCanGroup = delimiter !== undefined && delimiter !== ",";
 
   for (const row of rows) {
     for (const cell of row) {
@@ -123,14 +132,21 @@ export function guessDecimalMark(rows: Cell[][]) {
       const text = cell.trim();
 
       if (GROUPED_RE.test(text)) grouped++;
+      else if (pointsCanGroup && POINT_GROUPED_RE.test(text)) pointGroups++;
       else if (text.includes(",") && COMMA_RE.test(text)) commas++;
       else if (text.includes(".") && POINT_RE.test(text)) points++;
     }
   }
 
-  const mark: DecimalMark = commas > points ? "comma" : "point";
+  // A point in threes alone asks for the other mark, so the cell is shown as
+  // ambiguous until the user chooses. An ordinary point decimal settles it.
+  const ambiguousPoints = pointGroups > 0 && points === 0;
+  const mark: DecimalMark = ambiguousPoints || commas > points ? "comma" : "point";
 
-  return { mark, unclear: (points > 0 && commas > 0) || (grouped > 0 && commas === 0) };
+  return {
+    mark,
+    unclear: (points > 0 && commas > 0) || (grouped > 0 && commas === 0) || ambiguousPoints,
+  };
 }
 
 const looksNumeric = (cell: Cell | undefined): boolean =>
@@ -201,7 +217,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   if (inner > 0) notes.push(`${inner} blank row${inner === 1 ? " was" : "s were"} skipped.`);
 
-  const guess = guessDecimalMark(dataRows.map((r) => rows[r]));
+  const guess = guessDecimalMark(dataRows.map((r) => rows[r]), sheet.delimiter);
   const decimalMark = options.decimalMark ?? guess.mark;
 
   if (decimalMark === "comma") notes.push('Decimals use a comma, so "1,5" was read as 1.5.');
@@ -352,6 +368,16 @@ export function guessRoles(
           reason: "numbers with a comma that can mean two things",
           doubt: `"${c.name}" is ignored, because "${grouped[0]}" can mean two different numbers. Remove the thousands commas in your file, or set Decimals to 1,5.`,
         });
+      } else {
+        const pointed = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim()).filter((t) => POINT_GROUPED_RE.test(t));
+
+        if (pointed.length > table.dataRows.length / 4) {
+          roles.set(c.index, {
+            role: "ignore",
+            reason: "numbers with a point that can mean two things",
+            doubt: `"${c.name}" is ignored, because "${pointed[0]}" can mean two different numbers. Remove the thousands points in your file, or set Decimals to 1.5.`,
+          });
+        }
       }
     }
     else if (ID_RE.test(c.name)) ignore("looks like a row number or ID");

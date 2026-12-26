@@ -89,6 +89,33 @@ describe("text tables", () => {
     expect(interpretSheet(t.sheets[0], { decimalMark: "comma" }).columns[0].min).toBe(1.234);
   });
 
+  it("does not guess the meaning of 1.234 beside whole numbers in a semicolon file", () => {
+    const t = readText("a;y\n987;1\n1.234;2\n1.500;3\n", "x.csv");
+    const table = interpretSheet(t.sheets[0]);
+    expect(table.decimalUnclear).toBe(true);
+    expect(table.columns[0].bad[0]).toMatchObject({ address: "A3" });
+    expect(table.columns[0].bad[0].problem).toContain("decimals or thousands");
+    expect(interpretSheet(t.sheets[0], { decimalMark: "point" }).columns[0].min).toBe(1.234);
+  });
+
+  it("reads ordinary decimals in a semicolon file without a warning", () => {
+    const t = readText("a;y\n987;1.5\n2;0.123\n3;4\n", "x.csv");
+    const table = interpretSheet(t.sheets[0]);
+    expect(table.decimalMark).toBe("point");
+    expect(table.decimalUnclear).toBe(false);
+    expect(table.columns[0].bad).toEqual([]);
+    expect(table.columns[1].bad).toEqual([]);
+  });
+
+  it("reads 1.234 as a decimal in a comma file without a warning", () => {
+    const t = readText("a,y\n987,1\n1.234,2\n", "x.csv");
+    const table = interpretSheet(t.sheets[0]);
+    expect(table.decimalMark).toBe("point");
+    expect(table.decimalUnclear).toBe(false);
+    expect(table.columns[0].bad).toEqual([]);
+    expect(table.columns[0].min).toBe(1.234);
+  });
+
   it("finds the header below title rows and keeps spreadsheet row numbers", () => {
     const t = readText(`Campaign 2026\nExported by LIMS\n\n${LAB.replace("75.25", "n/a")}`, "t.csv");
     const r = rolesOf(t);
