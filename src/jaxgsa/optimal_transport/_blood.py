@@ -126,13 +126,15 @@ def joint(
     values = kernel_outputs(ctx.Y3, ctx.method)
     # One cloud per entry of the last axis.
     clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values
+    named = _named(columns).reshape(clouds.shape[1:])
     if standardize_outputs:
         factors = columns.power_of_two_scale().reshape(clouds.shape[1:])
     else:
-        # One factor for the whole cloud cancels in the indices.
-        overflow = columns.overflow_scale().reshape(clouds.shape[1:])
+        # One factor for the whole cloud cancels in the indices. A constant
+        # coordinate adds nothing to any distance, so it must not set it.
+        overflow = np.where(named, 1.0, columns.overflow_scale().reshape(clouds.shape[1:]))
         factors = np.broadcast_to(overflow.min(axis=0), overflow.shape)
-    factors = np.where(_named(columns).reshape(factors.shape), 0.0, factors)
+    factors = np.where(named, 0.0, factors)
 
     n_bad, per_cloud = 0, []
     for k in range(clouds.shape[2]):

@@ -886,7 +886,17 @@ def analyze(
     # scale. The indices do not depend on it. The variance is scaled back below.
     y_scale = np.ones(n_slices)
     if ctx.Y.dtype == jnp.float64:
-        y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
+        if keep.all():
+            y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
+        else:
+            # Only the surviving base points may set the scale. A dropped
+            # point with a huge finite value would otherwise shrink the kept
+            # rows until their variances underflow to zero.
+            for block in range(n_blocks):
+                scale = np.asarray(_moments.overflow_scale(Y_blocks[block][keep])).reshape(
+                    n_slices
+                )
+                y_scale = np.minimum(y_scale, scale)
         if (y_scale != 1).any():
             Y_blocks = Y_blocks * y_scale
     del ctx

@@ -239,3 +239,148 @@ def test_constant_slice_keeps_other_slice_gradients_finite(c, standardize, x64):
         assert bool(jnp.all(jnp.isfinite(g)))
         rtol = 1e-10 if x64 else 1e-4
         np.testing.assert_allclose(np.asarray(g), np.asarray(g_ref), rtol=rtol, atol=rtol)
+
+
+def _additive_multi_output(x):
+    a = jnp.sin(3.0 * x[0]) + x[1] ** 2
+    b = jnp.cos(2.0 * x[1]) + 0.5 * x[0]
+    return jnp.stack([jnp.stack([a, 2.0 * a - b]), jnp.stack([b, a + b])])
+
+
+def _ordinary_dgsm_inputs(x64: bool):
+    dtype = jnp.float64 if x64 else jnp.float32
+    X = jnp.asarray(np.random.default_rng(0).uniform(0.1, 0.9, (96, 2)), dtype)
+    return X.astype(dtype)
+
+
+def test_dgsm_drop_scales_from_kept_rows_only():
+    """A dropped row with a huge finite derivative must not shrink the kept rows.
+
+    ``exp(200*x0)`` in float32 is finite but huge at x0=0.4. Dropping that row
+    through a NaN in the other input used to scale every kept derivative and
+    output down until their variances underflowed to zero.
+    """
+    with jax.enable_x64(False):
+        rng = np.random.default_rng(0)
+        X = jnp.asarray(rng.random((64, 2)) * 0.03, dtype=jnp.float32)
+        X = X.at[0, 0].set(0.4).at[0, 1].set(jnp.nan)
+
+        def fn(x):
+            return jnp.exp(200.0 * x[0])
+
+        result = dgsm.analyze(
+            PROBLEM, X, fn=fn, on_invalid="drop", n_bootstrap=8, key=0, verbose=False
+        )
+        kept = dgsm.analyze(PROBLEM, X[1:], fn=fn, n_bootstrap=8, key=0, verbose=False)
+    for name in ("nu", "mu", "upper_bound", "lower_bound", "variance"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=1e-4,
+            atol=1e-4,
+            equal_nan=True,
+        )
+    for name in ("nu_conf", "mu_conf", "upper_bound_conf", "lower_bound_conf"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=1e-4,
+            atol=1e-4,
+            equal_nan=True,
+        )
+
+
+@pytest.mark.parametrize("route", ["autodiff", "precomputed"])
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+def test_dgsm_drop_matches_analysis_of_kept_rows(route, x64):
+    """Ordinary multi-output results after a drop equal the kept-row analysis."""
+    with jax.enable_x64(x64):
+        X = _ordinary_dgsm_inputs(x64)
+        keep = np.arange(X.shape[0]) != 5
+        kwargs = {"on_invalid": "drop", "n_bootstrap": 6, "key": 0, "verbose": False}
+        if route == "autodiff":
+            poisoned = X.at[5, 0].set(jnp.nan)
+            result = dgsm.analyze(PROBLEM, poisoned, fn=_additive_multi_output, **kwargs)
+            kept = dgsm.analyze(PROBLEM, X[keep], fn=_additive_multi_output, **kwargs)
+        else:
+            Y = jax.vmap(_additive_multi_output)(X)
+            dfdx = jax.vmap(jax.jacrev(_additive_multi_output))(X)
+            poisoned_y = Y.at[5].set(jnp.nan)
+            result = dgsm.analyze(PROBLEM, X, poisoned_y, dfdx=dfdx, **kwargs)
+            kept = dgsm.analyze(PROBLEM, X[keep], Y[keep], dfdx=dfdx[keep], **kwargs)
+    rtol = 1e-10 if x64 else 1e-4
+    atol = 1e-10 if x64 else 1e-4
+    for name in ("nu", "mu", "upper_bound", "lower_bound", "variance"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=rtol,
+            atol=atol,
+        )
+    for name in ("nu_conf", "mu_conf", "upper_bound_conf", "lower_bound_conf"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=rtol,
+            atol=atol,
+        )
+
+
+def test_lower_bound_warning_does_not_claim_upper_bound_for_truncated_gaussian():
+    """The warning about lower_bound states the truncated upper-bound caveat."""
+    problem = jaxgsa.Problem.from_dict(
+        {"t": GaussianSpec(mean=0.0, variance=1.0, low=0.0), "u": (0.0, 1.0)}
+    )
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(np.c_[rng.normal(0.0, 1.0, 64), rng.random(64)], dtype=jnp.float32)
+    with pytest.warns(jaxgsa.JaxgsaWarning) as record:
+        dgsm.analyze(problem, X, fn=lambda x: x[0] + x[1], verbose=False)
+    messages = [
+        str(w.message) for w in record if "lower_bound is a valid lower bound" in str(w.message)
+    ]
+    assert len(messages) == 1
+    message = messages[0]
+    assert "upper_bound" in message
+    assert "every supported marginal" not in message
+    assert "truncated Gaussian" in message
+    assert "not a proven bound" in message
+
+
+def test_dgsm_drop_after_earlier_good_batches():
+    """The kept sums must be copied from earlier batches when the bad row comes later."""
+    with jax.enable_x64(False):
+        rng = np.random.default_rng(0)
+        X = jnp.asarray(rng.random((64, 2)) * 0.03, dtype=jnp.float32)
+        X = X.at[45, 0].set(0.4).at[45, 1].set(jnp.nan)
+        keep = np.arange(64) != 45
+        kwargs = {"on_invalid": "drop", "n_bootstrap": 6, "key": 0, "batch_size": 16}
+        result = dgsm.analyze(
+            PROBLEM,
+            X,
+            fn=lambda x: jnp.exp(200.0 * x[0]),
+            verbose=False,
+            **kwargs,
+        )
+        kept = dgsm.analyze(
+            PROBLEM,
+            X[keep],
+            fn=lambda x: jnp.exp(200.0 * x[0]),
+            verbose=False,
+            **kwargs,
+        )
+    for name in (
+        "nu",
+        "mu",
+        "upper_bound",
+        "lower_bound",
+        "variance",
+        "nu_conf",
+        "upper_bound_conf",
+    ):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=1e-4,
+            atol=1e-4,
+            equal_nan=True,
+        )

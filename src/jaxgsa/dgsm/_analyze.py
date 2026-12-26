@@ -118,9 +118,11 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
     exactly where the number can mislead. So ``analyze`` says it at runtime
     too, once per call rather than once per parameter.
 
-    ``upper_bound`` is deliberately left out. The Poincare inequality holds for
-    every marginal this package supports, so that bound does not depend on
-    the marginal type the way the lower bound does.
+    ``upper_bound`` is deliberately left out. Its condition is a
+    square-integrable derivative, not the marginal type the lower bound needs.
+    With jaxgsa's constants it is proved for uniform and untruncated Gaussian
+    marginals; a truncated Gaussian's constant comes from a finite-element
+    solve and is not a proven bound.
 
     Args:
         problem: Problem definition whose marginals are checked.
@@ -143,9 +145,11 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
         "it is exact when the response is linear in that input, and it can "
         "exceed the true total index when the response is curved. Confirm "
         "anything that rests on it "
-        "with jaxgsa.sobol. upper_bound does not depend on this condition: the "
-        "Poincare bound holds for every supported marginal, for a model whose "
-        "derivative is square-integrable.",
+        "with jaxgsa.sobol. upper_bound does not use this condition: it needs "
+        "a square-integrable derivative. With jaxgsa's constants it is proved "
+        "for uniform and untruncated Gaussian marginals; for a truncated "
+        "Gaussian the constant comes from a finite-element solve and is not a "
+        "proven bound.",
         stacklevel=3,
         category=JaxgsaWarning,
     )
@@ -602,16 +606,16 @@ def analyze(
     - **Upper bound** (Poincare / Sobol-Kucherenko inequality):
       ``ST_i <= C_i * nu_i / Var(Y)``. ``C_i`` is the Poincare constant of
       input i's marginal distribution, the sharpest factor for which the
-      inequality holds (see :mod:`jaxgsa.dgsm._poincare`). This holds for
-      every marginal this package supports, for a model that is
-      differentiable in ``x_i`` and whose derivative ``df/dx_i`` is
-      square-integrable. A model with a jump, such as a threshold or a 0/1
-      flag, does not meet this condition, and the bound can fall below
-      ``ST_i``. With these ``C_i`` it is proved for uniform and
-      Gaussian marginals; a truncated Gaussian's ``C_i`` is a
-      finite-element value. The reported bound uses sample
-      estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
-      near zero, by more than the Monte Carlo error, is negligible.
+      inequality holds (see :mod:`jaxgsa.dgsm._poincare`). It holds for a
+      model that is differentiable in ``x_i`` and whose derivative
+      ``df/dx_i`` is square-integrable. A model with a jump, such as a
+      threshold or a 0/1 flag, does not meet this condition, and the bound
+      can fall below ``ST_i``. With jaxgsa's constants it is proved for
+      uniform and Gaussian marginals; a truncated Gaussian's ``C_i`` is a
+      finite-element value that approximates the constant and is not a proven
+      bound. The reported bound uses sample estimates of ``nu_i`` and
+      ``Var(Y)``, so an input whose upper bound is near zero, by more than the
+      Monte Carlo error, is negligible.
     - **Lower bound**: ``Var(x_i) * mu_i^2 / Var(Y)``, with
       ``mu_i = E[df/dx_i]``, the mean (signed) derivative. Kucherenko &
       Song (2016), Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this
@@ -777,7 +781,7 @@ def analyze(
     )
     unit = _SPEC.invalid_unit
     assert unit is not None  # dgsm declares InvalidUnit.ROW
-    resolve_policy(
+    policy = resolve_policy(
         on_invalid,
         method=_METHOD,
         unit=unit,
@@ -816,7 +820,14 @@ def analyze(
         full_counts = (
             draw_counts(key, n_bootstrap, N) if n_bootstrap > 0 and key is not None else None
         )
-        moments = jacobian_sums(fn, X, batch_size, n_outputs=n_outputs, counts=full_counts)
+        moments = jacobian_sums(
+            fn,
+            X,
+            batch_size,
+            n_outputs=n_outputs,
+            counts=full_counts,
+            need_kept=policy == "drop",
+        )
         # The Jacobian never leaves the device whole, so it reaches the check
         # as a per-row verdict rather than as its own array. The verdict is
         # the same one the batch loop masked with. It rides in as an extra
@@ -862,8 +873,12 @@ def analyze(
             nu = moments.sum_jac2_kept / n_kept
         mu = promote_moments(mu)
         nu = promote_moments(nu)
-        jac_scale = promote_moments(moments.jac_scale)  # (T, K, D)
-        y_scale = moments.y_scale.reshape(ctx.Y3.shape[1:])  # (T, K)
+        if keep.all():
+            jac_scale = promote_moments(moments.jac_scale)  # (T, K, D)
+            y_scale = moments.y_scale.reshape(ctx.Y3.shape[1:])  # (T, K)
+        else:
+            jac_scale = promote_moments(moments.jac_scale_kept)  # (T, K, D)
+            y_scale = moments.y_scale_kept.reshape(ctx.Y3.shape[1:])  # (T, K)
     else:
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
@@ -981,7 +996,7 @@ def analyze(
                 # resample draws from the same rows the point estimate averaged.
                 assert ctx.X is not None  # the autodiff path always passes X to prepare()
                 batches = (
-                    (jac * moments.jac_scale, y * moments.y_scale)
+                    (jac * moments.jac_scale_kept, y * moments.y_scale_kept)
                     for jac, y, _ in jac_batches(fn, ctx.X, batch_size)
                 )
             else:
