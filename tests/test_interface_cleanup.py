@@ -11,6 +11,7 @@ from typing import Literal
 import jax
 import numpy as np
 import pytest
+from _blood_support import ENGINES
 from scipy.stats import qmc
 
 import jaxgsa
@@ -180,6 +181,24 @@ def test_as_key_refuses_an_array_of_several_keys():
         as_key(legacy_many, "pawn")
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_legacy_key_of_the_rbg_generator_works(engine: Literal["jax", "blood"]):
+    """Its raw key has four words, not two."""
+    problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
+    X = monte_carlo(problem, 64, seed=0)
+    with jax.default_prng_impl("rbg"):
+        result = jaxgsa.pawn.analyze(
+            problem,
+            X,
+            X[:, 0],
+            n_bootstrap=2,
+            key=jax.random.PRNGKey(0),
+            engine=engine,
+            verbose=False,
+        )
+    assert result.pawn_conf is not None
+
+
 @pytest.mark.parametrize(
     "key",
     [
@@ -191,7 +210,7 @@ def test_as_key_refuses_an_array_of_several_keys():
     ],
     ids=["typed", "legacy", "uint32-array", "int", "other-prng"],
 )
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 def test_one_key_works_in_both_engines(key, engine: Literal["jax", "blood"]):
     problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
     X = jax.numpy.asarray(monte_carlo(problem, 64, seed=0))

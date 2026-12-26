@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import ENGINES
 
 from jaxgsa import JaxgsaWarning, hdmr, shapley
 from jaxgsa._core import moments
@@ -384,7 +385,7 @@ def test_unsigned_outputs_in_chunks_and_inside_jit(dtype, order, x64):
         np.testing.assert_allclose(a, b, rtol=0, atol=atol)
 
 
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("policy", ["propagate", "skip"])
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
 def test_non_finite_input_nan_s1_s2_pairs_and_indices(engine, policy, bad):
@@ -413,7 +414,7 @@ def test_non_finite_input_nan_s1_s2_pairs_and_indices(engine, policy, bad):
         assert np.isnan(np.asarray(value)).all()
 
 
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 def test_non_finite_input_bootstrap_s1_follows_s(engine):
     """In each bootstrap draw, S1 is NaN wherever S and ST are NaN."""
     rng = np.random.default_rng(0)
@@ -447,7 +448,7 @@ def test_non_finite_input_bootstrap_s1_follows_s(engine):
     assert np.isnan(Sa[..., :D][missing]).all()
 
 
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 def test_non_finite_input_nan_shapley_hdmr(engine):
     """``shapley`` with the HDMR backend is NaN as well, for point and bootstrap draws."""
     rng = np.random.default_rng(0)

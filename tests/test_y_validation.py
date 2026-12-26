@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import ENGINES
 
 import jaxgsa
 from jaxgsa._core.validation import _validate_output
@@ -160,7 +161,7 @@ def _calls(engine: Literal["jax", "blood"]):
     return out
 
 
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 def test_every_analyze_rejects_complex_and_empty_outputs(engine):
     for name, rows, call in _calls(engine):
         if name == "kucherenko" and engine == "blood":

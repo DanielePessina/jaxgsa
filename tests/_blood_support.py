@@ -28,6 +28,8 @@ try:
 except (ImportError, OSError):
     MISSING = True
 needs_blood = pytest.mark.skipif(MISSING, reason="the compiled engine is not installed")
+# For a test that runs with each engine.
+ENGINES = ["jax", pytest.param("blood", marks=needs_blood)]
 
 
 @contextlib.contextmanager

@@ -1070,7 +1070,7 @@ def as_key(key: object, method: str) -> Array | None:
     """Coerce a user-supplied ``key`` to a JAX PRNG key.
 
     An ``int`` becomes ``jax.random.key(int)``. One typed key, or one raw
-    ``uint32`` key array of shape ``(2,)``, passes through unchanged. An array
+    ``uint32`` key as from ``jax.random.PRNGKey``, passes through unchanged. An array
     that holds several keys is refused. ``None`` stays ``None``, so the caller
     keeps deciding whether a key is required.
 
@@ -1100,9 +1100,11 @@ def as_key(key: object, method: str) -> Array | None:
                 )
             return key if isinstance(key, jax.Array) else jnp.asarray(key)
         if dtype == np.uint32:
-            if key.shape != (2,):
+            # The number of words depends on the generator: 2 for threefry, 4 for rbg.
+            if key.ndim != 1:
                 raise TypeError(
-                    f"jaxgsa.{method}: a legacy uint32 key must have shape (2,), got {key.shape}"
+                    f"jaxgsa.{method}: a legacy uint32 key must be one jax.random.PRNGKey(...), "
+                    f"got an array of shape {key.shape}"
                 )
             return key if isinstance(key, jax.Array) else jnp.asarray(key)
     raise TypeError(

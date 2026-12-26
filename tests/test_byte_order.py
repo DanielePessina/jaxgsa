@@ -9,6 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import ENGINES
 
 import jaxgsa
 from jaxgsa._core import cpu
@@ -197,7 +198,7 @@ def _analyze_cases(engine: str):
     return cases
 
 
-@pytest.mark.parametrize("engine", ["jax", "blood"])
+@pytest.mark.parametrize("engine", ENGINES)
 def test_every_analyze_handles_both_byte_orders(engine):
     with jax.enable_x64(True), warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -294,3 +295,24 @@ def test_native_byte_order_copies_no_ordinary_array():
     c = cpu.native(b)
     assert c.dtype == np.dtype(np.float64)
     np.testing.assert_array_equal(c, a)
+
+
+def test_predict_and_dfdx_handle_both_byte_orders():
+    # NumPy input is the point of this test, and the signatures name JAX arrays.
+    x: Any = X
+    y: Any = Y
+    with jax.enable_x64(True):
+        fit: Any = jaxgsa.pce.analyze(PROBLEM, x, y, verbose=False)
+        np.testing.assert_allclose(fit.predict(x.astype(">f8")), fit.predict(x), rtol=1e-10)
+        dfdx: Any = np.stack([np.cos(X[:, d]) for d in range(X.shape[1])], axis=-1)
+        want = jaxgsa.dgsm.analyze(PROBLEM, x, Y=y, dfdx=dfdx, verbose=False)
+        got = jaxgsa.dgsm.analyze(PROBLEM, x, Y=y, dfdx=dfdx.astype(">f8"), verbose=False)
+        np.testing.assert_allclose(got.nu, want.nu, rtol=1e-10)
+
+
+def test_dgsm_refuses_complex_derivatives():
+    x: Any = X
+    y: Any = Y
+    dfdx: Any = np.ones((*Y.shape, X.shape[1]), complex)
+    with pytest.raises(ValueError, match="real outputs, got dfdx"):
+        jaxgsa.dgsm.analyze(PROBLEM, x, Y=y, dfdx=dfdx, verbose=False)

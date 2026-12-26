@@ -315,5 +315,5 @@ def test_order_two_too_few_rows_gives_the_jax_message(rows):
                 call(method, "jax")
             with pytest.raises(ValueError) as blood_error:
                 call(method, "blood")
-    assert str(blood_error.value) == str(jax_error.value)
-    assert "rows is too few" in str(blood_error.value)
+            assert str(blood_error.value) == str(jax_error.value)
+            assert "rows is too few" in str(blood_error.value)
