@@ -363,7 +363,7 @@ D is always the last axis.
 ## Memory: reduce N, or screen first
 
 On the CPU, from 512 samples on, `hsic.analyze` works through bands of kernel
-rows and stores no `N x N` matrix. It counts permutations from thin factors of
+rows and usually stores no `N x N` matrix. It counts permutations from thin factors of
 the kernels. A kernel that no thin factor can hold, for example at a very
 narrow or very wide `bandwidth`, keeps the full `N x N` matrices for the
 permutation count. So do other devices and calls below 512 samples. Those

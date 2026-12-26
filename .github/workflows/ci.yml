@@ -217,4 +217,13 @@ jobs:
       - name: Run the engine end-to-end tests
         env:
           E2E_CHANNEL: ${{ matrix.channel }}
-        run: npm run test:e2e -- engine.spec.ts
+        run: npx playwright test -c e2e/playwright.config.ts engine.spec.ts intervals.spec.ts
+      - name: Upload the end-to-end report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-report-windows-${{ matrix.channel }}
+          path: |
+            web/e2e/playwright-report
+            web/e2e/test-results
+          retention-days: 7
