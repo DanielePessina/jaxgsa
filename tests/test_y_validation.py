@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -63,10 +64,9 @@ def _designs():
 _DESIGNS = _designs()
 
 
-def _calls(engine: str):
+def _calls(engine: Literal["jax", "blood"]):
     sobol, efast, morris, kucherenko = _DESIGNS
-    kw = {"verbose": False}
-    key = {"key": 0}
+    kw: dict[str, Any] = {"verbose": False}
     out = [
         ("sobol", sobol.n_runs, lambda y: jaxgsa.sobol.analyze(sobol, y, engine=engine, **kw)),
         (
@@ -88,7 +88,7 @@ def _calls(engine: str):
             "hsic",
             N,
             lambda y: jaxgsa.hsic.analyze(
-                PROBLEM, X_GIVEN, y, n_perms=2, engine=engine, **key, **kw
+                PROBLEM, X_GIVEN, y, n_perms=2, key=0, engine=engine, **kw
             ),
         ),
         (
@@ -126,7 +126,7 @@ def _calls(engine: str):
                 n_inner=4,
                 n_variance=16,
                 engine=engine,
-                **key,
+                key=0,
                 **kw,
             ),
         ),

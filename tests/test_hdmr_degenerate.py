@@ -28,6 +28,7 @@ from jaxgsa import JaxgsaWarning, hdmr, shapley
 from jaxgsa._core import moments
 from jaxgsa.hdmr import HDMRResult
 from jaxgsa.problem import Problem
+from jaxgsa.shapley import ShapleyResult
 
 D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
@@ -405,6 +406,7 @@ def test_non_finite_input_nan_s1_s2_pairs_and_indices(engine, policy, bad):
             verbose=False,
         )
         ind = hdmr.indices(UNIT, jnp.asarray(X), jnp.asarray(Y), order=2, max_iter=20)
+    assert isinstance(result, HDMRResult)
     for value in (result.S1, result.S2, result.Sa, result.Sb, result.S, result.ST):
         assert np.isnan(np.asarray(value)).all()
     for value in ind:
@@ -433,6 +435,7 @@ def test_non_finite_input_bootstrap_s1_follows_s(engine):
             on_invalid="propagate",
             verbose=False,
         )
+    assert isinstance(result, HDMRResult)
     assert np.isnan(np.asarray(result.S1)).all()
     assert result.ci is not None and result.ci.replicates is not None
     rep = result.ci.replicates
@@ -466,5 +469,6 @@ def test_non_finite_input_nan_shapley_hdmr(engine):
             on_invalid="propagate",
             verbose=False,
         )
+    assert isinstance(result, ShapleyResult)
     for value in (result.Sh, result.S1, result.ST):
         assert np.isnan(np.asarray(value)).all()

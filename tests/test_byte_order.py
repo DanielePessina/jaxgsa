@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -19,7 +20,7 @@ PROBLEM = Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
 RNG = np.random.default_rng(0)
 X = RNG.random((N, 2))
 Y = np.sin(2.0 * X[:, 0]) + X[:, 1]
-DFDX = np.ones((N, 2))
+DFDX = jnp.ones((N, 2))
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
@@ -95,7 +96,7 @@ def _assert_close(a, b) -> None:
 
 
 def _analyze_cases(engine: str):
-    kw = {"verbose": False, "engine": engine}
+    kw: dict[str, Any] = {"verbose": False, "engine": engine}
     cases = [
         (
             "sobol",

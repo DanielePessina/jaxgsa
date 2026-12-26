@@ -6,6 +6,7 @@ private registry names and ``jaxgsa.sampling.transform``.
 """
 
 import importlib
+from typing import Literal
 
 import jax
 import numpy as np
@@ -191,13 +192,14 @@ def test_as_key_refuses_an_array_of_several_keys():
     ids=["typed", "legacy", "uint32-array", "int", "other-prng"],
 )
 @pytest.mark.parametrize("engine", ["jax", "blood"])
-def test_one_key_works_in_both_engines(key, engine):
+def test_one_key_works_in_both_engines(key, engine: Literal["jax", "blood"]):
     problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
-    X = monte_carlo(problem, 64, seed=0)
+    X = jax.numpy.asarray(monte_carlo(problem, 64, seed=0))
     Y = X[:, 0] + 2.0 * X[:, 1]
     result = jaxgsa.pawn.analyze(
         problem, X, Y, n_bootstrap=2, key=key, engine=engine, verbose=False
     )
+    assert isinstance(result, jaxgsa.pawn.PAWNResult)
     assert result.pawn.shape == (2,)
     with pytest.raises(TypeError, match="one jax.random.key"):
         jaxgsa.pawn.analyze(
