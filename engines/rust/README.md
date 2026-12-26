@@ -46,9 +46,7 @@ Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by i
 the shared library next to the engine, which needs it there at run time, and its licence to
 `licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
 
-On every system, `src/jaxgsa/_engines/rust/licenses` gets the licence of the engine and of the
-OpenBLAS copy, if there is one. On Linux it also gets the licence of Zig. Git ignores the build
-output.
+Git ignores the build output.
 
 `build.py` links the Linux library with Zig (`cargo zigbuild`), so that it runs on glibc 2.27 and
 newer. It gets Zig from PyPI.
@@ -60,6 +58,23 @@ reads `/proc/cpuinfo` before it loads the library. On Windows it loads the libra
 `jaxgsa_cpu_features` before any kernel.
 
 `.github/workflows/rust-engine.yml` builds and tests all four.
+
+## Licences
+
+`build.py` writes the licences of everything in the library to `src/jaxgsa/_engines/rust/licenses`,
+and every wheel with the engine has them:
+
+| File | Contents |
+|---|---|
+| `Rust-NOTICE.txt` | What the library holds, the version of Rust, and which file belongs to what |
+| `Rust-engine-LICENSE.txt` | The licence of the engine |
+| `Rust-std-*` | The full licences and notices of the Rust standard library, from the toolchain |
+| `crates/<name>-<version>/` | The licence files of each crate that the library links |
+| `OpenBLAS-LICENSE.txt` | The licence of the OpenBLAS copy, on Linux and Windows |
+| `Zig-LICENSE.txt` | The licence of Zig, on Linux |
+
+`notices.py` finds the crates in `Cargo.lock` for the target of the build. A new crate or a new
+version of Rust thus needs no change here. A crate without a licence file stops the build.
 
 ## Wheel
 
@@ -73,7 +88,8 @@ python engines/rust/check_wheel.py dist macosx_15_0_arm64 rust       # files and
 
 The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`. If the Blood
 engine is built too, name both engines: `blood rust`. `engines/blood/hatch_build.py` selects the
-files. `wheel_smoke.py` runs the engines of an installed wheel.
+files. `check_wheel.py` needs Rust, because it takes the licences that the wheel must have from
+`Cargo.lock` too. `wheel_smoke.py` runs the engines of an installed wheel.
 
 ## WebAssembly module for the studio
 
@@ -94,8 +110,8 @@ There is no BLAS or LAPACK for WebAssembly, so `src/dense.rs` does that work the
 `cargo test --release` compares it with the libraries of the platform. On Linux and Windows, run
 `build.py` first, because it fetches OpenBLAS.
 
-`web/wasm/` also holds the licences of the engine and of the Rust standard library. The module holds
-no code of another package: it does not use rayon.
+`web/build.py` also writes the licences to `web/wasm/`, as `build.py` does for the library. The module
+links no crate today, because it does not use rayon, so there is no folder `crates`.
 
 ## Layout
 

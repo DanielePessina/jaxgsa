@@ -1,7 +1,11 @@
-"""Which files of the compiled engines go into a wheel, with stand-ins for the built files."""
+"""Which files of the compiled engines go into a wheel, with stand-ins for the built files.
+
+No test here needs Rust or the network.
+"""
 
 import importlib.util
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -69,3 +73,94 @@ def test_a_build_without_an_engine_or_its_licences_stops(hook, tmp_path):
     _add(tmp_path, "src/jaxgsa/_engines/rust/jaxgsa_rust.dll")
     with pytest.raises(ValueError, match="'rust' has no licences"):
         hook.engine_files(tmp_path, "win_amd64")
+
+
+@pytest.fixture
+def check_wheel(monkeypatch):
+    """Load the check of a built wheel. Its folder is no package."""
+    folder = HOOK.parents[1] / "rust"
+    if not folder.is_dir():
+        pytest.skip("the source distribution has no Rust engine")
+    monkeypatch.syspath_prepend(folder)
+    for name in ("check_wheel", "notices"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    yield importlib.import_module("check_wheel")
+    for name in ("check_wheel", "notices"):
+        sys.modules.pop(name, None)
+
+
+def _metadata(root: Path) -> dict:
+    """What cargo tells about an engine that needs ``one``, which needs ``two``."""
+    links = {
+        "engine": [("one", None), ("builder", "build"), ("tester", "dev")],
+        "one": [("two", None)],
+        "builder": [("deep", None)],
+    }
+    _add(root, "one/LICENSE-MIT", "one/license-apache", "one/src/lib.rs", "one/README.md")
+    _add(root, "two/COPYING", "two/NOTICE.txt", "two/LICENSES/Zlib.txt", "two/legal/text.txt")
+    names = ["two", "one", "engine", "builder", "tester", "deep"]
+    packages = [
+        {
+            "id": name,
+            "name": name,
+            "version": "1.2.3",
+            "license": None if name == "two" else "MIT",
+            "license_file": "legal/text.txt" if name == "two" else None,
+            "manifest_path": str(root / name / "Cargo.toml"),
+        }
+        for name in names
+    ]
+    nodes = [
+        {
+            "id": name,
+            "deps": [{"pkg": p, "dep_kinds": [{"kind": k}]} for p, k in links.get(name, [])],
+        }
+        for name in names
+    ]
+    return {"packages": packages, "resolve": {"root": "engine", "nodes": nodes}}
+
+
+def test_the_licences_are_those_of_the_crates_that_the_engine_links(check_wheel, tmp_path):
+    crates = check_wheel.notices.crates_of(_metadata(tmp_path))
+    assert [(crate.place, crate.files) for crate in crates] == [
+        ("crates/one-1.2.3", ("LICENSE-MIT", "license-apache")),
+        ("crates/two-1.2.3", ("COPYING", "LICENSES/Zlib.txt", "NOTICE.txt", "legal/text.txt")),
+    ]
+    text = check_wheel.notices.notice_text("rustc 1.0", crates)
+    assert "rustc 1.0" in text
+    assert all(
+        name in text for name in check_wheel.notices.notice_files(crates) - {"Rust-NOTICE.txt"}
+    )
+
+
+def test_a_crate_without_a_licence_file_stops_the_build(check_wheel, tmp_path):
+    metadata = _metadata(tmp_path)
+    for path in (tmp_path / "one").glob("[Ll]*"):
+        path.unlink()
+    with pytest.raises(ValueError, match=r"one 1\.2\.3 has no licence file"):
+        check_wheel.notices.crates_of(metadata)
+
+
+@pytest.mark.parametrize(("tag", "library", "openblas"), SYSTEMS)
+def test_the_check_finds_a_missing_licence(check_wheel, tmp_path, tag, library, openblas):
+    crates = check_wheel.notices.crates_of(_metadata(tmp_path))
+    files = check_wheel.expected_files(tag, ["rust"], crates)
+    for name in filter(None, (library.format("rust"), openblas)):
+        assert f"jaxgsa/_engines/rust/{name}" in files
+
+    def check(folder: str, *missing: str) -> None:
+        dist = tmp_path / folder
+        dist.mkdir()
+        with zipfile.ZipFile(dist / f"jaxgsa-1-py3-none-{tag}.whl", "w") as wheel:
+            settings = f"Tag: py3-none-{tag}\nRoot-Is-Purelib: false\n"
+            wheel.writestr("jaxgsa-1.dist-info/WHEEL", settings)
+            for name in files - {f"jaxgsa/_engines/rust/licenses/{name}" for name in missing}:
+                wheel.writestr(name, "text")
+        check_wheel.check(dist, tag, ["rust"], crates)
+
+    check("whole")
+    with pytest.raises(ValueError, match=r"crate two 1\.2\.3: COPYING\."):
+        check("crate", "crates/two-1.2.3/COPYING")
+    with pytest.raises(ValueError, match=r"missing: .*Rust-std-COPYRIGHT-library\.html"):
+        check("std", "Rust-std-COPYRIGHT-library.html")
+    assert check_wheel.rust_target(tag) in check_wheel.TARGETS.values()

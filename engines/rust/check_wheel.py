@@ -3,13 +3,16 @@
 Usage: ``python engines/rust/check_wheel.py FOLDER TAG [ENGINE ...]``. ``FOLDER`` holds one wheel,
 ``TAG`` is its platform tag and the engines are those that it must contain, for example
 ``dist macosx_15_0_arm64 blood rust``. The pure wheel has the tag ``any`` and no engine. Needs the
-standard library only.
+standard library only, and Rust for a wheel with the Rust engine: ``Cargo.lock`` decides which
+licences that wheel must have.
 """
 
 import re
 import sys
 import zipfile
 from pathlib import Path
+
+import notices
 
 PACKAGE = "jaxgsa/_engines/"
 ENGINES = ("blood", "rust")
@@ -19,30 +22,51 @@ LIBRARIES = {
     "manylinux": {"libjaxgsa_{}.so", "libscipy_openblas.so"},
     "win": {"jaxgsa_{}.dll", "scipy_openblas.dll"},
 }
-LICENCES = {
-    "blood": {"Blood-LICENSE", "Blood-THIRD-PARTY-NOTICES.md", "Blood-UNICODE-LICENSE.txt"},
-    "rust": {"Rust-engine-LICENSE.txt"},
-}
+BLOOD_LICENCES = {"Blood-LICENSE", "Blood-THIRD-PARTY-NOTICES.md", "Blood-UNICODE-LICENSE.txt"}
 # The licences of what comes with the libraries of a system.
 MORE_LICENCES = {
     "macosx": set(),
     "manylinux": {"OpenBLAS-LICENSE.txt", "Zig-LICENSE.txt"},
     "win": {"OpenBLAS-LICENSE.txt"},
 }
+# The target of Rust by the first and the last part of the tag.
+TARGETS = {
+    ("macosx", "arm64"): "aarch64-apple-darwin",
+    ("manylinux", "x86_64"): "x86_64-unknown-linux-gnu",
+    ("manylinux", "aarch64"): "aarch64-unknown-linux-gnu",
+    ("win", "amd64"): "x86_64-pc-windows-msvc",
+}
 
 
-def expected_files(tag: str, engines: list[str]) -> set[str]:
+def rust_target(tag: str) -> str:
+    """Return the target of Rust for a platform tag.
+
+    Args:
+        tag: Platform tag of a wheel, such as ``manylinux_2_27_x86_64``.
+
+    Raises:
+        ValueError: If there is no engine for this platform.
+    """
+    for (system, machine), target in TARGETS.items():
+        if tag.startswith(f"{system}_") and tag.endswith(f"_{machine}"):
+            return target
+    raise ValueError(f"no Rust engine for the tag {tag}")
+
+
+def expected_files(tag: str, engines: list[str], crates: list[notices.Crate]) -> set[str]:
     """Return every file that the wheel must have below ``jaxgsa/_engines``.
 
     Args:
         tag: Platform tag of the wheel.
         engines: Engines that the wheel must contain.
+        crates: The crates in the Rust engine.
     """
+    licences = {"blood": BLOOD_LICENCES, "rust": notices.notice_files(crates)}
     files = {"__init__.py", "_adapters.py", "_loader.py", *(f"{e}/__init__.py" for e in ENGINES)}
     for engine in engines:
         system = tag.split("_")[0]
         files |= {f"{engine}/{name.format(engine)}" for name in LIBRARIES[system]}
-        files |= {f"{engine}/licenses/{name}" for name in LICENCES[engine] | MORE_LICENCES[system]}
+        files |= {f"{engine}/licenses/{name}" for name in licences[engine] | MORE_LICENCES[system]}
     return {PACKAGE + name for name in files}
 
 
@@ -52,13 +76,33 @@ def needed_glibc(library: bytes) -> tuple[int, ...]:
     return max((tuple(map(int, version.split(b"."))) for version in versions), default=())
 
 
-def check(folder: Path, tag: str, engines: list[str]) -> None:
+def check_crates(names: list[str], crates: list[notices.Crate]) -> None:
+    """Raise an error if the wheel lacks a licence of a crate in the Rust engine.
+
+    Args:
+        names: Every file of the engines in the wheel.
+        crates: The crates in the Rust engine.
+
+    Raises:
+        ValueError: If a licence file is missing. The error names the crate and its version.
+    """
+    for crate in crates:
+        folder = f"{PACKAGE}rust/licenses/{crate.place}/"
+        if missing := [file for file in crate.files if folder + file not in names]:
+            raise ValueError(
+                f"the wheel lacks licences of the crate {crate.name} {crate.version}: "
+                f"{', '.join(missing)}. Run engines/rust/build.py and build the wheel again"
+            )
+
+
+def check(folder: Path, tag: str, engines: list[str], crates: list[notices.Crate]) -> None:
     """Raise an error unless ``folder`` holds one wheel with exactly these engines.
 
     Args:
         folder: Folder with the wheel.
         tag: Platform tag that the wheel must have.
         engines: Engines that the wheel must contain.
+        crates: The crates in the Rust engine.
 
     Raises:
         ValueError: If a file is missing, empty, unexpected or needs a newer system than the tag.
@@ -75,7 +119,9 @@ def check(folder: Path, tag: str, engines: list[str]) -> None:
         if line not in settings:
             raise ValueError(f"no line {line!r} in {settings}")
 
-    names, wanted = [entry.filename for entry in entries], expected_files(tag, engines)
+    names = [entry.filename for entry in entries]
+    check_crates(names, crates)
+    wanted = expected_files(tag, engines, crates)
     if sorted(names) != sorted(wanted):
         missing, more = sorted(wanted - set(names)), sorted(set(names) - wanted)
         raise ValueError(f"missing: {missing}, unexpected: {more}, or a file is there twice")
@@ -97,4 +143,7 @@ def check(folder: Path, tag: str, engines: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]), sys.argv[2], sys.argv[3:])
+    _, dist, platform_tag, *wanted_engines = sys.argv
+    has_rust = "rust" in wanted_engines
+    linked = notices.linked_crates(rust_target(platform_tag)) if has_rust else []
+    check(Path(dist), platform_tag, wanted_engines, linked)

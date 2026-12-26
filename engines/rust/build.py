@@ -12,7 +12,7 @@ Usage: uv run --script engines/rust/build.py [target]
 Without a target it builds for this computer. The targets for Linux and Windows are the keys of
 OPENBLAS_WHEELS. They also fetch the SciPy OpenBLAS wheel and copy its shared library next to the
 engine, which loads it from there. `uv` must be on PATH for that step. The licences go to the
-`licenses` folder next to the library.
+`licenses` folder next to the library; notices.py finds those of the Rust code.
 
 Zig links the Linux library, because it brings the C library stubs of an old glibc. The result then
 does not depend on the computer that builds it.
@@ -26,6 +26,8 @@ import sys
 import tempfile
 from importlib.util import find_spec
 from pathlib import Path
+
+import notices
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -109,12 +111,11 @@ def add_openblas(target: str, system: str) -> Path:
     return link_dir
 
 
-def copy_licences(system: str) -> None:
-    """Copy the licences of the engine, of its OpenBLAS and of Zig next to the library."""
+def copy_licences(system: str, target: str) -> None:
+    """Copy the licences of all Rust code, of OpenBLAS and of Zig next to the library."""
     folder = LIB_DIR / "licenses"
     shutil.rmtree(folder, ignore_errors=True)  # a build for another system can have left more
-    folder.mkdir()
-    shutil.copy2(HERE / "LICENSE", folder / "Rust-engine-LICENSE.txt")
+    notices.write_notices(folder, target)
     if system != "macos":
         shutil.copy2(HERE / "licenses/OpenBLAS-LICENSE.txt", folder)
     if system == "linux":
@@ -180,7 +181,7 @@ def main() -> None:
     for old in LIBRARIES.values():
         (LIB_DIR / old).unlink(missing_ok=True)
     shutil.copy2(built, LIB_DIR / name)
-    copy_licences(system)
+    copy_licences(system, target or notices.host_target())
 
 
 if __name__ == "__main__":

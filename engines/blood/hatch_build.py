@@ -33,11 +33,14 @@ def engine_files(root: Path, tag: str) -> dict[str, str]:
         # The folder can also hold a copy of OpenBLAS, which is no engine by itself.
         if not any(f"jaxgsa_{engine}" in path.name for path in libraries):
             continue
-        licences = list((root / folder).glob("*"))
+        licence_root = root / folder
+        licences = [path for path in licence_root.rglob("*") if path.is_file()]
         if not licences:
             raise ValueError(f"the engine {engine!r} has no licences in {folder}")
         files |= {str(path): f"{PACKAGE}/{engine}/{path.name}" for path in libraries}
-        files |= {str(path): f"{PACKAGE}/{engine}/licenses/{path.name}" for path in licences}
+        files |= {
+            str(path): f"{PACKAGE}/{engine}/licenses/{path.relative_to(licence_root).as_posix()}" for path in licences
+        }
     if not files:
         raise ValueError(f"no compiled engine for {tag} in src/{PACKAGE}")
     return files

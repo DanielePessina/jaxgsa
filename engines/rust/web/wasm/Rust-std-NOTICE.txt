@@ -1,6 +1,0 @@
-jaxgsa_rust.wasm holds parts of the Rust standard library (https://github.com/rust-lang/rust).
-Copyright The Rust Project Developers (see https://thanks.rust-lang.org). It is licensed under
-Apache-2.0 or MIT, at your option: see Rust-std-Apache-2.0.txt and Rust-std-MIT.txt.
-
-The standard library includes code of others, such as dlmalloc and libm. Their notices are in
-share/doc/rust/COPYRIGHT-library.html of the Rust toolchain.
