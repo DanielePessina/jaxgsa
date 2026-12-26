@@ -362,11 +362,16 @@ D is always the last axis.
 
 ## Memory: reduce N, or screen first
 
-HSIC works on full `N x N` kernels. It holds only as many input kernels at
-once as the [memory budget](/guide/configuration#memory-budget) allows and
-builds the rest again when it needs them. It always needs about six `N x N`
-float arrays. At N = 10000 in float32 one such array is 400 MB, so a small
-budget cannot go below about 2.4 GB.
+On the CPU, from 512 samples on, `hsic.analyze` works through bands of kernel
+rows and usually stores no `N x N` matrix. It counts permutations from thin factors of
+the kernels. A kernel that no thin factor can hold, for example at a very
+narrow or very wide `bandwidth`, keeps the full `N x N` matrices for the
+permutation count. So do other devices and calls below 512 samples. Those
+calls hold only as many input kernels at once as the
+[memory budget](/guide/configuration#memory-budget) allows and build the rest
+again when they need them. They need about six `N x N` float arrays. At
+N = 10000 in float32 one such array is 400 MB, so a small budget cannot go
+below about 2.4 GB.
 
 **There is no `batch_size` keyword on `hsic.analyze`.** That is not an oversight. A row-blocked kernel build was
 implemented, measured, and removed: it bounded a transient of the build while

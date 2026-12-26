@@ -60,7 +60,7 @@ build for this computer, `uv sync` in the jaxgsa folder uses the library. Run bo
 
 ```sh
 uv run pytest engines/blood/tests -c engines/blood/pytest.ini
-uv run pytest tests/test_*_blood.py
+uv run pytest tests/test_*blood*.py
 (cd engines/blood/kernels && blood test)        # unit tests of single functions
 uv run python engines/blood/bench/compare.py    # times and differences of both engines
 ```

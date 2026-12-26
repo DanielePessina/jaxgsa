@@ -45,9 +45,9 @@ Please also:
 
 `engines/blood` holds the source of `engine="blood"`. You do not need it, or its
 compiler, to work on jaxgsa. `uv sync` and `uv build` give a jaxgsa without the
-compiled engine, and the tests that need it (`tests/test_*_blood.py`) skip. Its
+compiled engine, and the tests that need it (`tests/test_*blood*.py`) skip. Its
 own workflow, `blood-engine.yml`, builds the engine and runs them. To build it
-yourself, see `engines/blood/README.md`.
+yourself, see the [engine README](https://github.com/DanielePessina/jaxgsa/blob/master/engines/blood/README.md).
 
 ## Adding a method
 

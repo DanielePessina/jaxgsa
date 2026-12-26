@@ -92,11 +92,17 @@ def stage_sources(stage: Path, linux: bool) -> None:
     # Versions of Blood before 0.0.23 left a cache folder there.
     shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".blood"))
     (stage / "single").mkdir()
+    matched = [False] * len(SINGLE_RULES)
     for name in SINGLE_MODULES:
         text = (stage / f"{name}.blood").read_text()
-        for old, new in SINGLE_RULES:
+        for index, (old, new) in enumerate(SINGLE_RULES):
+            if old in text:
+                matched[index] = True
             text = text.replace(old, new)
         (stage / "single" / f"{name}.blood").write_text(text)
+    unmatched = [old for (old, _), hit in zip(SINGLE_RULES, matched, strict=True) if not hit]
+    if unmatched:
+        sys.exit("these float32 substitutions matched no kernel source: " + ", ".join(repr(old) for old in unmatched))
     if linux:
         for path in stage.rglob("*.blood"):
             path.write_text(BLAS_NAME.sub(r"scipy_\1", path.read_text()))
