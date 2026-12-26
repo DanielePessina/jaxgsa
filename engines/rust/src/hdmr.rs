@@ -6,35 +6,117 @@ use crate::blas::{
 };
 use crate::par;
 use crate::real::Real;
-use crate::rows::sum_squares;
+use crate::vector::Vector;
 
 /// Rows per matrix product.
-const HDMR_ROWS: usize = 256;
+const HDMR_ROWS: usize = 512;
+/// Outputs that the backfit takes at a time.
+const LANES: usize = 8;
 /// `sqrt(f64.EPSILON)`: jaxgsa's cut for eigenvalues, dead pairs and the least pair ridge.
 const ROOT_EPS: f64 = 1.4901161193847656e-8;
 
-/// `n` rows, `d` inputs, `m1` functions per input, `m2` per pair, `p` first-order columns, `k`
-/// pair columns, `q = p + k`, `pairs` pairs and `m` outputs.
+/// `n` rows, `d` inputs, `m1` functions per input, `r` per input of a pair, `m2 = r * r` per pair,
+/// `p` first-order columns, `pairs` pairs with `k` columns, and `m` outputs.
 #[derive(Clone, Copy)]
 struct Hdmr {
     n: usize,
     d: usize,
     m1: usize,
+    r: usize,
     m2: usize,
     p: usize,
     k: usize,
-    q: usize,
     pairs: usize,
     m: usize,
     sweeps: usize,
     ridge: f64,
 }
 
+impl Hdmr {
+    /// The sizes for pairs of `r` functions per input.
+    fn with(self, r: usize) -> Hdmr {
+        let m2 = r * r;
+        let k = self.pairs * m2;
+        Hdmr { r, m2, k, ..self }
+    }
+}
+
+/// The first-order bases of all rows, one input after the other.
+///
+/// The `m1` splines of an input add up to a constant. The product of the constant and a spline is a
+/// first-order function, so the fit gives it no part of a pair. `turn`, `(m1 - 1, m1)`, has
+/// orthonormal rows that add up to 0: the functions `turned = turn * splines` leave the constant
+/// out. Their products are all that a pair needs, and as the rows are orthonormal, the coefficients
+/// keep their length and the ridge its effect.
+struct Bases {
+    splines: Vec<f64>,
+    turned: Vec<f64>,
+    turn: Vec<f64>,
+    /// Whether the splines of every row add up to the constant, as they do in the bounds.
+    whole: bool,
+}
+
+fn split_bases(b: &[f64], n: usize, d: usize, m1: usize) -> Bases {
+    let (p, r) = (d * m1, m1 - 1);
+    let mut splines = crate::alloc::filled(n * p, 0.0);
+    for (from, to) in b.chunks_exact(b.len() / n).zip(splines.chunks_exact_mut(p)) {
+        for j in 0..d {
+            for f in 0..m1 {
+                to[j * m1 + f] = from[f * d + j];
+            }
+        }
+    }
+    if b.len() == splines.len() {
+        // Order 1 has no pairs.
+        return Bases {
+            splines,
+            turned: Vec::new(),
+            turn: Vec::new(),
+            whole: true,
+        };
+    }
+    let mut turn = crate::alloc::filled(r * m1, 0.0f64);
+    for f in 0..r {
+        let size = (f + 1) as f64;
+        let scale = (size * (size + 1.0)).sqrt();
+        turn[f * m1..f * m1 + f + 1].fill(1.0 / scale);
+        turn[f * m1 + f + 1] = -size / scale;
+    }
+    let mut turned = crate::alloc::filled(n * d * r, 0.0);
+    multiply(
+        NO_TRANS,
+        TRANS,
+        n * d,
+        r,
+        m1,
+        1.0,
+        &splines,
+        m1,
+        &turn,
+        m1,
+        0.0,
+        &mut turned,
+        r,
+    );
+    let sum = ((m1 - 3) as f64).powi(3);
+    // A NaN counts as inside. It makes every fit that draws it NaN.
+    let whole = !splines
+        .chunks_exact(m1)
+        .any(|x| (x.iter().sum::<f64>() - sum).abs() > 1e-9 * sum);
+    Bases {
+        splines,
+        turned,
+        turn,
+        whole,
+    }
+}
+
 /// Buffers of one task.
 struct Fitter {
+    drawn: Vec<(usize, f64)>,
     count: Vec<f64>,
-    a: Vec<f64>,
-    b: Vec<f64>,
+    right: Vec<f64>,
+    side: Vec<f64>,
     colsum: Vec<f64>,
     low: Vec<f64>,
     high: Vec<f64>,
@@ -42,64 +124,78 @@ struct Fitter {
     mean: Vec<f64>,
     shift: Vec<f64>,
     v: Vec<f64>,
-    h: Vec<f64>,
     z: Vec<f64>,
     g1: Vec<f64>,
     factor: Vec<f64>,
     c1: Vec<f64>,
     r1: Vec<f64>,
-    c: Vec<f64>,
-    r: Vec<f64>,
-    step: Vec<f64>,
-    energy: Vec<f64>,
     vectors: Vec<f64>,
     values: Vec<f64>,
     work: Vec<f64>,
+    total: Vec<f64>,
+    ht: Vec<f64>,
+    pair: Pairs,
+}
+
+/// The buffers for the pairs.
+struct Pairs {
+    products: Vec<f64>,
+    side: Vec<f64>,
+    colsum: Vec<f64>,
+    z: Vec<f64>,
+    g21: Vec<f64>,
+    g22: Vec<f64>,
+    raw: Vec<f64>,
     e: Vec<f64>,
     at: Vec<f64>,
-    gt: Vec<f64>,
     blocks: Vec<f64>,
     lam: Vec<f64>,
     x: Vec<f64>,
     rhs: Vec<f64>,
-    total: Vec<f64>,
-    ht: Vec<f64>,
 }
 
 fn fitter(g: &Hdmr) -> Fitter {
     Fitter {
+        drawn: crate::alloc::filled(g.n, (0, 0.0)),
         count: crate::alloc::filled(g.n, 0.0),
-        a: crate::alloc::filled(HDMR_ROWS * g.q, 0.0),
-        b: crate::alloc::filled(HDMR_ROWS * g.m, 0.0),
-        colsum: crate::alloc::filled(g.q, 0.0),
+        right: crate::alloc::filled(HDMR_ROWS * (g.p + g.m + 1), 0.0),
+        side: crate::alloc::filled(g.p * (g.m + 1), 0.0),
+        colsum: crate::alloc::filled(g.p, 0.0),
         low: crate::alloc::filled(g.m, 0.0),
         high: crate::alloc::filled(g.m, 0.0),
         scale: crate::alloc::filled(g.m, 0.0),
         mean: crate::alloc::filled(g.m, 0.0),
         shift: crate::alloc::filled(g.m, 0.0),
         v: crate::alloc::filled(g.m, 0.0),
-        h: crate::alloc::filled(g.q * g.q, 0.0),
-        z: crate::alloc::filled(g.q * g.m, 0.0),
+        z: crate::alloc::filled(g.p * g.m, 0.0),
         g1: crate::alloc::filled(g.p * g.p, 0.0),
         factor: crate::alloc::filled(g.d * g.m1 * g.m1, 0.0),
         c1: crate::alloc::filled(g.p * g.m, 0.0),
         r1: crate::alloc::filled(g.p * g.m, 0.0),
-        c: crate::alloc::filled(g.p, 0.0),
-        r: crate::alloc::filled(g.p, 0.0),
-        step: crate::alloc::filled(g.m1, 0.0),
-        energy: crate::alloc::filled(g.d, 0.0),
         vectors: crate::alloc::filled(g.p * g.p, 0.0),
         values: crate::alloc::filled(g.p, 0.0),
         work: crate::alloc::filled(34 * g.p, 0.0),
+        total: crate::alloc::filled(g.p * g.m, 0.0),
+        ht: crate::alloc::filled(g.p * g.m, 0.0),
+        pair: pair_buffers(g),
+    }
+}
+
+fn pair_buffers(g: &Hdmr) -> Pairs {
+    Pairs {
+        products: crate::alloc::filled(HDMR_ROWS * g.k, 0.0),
+        side: crate::alloc::filled(g.k * (g.p + g.m + 1), 0.0),
+        colsum: crate::alloc::filled(g.k, 0.0),
+        z: crate::alloc::filled(g.k * g.m, 0.0),
+        g21: crate::alloc::filled(g.k * g.p, 0.0),
+        g22: crate::alloc::filled(g.k * g.k, 0.0),
+        raw: crate::alloc::filled(g.pairs, 0.0),
         e: crate::alloc::filled(g.k * g.p, 0.0),
         at: crate::alloc::filled(g.k * g.p, 0.0),
-        gt: crate::alloc::filled(g.k * g.k, 0.0),
         blocks: crate::alloc::filled(g.k * g.m2, 0.0),
         lam: crate::alloc::filled(g.pairs, 0.0),
         x: crate::alloc::filled(g.k * g.m, 0.0),
         rhs: crate::alloc::filled(g.k * g.m, 0.0),
-        total: crate::alloc::filled(g.q * g.m, 0.0),
-        ht: crate::alloc::filled(g.q * g.m, 0.0),
     }
 }
 
@@ -111,21 +207,35 @@ fn take(from: &[f64], by: f64, to: &mut [f64]) {
     }
 }
 
-/// Counts the rows and fills `w.scale`, `w.mean` and `w.v`.
-fn output_moments(y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter) {
-    let m = g.m;
+/// Lists the drawn rows with their counts, and fills `w.scale` and a first `w.mean`.
+fn output_ranges(y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter) {
+    let (n, m) = (g.n as f64, g.m);
     w.count.fill(0.0);
     for &r in rows {
         w.count[r as usize] += 1.0;
     }
+    // A row that was not drawn must not enter, not even as 0 * NaN.
+    w.drawn.resize(g.n, (0, 0.0));
+    let mut many = 0;
+    for (i, count) in w.count.iter().enumerate() {
+        w.drawn[many] = (i, *count);
+        many += usize::from(*count > 0.0);
+    }
+    w.drawn.truncate(many);
     w.low.fill(f64::INFINITY);
     w.high.fill(f64::NEG_INFINITY);
-    for i in 0..g.n {
-        if w.count[i] > 0.0 {
-            for j in 0..m {
-                w.low[j] = w.low[j].min_nan(y[i * m + j]);
-                w.high[j] = w.high[j].max_nan(y[i * m + j]);
-            }
+    w.mean.fill(0.0);
+    for &(i, count) in &w.drawn {
+        let part = count / n;
+        let own = &y[i * m..(i + 1) * m];
+        for ((v, low), (high, mean)) in own
+            .iter()
+            .zip(&mut w.low)
+            .zip(w.high.iter_mut().zip(&mut w.mean))
+        {
+            *low = low.min_nan(*v);
+            *high = high.max_nan(*v);
+            *mean += part * v;
         }
     }
     for j in 0..m {
@@ -135,127 +245,270 @@ fn output_moments(y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter) {
         } else {
             1.0
         };
+        // A constant output leaves exactly 0.
+        if spread == 0.0 {
+            w.mean[j] = w.low[j];
+        }
+        w.mean[j] *= w.scale[j];
     }
-    // The corrected two-pass variance: the second pass also measures the rounding error of the
-    // mean.
-    let total = g.n as f64;
-    w.mean.fill(0.0);
-    w.shift.fill(0.0);
-    w.v.fill(0.0);
-    for i in 0..g.n {
-        let c = w.count[i];
-        if c > 0.0 {
-            for j in 0..m {
-                w.mean[j] += c * (y[i * m + j] * w.scale[j]);
+}
+
+/// Fills the rows of `to` with the splines, the centred outputs and 1, times the root of the count.
+fn weighted_rows(
+    x: &Bases,
+    y: &[f64],
+    rows: &[(usize, f64)],
+    (scale, mean): (&[f64], &[f64]),
+    to: &mut [f64],
+) {
+    let m = scale.len();
+    let width = to.len() / HDMR_ROWS;
+    let p = width - m - 1;
+    for (to, &(i, count)) in to.chunks_exact_mut(width).zip(rows) {
+        let root = count.sqrt();
+        let (first, rest) = to.split_at_mut(p);
+        for (to, from) in first.iter_mut().zip(&x.splines[i * p..(i + 1) * p]) {
+            *to = root * from;
+        }
+        let y = y[i * m..(i + 1) * m].iter().zip(scale).zip(mean);
+        for (to, ((y, scale), mean)) in rest.iter_mut().zip(y) {
+            *to = root * (y * scale - mean);
+        }
+        rest[m] = root;
+    }
+}
+
+/// With `B1` the splines and `W` the counts of the rows, fills `w.g1` with `B1' W B1`, `w.z` with
+/// `B1' W (y - mean)`, `w.colsum` with the column sums of `W B1`, and `w.v` with the sum of squares
+/// of each output. Corrects `w.mean`.
+fn first_moments(x: &Bases, y: &[f64], g: &Hdmr, w: &mut Fitter) {
+    let (p, m, n) = (g.p, g.m, g.n as f64);
+    let width = p + m + 1;
+    for to in [&mut w.g1, &mut w.side, &mut w.shift, &mut w.v] {
+        to.fill(0.0);
+    }
+    for rows in w.drawn.chunks(HDMR_ROWS) {
+        let (k, right) = (rows.len(), &mut w.right);
+        weighted_rows(x, y, rows, (&w.scale, &w.mean), right);
+        gram(TRANS, p, k, 1.0, right, width, 1.0, &mut w.g1, p);
+        multiply(
+            TRANS,
+            NO_TRANS,
+            p,
+            m + 1,
+            k,
+            1.0,
+            right,
+            width,
+            &right[p..],
+            width,
+            1.0,
+            &mut w.side,
+            m + 1,
+        );
+        for row in right.chunks_exact(width).take(k) {
+            let root = row[p + m];
+            for (e, (shift, v)) in row[p..].iter().zip(w.shift.iter_mut().zip(&mut w.v)) {
+                *shift += root * e;
+                *v += e * e;
             }
         }
     }
-    for v in w.mean.iter_mut() {
-        *v /= total;
+    for (i, row) in w.side.chunks_exact(m + 1).enumerate() {
+        w.z[i * m..(i + 1) * m].copy_from_slice(&row[..m]);
+        w.colsum[i] = row[m];
     }
-    for i in 0..g.n {
-        let c = w.count[i];
-        if c > 0.0 {
-            for j in 0..m {
-                w.shift[j] += c * (y[i * m + j] * w.scale[j] - w.mean[j]);
-            }
+    for i in 0..p {
+        for j in 0..i {
+            w.g1[j * p + i] = w.g1[i * p + j];
         }
+        // `w.shift` is the rounding error of the mean, times `n`.
+        take(&w.shift, w.colsum[i] / n, &mut w.z[i * m..(i + 1) * m]);
     }
     for j in 0..m {
-        w.mean[j] += w.shift[j] / total;
-    }
-    for i in 0..g.n {
-        let c = w.count[i];
-        if c > 0.0 {
-            for j in 0..m {
-                let e = y[i * m + j] * w.scale[j] - w.mean[j];
-                w.v[j] += c * (e * e);
-            }
-        }
-    }
-    for j in 0..m {
+        w.mean[j] += w.shift[j] / n;
+        w.v[j] -= w.shift[j] * w.shift[j] / n;
         // jaxgsa also drops an output whose variance is no normal number in its own units.
-        let own = w.v[j] / total / w.scale[j] / w.scale[j];
+        let own = w.v[j] / n / w.scale[j] / w.scale[j];
         if w.low[j] == w.high[j] || own < f64::MIN_POSITIVE {
             w.v[j] = f64::NAN;
         }
     }
 }
 
-/// Fills the lower triangle of `w.h` with `H`, `w.z` with `B' diag(count) (y - mean)` and
-/// `w.colsum` with the column sums of `diag(count) B`.
-fn weighted_gram(b: &[f64], y: &[f64], g: &Hdmr, w: &mut Fitter) {
-    w.h.fill(0.0);
-    w.z.fill(0.0);
-    w.colsum.fill(0.0);
-    let (q, m) = (g.q, g.m);
-    let mut i = 0usize;
-    while i < g.n {
-        let mut k = 0usize;
-        while i < g.n && k < HDMR_ROWS {
-            // A row that was not drawn must not enter, not even as 0 * NaN.
-            if w.count[i] > 0.0 {
-                let s = w.count[i].sqrt();
-                let from = &b[i * q..(i + 1) * q];
-                for j in 0..g.d {
-                    for f in 0..g.m1 {
-                        w.a[k * q + j * g.m1 + f] = s * from[f * g.d + j];
-                    }
+/// Fills `to` with `s` times the products of the `r` functions of the inputs of each pair.
+#[inline(always)]
+fn pair_products(from: &[f64], s: f64, r: usize, to: &mut [f64]) {
+    let mut at = 0;
+    for j in 0..from.len() / r {
+        let (own, others) = from[j * r..].split_at(r);
+        for right in others.chunks_exact(r) {
+            for left in own {
+                let to = &mut to[at..at + r];
+                for f in 0..r {
+                    to[f] = s * left * right[f];
                 }
-                for idx in 0..g.q - g.p {
-                    w.a[k * q + g.p + idx] = s * from[g.p + idx];
-                }
-                for j in 0..q {
-                    w.colsum[j] += s * w.a[k * q + j];
-                }
-                for j in 0..m {
-                    w.b[k * m + j] = s * (y[i * m + j] * w.scale[j] - w.mean[j]);
-                }
-                k += 1;
+                at += r;
             }
-            i += 1;
         }
-        if k == 0 {
-            continue;
+    }
+}
+
+/// With `B2` the bases of the pairs, fills `w.pair.g21` with `B2' W B1`, the lower triangle of
+/// `w.pair.g22` with `B2' W B2`, `w.pair.z` with `B2' W (y - mean)` and `w.pair.colsum` with the
+/// column sums of `W B2`.
+fn pair_moments(x: &Bases, y: &[f64], g: &Hdmr, w: &mut Fitter) {
+    let (p, k, m) = (g.p, g.k, g.m);
+    let (o, per_row) = (&mut w.pair, g.d * g.r);
+    let width = p + m + 1;
+    let bases = if g.r < g.m1 { &x.turned } else { &x.splines };
+    o.g22.fill(0.0);
+    o.side.fill(0.0);
+    for rows in w.drawn.chunks(HDMR_ROWS) {
+        let n = rows.len();
+        weighted_rows(x, y, rows, (&w.scale, &w.mean), &mut w.right);
+        for (t, &(i, count)) in rows.iter().enumerate() {
+            let from = &bases[i * per_row..(i + 1) * per_row];
+            let to = &mut o.products[t * k..(t + 1) * k];
+            // The compiler writes faster code for a known size. These are those of 2 intervals.
+            match g.r {
+                4 => pair_products(from, count.sqrt(), 4, to),
+                5 => pair_products(from, count.sqrt(), 5, to),
+                r => pair_products(from, count.sqrt(), r, to),
+            }
         }
-        gram(TRANS, q, k, 1.0, &w.a, q, 1.0, &mut w.h, q);
+        gram(TRANS, k, n, 1.0, &o.products, k, 1.0, &mut o.g22, k);
         multiply(
-            TRANS, NO_TRANS, q, m, k, 1.0, &w.a, q, &w.b, m, 1.0, &mut w.z, m,
+            TRANS,
+            NO_TRANS,
+            k,
+            width,
+            n,
+            1.0,
+            &o.products,
+            k,
+            &w.right,
+            width,
+            1.0,
+            &mut o.side,
+            width,
         );
+    }
+    for (i, row) in o.side.chunks_exact(width).enumerate() {
+        o.g21[i * p..(i + 1) * p].copy_from_slice(&row[..p]);
+        o.z[i * m..(i + 1) * m].copy_from_slice(&row[p..p + m]);
+        o.colsum[i] = row[p + m];
+    }
+    // The mean diagonal of each pair over its `m1 * m1` products of splines. Those with the constant
+    // are not in `g22` if `r < m1`. The traces of the inputs give their part.
+    let trace = |a: &[f64], size: usize, at: usize, len: usize| -> f64 {
+        (at..at + len).map(|i| a[i * (size + 1)]).sum()
+    };
+    let mut t = 0;
+    for j in 0..g.d {
+        for l in j + 1..g.d {
+            o.raw[t] = trace(&o.g22, k, t * g.m2, g.m2);
+            if g.r < g.m1 {
+                let (sum, n) = (((g.m1 - 3) as f64).powi(3), g.n as f64);
+                let square = sum * sum / g.m1 as f64;
+                let both = trace(&w.g1, p, j * g.m1, g.m1) + trace(&w.g1, p, l * g.m1, g.m1);
+                o.raw[t] += square * (both - n * square);
+            }
+            o.raw[t] /= (g.m1 * g.m1) as f64;
+            t += 1;
+        }
     }
 }
 
 /// `b = (l l')^-1 b` for the lower triangular `l`. The blocks are too small for a library call.
-fn solve_small(l: &[f64], b: &mut [f64]) {
+#[inline(always)]
+fn solve_small<const L: usize>(l: &[f64], b: &mut [[f64; L]]) {
     let p = b.len();
     for i in 0..p {
         let mut t = b[i];
         for j in 0..i {
-            t -= l[i * p + j] * b[j];
+            t = t.sub(b[j].mul([l[i * p + j]; L]));
         }
-        b[i] = t / l[i * p + i];
+        b[i] = t.map(|v| v / l[i * p + i]);
     }
-    for s in 0..p {
-        let i = p - 1 - s;
+    for i in (0..p).rev() {
         let mut t = b[i];
         for j in i + 1..p {
-            t -= l[j * p + i] * b[j];
+            t = t.sub(b[j].mul([l[j * p + i]; L]));
         }
-        b[i] = t / l[i * p + i];
+        b[i] = t.map(|v| v / l[i * p + i]);
     }
 }
 
-/// Fits the inputs in turn to what the others leave, one output at a time, until no input's squared
-/// coefficients move by more than 1e-3 of the largest. Fills `w.c1`, `(p, m)`.
-fn backfit(g: &Hdmr, w: &mut Fitter) -> bool {
-    let (p, m1) = (g.p, g.m1);
-    for i in 0..p {
-        for j in 0..i + 1 {
-            let v = w.h[i * g.q + j];
-            w.g1[i * p + j] = v;
-            w.g1[j * p + i] = v;
+/// Fits the inputs in turn to what the others leave, for `L` outputs from `at` on. An output stops
+/// when no input's squared coefficients move by more than 1e-3 of the largest.
+fn sweep<const L: usize>(g: &Hdmr, w: &mut Fitter, at: usize) {
+    let (p, m1, mm) = (g.p, g.m1, g.m1 * g.m1);
+    let load = |i: usize| <[f64; L]>::load(&w.z[i * g.m + at..]);
+    let mut c: Vec<[f64; L]> = (0..p).map(load).collect();
+    // `r` is always `b - G1 c`.
+    let mut r = c.clone();
+    for (j, c) in c.chunks_exact_mut(m1).enumerate() {
+        solve_small(&w.factor[j * mm..(j + 1) * mm], c);
+    }
+    let squares = |c: &[[f64; L]]| c.iter().fold([0.0; L], |t, v| t.add(v.mul(*v)));
+    let mut energy: Vec<[f64; L]> = c.chunks_exact(m1).map(squares).collect();
+    // `r -= G1 step` for the step of input `j`.
+    let take_step = |r: &mut [[f64; L]], j: usize, step: &[[f64; L]]| {
+        for (i, r) in r.iter_mut().enumerate() {
+            for (g1, s) in w.g1[i * p + j * m1..].iter().zip(step) {
+                *r = r.sub(s.mul([*g1; L]));
+            }
+        }
+    };
+    for (j, c) in c.chunks_exact(m1).enumerate() {
+        take_step(&mut r, j, c);
+    }
+    let mut step = crate::alloc::filled(m1, [0.0; L]);
+    let mut moves = [true; L];
+    for _sweep in 0..g.sweeps {
+        let mut moved = [0.0f64; L];
+        let mut largest = [0.0f64; L];
+        for j in 0..g.d {
+            let own = j * m1..(j + 1) * m1;
+            for (f, step) in step.iter_mut().enumerate() {
+                *step = r[j * m1 + f];
+                for (g1, c) in w.g1[(j * m1 + f) * p + j * m1..]
+                    .iter()
+                    .zip(&c[own.clone()])
+                {
+                    *step = step.add(c.mul([*g1; L]));
+                }
+            }
+            solve_small(&w.factor[j * mm..(j + 1) * mm], &mut step);
+            let now = squares(&step);
+            for l in 0..L {
+                moved[l] = moved[l].max_nan((now[l] - energy[j][l]).abs());
+                largest[l] = largest[l].max_nan(now[l]);
+            }
+            energy[j] = now;
+            for (step, c) in step.iter_mut().zip(&mut c[own]) {
+                let to = std::array::from_fn(|l| if moves[l] { step[l] } else { c[l] });
+                *step = to.sub(*c);
+                *c = to;
+            }
+            take_step(&mut r, j, &step);
+        }
+        for l in 0..L {
+            moves[l] = moves[l] && moved[l] > 1e-3 * largest[l];
+        }
+        if !moves.contains(&true) {
+            break;
         }
     }
+    for (i, c) in c.iter().enumerate() {
+        c.store(&mut w.c1[i * g.m + at..]);
+    }
+}
+
+/// Fits the first order. Fills `w.c1`, `(p, m)`.
+fn backfit(g: &Hdmr, w: &mut Fitter) -> bool {
+    let (p, m1) = (g.p, g.m1);
     let mm = m1 * m1;
     for j in 0..g.d {
         let mut trace = 0.0;
@@ -272,109 +525,54 @@ fn backfit(g: &Hdmr, w: &mut Fitter) -> bool {
             return false;
         }
     }
-    for o in 0..g.m {
-        // `w.r` is always `b - G1 c`.
-        for i in 0..p {
-            w.r[i] = w.z[i * g.m + o];
-            w.c[i] = w.r[i];
-        }
-        for j in 0..g.d {
-            solve_small(
-                &w.factor[j * mm..(j + 1) * mm],
-                &mut w.c[j * m1..(j + 1) * m1],
-            );
-        }
-        for i in 0..p {
-            take(&w.g1[i * p..(i + 1) * p], w.c[i], &mut w.r);
-        }
-        for j in 0..g.d {
-            w.energy[j] = sum_squares(&w.c[j * m1..(j + 1) * m1], 0.0);
-        }
-        for _sweep in 0..g.sweeps {
-            let mut moved = 0.0f64;
-            let mut largest = 0.0f64;
-            for j in 0..g.d {
-                let at = j * m1;
-                for f in 0..m1 {
-                    let mut t = w.r[at + f];
-                    for e in 0..m1 {
-                        t += w.g1[(at + f) * p + at + e] * w.c[at + e];
-                    }
-                    w.step[f] = t;
-                }
-                solve_small(&w.factor[j * mm..(j + 1) * mm], &mut w.step);
-                for f in 0..m1 {
-                    take(
-                        &w.g1[(at + f) * p..(at + f + 1) * p],
-                        w.step[f] - w.c[at + f],
-                        &mut w.r,
-                    );
-                    w.c[at + f] = w.step[f];
-                }
-                let own = sum_squares(&w.step, 0.0);
-                moved = moved.max_nan((own - w.energy[j]).abs());
-                largest = largest.max_nan(own);
-                w.energy[j] = own;
-            }
-            if !matches!(
-                moved.partial_cmp(&(1e-3 * largest)),
-                Some(std::cmp::Ordering::Greater)
-            ) {
-                break;
-            }
-        }
-        for i in 0..p {
-            w.c1[i * g.m + o] = w.c[i];
-        }
+    let wide = g.m / LANES * LANES;
+    for at in (0..wide).step_by(LANES) {
+        sweep::<LANES>(g, w, at);
+    }
+    for at in wide..g.m {
+        sweep::<1>(g, w, at);
     }
     true
 }
 
-/// Fills `w.at` with `A' = G21 G1^+` and the lower triangle of `w.gt` with
-/// `G22 - G21 G1^+ G12`, for the pseudo-inverse without the eigenvalues up to `ROOT_EPS` of the
-/// largest.
-fn project(g: &Hdmr, w: &mut Fitter) -> bool {
-    let (p, k) = (g.p, g.k);
+/// Fills the rows of `w.vectors` with the eigenvectors of `G1` over the roots of their eigenvalues,
+/// or with 0 for an eigenvalue up to `ROOT_EPS` of the largest, and returns the functions per input
+/// that a pair needs. None if there are no eigenvalues.
+fn split_first_order(x: &Bases, g: &Hdmr, w: &mut Fitter) -> Option<usize> {
+    let p = g.p;
     w.vectors.copy_from_slice(&w.g1);
     if !eigen(&mut w.vectors, p, &mut w.values, &mut w.work) {
-        return false;
+        return None;
     }
-    let cut = ROOT_EPS * w.values[p - 1];
-    for i in 0..p {
-        let s = if w.values[i] > cut {
-            1.0 / w.values[i].sqrt()
-        } else {
-            0.0
-        };
-        for j in 0..p {
-            w.vectors[i * p + j] *= s;
+    let largest = w.values[p - 1];
+    // The projection leaves a function that the cut drops in the pairs. Unless that function is 0 on
+    // all rows, the pairs then need the products with the constant too.
+    let mut whole = x.whole;
+    for (v, row) in w.values.iter().zip(w.vectors.chunks_exact_mut(p)) {
+        let kept = *v > ROOT_EPS * largest;
+        if !kept && *v > p as f64 * f64::EPSILON * largest {
+            whole = false;
+        }
+        let s = if kept { 1.0 / v.sqrt() } else { 0.0 };
+        for value in row {
+            *value *= s;
         }
     }
+    Some(if whole { g.m1 - 1 } else { g.m1 })
+}
+
+/// Fills `w.pair.at` with `A' = G21 G1^+` and turns `w.pair.g22` into `G22 - G21 G1^+ G12`, on and
+/// below the diagonal.
+fn project(g: &Hdmr, w: &mut Fitter) {
+    let (p, k, o) = (g.p, g.k, &mut w.pair);
     // E = G21 V' with the scaled vectors, so that G21 G1^+ G12 = E E'.
     multiply(
-        NO_TRANS,
-        TRANS,
-        k,
-        p,
-        p,
-        1.0,
-        &w.h[p * g.q..],
-        g.q,
-        &w.vectors,
-        p,
-        0.0,
-        &mut w.e,
-        p,
+        NO_TRANS, TRANS, k, p, p, 1.0, &o.g21, p, &w.vectors, p, 0.0, &mut o.e, p,
     );
     multiply(
-        NO_TRANS, NO_TRANS, k, p, p, 1.0, &w.e, p, &w.vectors, p, 0.0, &mut w.at, p,
+        NO_TRANS, NO_TRANS, k, p, p, 1.0, &o.e, p, &w.vectors, p, 0.0, &mut o.at, p,
     );
-    for i in 0..k {
-        let from = (p + i) * g.q + p;
-        w.gt[i * k..i * k + i + 1].copy_from_slice(&w.h[from..from + i + 1]);
-    }
-    gram(NO_TRANS, k, p, -1.0, &w.e, p, 1.0, &mut w.gt, k);
-    true
+    gram(NO_TRANS, k, p, -1.0, &o.e, p, 1.0, &mut o.g22, k);
 }
 
 /// Fills `w.r1`, `(p, m)`, with `z1 - G1 c1`, the first-order moments of what the first order
@@ -387,77 +585,61 @@ fn take_first_order(g: &Hdmr, w: &mut Fitter) {
     );
 }
 
-/// Solves all pairs together into `w.x`, `(k, m)`. Keeps the projected block of every pair in
-/// `w.blocks` and the right-hand side in `w.rhs`.
+/// Solves all pairs together into `w.pair.x`, `(k, m)`. Keeps the projected block of every pair in
+/// `blocks` and the right-hand side in `rhs`.
 fn solve_pairs(g: &Hdmr, w: &mut Fitter) -> bool {
     let (p, k, m, m2) = (g.p, g.k, g.m, g.m2);
+    let o = &mut w.pair;
     let ridge = g.ridge.max_num(ROOT_EPS);
     let mut most = 0.0f64;
     let mut own = crate::alloc::filled(g.pairs, 0.0f64);
     for j in 0..g.pairs {
         let at = j * m2;
-        let mut raw = 0.0f64;
         for f in 0..m2 {
-            own[j] += w.gt[(at + f) * (k + 1)] / m2 as f64;
-            raw += w.h[(p + at + f) * (g.q + 1)] / m2 as f64;
+            own[j] += o.g22[(at + f) * (k + 1)] / (g.m1 * g.m1) as f64;
             for e in 0..f + 1 {
-                let v = w.gt[(at + f) * k + at + e];
-                w.blocks[(at + f) * m2 + e] = v;
-                w.blocks[(at + e) * m2 + f] = v;
+                let v = o.g22[(at + f) * k + at + e];
+                o.blocks[(at + f) * m2 + e] = v;
+                o.blocks[(at + e) * m2 + f] = v;
             }
         }
-        w.lam[j] = (ridge * own[j]).max_num(ROOT_EPS * raw);
+        o.lam[j] = (ridge * own[j]).max_num(ROOT_EPS * o.raw[j]);
         most = most.max_num(own[j]);
     }
 
     // x = z2 - G21 c1 - A' (z1 - G1 c1)
-    let km = k * m;
-    w.x.copy_from_slice(&w.z[p * m..p * m + km]);
+    o.x.copy_from_slice(&o.z);
     multiply(
-        NO_TRANS,
-        NO_TRANS,
-        k,
-        m,
-        p,
-        -1.0,
-        &w.h[p * g.q..],
-        g.q,
-        &w.c1,
-        m,
-        1.0,
-        &mut w.x,
-        m,
+        NO_TRANS, NO_TRANS, k, m, p, -1.0, &o.g21, p, &w.c1, m, 1.0, &mut o.x, m,
     );
     multiply(
-        NO_TRANS, NO_TRANS, k, m, p, -1.0, &w.at, p, &w.r1, m, 1.0, &mut w.x, m,
+        NO_TRANS, NO_TRANS, k, m, p, -1.0, &o.at, p, &w.r1, m, 1.0, &mut o.x, m,
     );
-    w.rhs.copy_from_slice(&w.x);
+    o.rhs.copy_from_slice(&o.x);
 
     for j in 0..g.pairs {
         let live = own[j] > ROOT_EPS * most;
         for i in j * m2..(j + 1) * m2 {
             if live {
-                w.gt[i * (k + 1)] += w.lam[j];
+                o.g22[i * (k + 1)] += o.lam[j];
             } else {
                 // A pair without variance beyond the first order gets zero coefficients.
                 for l in 0..i {
-                    w.gt[i * k + l] = 0.0;
+                    o.g22[i * k + l] = 0.0;
                 }
                 for l in i + 1..k {
-                    w.gt[l * k + i] = 0.0;
+                    o.g22[l * k + i] = 0.0;
                 }
-                w.gt[i * (k + 1)] = 1.0;
-                for o in 0..g.m {
-                    w.x[i * g.m + o] = 0.0;
-                }
+                o.g22[i * (k + 1)] = 1.0;
+                o.x[i * m..(i + 1) * m].fill(0.0);
             }
         }
     }
-    if !cholesky(&mut w.gt, k) {
+    if !cholesky(&mut o.g22, k) {
         return false;
     }
-    solve(LOWER, NO_TRANS, &w.gt, k, &mut w.x, g.m);
-    solve(LOWER, TRANS, &w.gt, k, &mut w.x, g.m);
+    solve(LOWER, NO_TRANS, &o.g22, k, &mut o.x, m);
+    solve(LOWER, TRANS, &o.g22, k, &mut o.x, m);
     true
 }
 
@@ -484,15 +666,16 @@ fn drop_mean(sums: &[f64], c: &[f64], n: f64, mean: &mut [f64], to: &mut [f64]) 
     }
 }
 
-/// Writes `Sa` and `S`, each `(m, d + pairs)`. A term's coefficients in `B` are its own, and for a
-/// pair also `-A c` on the first-order columns.
+/// Writes `Sa` and `S`, each `(m, d + pairs)`. A term's coefficients in the bases are its own, and
+/// for a pair also `-A c` on the splines.
 fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     let (p, k, m, m1, m2) = (g.p, g.k, g.m, g.m1, g.m2);
     let n = g.n as f64;
     let terms = g.d + g.pairs;
-    let pm = p * m;
-    w.total[..pm].copy_from_slice(&w.c1);
-    w.total[pm..pm + k * m].copy_from_slice(&w.x);
+    let o = &mut w.pair;
+    // y0 is the sum of all terms, ht = B1' W y0 and pair_h = (B2 - B1 A)' W y0.
+    w.total.copy_from_slice(&w.c1);
+    let mut pair_h = crate::alloc::copied(&o.z);
     if k > 0 {
         multiply(
             TRANS,
@@ -501,30 +684,16 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             m,
             k,
             -1.0,
-            &w.at,
+            &o.at,
             p,
-            &w.x,
+            &o.x,
             m,
             1.0,
             &mut w.total,
             m,
         );
-    }
-    // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
-    symmetric_product(&w.h, g.q, &w.total, m, &mut w.ht);
-    let mut mean = crate::alloc::filled(m, 0.0f64);
-    for i in 0..g.q {
-        take(&w.total[i * m..(i + 1) * m], -w.colsum[i] / n, &mut mean);
-    }
-    for i in 0..g.q {
-        take(&mean, w.colsum[i], &mut w.ht[i * m..(i + 1) * m]);
-    }
-    // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column
-    // sums.
-    let mut pair_h = crate::alloc::filled(k * m, 0.0f64);
-    let mut sums = crate::alloc::filled(k, 0.0f64);
-    if k > 0 {
-        pair_h.copy_from_slice(&w.ht[pm..pm + k * m]);
+        // The solved system gives this without another product with G22:
+        // pair_h = z2 - A' z1 - lam x.
         multiply(
             NO_TRANS,
             NO_TRANS,
@@ -532,23 +701,49 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             m,
             p,
             -1.0,
-            &w.at,
+            &o.at,
             p,
-            &w.ht,
+            &w.z,
             m,
             1.0,
             &mut pair_h,
             m,
         );
-        sums.copy_from_slice(&w.colsum[p..p + k]);
+        for i in 0..k {
+            let own = i * m..(i + 1) * m;
+            take(&o.x[own.clone()], o.lam[i / m2], &mut pair_h[own]);
+        }
+    }
+    symmetric_product(&w.g1, p, &w.total, m, &mut w.ht);
+    if k > 0 {
         multiply(
-            NO_TRANS, NO_TRANS, k, 1, p, -1.0, &w.at, p, &w.colsum, 1, 1.0, &mut sums, 1,
+            TRANS, NO_TRANS, p, m, k, 1.0, &o.g21, p, &o.x, m, 1.0, &mut w.ht, m,
         );
+    }
+    // Both with y0 - mean(y0).
+    let mut mean = crate::alloc::filled(m, 0.0f64);
+    for i in 0..p {
+        take(&w.total[i * m..(i + 1) * m], -w.colsum[i] / n, &mut mean);
+    }
+    for i in 0..k {
+        take(&o.x[i * m..(i + 1) * m], -o.colsum[i] / n, &mut mean);
+    }
+    for i in 0..p {
+        take(&mean, w.colsum[i], &mut w.ht[i * m..(i + 1) * m]);
+    }
+    let mut sums = crate::alloc::copied(&o.colsum);
+    if k > 0 {
+        multiply(
+            NO_TRANS, NO_TRANS, k, 1, p, -1.0, &o.at, p, &w.colsum, 1, 1.0, &mut sums, 1,
+        );
+    }
+    for i in 0..k {
+        take(&mean, sums[i], &mut pair_h[i * m..(i + 1) * m]);
     }
 
     let mut own = crate::alloc::filled(m, 0.0f64);
     let mut all = crate::alloc::filled(m, 0.0f64);
-    let mut bx = crate::alloc::filled(m2 * m, 0.0f64);
+    let mut bx = crate::alloc::filled(m1.max(m2) * m, 0.0f64);
     for t in 0..terms {
         own.fill(0.0);
         all.fill(0.0);
@@ -574,7 +769,7 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             drop_mean(&w.colsum[t * m1..(t + 1) * m1], c, n, &mut mean, &mut own);
         } else {
             let j = t - g.d;
-            let c = &w.x[j * m2 * m..(j + 1) * m2 * m];
+            let c = &o.x[j * m2 * m..(j + 1) * m2 * m];
             multiply(
                 NO_TRANS,
                 NO_TRANS,
@@ -582,7 +777,7 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
                 m,
                 m2,
                 1.0,
-                &w.blocks[j * m2 * m2..(j + 1) * m2 * m2],
+                &o.blocks[j * m2 * m2..(j + 1) * m2 * m2],
                 m2,
                 c,
                 m,
@@ -602,6 +797,7 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
 }
 
 /// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
+/// [`split_first_order`] gives the functions of the pairs.
 fn hdmr_sizes(
     len: usize,
     n: usize,
@@ -611,17 +807,16 @@ fn hdmr_sizes(
     sweeps: usize,
     ridge: f64,
 ) -> Hdmr {
-    let (p, m2) = (d * m1, m1 * m1);
+    let p = d * m1;
     let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 };
-    let k = pairs * m2;
     Hdmr {
         n,
         d,
         m1,
-        m2,
+        r: 0,
+        m2: 0,
         p,
-        k,
-        q: p + k,
+        k: 0,
         pairs,
         m,
         sweeps,
@@ -629,33 +824,48 @@ fn hdmr_sizes(
     }
 }
 
-/// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`.
+/// Whether `b` has the columns of the inputs and of the pairs.
+fn fits(g: &Hdmr, b: &[f64]) -> bool {
+    b.len() == g.n * (g.p + g.pairs * g.m1 * g.m1)
+}
+
+/// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`. Returns the sizes of the
+/// pairs, or None when a factorization failed.
 fn fit_sample(
-    b: &[f64],
+    x: &Bases,
     y: &[f64],
     rows: &[i32],
     g: &Hdmr,
     w: &mut Fitter,
     out: &mut [f64],
-) -> bool {
-    output_moments(y, rows, g, w);
-    weighted_gram(b, y, g, w);
+) -> Option<Hdmr> {
+    output_ranges(y, rows, g, w);
+    first_moments(x, y, g, w);
     if !backfit(g, w) {
-        return false;
+        return None;
     }
     take_first_order(g, w);
-    if g.pairs > 0 && !(project(g, w) && solve_pairs(g, w)) {
-        return false;
+    let mut g = *g;
+    if g.pairs > 0 {
+        g = g.with(split_first_order(x, &g, w)?);
+        if w.pair.products.len() != HDMR_ROWS * g.k {
+            w.pair = pair_buffers(&g);
+        }
+        pair_moments(x, y, &g, w);
+        project(&g, w);
+        if !solve_pairs(&g, w) {
+            return None;
+        }
     }
-    write_ancova(g, w, out);
-    true
+    write_ancova(&g, w, out);
+    Some(g)
 }
 
 /// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
-fn refit_hdmr(b: &[f64], y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
+fn refit_hdmr(x: &Bases, y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     let last = out.len() - 1;
     out.fill(f64::NAN);
-    out[last] = if fit_sample(b, y, rows, g, w, &mut out[..last]) {
+    out[last] = if fit_sample(x, y, rows, g, w, &mut out[..last]).is_some() {
         1.0
     } else {
         0.0
@@ -676,14 +886,15 @@ pub fn hdmr(
     ridge: f64,
     out: &mut [f64],
 ) -> i32 {
-    if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.is_empty() || !rows.len().is_multiple_of(n) {
+    if n == 0 || m == 0 || d == 0 || m1 < 4 || rows.is_empty() || !rows.len().is_multiple_of(n) {
         return 1;
     }
     let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
     let len = 2 * m * (d + g.pairs) + 1;
-    if b.len() != n * g.q || y.len() != n * m || out.len() != rows.len() / n * len {
+    if !fits(&g, b) || y.len() != n * m || out.len() != rows.len() / n * len {
         return 1;
     }
+    let x = split_bases(b, n, d, m1);
     // A few resamples per task reuse one set of buffers.
     let per = (rows.len() / n / 64).clamp(1, 16);
     par::for_each_chunk(out, per * len, |t, part| {
@@ -691,7 +902,7 @@ pub fn hdmr(
         for i in 0..part.len() / len {
             let r = t * per + i;
             refit_hdmr(
-                b,
+                &x,
                 y,
                 &rows[r * n..(r + 1) * n],
                 &g,
@@ -768,7 +979,7 @@ fn ridge_loss(
     block: &[f64],
     moments: &[f64],
     q: usize,
-    ridge: f64,
+    lam: f64,
     floor: f64,
     noise: &[f64],
     out: &mut [f64],
@@ -777,10 +988,6 @@ fn ridge_loss(
     let mut vectors = crate::alloc::copied(block);
     let mut values = crate::alloc::filled(q, 0.0f64);
     let mut work = crate::alloc::filled(34 * q, 0.0f64);
-    let mut scale = 0.0f64;
-    for i in 0..q {
-        scale += block[i * (q + 1)] / q as f64;
-    }
     if !eigen(&mut vectors, q, &mut values, &mut work) {
         return false;
     }
@@ -794,7 +1001,7 @@ fn ridge_loss(
         ) {
             continue;
         }
-        let kept = values[i] / (values[i] + ridge * scale);
+        let kept = values[i] / (values[i] + lam);
         let share = 1.0 - kept * kept;
         first += share;
         second += share * share;
@@ -858,19 +1065,26 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
                 &mut own,
                 m,
             );
-            let floor = 100.0 * f64::EPSILON * trace / m1 as f64;
-            if !ridge_loss(&block, &own, m1, g.ridge, floor, &noise, &mut lost) {
+            let scale = trace / m1 as f64;
+            let floor = 100.0 * f64::EPSILON * scale;
+            if !ridge_loss(&block, &own, m1, g.ridge * scale, floor, &noise, &mut lost) {
                 return false;
             }
         } else {
             let j = t - g.d;
-            let mut raw = 0.0f64;
-            for f in 0..m2 {
-                raw += w.h[(p + j * m2 + f) * (g.q + 1)] / m2 as f64;
-            }
-            let block = &w.blocks[j * m2 * m2..(j + 1) * m2 * m2];
-            let own = &w.rhs[j * m2 * m..(j + 1) * m2 * m];
-            if !ridge_loss(block, own, m2, g.ridge, ROOT_EPS * raw, &noise, &mut lost) {
+            let block = &w.pair.blocks[j * m2 * m2..(j + 1) * m2 * m2];
+            let own = &w.pair.rhs[j * m2 * m..(j + 1) * m2 * m];
+            let trace: f64 = (0..m2).map(|i| block[i * (m2 + 1)]).sum();
+            let lam = g.ridge * trace / (m1 * m1) as f64;
+            if !ridge_loss(
+                block,
+                own,
+                m2,
+                lam,
+                ROOT_EPS * w.pair.raw[j],
+                &noise,
+                &mut lost,
+            ) {
                 return false;
             }
         }
@@ -888,7 +1102,7 @@ fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     let terms = g.d + g.pairs;
     let mut cross = crate::alloc::filled(m, 0.0f64);
     let mut own = crate::alloc::filled(m, 0.0f64);
-    let mut bx = crate::alloc::filled(m2 * m, 0.0f64);
+    let mut bx = crate::alloc::filled(m1.max(m2) * m, 0.0f64);
     for t in 0..terms {
         cross.fill(0.0);
         own.fill(0.0);
@@ -916,8 +1130,8 @@ fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             add_dots(c, z, &mut cross);
             add_dots(c, &bx, &mut own);
         } else {
-            let c = &w.x[at * m..(at + size) * m];
-            let z = &w.rhs[at * m..(at + size) * m];
+            let c = &w.pair.x[at * m..(at + size) * m];
+            let z = &w.pair.rhs[at * m..(at + size) * m];
             multiply(
                 NO_TRANS,
                 NO_TRANS,
@@ -925,7 +1139,7 @@ fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
                 m,
                 size,
                 1.0,
-                &w.blocks[at * size..],
+                &w.pair.blocks[at * size..],
                 size,
                 c,
                 m,
@@ -955,12 +1169,34 @@ fn by_function(c: &[f64], g: &Hdmr, to: &mut [f64]) {
     }
 }
 
+/// Copies the coefficients of the pairs, `c`, to those on the products of the splines.
+fn by_spline(c: &[f64], x: &Bases, g: &Hdmr, to: &mut [f64]) {
+    let (m, m1, r) = (g.m, g.m1, g.r);
+    if r == m1 {
+        to.copy_from_slice(c);
+        return;
+    }
+    to.fill(0.0);
+    for (c, to) in c
+        .chunks_exact(r * r * m)
+        .zip(to.chunks_exact_mut(m1 * m1 * m))
+    {
+        for (i, c) in c.chunks_exact(m).enumerate() {
+            for (j, to) in to.chunks_exact_mut(m).enumerate() {
+                let by = x.turn[i / r * m1 + j / m1] * x.turn[i % r * m1 + j % m1];
+                take(c, -by, to);
+            }
+        }
+    }
+}
+
 /// Fills `sums`, `(3, m)`, with the sums of squares of the scaled outputs about their means, of
 /// what the first-order terms leave and of what all terms leave.
 fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, sums: &mut [f64]) {
-    let (n, m, p, q) = (g.n, g.m, g.p, g.q);
+    let (n, m, p, q) = (g.n, g.m, g.p, b.len() / g.n);
     let mut c1 = crate::alloc::filled(p * m, 0.0f64);
     by_function(&w.c1, g, &mut c1);
+    let mut own = crate::alloc::filled(HDMR_ROWS * m, 0.0f64);
     let mut left = crate::alloc::filled(HDMR_ROWS * m, 0.0f64);
     sums.fill(0.0);
     let mut i = 0usize;
@@ -968,10 +1204,10 @@ fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, su
         let rows = HDMR_ROWS.min(n - i);
         for k in 0..rows {
             for o in 0..m {
-                w.b[k * m + o] = y[(i + k) * m + o] * w.scale[o] - w.mean[o];
+                own[k * m + o] = y[(i + k) * m + o] * w.scale[o] - w.mean[o];
             }
         }
-        left[..rows * m].copy_from_slice(&w.b[..rows * m]);
+        left[..rows * m].copy_from_slice(&own[..rows * m]);
         multiply(
             NO_TRANS,
             NO_TRANS,
@@ -988,7 +1224,7 @@ fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, su
             m,
         );
         for k in 0..rows * m {
-            sums[k % m] += w.b[k] * w.b[k];
+            sums[k % m] += own[k] * own[k];
             sums[m + k % m] += left[k] * left[k];
         }
         multiply(
@@ -1003,11 +1239,11 @@ fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, su
             c,
             m,
             1.0,
-            &mut w.b[..rows * m],
+            &mut own[..rows * m],
             m,
         );
         for k in 0..rows * m {
-            sums[2 * m + k % m] += w.b[k] * w.b[k];
+            sums[2 * m + k % m] += own[k] * own[k];
         }
         i += rows;
     }
@@ -1028,26 +1264,28 @@ pub fn hdmr_fit(
     c: &mut [f64],
     out: &mut [f64],
 ) -> i32 {
-    if n == 0 || m == 0 || d == 0 || m1 == 0 || !b.len().is_multiple_of(n) {
+    if n == 0 || m == 0 || d == 0 || m1 < 4 {
         return 1;
     }
     let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
-    let (p, terms) = (g.p, d + g.pairs);
-    if b.len() != n * g.q
+    let (pm, terms) = (g.p * m, d + g.pairs);
+    if !fits(&g, b)
         || y.len() != n * m
-        || c.len() != g.q * m
+        || c.len() != b.len() / n * m
         || out.len() != 4 * m * terms + 5 * m
     {
         return 1;
     }
+    let x = split_bases(b, n, d, m1);
     let rows = crate::alloc::i32_indexes(n);
     let mut w = fitter(&g);
-    if !fit_sample(b, y, &rows, &g, &mut w, &mut out[..2 * m * terms]) {
+    let Some(g) = fit_sample(&x, y, &rows, &g, &mut w, &mut out[..2 * m * terms]) else {
         return 2;
-    }
-    let pm = p * m;
+    };
     by_function(&w.total, &g, &mut c[..pm]);
-    c[pm..].copy_from_slice(&w.total[pm..]);
+    if g.pairs > 0 {
+        by_spline(&w.pair.x, &x, &g, &mut c[pm..]);
+    }
     term_gains(&g, &mut w, &mut out[2 * m * terms..3 * m * terms]);
     out[3 * m * terms..4 * m * terms].fill(0.0);
     if losses && !ridge_losses(&g, &w, &mut out[3 * m * terms..4 * m * terms]) {
@@ -1059,8 +1297,8 @@ pub fn hdmr_fit(
         out[at + o] = w.mean[o] / w.scale[o];
         out[at + 4 * m + o] = w.scale[o];
     }
-    for i in 0..g.q * m {
-        c[i] /= w.scale[i % m];
+    for (i, v) in c.iter_mut().enumerate() {
+        *v /= w.scale[i % m];
     }
     0
 }

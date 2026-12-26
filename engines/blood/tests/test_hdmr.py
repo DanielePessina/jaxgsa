@@ -68,6 +68,16 @@ def test_an_input_that_does_not_fill_its_bounds(gb, low):
     _compare(gb, *_case(800, 3, 4, low=low), inputs=4, tol=1e-6)
 
 
+def test_rows_outside_the_bounds(gb):
+    """The splines of such a row do not add up to the constant of the other rows."""
+    x = np.random.default_rng(0).random((600, 3))
+    x[3, 0], x[4, 1] = 1.3, -0.2
+    y = np.sin(3 * x[:, :1]) + x[:, 1:2] * x[:, 2:]
+    rows = np.random.default_rng(1).integers(0, 600, (4, 600)).astype(np.int32)
+    assert np.isin([3, 4], rows).all()
+    _compare(gb, gb.hdmr_basis(x), y, rows, inputs=3)
+
+
 def test_a_hard_case_matches_forty_digits(gb):
     want = json.loads(Path(__file__).with_name("exact_hdmr.json").read_text())
     basis, y, rows = _case(**want["case"])
