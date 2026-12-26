@@ -231,9 +231,9 @@ def overflow_scale(x: Array, axis: int = 0) -> Array:
     if axis == 0 and jnp.issubdtype(x.dtype, jnp.floating):
         view = cpu.view(x)
         if view is not None and view.size:
-            exponents = int(np.finfo(view.dtype).maxexp)
-            largest = max(abs(float(view.max())), abs(float(view.min())))
-            if np.isfinite(largest) and largest <= 2.0 ** (3 * exponents // 8):
+            # Ordinary data: one look at the whole array is cheaper than one per slice.
+            largest = np.maximum(np.abs(view.max()), np.abs(view.min()))
+            if np.isfinite(largest) and scale_down(np, largest) == 1:
                 return np.ones(x.shape[1:], dtype=view.dtype)  # ty: ignore[invalid-return-type]
         found = cpu.column_range(x)
         if found is not None and found.finite:
