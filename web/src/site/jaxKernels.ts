@@ -82,7 +82,7 @@ export const jaxKernels: Kernels = {
 
       return { ...fit, diagnostics: fit.diagnostics && { ...fit.diagnostics, cvRmse: fit.diagnostics.cvRmse / scale, stdY: fit.diagnostics.stdY / scale } };
     }),
-  borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, small(y)),
+  borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
@@ -95,7 +95,7 @@ export const jaxKernels: Kernels = {
     },
     kucherenko: (y, nParams, options) => bootstrapKucherenko(small(y), nParams, options),
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
-    borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, small(y), options),
+    borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
   },
 };
