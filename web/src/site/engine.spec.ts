@@ -142,6 +142,24 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
     expect(pawn.slices[0].columns.map((c) => c.key)).toEqual(["pawn"]);
   });
 
+  it("warns and gives zero when a Borgonovo output has zero variance", () => {
+    const own = {
+      names: ["a", "b"],
+      marginals: [
+        { kind: "uniform" as const, low: 0, high: 1 },
+        { kind: "uniform" as const, low: 0, high: 1 },
+      ],
+    };
+
+    const x = Float64Array.from({ length: 200 * 2 }, (_, i) => (i * 0.7548776662 + Math.floor(i / 2) * 0.5698402909) % 1);
+    const yData: YData = { columns: [{ output: "y", time: 0, values: new Float64Array(200).fill(1e300) }], rowCount: 200, label: "constant" };
+    const res = analyzeCloud(jaxKernels, "borgonovo", own, x, yData, 0);
+
+    expect([...res.slices[0].columns[0].values]).toEqual([0, 0]);
+    expect([...res.slices[0].columns[1].values]).toEqual([0, 0]);
+    expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
+  });
+
   it("generates and analyzes an efast design end to end", async () => {
     const demo = demoById("linear");
     const gen = generateDesign("efast", demo.problem, { nPerCurve: 256, M: 4, seed: 0 });

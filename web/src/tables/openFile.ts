@@ -7,38 +7,52 @@ import { refuseFile } from "./openTable";
 /** A file that takes longer than this is stopped. */
 const TIMEOUT_MS = 60_000;
 
-export async function openFile(file: File): Promise<RawTable> {
+export async function openFile(file: File, signal?: AbortSignal): Promise<RawTable> {
   const refused = refuseFile(file.name, file.size);
 
   if (refused) throw new Error(refused);
+  const buffer = await file.arrayBuffer();
 
-  return openBuffer(await file.arrayBuffer(), file.name);
+  return openBuffer(buffer, file.name, signal);
 }
 
 /** Pasted text takes the same way as a file, so it can be stopped as well. */
-export function openText(text: string, name: string): Promise<RawTable> {
-  return openBuffer(new TextEncoder().encode(text).buffer, name);
+export function openText(text: string, name: string, signal?: AbortSignal): Promise<RawTable> {
+  return openBuffer(new TextEncoder().encode(text).buffer, name, signal);
 }
 
-async function openBuffer(buffer: ArrayBuffer, name: string): Promise<RawTable> {
+async function openBuffer(buffer: ArrayBuffer, name: string, signal?: AbortSignal): Promise<RawTable> {
+  if (signal?.aborted) throw new Error("Opening stopped.");
   const worker = new Worker(new URL("./open.worker.ts", import.meta.url), { type: "module" });
 
   try {
     return await new Promise<RawTable>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`${name} took too long to open. Save only the table you need as CSV.`)),
-        TIMEOUT_MS,
-      );
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      };
+
+      const abort = () => {
+        cleanup();
+        reject(new Error("Opening stopped."));
+      };
+
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`${name} took too long to open. Save only the table you need as CSV.`));
+      }, TIMEOUT_MS);
+
+      signal?.addEventListener("abort", abort, { once: true });
 
       worker.onmessage = (event: MessageEvent<OpenReply>) => {
-        clearTimeout(timer);
+        cleanup();
 
         if (event.data.ok) resolve(event.data.table);
         else reject(new Error(event.data.message));
       };
 
       worker.onerror = () => {
-        clearTimeout(timer);
+        cleanup();
         reject(new Error(`${name} could not be opened. It may be too large for this browser.`));
       };
 

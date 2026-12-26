@@ -3,6 +3,13 @@
 import { readFile } from "node:fs/promises";
 import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, seededRandom, test, toText, values, type Grid, type UploadFile } from "./helpers";
 
+declare global {
+  interface Window {
+    openWorkers: string[];
+    releaseSlow: () => void;
+  }
+}
+
 const lab = labTable();
 
 const comma = (rows: Grid): Grid => rows.map((r, i) => r.map((c) => (i > 0 && Number.isFinite(c) ? String(c).replace(".", ",") : c)));
@@ -117,6 +124,47 @@ test("own data: a corrected copy of the file keeps the ranges, and can be droppe
   }, toText(lab));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("lab-fixed.csv");
   await expect(studio.header("Temperature (°C)")).toContainText("50 to");
+});
+
+test("own data: a second file opened while the first is still being read wins, and stops the first", async ({ studio, page }) => {
+  await page.evaluate(() => {
+    const real = File.prototype.arrayBuffer;
+    const opened: string[] = [];
+    window.openWorkers = opened;
+    window.releaseSlow = () => {};
+
+    File.prototype.arrayBuffer = function () {
+      if (this.name !== "slow.csv") return real.call(this);
+
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        window.releaseSlow = () => {
+          void real.call(this).then(resolve, reject);
+        };
+      });
+    };
+
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+
+        if (/open\.worker/.test(String(url))) opened.push(String(url));
+      }
+    };
+  });
+
+  const rows = Array.from({ length: 120 }, (_, i) => `${i % 10},${i % 7},${i / 10}`);
+
+  const text = (name: string) => `a,b,${name}\n${rows.join("\n")}\n`;
+  await page.getByLabel("Table file").setInputFiles([file("slow.csv", text("first"))]);
+  await page.getByLabel("Table file").setInputFiles([file("second.csv", text("second"))]);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("second.csv");
+  await page.evaluate(() => window.releaseSlow());
+  await page.waitForTimeout(300);
+
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("second.csv");
+  await expect(studio.alerts).toHaveCount(0);
+  expect(await page.evaluate(() => window.openWorkers)).toHaveLength(1);
 });
 
 test("own data: roles can be changed, and a bad choice is explained", async ({ studio }) => {

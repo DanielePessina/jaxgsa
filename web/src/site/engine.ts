@@ -5,6 +5,7 @@
  */
 
 import { sampleEfast, type EfastDesign } from "@/jaxgsa/efast/sample";
+import { negligibleVariance } from "@/jaxgsa/borgonovo/analyze";
 import { sampleKucherenkoDesign, type KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
 import { sample, type SobolDesign } from "@/jaxgsa/sobol/sample";
@@ -297,6 +298,7 @@ export function analyzeCloud(
 
   const slices: ResultSlice[] = [];
   const failed: FailedOutput[] = [];
+  const warnings: string[] = [];
   /** Outputs with a value for every row, for the shared fit. */
   const sound: YColumn[] = [];
   const fits: SliceFit[] = [];
@@ -328,6 +330,8 @@ export function analyzeCloud(
             { key: "S1", label: "S1", values: S1 },
           ],
         });
+
+        if (negligibleVariance(col.values)) warnings.push(`${yColumnLabel(col.output, col.time)} has zero variance in these rows, so every index is 0.`);
       } else {
         const { pawn } = kernels.pawn(problem, xf, col.values);
         slices.push({
@@ -344,7 +348,7 @@ export function analyzeCloud(
   if (!usesOrder) {
     throwIfAllFailed(y.columns, failed);
 
-    return { ...result(method, params, slices, [], {}), failed };
+    return { ...result(method, params, slices, [], {}, warnings), failed };
   }
 
   // Outputs of one table can share a part of the fit, so an engine gets them together.

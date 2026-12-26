@@ -1,6 +1,7 @@
 /** The computing side of the studio. It runs inside `analysis.worker.ts`. */
 
 import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
+import { EngineStartError } from "@/site/engineStart";
 import type { IntervalKernels, Kernels } from "@/site/kernels";
 import type { AnalysisResult, FailedOutput, GeneratedDesign, TimedIntervals, TimedResult, YColumn } from "@/site/model";
 import { throwIfAllFailed, together } from "@/site/perOutput";
@@ -12,11 +13,16 @@ import { METHOD_FACTS } from "./methodFacts";
 import type { AnalysisJob, Progress } from "./engineApi";
 import type { EngineKey } from "./engines";
 
-/** Each engine loads only when it is used. */
-const LOAD: Record<EngineKey, () => Promise<Kernels>> = {
-  jax: async () => (await import("@/site/jaxKernels")).loadJax(),
-  blood: async () => (await import("@/site/bloodKernels")).loadBlood(),
-};
+/** Each engine loads only when it is used. The import and its start are one failure. */
+async function load(engine: EngineKey): Promise<Kernels> {
+  try {
+    if (engine === "blood") return await (await import("@/site/bloodKernels")).loadBlood();
+
+    return await (await import("@/site/jaxKernels")).loadJax();
+  } catch (err) {
+    throw new EngineStartError(engine, err instanceof Error ? err.message : String(err), Boolean(globalThis.WebAssembly));
+  }
+}
 
 export function computeDesign(recipe: DesignRecipe): GeneratedDesign {
   return generateDesign(recipe.method, recipe.problem, recipe.config);
@@ -29,7 +35,7 @@ export async function computeJob(
   onProgress: (p: Progress) => void,
   onResult: (r: TimedResult) => void,
 ): Promise<void> {
-  const kernels = await LOAD[engine]();
+  const kernels = await load(engine);
   // Shapley also gives the numbers of PCE, from the same fit. Then one fit is enough.
   const oneFit = job.methods.includes("pce") && job.methods.includes("shapley");
   const methods = oneFit ? job.methods.filter((m) => m !== "pce") : job.methods;
@@ -65,7 +71,7 @@ const SEED = 0;
 
 /** The intervals of one method, for every output of the job. `onShare` gets the part that is done, 0 to 1. */
 export async function computeIntervals(engine: EngineKey, job: AnalysisJob, resamples: number, onShare: (share: number) => void): Promise<TimedIntervals> {
-  const { intervals } = await LOAD[engine]();
+  const { intervals } = await load(engine);
 
   try {
     return drawIntervals(intervals, job, resamples, onShare);

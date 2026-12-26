@@ -57,6 +57,73 @@ describe.each([["JAX", jaxKernels], ["Blood", bloodKernels]] as const)("%s", (_,
     expect(() => kernels.surrogate(problem, x.map((v, i) => (i % 3 === 2 ? x[i - 1] : v)), [y], 3)).toThrow(/linear combination|same/);
   });
 
+  // Expected values from Python (`uv run`) for 800 rows of
+  // y = scale * (sin(3a) + b^2 + 0.2 a c), with
+  // x[i] = (i * 0.7548776662 + floor(i / 3) * 0.5698402909) % 1.
+  const python = { delta: [0.5214458990523333, 0.6109408395471287, 0.5179542890891805], S1: [0.2061442232018517, 0.7064977264125042, 0.2564852930528481] };
+  const zero = { delta: [0, 0, 0], S1: [0, 0, 0] };
+
+  const scales: [string, number, typeof python][] = [
+    ["1", 1, python],
+    ["1e-30", 1e-30, python],
+    ["1e-150", 1e-150, python],
+    ["1e-160", 1e-160, zero],
+    ["1e-200", 1e-200, zero],
+    ["1e200", 1e200, python],
+  ];
+
+  const own = { names: ["a", "b", "c"], marginals: [side, side, side] };
+  const xs = Float64Array.from({ length: 800 * 3 }, (_, i) => (i * 0.7548776662 + Math.floor(i / 3) * 0.5698402909) % 1);
+  const base = Float64Array.from({ length: 800 }, (_, r) => Math.sin(3 * xs[3 * r]) + xs[3 * r + 1] ** 2 + 0.2 * xs[3 * r] * xs[3 * r + 2]);
+  const options = { resamples: 20, seed: 0 };
+
+  it.each(scales)("matches Python at output scale %s", (_label, factor, want) => {
+    const got = kernels.borgonovo(own, xs, base.map((v) => v * factor));
+
+    for (const key of ["delta", "S1"] as const) {
+      want[key].forEach((value, d) => {
+        if (value === 0) expect(got[key][d], `${key}[${d}] at ${factor}`).toBe(0);
+        else expect(Math.abs(got[key][d] - value), `${key}[${d}] at ${factor}`).toBeLessThanOrEqual(1e-4 * Math.max(1, Math.abs(value)));
+      });
+    }
+  });
+
+  it.each(scales)("keeps the Borgonovo intervals at output scale %s", (_label, factor, want) => {
+    const scaled = base.map((v) => v * factor);
+    const got = kernels.intervals.borgonovo(own, xs, scaled, options).conf;
+
+    if (want.delta[0] === 0) {
+      for (const key of ["delta", "S1"] as const) {
+        for (const end of ["low", "high"] as const) expect([...got[key][end]], `${key} ${end} at ${factor}`).toEqual([0, 0, 0]);
+      }
+
+      return;
+    }
+
+    const usual = kernels.intervals.borgonovo(own, xs, base, options).conf;
+
+    for (const key of ["delta", "S1"] as const) {
+      for (const end of ["low", "high"] as const) {
+        usual[key][end].forEach((value, d) => {
+          expect(Math.abs(got[key][end][d] - value), `${key} ${end}[${d}] at ${factor}`).toBeLessThanOrEqual(1e-4 * Math.max(1, Math.abs(value)));
+        });
+      }
+    }
+  });
+
+  it.each([["0.1", 0.1], ["1e300", 1e300]] as const)("gives zero for a constant output of %s", (_label, value) => {
+    const y = new Float64Array(800).fill(value);
+    const got = kernels.borgonovo(own, xs, y);
+    const intervals = kernels.intervals.borgonovo(own, xs, y, options).conf;
+
+    expect([...got.delta]).toEqual([0, 0, 0]);
+    expect([...got.S1]).toEqual([0, 0, 0]);
+
+    for (const key of ["delta", "S1"] as const) {
+      for (const end of ["low", "high"] as const) expect([...intervals[key][end]]).toEqual([0, 0, 0]);
+    }
+  });
+
   it("refuses an output with few values in Borgonovo", () => {
     expect(() => kernels.borgonovo(problem, x, y.map((_v, i) => i % 3))).toThrow("borgonovo: the output takes only 3 distinct values");
   });
