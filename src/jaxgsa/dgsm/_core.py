@@ -828,10 +828,10 @@ def bounds_from_moments(
     run this one copy of it:
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
-      which holds for every marginal this package supports, for a model that
-      is differentiable in ``x_i`` and whose derivative is square-integrable.
-      With these ``C_i`` it is proved for uniform and Gaussian marginals. A truncated Gaussian's
-      ``C_i`` is a finite-element value; see
+      for a model that is differentiable in ``x_i`` and whose derivative is
+      square-integrable. With jaxgsa's constants it is proved for uniform and
+      Gaussian marginals. A truncated Gaussian's ``C_i`` is a finite-element
+      value that approximates the constant and is not a proven bound; see
       :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),
       Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this for a Gaussian

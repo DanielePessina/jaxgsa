@@ -118,9 +118,11 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
     exactly where the number can mislead. So ``analyze`` says it at runtime
     too, once per call rather than once per parameter.
 
-    ``upper_bound`` is deliberately left out. The Poincare inequality holds for
-    every marginal this package supports, so that bound does not depend on
-    the marginal type the way the lower bound does.
+    ``upper_bound`` is deliberately left out. Its condition is a
+    square-integrable derivative, not the marginal type the lower bound needs.
+    With jaxgsa's constants it is proved for uniform and untruncated Gaussian
+    marginals; a truncated Gaussian's constant comes from a finite-element
+    solve and is not a proven bound.
 
     Args:
         problem: Problem definition whose marginals are checked.
@@ -143,9 +145,11 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
         "it is exact when the response is linear in that input, and it can "
         "exceed the true total index when the response is curved. Confirm "
         "anything that rests on it "
-        "with jaxgsa.sobol. upper_bound does not depend on this condition: the "
-        "Poincare bound holds for every supported marginal, for a model whose "
-        "derivative is square-integrable.",
+        "with jaxgsa.sobol. upper_bound does not use this condition: it needs "
+        "a square-integrable derivative. With jaxgsa's constants it is proved "
+        "for uniform and untruncated Gaussian marginals; for a truncated "
+        "Gaussian the constant comes from a finite-element solve and is not a "
+        "proven bound.",
         stacklevel=3,
         category=JaxgsaWarning,
     )
@@ -602,16 +606,16 @@ def analyze(
     - **Upper bound** (Poincare / Sobol-Kucherenko inequality):
       ``ST_i <= C_i * nu_i / Var(Y)``. ``C_i`` is the Poincare constant of
       input i's marginal distribution, the sharpest factor for which the
-      inequality holds (see :mod:`jaxgsa.dgsm._poincare`). This holds for
-      every marginal this package supports, for a model that is
-      differentiable in ``x_i`` and whose derivative ``df/dx_i`` is
-      square-integrable. A model with a jump, such as a threshold or a 0/1
-      flag, does not meet this condition, and the bound can fall below
-      ``ST_i``. With these ``C_i`` it is proved for uniform and
-      Gaussian marginals; a truncated Gaussian's ``C_i`` is a
-      finite-element value. The reported bound uses sample
-      estimates of ``nu_i`` and ``Var(Y)``, so an input whose upper bound is
-      near zero, by more than the Monte Carlo error, is negligible.
+      inequality holds (see :mod:`jaxgsa.dgsm._poincare`). It holds for a
+      model that is differentiable in ``x_i`` and whose derivative
+      ``df/dx_i`` is square-integrable. A model with a jump, such as a
+      threshold or a 0/1 flag, does not meet this condition, and the bound
+      can fall below ``ST_i``. With jaxgsa's constants it is proved for
+      uniform and Gaussian marginals; a truncated Gaussian's ``C_i`` is a
+      finite-element value that approximates the constant and is not a proven
+      bound. The reported bound uses sample estimates of ``nu_i`` and
+      ``Var(Y)``, so an input whose upper bound is near zero, by more than the
+      Monte Carlo error, is negligible.
     - **Lower bound**: ``Var(x_i) * mu_i^2 / Var(Y)``, with
       ``mu_i = E[df/dx_i]``, the mean (signed) derivative. Kucherenko &
       Song (2016), Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this

@@ -324,3 +324,23 @@ def test_dgsm_drop_matches_analysis_of_kept_rows(route, x64):
             rtol=rtol,
             atol=atol,
         )
+
+
+def test_lower_bound_warning_does_not_claim_upper_bound_for_truncated_gaussian():
+    """The warning about lower_bound states the truncated upper-bound caveat."""
+    problem = jaxgsa.Problem.from_dict(
+        {"t": GaussianSpec(mean=0.0, variance=1.0, low=0.0), "u": (0.0, 1.0)}
+    )
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(np.c_[rng.normal(0.0, 1.0, 64), rng.random(64)], dtype=jnp.float32)
+    with pytest.warns(jaxgsa.JaxgsaWarning) as record:
+        dgsm.analyze(problem, X, fn=lambda x: x[0] + x[1], verbose=False)
+    messages = [
+        str(w.message) for w in record if "lower_bound is a valid lower bound" in str(w.message)
+    ]
+    assert len(messages) == 1
+    message = messages[0]
+    assert "upper_bound" in message
+    assert "every supported marginal" not in message
+    assert "truncated Gaussian" in message
+    assert "not a proven bound" in message
