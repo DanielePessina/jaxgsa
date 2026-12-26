@@ -44,11 +44,16 @@ import still works and gives no message.
 A compiled kernel does not check for Ctrl-C while it runs. Ctrl-C takes effect
 when the running kernel ends, and one kernel can take up to the full run time.
 
-`BLOOD_THREADS` limits the number of threads the engine uses. Set it to a whole
-number from 1 to 4096 in the environment before you start Python, for example
-`BLOOD_THREADS=4 python script.py`. The engine reads the process's starting
-environment, so setting it in Python or after the process starts does not
-change the threads. Without it, the engine uses the available CPUs.
+`RAYON_NUM_THREADS` limits the number of threads of the Rust engine. Set it to
+a whole number from 1 on before you start Python, for example
+`RAYON_NUM_THREADS=4 python script.py`. You can also set it in Python, before
+the first call with `engine="rust"`. A later change has no effect. Without it,
+the engine uses the available CPUs. On macOS, Apple's linear algebra library
+can start more threads. `VECLIB_MAXIMUM_THREADS=1` limits those.
+
+A process that was forked after its parent used the engine cannot use it, and
+raises a `RuntimeError`. With `multiprocessing`, start the processes with the
+`"spawn"` method.
 
 ## What the engine runs
 
@@ -111,20 +116,23 @@ avoids it.
 
 ## Rust engine (experimental)
 
-A second set of compiled kernels, written in Rust, is in development. Select it
+A second set of compiled kernels, written in Rust, is also available. Select it
 with `engine="rust"`. It runs the same twelve methods and refuses the same
 options as `engine="blood"`. For one `key`, both compiled engines draw the same
 resamples and permutations.
 
-It runs on macOS 15 or later on Apple silicon; on Linux with glibc on x86-64
-(AVX2, Haswell or Zen and newer) and arm64 (Armv8.2 with dot product); and on
-Windows on x86-64 (AVX2, Haswell or Zen and newer).
+The wheels on PyPI for these platforms contain it, so you install nothing more:
 
-The wheels do not contain it yet. Build it in a source checkout, with Rust
-installed:
+| Platform | Needs |
+|---|---|
+| macOS on Apple silicon | macOS 15 |
+| Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
+| Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
+| Windows on x86-64 | A processor with AVX2 (Intel Haswell, AMD Zen or newer) |
+
+Elsewhere, and after an installation from source, `engine="rust"` raises an
+`ImportError`. In a source checkout with Rust installed, you can build it:
 
 ```bash
 uv run --script engines/rust/build.py
 ```
-
-Without this build, `engine="rust"` raises an `ImportError`.
