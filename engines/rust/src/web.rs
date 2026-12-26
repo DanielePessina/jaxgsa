@@ -6,6 +6,7 @@
 
 use std::alloc::{alloc, dealloc, Layout};
 
+use crate::morris::shrink_effects;
 use crate::rows::{sum_of, sum_squares};
 use crate::surrogate::{surrogate, surrogate_draws, Terms};
 use crate::{as_slice, as_slice_mut};
@@ -72,14 +73,15 @@ fn morris(
     let count = (delta.len() / d) as f64;
     let value = |row: i32| y[map[row as usize] as usize];
     for j in 0..d {
-        let effect: Vec<f64> = (j..delta.len())
+        let mut effect: Vec<f64> = (j..delta.len())
             .step_by(d)
             .map(|at| (value(after[at]) - value(before[at])) / delta[at])
             .collect();
+        let scale = shrink_effects(&mut effect);
         let mean = sum_of(&effect) / count;
-        out[j] = mean;
-        out[d + j] = effect.iter().map(|e| e.abs()).sum::<f64>() / count;
-        out[2 * d + j] = (sum_squares(&effect, mean) / (count - 1.0)).sqrt();
+        out[j] = mean / scale;
+        out[d + j] = effect.iter().map(|e| e.abs()).sum::<f64>() / count / scale;
+        out[2 * d + j] = (sum_squares(&effect, mean) / (count - 1.0)).sqrt() / scale;
     }
     0
 }

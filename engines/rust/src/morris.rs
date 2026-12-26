@@ -52,7 +52,7 @@ fn load_effects(
 }
 
 /// Multiplies the effects by `SCALE_DOWN` if their squares could overflow. Returns the factor.
-fn shrink_effects(e: &mut [f64]) -> f64 {
+pub fn shrink_effects(e: &mut [f64]) -> f64 {
     let mut most = 0.0f64;
     for &v in e.iter() {
         let size = v.abs();

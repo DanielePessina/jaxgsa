@@ -28,12 +28,12 @@ test("intervals: both engines give an interval for every index, and they agree",
   await expect(page.getByText("95% intervals (1,000 resamples")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("columnheader", { name: "ST 95% interval" })).toBeVisible();
   const jax = await exported(studio);
-  await use(studio, "Blood");
-  const blood = await exported(studio);
-  expect(blood).toHaveLength(jax.length);
+  await use(studio, "Rust");
+  const rust = await exported(studio);
+  expect(rust).toHaveLength(jax.length);
 
   for (const [i, a] of jax.entries()) {
-    const b = blood[i];
+    const b = rust[i];
     const width = Number(a.high) - Number(a.low);
     const what = `${a.method} ${a.index} ${a.input}`;
     expect(width, what).toBeGreaterThan(0);
@@ -80,7 +80,7 @@ test("intervals: the number of resamples is a setting, and a wrong one says so",
 });
 
 test("intervals: slow ones wait for a click, count, and stop", async ({ studio, page }) => {
-  await use(studio, "Blood");
+  await use(studio, "Rust");
   let seed = 7;
   const next = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
 

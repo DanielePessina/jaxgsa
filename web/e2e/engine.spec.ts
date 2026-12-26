@@ -3,7 +3,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, file, labTable, test, toText, type ResultRow } from "./helpers";
 
-const BLOOD_FILE = /jaxgsa_blood.*\.wasm/;
+const RUST_FILE = /jaxgsa_rust.*\.wasm/;
 
 /** Both engines must agree far below what the page shows. */
 function expectSame(got: ResultRow[], want: ResultRow[]) {
@@ -27,21 +27,28 @@ test("engine: the switch keeps the table, the settings and the open method, and 
   await studio.method("PAWN");
   const jax = await studio.results();
   await expect(page.getByText(/JAX computed this in/)).toBeVisible();
-  expect(studio.requests.some((u) => BLOOD_FILE.test(u)), "the Blood file loads only when it is chosen").toBe(false);
+  expect(studio.requests.some((u) => RUST_FILE.test(u)), "the Rust file loads only when it is chosen").toBe(false);
 
   await page.getByRole("radio", { name: "JAX" }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+  await expect(page.getByText(/Rust computed this in/)).toBeVisible();
   await expect(page.getByRole("tab", { name: "PAWN" })).toHaveAttribute("aria-selected", "true");
   await expect(studio.header("pH")).toContainText("5 to");
   expectSame(await studio.results(), jax);
   const csv = (await studio.export("CSV")).bytes.toString("utf8").trim().split(/\r?\n/).slice(1);
-  expect(csv.every((line) => line.endsWith(",blood")), "the export names the engine").toBe(true);
+  expect(csv.every((line) => line.endsWith(",rust")), "the export names the engine").toBe(true);
   await studio.allMethods();
   await expect(studio.grid.getByRole("button", { name: "Plot Catalyst (g/L)" })).toHaveAttribute("aria-pressed", "true");
 
   await page.reload();
-  await expect(page.getByRole("radio", { name: "Blood" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Rust" })).toBeChecked();
+  studio.expectClean();
+});
+
+test("engine: a browser that saved the Blood engine opens with Rust", async ({ studio, page }) => {
+  await page.evaluate(() => localStorage.setItem("jaxgsa-studio:v2:engine", "blood"));
+  await page.reload();
+  await expect(page.getByRole("radio", { name: "Rust" })).toBeChecked();
   studio.expectClean();
 });
 
@@ -54,19 +61,19 @@ for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
     await studio.button("Fill in the Ishigami example").click();
     const jax = await studio.results();
     expect(jax.some((r) => r.method === method.toLowerCase())).toBe(true);
-    await page.getByRole("radio", { name: "Blood" }).click();
+    await page.getByRole("radio", { name: "Rust" }).click();
     await studio.method(method);
-    await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+    await expect(page.getByText(/Rust computed this in/)).toBeVisible();
     expectSame(await studio.results(), jax);
     studio.expectClean();
   });
 }
 
 for (const scheme of ["light", "dark"] as const) {
-  test(`engine: the Blood colours pass the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
+  test(`engine: the Rust colours pass the accessibility checks in ${scheme} mode`, async ({ studio, page }) => {
     await page.emulateMedia({ colorScheme: scheme });
     await studio.restart();
-    await page.getByRole("radio", { name: "Blood" }).click();
+    await page.getByRole("radio", { name: "Rust" }).click();
 
     const check = async (screen: string) => {
       await page.evaluate(() => Promise.all(document.getAnimations().flatMap((a) => (a.effect?.getComputedTiming().endTime === Infinity ? [] : [a.finished]))));
@@ -90,14 +97,14 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("engine: a blocked Blood file shows one message and offers JAX, keeping results", async ({ studio, page }) => {
+test("engine: a blocked Rust file shows one message and offers JAX, keeping results", async ({ studio, page }) => {
   await studio.done();
   const before = await studio.results();
-  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
-  await page.getByRole("radio", { name: "Blood" }).click();
+  await page.route(RUST_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await page.getByRole("radio", { name: "Rust" }).click();
 
-  const message = page.getByText("The Blood engine could not start in this browser.");
-  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  const message = page.getByText("The Rust engine could not start in this browser.");
+  const alert = page.getByRole("alert").filter({ hasText: "The Rust engine could not start in this browser." });
   await expect(message).toBeVisible();
   await expect(message).toHaveCount(1);
   await expect(alert.getByRole("button", { name: "Use JAX" })).toBeVisible();
@@ -111,29 +118,29 @@ test("engine: a blocked Blood file shows one message and offers JAX, keeping res
   expect(await studio.results()).toEqual(before);
 });
 
-test("engine: Try again loads Blood after a temporary network fault", async ({ studio, page }) => {
+test("engine: Try again loads Rust after a temporary network fault", async ({ studio, page }) => {
   await studio.done();
   const before = await studio.results();
-  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
-  await page.getByRole("radio", { name: "Blood" }).click();
-  await expect(page.getByText("The Blood engine could not start in this browser.")).toBeVisible();
-  await page.unroute(BLOOD_FILE);
-  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  await page.route(RUST_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await page.getByRole("radio", { name: "Rust" }).click();
+  await expect(page.getByText("The Rust engine could not start in this browser.")).toBeVisible();
+  await page.unroute(RUST_FILE);
+  const alert = page.getByRole("alert").filter({ hasText: "The Rust engine could not start in this browser." });
   await alert.getByRole("button", { name: "Try again" }).click();
   await studio.done();
   await studio.method("Borgonovo");
-  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+  await expect(page.getByText(/Rust computed this in/)).toBeVisible();
   expectSame(await studio.results(), before);
 });
 
-test("engine: a blocked Blood script shows one message and Try again recovers", async ({ studio, page }) => {
+test("engine: a blocked Rust script shows one message and Try again recovers", async ({ studio, page }) => {
   await studio.done();
-  const script = /bloodKernels/;
+  const script = /rustKernels/;
   await page.route(script, (route) => route.abort());
-  await page.getByRole("radio", { name: "Blood" }).click();
+  await page.getByRole("radio", { name: "Rust" }).click();
 
-  const message = page.getByText("The Blood engine could not start in this browser.");
-  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  const message = page.getByText("The Rust engine could not start in this browser.");
+  const alert = page.getByRole("alert").filter({ hasText: "The Rust engine could not start in this browser." });
   await expect(message).toBeVisible();
   await expect(message).toHaveCount(1);
   await expect(alert.getByRole("button", { name: "Use JAX" })).toBeVisible();
@@ -144,7 +151,7 @@ test("engine: a blocked Blood script shows one message and Try again recovers", 
   await alert.getByRole("button", { name: "Try again" }).click();
   await studio.done();
   await studio.method("Borgonovo");
-  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+  await expect(page.getByText(/Rust computed this in/)).toBeVisible();
 });
 
 test("engine: a blocked JAX script shows one message and Try again recovers", async ({ page }) => {
@@ -188,17 +195,17 @@ test("engine: without WebAssembly the default JAX engine shows the single messag
   await expect(page.getByText(/Backend not initialized: wasm/)).toHaveCount(1);
 });
 
-test("engine: a Blood start failure shows its message once beside methods that did start", async ({ studio, page }) => {
+test("engine: a Rust start failure shows its message once beside methods that did start", async ({ studio, page }) => {
   await studio.done();
   let refused = false;
-  await page.route(BLOOD_FILE, (route) => {
+  await page.route(RUST_FILE, (route) => {
     if (/[?&]import/.test(route.request().url()) || refused) return route.continue();
     refused = true;
 
     return route.abort();
   });
-  await page.getByRole("radio", { name: "Blood" }).click();
-  const message = page.getByText("The Blood engine could not start in this browser.");
+  await page.getByRole("radio", { name: "Rust" }).click();
+  const message = page.getByText("The Rust engine could not start in this browser.");
   await expect(message).toBeVisible();
   await expect.poll(() => studio.grid.getByRole("meter").count()).toBeGreaterThan(0);
   await expect(message).toHaveCount(1);
@@ -210,7 +217,7 @@ test("engine: a Blood start failure shows its message once beside methods that d
 
 test("engine: a start failure in the interval worker shows the message once and keeps the results", async ({ studio, page }) => {
   await studio.done();
-  await page.getByRole("radio", { name: "Blood" }).click();
+  await page.getByRole("radio", { name: "Rust" }).click();
   await studio.done();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByLabel("Polynomial order").fill("6");
@@ -220,25 +227,25 @@ test("engine: a start failure in the interval worker shows the message once and 
   await studio.method("PCE");
   await expect(studio.button("Compute the intervals")).toBeVisible();
 
-  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await page.route(RUST_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
   await studio.button("Compute the intervals").click();
-  const message = page.getByText("The Blood engine could not start in this browser.");
+  const message = page.getByText("The Rust engine could not start in this browser.");
   await expect(message).toBeVisible();
   await expect(message).toHaveCount(1);
   await expect(page.getByText("the engine did not start")).toBeVisible();
 });
 
-test("engine: a Blood file that WebAssembly rejects with a CompileError shows the message, with the reason", async ({ studio, page }) => {
+test("engine: a Rust file that WebAssembly rejects with a CompileError shows the message, with the reason", async ({ studio, page }) => {
   await studio.done();
   const before = await studio.results();
-  await page.route(BLOOD_FILE, (route) => (
+  await page.route(RUST_FILE, (route) => (
     /[?&]import/.test(route.request().url())
       ? route.continue()
       : route.fulfill({ status: 200, contentType: "application/wasm", body: "not a wasm module" })
   ));
-  await page.getByRole("radio", { name: "Blood" }).click();
+  await page.getByRole("radio", { name: "Rust" }).click();
 
-  const message = page.getByText("The Blood engine could not start in this browser.");
+  const message = page.getByText("The Rust engine could not start in this browser.");
   await expect(message).toBeVisible();
   await expect(message).toHaveCount(1);
   await expect(page.getByRole("alert")).toContainText(/CompileError|expected magic word/);
@@ -248,16 +255,16 @@ test("engine: a Blood file that WebAssembly rejects with a CompileError shows th
   expect(await studio.results()).toEqual(before);
 });
 
-test("engine: Blood is called experimental, and its licences are there to read", async ({ studio, page }) => {
-  const note = page.getByText("The Blood engine is experimental.");
+test("engine: Rust is called experimental, and its licences are there to read", async ({ studio, page }) => {
+  const note = page.getByText("The Rust engine is experimental.");
   await expect(note).toHaveCount(0);
-  await page.getByRole("radio", { name: "Blood" }).click();
+  await page.getByRole("radio", { name: "Rust" }).click();
   await expect(note).toBeVisible();
 
-  for (const [name, text] of [["Blood: Licence", "Permission is hereby granted"], ["Blood: Third-party notices", "MIT"], ["Blood: Unicode licence", "UNICODE"]]) {
+  for (const [name, text] of [["Rust: Notice", "The Rust standard library"], ["Rust: Licence", "Permission is hereby granted"], ["Rust: MIT", "Permission is hereby granted"], ["Rust: Apache 2.0", "Apache License"], ["Rust: Third-party notices", "Copyright"]]) {
     const href = await page.getByRole("link", { name, exact: true }).getAttribute("href");
     const answer = await page.request.get(new URL(href ?? "", page.url()).href);
-    expect(answer.headers()["content-type"]).toContain("text/plain");
+    expect(answer.headers()["content-type"]).toContain(href?.endsWith(".html") ? "text/html" : "text/plain");
     expect(await answer.text()).toContain(text);
   }
 

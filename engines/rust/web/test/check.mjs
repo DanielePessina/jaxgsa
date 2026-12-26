@@ -1,18 +1,18 @@
 /**
  * Checks the Rust module for the studio with Node, without a browser: its exports, and the analyze
- * functions of `../src/index.ts` against the pinned Python results and the Blood module.
+ * functions of `../src/index.ts` against the pinned Python results and, while the repository has it,
+ * the Blood module. `web/src/site/sharedProblems.spec.ts` has more Python results.
  *
  * Usage: `node engines/rust/web/test/check.mjs`. Node 24 or newer reads the TypeScript files itself.
  */
 import { readFileSync } from "node:fs";
-import * as blood from "../../../blood/web/src/index.ts";
 import * as rust from "../src/index.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
 const json = (path) => JSON.parse(read(path));
 const golden = (name) => json(`../../../../goldens/v1.1.0/${name}.json`);
 const wasm = read("../wasm/jaxgsa_rust.wasm");
-const python = json("../../../blood/web/test/expected.json");
+const python = json("expected.json");
 
 const failures = [];
 const times = [];
@@ -119,48 +119,6 @@ function trajectories(r, d) {
   };
 }
 
-/** The values, interval ends and fit quality of a result, as arrays. */
-function flat({ conf = {}, diagnostics, droppedDraws, weakDraws, order, ...values }) {
-  const all = Object.values(conf).flatMap(({ low, high }) => [...low, ...high]);
-  const counts = [droppedDraws, weakDraws, order].filter((v) => v !== undefined);
-  const own = { ...values };
-
-  if (all.length) own.intervals = all;
-
-  if (counts.length) own.counts = counts;
-
-  if (diagnostics) {
-    const { explainedVariance, cvRmse, stdY, pivotShare, ridgeSensitivity } = diagnostics;
-    // A share can be as small as 1e-30, so its size counts and not its digits.
-    own.quality = [explainedVariance, cvRmse, stdY, ridgeSensitivity, Math.log10(pivotShare + 1e-18) / 1e3];
-  }
-
-  return own;
-}
-
-function median(run) {
-  const spent = [];
-  const end = performance.now() + 150;
-
-  while (spent.length < 4 || (performance.now() < end && spent.length < 100)) {
-    const start = performance.now();
-    run();
-    spent.push(performance.now() - start);
-  }
-
-  return spent.slice(1).sort((a, b) => a - b)[(spent.length - 1) >> 1];
-}
-
-/** Runs the same analysis in both modules. */
-function compare(name, run, limit, timed = false) {
-  agree(`${name}: as Blood`, flat(run(rust)), flat(run(blood)), limit);
-
-  if (timed) {
-    const [ours, theirs] = [median(() => run(rust)), median(() => run(blood))];
-    times.push({ case: name, "Rust ms": +ours.toFixed(2), "Blood ms": +theirs.toFixed(2) });
-  }
-}
-
 const table = ({ x, y }) => ({ x: Float64Array.from(x.flat()), y: Float64Array.from(y) });
 const ends = ({ conf }) => Object.values(conf).flatMap(({ low, high }) => [...low, ...high]);
 const lasting = { resamples: 150, seed: 2 ** 40 + 3, level: 0.9 };
@@ -247,7 +205,139 @@ function hardFits() {
   agree("borgonovo, class edges at 1,782 rows: pinned Python", rust.analyzeBorgonovo(uniform(2), wide.x, wide.y), python.edges, 1e-10);
 }
 
-function asBlood() {
+function behaviour() {
+  const { x, y } = cloud(400, 3);
+  const p = uniform(3);
+  const paths = trajectories(30, 3);
+  const runs = Float64Array.from({ length: paths.runs }, stream(8));
+  const blocks = Float64Array.from({ length: 7 * 200 }, (_, i) => Math.sin(i % 200) + 0.3 * Math.sin(i * i));
+  const methods = {
+    sobol: (y, options) => rust.analyzeSobol(y, 3, options),
+    borgonovo: (y, options) => rust.analyzeBorgonovo(p, x, y, options),
+    pawn: (y, options) => rust.analyzePawn(p, x, y, options),
+    pce: (y, options) => rust.analyzePce(p, x, y, options),
+    shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
+    morris: (_, options) => rust.analyzeMorris(paths, runs, options),
+    kucherenko: (_, options) => rust.analyzeKucherenko(blocks, 3, options),
+  };
+
+  for (const [name, run] of Object.entries(methods)) {
+    const [plain, first, again] = [run(y), run(y, { bootstrap: lasting }), run(y, { bootstrap: lasting })];
+    const other = run(y, { bootstrap: { ...lasting, seed: 1 } });
+    agree(`${name}: the estimate is the same with intervals`, first, plain, 1e-14);
+    agree(`${name}: the same seed gives the same intervals`, { all: ends(again) }, { all: ends(first) }, 1e-14);
+    check(`${name}: another seed gives others`, gap({ all: ends(other) }, { all: ends(first) }) > 1e-9);
+    check(`${name}: the intervals are finite`, ends(first).length > 0 && allFinite(ends(first)));
+  }
+
+  const failed = y.map((v, i) => (i === 9 ? NaN : v));
+
+  for (const name of ["sobol", "borgonovo", "pawn"]) {
+    const { droppedDraws, ...own } = methods[name](failed, { bootstrap: lasting });
+    check(`${name}: an estimate of NaN has no interval`, allNaN(ends(own)) && droppedDraws === 0, String(droppedDraws));
+  }
+  const spoiled = methods.pce(failed, { bootstrap: lasting });
+  const { droppedDraws: dropped } = spoiled;
+  check("pce: a draw without the run that failed counts", allNaN(spoiled.S1) && allFinite(ends(spoiled)) && dropped > 6 * 75 && dropped < 6 * 115, String(dropped));
+  const sound = methods.pce(y, { bootstrap: lasting });
+  check("a sound pce bootstrap has no weak draws", sound.weakDraws === 0, String(sound.weakDraws));
+  const flatter = rust.analyzePce(p, x.map((v) => 0.02 * v), y, { order: 4, bootstrap: lasting });
+  check("a nearly singular pce bootstrap has weak draws", flatter.weakDraws === lasting.resamples, String(flatter.weakDraws));
+  const done = [];
+  methods.pce(y, { bootstrap: { ...lasting, onDraws: (count) => done.push(count) } });
+  check("onDraws counts the finished resamples", done.at(-1) === lasting.resamples, done.join(" "));
+
+  const still = y.map(() => 0.1);
+  check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
+  check("a constant output has no Sobol indices", allNaN(methods.sobol(still).S1));
+  check("a constant output has delta 0", methods.borgonovo(still).delta.every((v) => v === 0));
+  const none = methods.pce(still, { bootstrap: lasting });
+  check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
+  const huge = y.map((v) => v * 2 ** 660);
+
+  for (const name of ["sobol", "borgonovo", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
+
+  const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
+  const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
+  throws("pce, a constant input", pce(column(1, () => 0.5)), "same value");
+  throws("pce, two equal inputs", pce(column(2, (i) => x[i - 2])), "linear combination");
+  throws("pce, a negative ridge", pce(x, { ridge: -1 }), "ridge");
+  throws("pce, y of another length", () => rust.analyzePce(p, x, y.slice(1)), "399 values");
+  throws("borgonovo, a grid below 2", () => methods.borgonovo(y, { gridSize: -1 }), "gridSize");
+  throws("pawn, an unknown statistic", () => methods.pawn(y, { statistic: "sum" }), "statistic");
+  throws("half a resample", () => methods.pawn(y, { bootstrap: { resamples: 0.5, seed: 1 } }), "resamples");
+  throws("a level in percent", () => methods.pawn(y, { bootstrap: { ...lasting, level: 95 } }), "level");
+  throws("sobol, a map outside y", () => methods.sobol(y, { expandedToUnique: Int32Array.of(0, 1, 2, 3, 400) }), "outside 0 to 399");
+  check("the normal distribution", Math.abs(rust.normalCdf(1.959963984540054) - 0.975) < 1e-14);
+
+  const usual = rust.analyzeSobol(y, 3);
+  // More memory than a module can have stops the call. The next call gets a new instance.
+  throws("a grid that needs too much memory", () => methods.borgonovo(y, { gridSize: 2 ** 30 }), "rust: gsa_borgonovo stopped");
+  agree("a call after one that stopped", rust.analyzeSobol(y, 3), usual, 1e-10);
+
+  // 816 terms.
+  const large = cloud(4096, 15);
+  const start = performance.now();
+  const { S1, order } = rust.analyzePce(uniform(15), large.x, large.y, { order: 3, diagnostics: true });
+  times.push({ case: "pce N=4096 D=15 order=3", "Rust ms": +(performance.now() - start).toFixed(0) });
+  check("a large pce fit is finite", order === 3 && allFinite(S1));
+}
+
+// ---------------------------------------------------------------------------
+// The comparison with Blood. Delete this part and the call of `asBlood` with engines/blood.
+// ---------------------------------------------------------------------------
+
+let blood;
+
+/** The values, interval ends and fit quality of a result, as arrays. */
+function flat({ conf = {}, diagnostics, droppedDraws, weakDraws, order, ...values }) {
+  const all = Object.values(conf).flatMap(({ low, high }) => [...low, ...high]);
+  const counts = [droppedDraws, weakDraws, order].filter((v) => v !== undefined);
+  const own = { ...values };
+
+  if (all.length) own.intervals = all;
+
+  if (counts.length) own.counts = counts;
+
+  if (diagnostics) {
+    const { explainedVariance, cvRmse, stdY, pivotShare, ridgeSensitivity } = diagnostics;
+    // A share can be as small as 1e-30, so its size counts and not its digits.
+    own.quality = [explainedVariance, cvRmse, stdY, ridgeSensitivity, Math.log10(pivotShare + 1e-18) / 1e3];
+  }
+
+  return own;
+}
+
+function median(run) {
+  const spent = [];
+  const end = performance.now() + 150;
+
+  while (spent.length < 4 || (performance.now() < end && spent.length < 100)) {
+    const start = performance.now();
+    run();
+    spent.push(performance.now() - start);
+  }
+
+  return spent.slice(1).sort((a, b) => a - b)[(spent.length - 1) >> 1];
+}
+
+/** Runs the same analysis in both modules. */
+function compare(name, run, limit, timed = false) {
+  agree(`${name}: as Blood`, flat(run(rust)), flat(run(blood)), limit);
+
+  if (timed) {
+    const [ours, theirs] = [median(() => run(rust)), median(() => run(blood))];
+    times.push({ case: name, "Rust ms": +ours.toFixed(2), "Blood ms": +theirs.toFixed(2) });
+  }
+}
+
+async function asBlood() {
+  blood = await import("../../../blood/web/src/index.ts");
+  throws("Blood keeps a state of its own", () => blood.analyzeSobol(new Float64Array(8), 2), "initBlood");
+  await blood.initBlood(new Uint8Array(read("../../../blood/web/wasm/jaxgsa_blood.wasm")));
+  const same = Object.keys(blood).map((name) => (name === "initBlood" ? "initRust" : name)).sort();
+  check("both modules have the same functions", same.join() === Object.keys(rust).sort().join(), Object.keys(rust).join());
+
   for (const [r, d] of [[16, 6], [1024, 6]]) {
     const design = trajectories(r, d);
     const y = Float64Array.from({ length: design.runs }, stream(r));
@@ -330,82 +420,7 @@ function asBlood() {
   compare("borgonovo, tied inputs, intervals", (e) => e.analyzeBorgonovo(uniform(3), coarse, part.y, { bootstrap: lasting }), 1e-9);
 }
 
-function behaviour() {
-  const { x, y } = cloud(400, 3);
-  const p = uniform(3);
-  const paths = trajectories(30, 3);
-  const runs = Float64Array.from({ length: paths.runs }, stream(8));
-  const blocks = Float64Array.from({ length: 7 * 200 }, (_, i) => Math.sin(i % 200) + 0.3 * Math.sin(i * i));
-  const methods = {
-    sobol: (y, options) => rust.analyzeSobol(y, 3, options),
-    borgonovo: (y, options) => rust.analyzeBorgonovo(p, x, y, options),
-    pawn: (y, options) => rust.analyzePawn(p, x, y, options),
-    pce: (y, options) => rust.analyzePce(p, x, y, options),
-    shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
-    morris: (_, options) => rust.analyzeMorris(paths, runs, options),
-    kucherenko: (_, options) => rust.analyzeKucherenko(blocks, 3, options),
-  };
-
-  for (const [name, run] of Object.entries(methods)) {
-    const [plain, first, again] = [run(y), run(y, { bootstrap: lasting }), run(y, { bootstrap: lasting })];
-    const other = run(y, { bootstrap: { ...lasting, seed: 1 } });
-    agree(`${name}: the estimate is the same with intervals`, first, plain, 1e-14);
-    agree(`${name}: the same seed gives the same intervals`, { all: ends(again) }, { all: ends(first) }, 1e-14);
-    check(`${name}: another seed gives others`, gap({ all: ends(other) }, { all: ends(first) }) > 1e-9);
-    check(`${name}: the intervals are finite`, ends(first).length > 0 && allFinite(ends(first)));
-  }
-
-  const failed = y.map((v, i) => (i === 9 ? NaN : v));
-
-  for (const name of ["sobol", "borgonovo", "pawn"]) {
-    const { droppedDraws, ...own } = methods[name](failed, { bootstrap: lasting });
-    check(`${name}: an estimate of NaN has no interval`, allNaN(ends(own)) && droppedDraws === 0, String(droppedDraws));
-  }
-  const spoiled = methods.pce(failed, { bootstrap: lasting });
-  const { droppedDraws: dropped } = spoiled;
-  check("pce: a draw without the run that failed counts", allNaN(spoiled.S1) && allFinite(ends(spoiled)) && dropped > 6 * 75 && dropped < 6 * 115, String(dropped));
-  const sound = methods.pce(y, { bootstrap: lasting });
-  check("a sound pce bootstrap has no weak draws", sound.weakDraws === 0, String(sound.weakDraws));
-  const flatter = rust.analyzePce(p, x.map((v) => 0.02 * v), y, { order: 4, bootstrap: lasting });
-  check("a nearly singular pce bootstrap has weak draws", flatter.weakDraws === lasting.resamples, String(flatter.weakDraws));
-  const done = [];
-  methods.pce(y, { bootstrap: { ...lasting, onDraws: (count) => done.push(count) } });
-  check("onDraws counts the finished resamples", done.at(-1) === lasting.resamples, done.join(" "));
-
-  const still = y.map(() => 0.1);
-  check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
-  check("a constant output has no Sobol indices", allNaN(methods.sobol(still).S1));
-  check("a constant output has delta 0", methods.borgonovo(still).delta.every((v) => v === 0));
-  const none = methods.pce(still, { bootstrap: lasting });
-  check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
-  const huge = y.map((v) => v * 2 ** 660);
-
-  for (const name of ["sobol", "borgonovo", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
-
-  const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
-  const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
-  throws("pce, a constant input", pce(column(1, () => 0.5)), "same value");
-  throws("pce, two equal inputs", pce(column(2, (i) => x[i - 2])), "linear combination");
-  throws("pce, a negative ridge", pce(x, { ridge: -1 }), "ridge");
-  throws("pce, y of another length", () => rust.analyzePce(p, x, y.slice(1)), "399 values");
-  throws("borgonovo, a grid below 2", () => methods.borgonovo(y, { gridSize: -1 }), "gridSize");
-  throws("pawn, an unknown statistic", () => methods.pawn(y, { statistic: "sum" }), "statistic");
-  throws("half a resample", () => methods.pawn(y, { bootstrap: { resamples: 0.5, seed: 1 } }), "resamples");
-  throws("a level in percent", () => methods.pawn(y, { bootstrap: { ...lasting, level: 95 } }), "level");
-  throws("sobol, a map outside y", () => methods.sobol(y, { expandedToUnique: Int32Array.of(0, 1, 2, 3, 400) }), "outside 0 to 399");
-  check("the normal distribution", Math.abs(rust.normalCdf(1.959963984540054) - 0.975) < 1e-14);
-
-  // More memory than a module can have stops the call. The next call gets a new instance.
-  throws("a grid that needs too much memory", () => methods.borgonovo(y, { gridSize: 2 ** 30 }), "rust: gsa_borgonovo stopped");
-  agree("a call after one that stopped", rust.analyzeSobol(y, 3), blood.analyzeSobol(y, 3), 1e-10);
-
-  // 816 terms.
-  const large = cloud(4096, 15);
-  const start = performance.now();
-  const { S1, order } = rust.analyzePce(uniform(15), large.x, large.y, { order: 3, diagnostics: true });
-  times.push({ case: "pce N=4096 D=15 order=3", "Rust ms": +(performance.now() - start).toFixed(0) });
-  check("a large pce fit is finite", order === 3 && allFinite(S1));
-}
+// ---------------------------------------------------------------------------
 
 const begin = performance.now();
 const { imported, exported } = theModule();
@@ -421,14 +436,10 @@ await rust.initRust(new URL("missing.wasm", import.meta.url)).then(
 );
 await rust.initRust(new Uint8Array(wasm));
 check("Rust adds nothing global", Object.getOwnPropertyNames(globalThis).length === names);
-throws("Blood keeps a state of its own", () => blood.analyzeSobol(new Float64Array(8), 2), "initBlood");
-await blood.initBlood(new Uint8Array(read("../../../blood/web/wasm/jaxgsa_blood.wasm")));
-const same = Object.keys(blood).map((name) => (name === "initBlood" ? "initRust" : name)).sort();
-check("both modules have the same functions", same.join() === Object.keys(rust).sort().join(), Object.keys(rust).join());
 pinned();
 hardFits();
-asBlood();
 behaviour();
+await asBlood();
 
 console.table(times);
 console.log(`${wasm.length} bytes, ${imported} imports, ${exported.length} exports: ${exported.join(" ")}`);

@@ -96,7 +96,8 @@ files. `check_wheel.py` needs Rust, because it takes the licences that the wheel
 `web/` holds the kernels that the jaxgsa studio calls, as one WebAssembly file, and the TypeScript
 functions around it. The file has the same exports as the module of the Blood engine, and
 `web/src/index.ts` has the same functions as `engines/blood/web/src/index.ts`, with `initRust` in
-place of `initBlood`. The module works in float64 on one thread and imports nothing.
+place of `initBlood`. The module works in float64 on one thread and imports nothing. Nothing in
+`web/` needs `engines/blood`, except one part of the check.
 
 ```bash
 rustup target add wasm32-unknown-unknown      # once
@@ -104,7 +105,10 @@ uv run --script engines/rust/web/build.py     # writes web/wasm/
 node engines/rust/web/test/check.mjs          # Node 24 or newer
 ```
 
-The check compares the module with the pinned results of Python and with the Blood module.
+The check compares the module with pinned results of Python and with the Blood module. The part with
+Blood stands on its own at the end of the file. `web/test/expected.py` writes the results for the
+fits that are hard to get right. The unit tests of the studio in `web/` run the module on the shared
+Python problems.
 
 There is no BLAS or LAPACK for WebAssembly, so `src/dense.rs` does that work there in plain Rust.
 `cargo test --release` compares it with the libraries of the platform. On Linux and Windows, run

@@ -1,9 +1,9 @@
-/** The Blood engine: compiled kernels in one WebAssembly file. It runs in the analysis worker. */
+/** The Rust engine: compiled kernels in one WebAssembly file. It runs in the analysis worker. */
 
 import {
-  analyzeBorgonovo, analyzeEfast, analyzeKucherenko, analyzeMorris, analyzePawn, analyzePceOutputs, analyzeSobol, initBlood,
-} from "../../../engines/blood/web/src/index";
-import url from "../../../engines/blood/web/wasm/jaxgsa_blood.wasm?url";
+  analyzeBorgonovo, analyzeEfast, analyzeKucherenko, analyzeMorris, analyzePawn, analyzePceOutputs, analyzeSobol, initRust,
+} from "../../../engines/rust/web/src/index";
+import url from "../../../engines/rust/web/wasm/jaxgsa_rust.wasm?url";
 import type { Kernels } from "./kernels";
 
 /** Only the intervals of a call that asked for them. */
@@ -13,7 +13,7 @@ function drawn<Conf>({ conf, droppedDraws = 0 }: { conf?: Conf; droppedDraws?: n
   return { conf, droppedDraws };
 }
 
-export const bloodKernels: Kernels = {
+export const rustKernels: Kernels = {
   sobol: (design, y) => analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique }),
   morris: (design, y) => analyzeMorris(design, y),
   efast: analyzeEfast,
@@ -31,8 +31,8 @@ export const bloodKernels: Kernels = {
   },
 };
 
-export async function loadBlood(): Promise<Kernels> {
-  await initBlood(url);
+export async function loadRust(): Promise<Kernels> {
+  await initRust(url);
 
-  return bloodKernels;
+  return rustKernels;
 }

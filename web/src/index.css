@@ -129,11 +129,11 @@
 }
 
 /*
- * The Blood engine: red and black instead of teal. Its own colours are #dc1f3a,
+ * The Rust engine: red and black instead of teal. Its own colours are #dc1f3a,
  * #ff4258 and #0e0e0e. Red is the accent here, so problems are orange, an
  * input column is black and an output column is blue. The header is black in both modes.
  */
-:root[data-engine="blood"] {
+:root[data-engine="rust"] {
     --foreground: oklch(0.21 0.018 245);
     --card: oklch(1 0 0);
     --card-foreground: oklch(0.21 0.018 245);
@@ -164,8 +164,8 @@
     --chart-1: #dc1f3a;
     --chart-2: oklch(0.32 0.01 20);
 }
-.dark[data-engine="blood"],
-[data-engine="blood"] .studio-header {
+.dark[data-engine="rust"],
+[data-engine="rust"] .studio-header {
     color-scheme: dark;
     --background: #090909;
     --foreground: oklch(0.94 0.003 20);
