@@ -1,6 +1,7 @@
 # Builds the Rust port of the compiled engine, engines/rust, and runs every engine test with it on
 # each platform. On macOS it also builds the Blood engine and tests both engines in one process.
-# It publishes nothing, and the release does not use it.
+# Then it builds, checks and installs a wheel with the engine. It publishes and uploads nothing, and
+# the release does not use it. The job wasm builds and checks the module for the studio.
 name: Rust engine
 
 on:
@@ -10,13 +11,18 @@ on:
       - ".github/workflows/rust-engine.yml"
       - "engines/rust/**"
       - "engines/blood/build.py"
+      - "engines/blood/hatch_build.py"
       - "engines/blood/kernels/**"
       - "engines/blood/tests/**"
       - "engines/blood/pytest.ini"
+      - "engines/blood/web/**"
+      - "goldens/v1.1.0/**"
+      - "web/tsconfig.json"
       - "src/jaxgsa/**"
       - "tests/conftest.py"
       - "tests/_blood_support.py"
       - "tests/test_engines.py"
+      - "tests/test_engine_wheel.py"
       - "tests/test_*_blood.py"
       - "tests/test_blood_draws.py"
       - "tests/test_both_engines.py"
@@ -29,13 +35,18 @@ on:
       - ".github/workflows/rust-engine.yml"
       - "engines/rust/**"
       - "engines/blood/build.py"
+      - "engines/blood/hatch_build.py"
       - "engines/blood/kernels/**"
       - "engines/blood/tests/**"
       - "engines/blood/pytest.ini"
+      - "engines/blood/web/**"
+      - "goldens/v1.1.0/**"
+      - "web/tsconfig.json"
       - "src/jaxgsa/**"
       - "tests/conftest.py"
       - "tests/_blood_support.py"
       - "tests/test_engines.py"
+      - "tests/test_engine_wheel.py"
       - "tests/test_*_blood.py"
       - "tests/test_blood_draws.py"
       - "tests/test_both_engines.py"
@@ -62,7 +73,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        include:
+          - { runner: macos-15, tag: macosx_15_0_arm64, engines: blood rust }
+          - { runner: ubuntu-latest, tag: manylinux_2_27_x86_64, engines: rust }
+          - { runner: ubuntu-24.04-arm, tag: manylinux_2_27_aarch64, engines: rust }
+          - { runner: windows-latest, tag: win_amd64, engines: rust }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -81,6 +96,11 @@ jobs:
         working-directory: engines/rust
       - name: Lint
         run: cargo clippy --locked --release -- -D warnings
+        working-directory: engines/rust
+      # The module for the studio has linear algebra of its own. The other systems have no BLAS yet here.
+      - name: Compare the linear algebra of the module for the studio with Accelerate
+        if: matrix.runner == 'macos-15'
+        run: cargo test --locked --release
         working-directory: engines/rust
       - name: Build the engine
         run: uv run --script engines/rust/build.py
@@ -107,7 +127,7 @@ jobs:
         if: matrix.runner == 'macos-15'
         run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('blood', 'ci'))"
       - name: Test how jaxgsa finds the engines
-        run: uv run --no-sync pytest -q tests/test_engines.py tests/test_result_schema.py
+        run: uv run --no-sync pytest -q tests/test_engines.py tests/test_engine_wheel.py tests/test_result_schema.py
       - name: Test both engines in one process
         if: matrix.runner == 'macos-15'
         run: uv run --no-sync pytest -q tests/test_both_engines.py
@@ -115,3 +135,65 @@ jobs:
         run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
       - name: Test the engine keyword of jaxgsa
         run: uv run --no-sync pytest -q -n auto tests/test_blood_draws.py tests/test_*_blood.py
+
+      # The wheel. Nothing uploads it.
+      - name: Build the wheel, and the pure one for comparison
+        run: |
+          rm -rf dist dist-pure
+          JAXGSA_ENGINE_TAG=${{ matrix.tag }} uv build --wheel --out-dir dist
+          uv build --wheel --out-dir dist-pure
+      - name: Check the files of the wheel and show their sizes
+        run: |
+          uv run --no-project python engines/rust/check_wheel.py dist ${{ matrix.tag }} ${{ matrix.engines }}
+          uv run --no-project python engines/rust/check_wheel.py dist-pure any
+      # A new environment, because the first one has jaxgsa from the checkout. All later steps use it.
+      - name: Install the wheel beside the test tools
+        run: |
+          echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/wheel-env" >> "$GITHUB_ENV"
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/wheel-env"
+          uv sync --locked --extra dev --no-install-project
+          uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --no-deps --find-links dist jaxgsa
+      - name: Run the engines of the wheel
+        run: uv run --no-sync python engines/rust/wheel_smoke.py ${{ matrix.engines }}
+      # The tests of both engines skip where Blood is not built.
+      - name: Test the wheel
+        run: uv run --no-sync pytest -q tests/test_engines.py tests/test_both_engines.py
+      # The image has glibc 2.28, the oldest that is maintained.
+      - name: Use the wheel on an old Linux
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
+            /opt/python/cp312-cp312/bin/pip install -q /repo/$(ls dist/*.whl) &&
+            /opt/python/cp312-cp312/bin/python /repo/engines/rust/wheel_smoke.py rust"
+
+  # The WebAssembly module for the studio. Nothing uploads it.
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24  # reads TypeScript without a build step
+      - name: Lint
+        run: cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
+        working-directory: engines/rust
+      - name: Check the types of the TypeScript code
+        run: npx --yes --package typescript@5.9.3 tsc --noEmit -p engines/rust/web/tsconfig.json
+      - name: Check the module in the repository
+        run: node engines/rust/web/test/check.mjs
+      # Another release of Rust can give another file, so a difference is not an error.
+      - name: Build the module
+        run: |
+          uv run --script engines/rust/web/build.py
+          git diff --stat -- engines/rust/web/wasm
+      # It prints the size of the module, its imports and its exports.
+      - name: Check the new module
+        run: node engines/rust/web/test/check.mjs

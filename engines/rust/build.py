@@ -1,5 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
+# dependencies = ["cargo-zigbuild==0.25.1", "ziglang==0.17.1"]
 # ///
 """Build the Rust kernels and put the library where jaxgsa loads it.
 
@@ -9,6 +10,9 @@ Without a target it builds for this computer. The targets for Linux and Windows 
 OPENBLAS_WHEELS. They also fetch the SciPy OpenBLAS wheel and copy its shared library next to the
 engine, which loads it from there. `uv` must be on PATH for that step. The licences go to the
 `licenses` folder next to the library.
+
+Zig links the Linux library, because it brings the C library stubs of an old glibc. The result then
+does not depend on the computer that builds it.
 """
 
 import os
@@ -17,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from importlib.util import find_spec
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +56,8 @@ OPENBLAS_FILES = {
     "linux": ("libscipy_openblas.so", "libscipy_openblas.so"),
     "windows": ("scipy_openblas.dll", "scipy_openblas.lib"),
 }
+# The oldest glibc that the Linux library runs on, as in the wheel's tag manylinux_2_27.
+GLIBC = "2.27"
 # The import library of Windows is only for the linker, so it stays out of the package.
 IMPORT_DIR = HERE / "target/openblas"
 
@@ -100,13 +107,17 @@ def add_openblas(target: str, system: str) -> Path:
 
 
 def copy_licences(system: str) -> None:
-    """Copy the licences of the engine and of its OpenBLAS, if it has one, next to the library."""
+    """Copy the licences of the engine, of its OpenBLAS and of Zig next to the library."""
     folder = LIB_DIR / "licenses"
     shutil.rmtree(folder, ignore_errors=True)  # a build for another system can have left more
     folder.mkdir()
     shutil.copy2(HERE / "LICENSE", folder / "Rust-engine-LICENSE.txt")
     if system != "macos":
         shutil.copy2(HERE / "licenses/OpenBLAS-LICENSE.txt", folder)
+    if system == "linux":
+        zig = find_spec("ziglang")
+        assert zig is not None and zig.origin is not None
+        shutil.copy2(Path(zig.origin).with_name("LICENSE"), folder / "Zig-LICENSE.txt")
 
 
 def host_target() -> str:
@@ -146,6 +157,8 @@ def main() -> None:
     name = LIBRARIES[system]
     LIB_DIR.mkdir(parents=True, exist_ok=True)
 
+    if system == "linux":
+        target = target or host_target()
     # Fetch OpenBLAS before cargo builds, because build.rs links against it.
     if system != "macos":
         openblas_target = target or host_target()
@@ -153,9 +166,10 @@ def main() -> None:
             sys.exit(f"no OpenBLAS for {openblas_target}; use one of {', '.join(OPENBLAS_WHEELS)}")
         env["JAXGSA_OPENBLAS_DIR"] = str(add_openblas(openblas_target, system))
 
-    cmd = [cargo, "build", "--release", "--manifest-path", str(HERE / "Cargo.toml")]
+    cmd = [cargo, "zigbuild" if system == "linux" else "build", "--locked", "--release"]
+    cmd += ["--manifest-path", str(HERE / "Cargo.toml")]
     if target:
-        cmd += ["--target", target]
+        cmd += ["--target", f"{target}.{GLIBC}" if system == "linux" else target]
     subprocess.run(cmd, check=True, env=env, cwd=HERE)
     base = HERE / "target" / (f"{target}/" if target else "")
     built = base / "release" / name

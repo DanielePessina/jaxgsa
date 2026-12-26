@@ -1,7 +1,7 @@
 """The Rust engine, for ``engine="rust"``.
 
-No wheel brings its library, so this import fails until ``engines/rust/build.py`` has built it in a
-source checkout.
+The wheel of this platform can bring its library; otherwise ``engines/rust/build.py`` builds it in
+a source checkout.
 """
 
 from pathlib import Path

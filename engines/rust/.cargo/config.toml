@@ -9,3 +9,7 @@ rustflags = ["-C", "target-cpu=haswell"]
 
 [target.aarch64-unknown-linux-gnu]
 rustflags = ["-C", "target-cpu=neoverse-n1"]
+
+# The Blood module of the studio needs the same instructions, so this asks for no newer browser.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128", "-C", "strip=symbols"]

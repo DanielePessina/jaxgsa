@@ -1,4 +1,4 @@
-"""Put the compiled engine in a wheel of jaxgsa, if ``build.py`` asks for it."""
+"""Put the compiled engines in a wheel of jaxgsa, if ``JAXGSA_ENGINE_TAG`` asks for it."""
 
 import os
 from pathlib import Path
@@ -6,11 +6,45 @@ from typing import Any
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-ENGINE = "jaxgsa/_engines/blood"
+PACKAGE = "jaxgsa/_engines"
+# Each engine and the folder that its build script fills with licences.
+LICENCES = {"blood": "engines/blood/licenses", "rust": "src/jaxgsa/_engines/rust/licenses"}
+# The suffix of a library, by the first part of the platform tag.
+SUFFIXES = {"macosx": ".dylib", "manylinux": ".so", "win": ".dll"}
+
+
+def engine_files(root: Path, tag: str) -> dict[str, str]:
+    """Return the files of every engine that is built for a platform.
+
+    Args:
+        root: Folder of the repository.
+        tag: Platform tag of the wheel, such as ``macosx_15_0_arm64``.
+
+    Returns:
+        The place in the wheel of each library and licence, by its path.
+
+    Raises:
+        ValueError: If no engine is built, or if one has no licences.
+    """
+    suffix = SUFFIXES[tag.split("_")[0]]
+    files = {}
+    for engine, folder in LICENCES.items():
+        libraries = list((root / "src" / PACKAGE / engine).glob(f"*{suffix}"))
+        # The folder can also hold a copy of OpenBLAS, which is no engine by itself.
+        if not any(f"jaxgsa_{engine}" in path.name for path in libraries):
+            continue
+        licences = list((root / folder).glob("*"))
+        if not licences:
+            raise ValueError(f"the engine {engine!r} has no licences in {folder}")
+        files |= {str(path): f"{PACKAGE}/{engine}/{path.name}" for path in libraries}
+        files |= {str(path): f"{PACKAGE}/{engine}/licenses/{path.name}" for path in licences}
+    if not files:
+        raise ValueError(f"no compiled engine for {tag} in src/{PACKAGE}")
+    return files
 
 
 class CompiledEngine(BuildHookInterface):
-    """Add the library, its licences and the platform tag to a wheel.
+    """Add the libraries, their licences and the platform tag to a wheel.
 
     Every other build, such as ``uv build`` or ``uv sync``, gives the pure
     Python package and needs no compiler.
@@ -28,11 +62,4 @@ class CompiledEngine(BuildHookInterface):
             return
         build_data["pure_python"] = False
         build_data["tag"] = f"py3-none-{tag}"
-        root = Path(self.root)
-        libraries = [p for p in (root / "src" / ENGINE).iterdir() if p.suffix in {".so", ".dylib"}]
-        licences = [*(root / "engines/blood/licenses").iterdir()]
-        assert libraries and licences
-        for path in libraries:
-            build_data["force_include"][str(path)] = f"{ENGINE}/{path.name}"
-        for path in licences:
-            build_data["force_include"][str(path)] = f"{ENGINE}/licenses/{path.name}"
+        build_data["force_include"].update(engine_files(Path(self.root), tag))

@@ -47,9 +47,13 @@ the shared library next to the engine, which needs it there at run time, and its
 `licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
 
 On every system, `src/jaxgsa/_engines/rust/licenses` gets the licence of the engine and of the
-OpenBLAS copy, if there is one. Git ignores the build output.
+OpenBLAS copy, if there is one. On Linux it also gets the licence of Zig. Git ignores the build
+output.
 
-To run `cargo build` directly, set `JAXGSA_OPENBLAS_DIR` to the folder of the file to link.
+`build.py` links the Linux library with Zig (`cargo zigbuild`), so that it runs on glibc 2.27 and
+newer. It gets Zig from PyPI.
+
+To run `cargo build` directly on Linux or Windows, set `JAXGSA_OPENBLAS_DIR` to the folder of the file to link.
 
 An older processor gets an `ImportError` that names the missing features. On Linux the loader
 reads `/proc/cpuinfo` before it loads the library. On Windows it loads the library and calls
@@ -57,12 +61,51 @@ reads `/proc/cpuinfo` before it loads the library. On Windows it loads the libra
 
 `.github/workflows/rust-engine.yml` builds and tests all four.
 
+## Wheel
+
+No wheel on PyPI has this engine. To build one, set the platform tag. The wheel then gets every
+engine that is built for that system:
+
+```sh
+JAXGSA_ENGINE_TAG=macosx_15_0_arm64 uv build --wheel --out-dir dist
+python engines/rust/check_wheel.py dist macosx_15_0_arm64 rust       # files and sizes
+```
+
+The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`. If the Blood
+engine is built too, name both engines: `blood rust`. `engines/blood/hatch_build.py` selects the
+files. `wheel_smoke.py` runs the engines of an installed wheel.
+
+## WebAssembly module for the studio
+
+`web/` holds the kernels that the jaxgsa studio calls, as one WebAssembly file, and the TypeScript
+functions around it. The file has the same exports as the module of the Blood engine, and
+`web/src/index.ts` has the same functions as `engines/blood/web/src/index.ts`, with `initRust` in
+place of `initBlood`. The module works in float64 on one thread and imports nothing.
+
+```bash
+rustup target add wasm32-unknown-unknown      # once
+uv run --script engines/rust/web/build.py     # writes web/wasm/
+node engines/rust/web/test/check.mjs          # Node 24 or newer
+```
+
+The check compares the module with the pinned results of Python and with the Blood module.
+
+There is no BLAS or LAPACK for WebAssembly, so `src/dense.rs` does that work there in plain Rust.
+`cargo test --release` compares it with the libraries of the platform. On Linux and Windows, run
+`build.py` first, because it fetches OpenBLAS.
+
+`web/wasm/` also holds the licences of the engine and of the Rust standard library. The module holds
+no code of another package: it does not use rayon.
+
 ## Layout
 
 | File | Contents |
 |---|---|
 | `src/real.rs` | The scalar trait (`f32`/`f64`), with the constants each precision uses |
 | `src/blas.rs` | The BLAS and LAPACK calls: Accelerate on macOS, OpenBLAS on Linux and Windows |
+| `src/dense.rs` | The same routines in plain Rust, for WebAssembly |
+| `src/web.rs` | The exports for the studio only: memory, Morris, Kucherenko, eFAST and the surrogate |
+| `src/surrogate.rs` | The polynomial chaos fit of the studio, with its refits |
 | `src/cpu.rs` | The processor check that the Windows loader calls |
 | `src/alloc.rs` | Fallible allocations for user-sized buffers |
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |

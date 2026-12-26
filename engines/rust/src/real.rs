@@ -44,6 +44,7 @@ pub trait Real:
     fn ln(self) -> Self;
     fn exp(self) -> Self;
     fn powf(self, e: f64) -> Self;
+    /// `self a + b`, rounded once where the processor can.
     fn mul_add(self, a: Self, b: Self) -> Self;
     fn is_nan(self) -> bool;
     fn is_finite(self) -> bool;
@@ -55,6 +56,7 @@ pub trait Real:
     fn min_nan(self, o: Self) -> Self;
     fn clamp(self, lo: Self, hi: Self) -> Self;
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_gemm(
         order: i32,
@@ -72,6 +74,7 @@ pub trait Real:
         c: *mut Self,
         ldc: i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_syrk(
         order: i32,
@@ -86,6 +89,7 @@ pub trait Real:
         c: *mut Self,
         ldc: i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_trsm(
         order: i32,
@@ -101,6 +105,7 @@ pub trait Real:
         b: *mut Self,
         ldb: i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_trmm(
         order: i32,
@@ -116,6 +121,7 @@ pub trait Real:
         b: *mut Self,
         ldb: i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     unsafe fn lapack_potrf(
         uplo: *const u8,
         n: *const i32,
@@ -123,6 +129,7 @@ pub trait Real:
         lda: *const i32,
         info: *mut i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_geqrf(
         rows: *const i32,
@@ -134,6 +141,7 @@ pub trait Real:
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_ormqr(
         side: *const u8,
@@ -150,6 +158,7 @@ pub trait Real:
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg(not(target_arch = "wasm32"))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_orgqr(
         rows: *const i32,
@@ -241,7 +250,12 @@ macro_rules! impl_real {
 
             #[inline]
             fn mul_add(self, a: Self, b: Self) -> Self {
-                <$t>::mul_add(self, a, b)
+                // WebAssembly has no instruction for this, and the replacement in software is slow.
+                if cfg!(target_arch = "wasm32") {
+                    self * a + b
+                } else {
+                    <$t>::mul_add(self, a, b)
+                }
             }
 
             #[inline]
@@ -297,6 +311,7 @@ macro_rules! impl_real {
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_gemm(
                 order: i32,
@@ -319,6 +334,7 @@ macro_rules! impl_real {
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_syrk(
                 order: i32,
@@ -336,6 +352,7 @@ macro_rules! impl_real {
                 unsafe { crate::blas::$syrk(order, uplo, trans, n, k, alpha, a, lda, beta, c, ldc) }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_trsm(
                 order: i32,
@@ -356,6 +373,7 @@ macro_rules! impl_real {
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_trmm(
                 order: i32,
@@ -376,6 +394,7 @@ macro_rules! impl_real {
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             unsafe fn lapack_potrf(
                 uplo: *const u8,
                 n: *const i32,
@@ -386,6 +405,7 @@ macro_rules! impl_real {
                 unsafe { crate::blas::$potrf(uplo, n, a, lda, info) }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_geqrf(
                 rows: *const i32,
@@ -400,6 +420,7 @@ macro_rules! impl_real {
                 unsafe { crate::blas::$geqrf(rows, cols, a, lda, tau, work, lwork, info) }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_ormqr(
                 side: *const u8,
@@ -423,6 +444,7 @@ macro_rules! impl_real {
                 }
             }
 
+            #[cfg(not(target_arch = "wasm32"))]
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_orgqr(
                 rows: *const i32,

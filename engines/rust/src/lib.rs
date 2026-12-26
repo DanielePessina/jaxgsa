@@ -4,14 +4,20 @@
 //! Each C export is `unsafe` because it reads raw caller pointers; the Python loader passes NumPy
 //! buffers valid for the stated lengths, and all other callers must do the same.
 #![allow(clippy::missing_safety_doc)]
+// The WebAssembly module for the studio exports only what the studio calls: four of the kernels here
+// and those in web.rs. The rest of the engine then has no caller.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_macros))]
 
 mod alloc;
+#[cfg(not(target_arch = "wasm32"))]
 mod blas;
 mod boot;
 mod borgonovo;
 mod classes;
 #[cfg(target_arch = "x86_64")]
 mod cpu;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dense;
 mod design;
 mod efast;
 mod hdmr;
@@ -33,11 +39,19 @@ mod rng;
 mod rows;
 mod scan;
 mod series;
+#[cfg(target_arch = "wasm32")]
+mod surrogate;
 mod vector;
 mod vkoga;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+#[cfg(target_arch = "wasm32")]
+use dense as blas;
 
 use std::cell::Cell;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::rng::random_word;
 
 thread_local! {
@@ -45,6 +59,7 @@ thread_local! {
 }
 
 /// The trap code of the last call on this thread. 0 means no trap.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub extern "C" fn blood_last_trap_code() -> i32 {
     LAST_TRAP.with(|c| c.get())
@@ -115,7 +130,9 @@ macro_rules! scan_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 scan_export!(gsa_scan, f64);
+#[cfg(not(target_arch = "wasm32"))]
 scan_export!(gsa32_scan, f32);
 
 macro_rules! point_export {
@@ -146,6 +163,7 @@ macro_rules! point_export {
 }
 
 point_export!(gsa_point, f64);
+#[cfg(not(target_arch = "wasm32"))]
 point_export!(gsa32_point, f32);
 
 macro_rules! bootstrap_export {
@@ -185,7 +203,9 @@ macro_rules! bootstrap_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 bootstrap_export!(gsa_bootstrap, f64);
+#[cfg(not(target_arch = "wasm32"))]
 bootstrap_export!(gsa32_bootstrap, f32);
 
 macro_rules! draws_export {
@@ -220,6 +240,7 @@ macro_rules! draws_export {
 }
 
 draws_export!(gsa_draws, f64);
+#[cfg(not(target_arch = "wasm32"))]
 draws_export!(gsa32_draws, f32);
 
 macro_rules! intervals_export {
@@ -247,10 +268,13 @@ macro_rules! intervals_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 intervals_export!(gsa_intervals, f64);
+#[cfg(not(target_arch = "wasm32"))]
 intervals_export!(gsa32_intervals, f32);
 
 /// Draws the resamples `first..first + r`, `keep` rows out of `n` each, into `out`, `(r, keep)`.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_rows(
@@ -277,6 +301,7 @@ pub unsafe extern "C" fn gsa_rows(
 }
 
 /// Writes the seed of an independent stream for each number from 0.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
     guard(|| unsafe {
@@ -289,6 +314,7 @@ pub unsafe extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> 
 }
 
 /// Splits each resample into classes of equal size by each input.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_classes(
@@ -315,6 +341,7 @@ pub unsafe extern "C" fn gsa_classes(
 }
 
 /// Puts each value in the class between two of the ascending edges.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn gsa_bins(
     u: *const f64,
@@ -386,9 +413,11 @@ macro_rules! borgonovo_export {
 }
 
 borgonovo_export!(gsa_borgonovo, f64);
+#[cfg(not(target_arch = "wasm32"))]
 borgonovo_export!(gsa32_borgonovo, f32);
 
 /// The Morris measures on resamples of the trajectories.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_morris(
@@ -454,6 +483,7 @@ pub unsafe extern "C" fn gsa_pawn(
 }
 
 /// The rank estimates of the first-order indices on samples of rows.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_rank(
@@ -483,6 +513,7 @@ pub unsafe extern "C" fn gsa_rank(
 }
 
 /// The entropic transport cost of a point cloud onto each class, by Sinkhorn's iteration.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_ot(
@@ -531,6 +562,7 @@ pub unsafe extern "C" fn gsa_ot(
 }
 
 /// The transport indices of each output, by joining equal quantiles.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_ot1d(
@@ -563,6 +595,7 @@ pub unsafe extern "C" fn gsa_ot1d(
 }
 
 /// The eFAST indices of every search curve.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_efast(
@@ -592,6 +625,7 @@ pub unsafe extern "C" fn gsa_efast(
 }
 
 /// The HSIC of each output with each input, the permutation counts and the total-index values.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hsic(
@@ -625,6 +659,7 @@ pub unsafe extern "C" fn gsa_hsic(
 }
 
 /// Which variables hold mostly near-equal values.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 pub unsafe extern "C" fn gsa_near_ties(
     x: *const f64,
@@ -645,6 +680,7 @@ pub unsafe extern "C" fn gsa_near_ties(
 }
 
 /// The held-out squared errors of the VKOGA grid.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_vkoga_cv(
@@ -687,6 +723,7 @@ pub unsafe extern "C" fn gsa_vkoga_cv(
 }
 
 /// The VKOGA surrogate at the rows of `u`, or its means over groups of rows.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_vkoga_eval(
@@ -719,6 +756,7 @@ pub unsafe extern "C" fn gsa_vkoga_eval(
 }
 
 /// Fits the VKOGA surrogate: its centres and their coefficients.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_vkoga_fit(
@@ -789,7 +827,9 @@ macro_rules! basis_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 basis_export!(gsa_basis, f64);
+#[cfg(not(target_arch = "wasm32"))]
 basis_export!(gsa32_basis, f32);
 
 macro_rules! pce_export {
@@ -836,7 +876,9 @@ macro_rules! pce_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pce_export!(gsa_pce, f64);
+#[cfg(not(target_arch = "wasm32"))]
 pce_export!(gsa32_pce, f32);
 
 macro_rules! pce_fit_export {
@@ -886,10 +928,13 @@ macro_rules! pce_fit_export {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pce_fit_export!(gsa_pce_fit, f64);
+#[cfg(not(target_arch = "wasm32"))]
 pce_fit_export!(gsa32_pce_fit, f32);
 
 /// Fits an HDMR expansion of order 1 or 2 on row resamples.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr(
@@ -925,6 +970,7 @@ pub unsafe extern "C" fn gsa_hdmr(
 }
 
 /// The B-spline bases of every row.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_basis(
@@ -948,6 +994,7 @@ pub unsafe extern "C" fn gsa_hdmr_basis(
 }
 
 /// Fits an HDMR expansion on the full sample.
+#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_fit(
