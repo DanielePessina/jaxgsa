@@ -13,7 +13,7 @@ need no compiler.
 
 | Platform | Needs |
 |---|---|
-| macOS on Apple silicon | macOS 11. It is tested on macOS 15 only |
+| macOS on Apple silicon | macOS 15 |
 | Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
 

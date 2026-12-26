@@ -18,7 +18,7 @@ LINUX_LICENCES = BLOOD_LICENCES | {"OpenBLAS-LICENSE.txt", "Zig-LICENSE.txt"}
 # What each wheel has more than the pure one: libraries and licences.
 WHEELS: dict[str, tuple[set[str], set[str]]] = {
     "any": (set(), set()),
-    "macosx_11_0_arm64": (MACOS, BLOOD_LICENCES),
+    "macosx_15_0_arm64": (MACOS, BLOOD_LICENCES),
     "manylinux_2_27_x86_64": (LINUX, LINUX_LICENCES),
     "manylinux_2_27_aarch64": (LINUX, LINUX_LICENCES),
 }
