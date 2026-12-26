@@ -1,122 +1,166 @@
 //! The PAWN kernel: the largest gap between the distribution of the output and its distribution in
 //! each class of each input, on the sample and on resamples of its rows.
 //!
-//! The rows are sorted by output once. A resample is then one pass over that order, each row
-//! counted as often as it was drawn. Between two points of a class the overall distribution only
-//! rises, so the largest gap of a class is next to one of its own points, and no other place needs
-//! a look.
+//! The rows are sorted by output once, and then listed class by class. One pass over the rows of a
+//! class gives its largest gap, each row counted as often as it was drawn. Between two points of a
+//! class the overall distribution only rises, so the largest gap is next to one of its own points,
+//! and no other place needs a look. The pass takes the same steps for every resample, so it takes a
+//! few of them together, as one short vector.
 
 use crate::order::sorted_places;
 use crate::par;
 use crate::rows::sum_of;
+use crate::vector::Vector;
 
 /// Statistics over the classes, as the Python side passes them. Any other number is the mean.
 const MEDIAN: u64 = 0;
 const LARGEST: u64 = 1;
-/// Most output slices whose sorted rows are in memory at a time, and most class numbers they may
+/// Most output slices whose sorted rows are in memory at a time, and most places in classes they may
 /// hold together: 2^27, or 512 MiB.
 const SLICES: usize = 32;
 const HELD: usize = 1 << 27;
-/// From this many resamples on, each core takes whole resamples; below it, output slices.
-const RESAMPLES: usize = 4;
+/// Resamples that one pass over the rows takes together.
+const LANES: usize = 8;
 
-/// The rows in ascending order of one output, NaN last.
-struct Ladder {
-    rows: Vec<usize>,
-    /// The class of each of these rows for each input, `(d, n)`.
-    class: Vec<i32>,
-    /// Where each group of equal outputs ends; empty when no two outputs are equal.
+/// The classes of the rows, the same for every output.
+struct Classes<'a> {
+    /// The class of each row for each input, `(d, n)`. The last class holds the rows of none.
+    of: &'a [i32],
+    /// The rows of the sample in each class and the classes before it, `(d, wide)`.
     ends: Vec<usize>,
+    n: usize,
+    wide: usize,
 }
 
-fn ladder_of(y: &[f64], class: &[i32]) -> Ladder {
-    let n = y.len();
-    let sorted = sorted_places(y.iter().copied());
-    // NaN differs from itself, so each NaN is a group of its own.
-    let mut ends: Vec<usize> = (1..n).filter(|&j| sorted[j].0 != sorted[j - 1].0).collect();
-    ends.push(n);
-    if ends.len() == n {
-        ends.clear();
+fn classes_of(class: &[i32], n: usize, wide: usize) -> Classes<'_> {
+    let mut ends = crate::alloc::filled(class.len() / n * wide, 0);
+    for (own, by_input) in ends.chunks_exact_mut(wide).zip(class.chunks_exact(n)) {
+        for &c in by_input {
+            own[c as usize] += 1;
+        }
+        let mut sum = 0;
+        for end in own {
+            sum += *end;
+            *end = sum;
+        }
     }
-    let rows: Vec<usize> = sorted.into_iter().map(|(_, i)| i).collect();
-    let mut own = Vec::with_capacity(class.len());
-    for by_input in class.chunks_exact(n) {
-        own.extend(rows.iter().map(|&i| by_input[i]));
+    Classes {
+        of: class,
+        ends,
+        n,
+        wide,
+    }
+}
+
+/// The rows in ascending order of one output, NaN last. A place is a position in this order.
+struct Ladder {
+    rows: Vec<u32>,
+    /// Where the group of equal outputs of each place starts, and where it ends.
+    group: Vec<(u32, u32)>,
+    /// The places of each class of each input, `(d, n)`: class after class, each in order.
+    places: Vec<u32>,
+}
+
+fn ladder_of(y: &[f64], classes: &Classes) -> Ladder {
+    let Classes { of, n, wide, .. } = *classes;
+    let sorted = sorted_places(y.iter().copied());
+    let mut group = Vec::with_capacity(n);
+    // NaN differs from itself, so each NaN is a group of its own.
+    for equal in sorted.chunk_by(|a, b| a.0 == b.0) {
+        let start = group.len();
+        let ends = (start as u32, (start + equal.len()) as u32);
+        group.resize(start + equal.len(), ends);
+    }
+    let rows: Vec<u32> = sorted.into_iter().map(|(_, i)| i as u32).collect();
+    let mut places = crate::alloc::filled(of.len(), 0);
+    let mut next = Vec::with_capacity(wide);
+    let inputs = of.chunks_exact(n).zip(classes.ends.chunks_exact(wide));
+    for (own, (by_input, ends)) in places.chunks_exact_mut(n).zip(inputs) {
+        next.clear();
+        next.push(0);
+        next.extend_from_slice(&ends[..wide - 1]);
+        for (place, &i) in rows.iter().enumerate() {
+            let at = &mut next[by_input[i as usize] as usize];
+            own[*at] = place as u32;
+            *at += 1;
+        }
     }
     Ladder {
         rows,
-        class: own,
-        ends,
+        group,
+        places,
     }
 }
 
-/// A resample: how often it holds each row, and the rows it holds of each class, `(d, wide)`.
-struct Draw {
-    counts: Vec<i64>,
-    sizes: Vec<i64>,
+/// `L` resamples: how often they hold each row, and the rows they hold of each class, `(d, wide)`.
+struct Draws<const L: usize> {
+    counts: Vec<[i32; L]>,
+    sizes: Vec<[i32; L]>,
 }
 
-fn draw_of(rows: &[i32], class: &[i32], d: usize, wide: usize) -> Draw {
-    let n = rows.len();
-    let mut counts = crate::alloc::filled(n, 0);
-    for &i in rows {
-        counts[i as usize] += 1;
+/// `a + b`. A sum of draws is at most `n`, so it always fits.
+#[inline(always)]
+fn sum<const L: usize>(a: [i32; L], b: [i32; L]) -> [i32; L] {
+    std::array::from_fn(|k| a[k].wrapping_add(b[k]))
+}
+
+#[inline(always)]
+fn real<const L: usize>(x: [i32; L]) -> [f64; L] {
+    x.map(f64::from)
+}
+
+fn draws_of<const L: usize>(rows: &[i32], classes: &Classes) -> Draws<L> {
+    let Classes { of, n, wide, .. } = *classes;
+    let mut counts = crate::alloc::filled(n, [0; L]);
+    for (k, own) in rows.chunks_exact(n).enumerate() {
+        for &i in own {
+            counts[i as usize][k] += 1;
+        }
     }
-    let mut sizes = crate::alloc::filled(d * wide, 0);
-    for (own, by_input) in sizes.chunks_exact_mut(wide).zip(class.chunks_exact(n)) {
+    let mut sizes = crate::alloc::filled(classes.ends.len(), [0; L]);
+    for (own, by_input) in sizes.chunks_exact_mut(wide).zip(of.chunks_exact(n)) {
         for (&c, &count) in by_input.iter().zip(&counts) {
-            own[c as usize] += count;
+            let size = &mut own[c as usize];
+            *size = sum(*size, count);
         }
     }
-    Draw { counts, sizes }
+    Draws { counts, sizes }
 }
 
-/// The largest gap of every class of one input, times `n` and the size of the class.
+/// The largest gap of one class with `size` draws, times `n` and `size`.
 ///
-/// `counts` and `class` are in the order of the output. With `at` rows so far, `below` of them in
-/// the class, the gap is `|at size - below n|`, an exact integer.
-fn gaps(
-    counts: &[i64],
-    class: &[i32],
-    ends: &[usize],
-    sizes: &[i64],
-    below: &mut [i64],
-    out: &mut [i64],
-) {
-    let n = counts.len() as i64;
-    below.fill(0);
-    out.fill(0);
-    let mut at = 0;
-    if ends.is_empty() {
-        // A row that was not drawn changes nothing, and a look at it does no harm.
-        for (&c, &count) in class.iter().zip(counts) {
-            let c = c as usize;
-            let size = sizes[c];
-            let gap = at * size - below[c] * n;
-            let after = gap + count * (size - n);
-            out[c] = out[c].max(gap.abs()).max(after.abs());
-            below[c] += count;
-            at += count;
+/// `below` has the draws of all rows before each place. With `own` of them in the class, the gap is
+/// `|below size - own n|`. This is a whole number, and exact below 2^53. Without
+/// the bars it falls at a place of the class and rises between two of them. So its highest value is
+/// just before a group of equal outputs, and its lowest just after one. Inside a group with several
+/// rows of the class, `own` is too large for a value before the group and too small for one after
+/// it. Such a value is less extreme than the right one, so it changes nothing.
+fn gap<const L: usize>(
+    below: &[[i32; L]],
+    group: &[(u32, u32)],
+    places: &[u32],
+    size: [f64; L],
+) -> [f64; L] {
+    let n = [group.len() as f64; L];
+    let mut own_n = [0.0; L];
+    let (mut high, mut low) = ([0.0; L], [0.0; L]);
+    for &place in places {
+        let place = place as usize;
+        let (start, end) = group[place];
+        let before = real(below[start as usize]).mul(size).sub(own_n);
+        let drawn = real(below[place + 1]).sub(real(below[place]));
+        own_n = own_n.add(drawn.mul(n));
+        let after = real(below[end as usize]).mul(size).sub(own_n);
+        for k in 0..L {
+            high[k] = if before[k] > high[k] {
+                before[k]
+            } else {
+                high[k]
+            };
+            low[k] = if after[k] < low[k] { after[k] } else { low[k] };
         }
-        return;
     }
-    let mut start = 0;
-    for &stop in ends {
-        let group = &class[start..stop];
-        for &c in group {
-            let c = c as usize;
-            out[c] = out[c].max((at * sizes[c] - below[c] * n).abs());
-        }
-        for (&c, &count) in group.iter().zip(&counts[start..stop]) {
-            below[c as usize] += count;
-            at += count;
-        }
-        for &c in group {
-            let c = c as usize;
-            out[c] = out[c].max((at * sizes[c] - below[c] * n).abs());
-        }
-        start = stop;
-    }
+    std::array::from_fn(|k| high[k].max(-low[k]))
 }
 
 /// The statistic of the values in `x`, which it may reorder. NaN when there are none.
@@ -139,27 +183,70 @@ fn summary(x: &mut [f64], statistic: u64) -> f64 {
     }
 }
 
-/// The PAWN index of every input for one output and one resample.
-fn pawn_indices(ladder: &Ladder, draw: &Draw, wide: usize, statistic: u64, out: &mut [f64]) {
-    let n = ladder.rows.len();
-    let counts: Vec<i64> = ladder.rows.iter().map(|&i| draw.counts[i]).collect();
-    let mut below = crate::alloc::filled(wide, 0);
-    let mut most = crate::alloc::filled(wide, 0);
-    let mut valid = Vec::new();
+/// The PAWN index of every input for one output and `L` resamples.
+fn pawn_indices<const L: usize>(
+    ladder: &Ladder,
+    draws: &Draws<L>,
+    classes: &Classes,
+    statistic: u64,
+) -> Vec<[f64; L]> {
+    let Classes { n, wide, .. } = *classes;
+    let mut below = Vec::with_capacity(n + 1);
+    let mut so_far = [0; L];
+    below.push(so_far);
+    for &i in &ladder.rows {
+        so_far = sum(so_far, draws.counts[i as usize]);
+        below.push(so_far);
+    }
+    let mut gaps = Vec::with_capacity(wide - 1);
+    let mut valid = Vec::with_capacity(wide - 1);
     let inputs = ladder
-        .class
+        .places
         .chunks_exact(n)
-        .zip(draw.sizes.chunks_exact(wide));
-    for (index, (class, sizes)) in out.iter_mut().zip(inputs) {
-        gaps(&counts, class, &ladder.ends, sizes, &mut below, &mut most);
-        valid.clear();
-        // The last class holds the rows that belong to none.
-        for (&gap, &size) in most.iter().zip(sizes).take(wide - 1) {
-            if size >= 2 {
-                valid.push(gap as f64 / (n as i64 * size) as f64);
+        .zip(classes.ends.chunks_exact(wide))
+        .zip(draws.sizes.chunks_exact(wide));
+    inputs
+        .map(|((places, ends), sizes)| {
+            gaps.clear();
+            let mut start = 0;
+            for (&end, &size) in ends.iter().zip(sizes).take(wide - 1) {
+                gaps.push(gap(&below, &ladder.group, &places[start..end], real(size)));
+                start = end;
+            }
+            std::array::from_fn(|k| {
+                valid.clear();
+                for (gap, size) in gaps.iter().zip(sizes) {
+                    if size[k] >= 2 {
+                        valid.push(gap[k] / (n as f64 * f64::from(size[k])));
+                    }
+                }
+                summary(&mut valid, statistic)
+            })
+        })
+        .collect()
+}
+
+/// Fills `out`, `(r, s, d)`, for the resamples in `rows`, at most `L`, and the outputs from `first`
+/// on.
+fn fill<const L: usize>(
+    ladders: &[Ladder],
+    rows: &[i32],
+    classes: &Classes,
+    statistic: u64,
+    first: usize,
+    out: &mut [f64],
+) {
+    let draws = draws_of::<L>(rows, classes);
+    let found = par::map(ladders, |ladder| {
+        pawn_indices(ladder, &draws, classes, statistic)
+    });
+    let (d, r) = (classes.of.len() / classes.n, rows.len() / classes.n);
+    for (k, own) in out.chunks_exact_mut(out.len() / r).enumerate() {
+        for (to, from) in own[first * d..].chunks_exact_mut(d).zip(&found) {
+            for (index, by_input) in to.iter_mut().zip(from) {
+                *index = by_input[k];
             }
         }
-        *index = summary(&mut valid, statistic);
     }
 }
 
@@ -176,10 +263,11 @@ pub fn pawn(
     statistic: u64,
     out: &mut [f64],
 ) -> i32 {
-    // A class number is an i32, so `classes` must fit in one.
+    // The numbers of classes and rows are i32, so `classes` and `n` must fit in one.
     if n == 0
         || class.is_empty()
         || classes > i32::MAX as usize
+        || n > i32::MAX as usize
         || !y.len().is_multiple_of(n)
         || !class.len().is_multiple_of(n)
         || !rows.len().is_multiple_of(n)
@@ -200,26 +288,19 @@ pub fn pawn(
     if total == 0 {
         return 0;
     }
+    let classes = classes_of(class, n, wide);
     let many = (HELD / class.len()).clamp(1, SLICES);
     for first in (0..s).step_by(many) {
         let slices: Vec<usize> = (first..(first + many).min(s)).collect();
-        let ladders = par::map(&slices, |&t| ladder_of(&y[t * n..(t + 1) * n], class));
-        let block = first * d..(first + slices.len()) * d;
-        if r >= RESAMPLES {
-            par::for_each_chunk(out, s * d, |at, own| {
-                let draw = draw_of(&rows[at * n..(at + 1) * n], class, d, wide);
-                for (ladder, part) in ladders.iter().zip(own[block.clone()].chunks_exact_mut(d)) {
-                    pawn_indices(ladder, &draw, wide, statistic, part);
-                }
-            });
-        } else {
-            for (own, rows) in out.chunks_exact_mut(s * d).zip(rows.chunks_exact(n)) {
-                let draw = draw_of(rows, class, d, wide);
-                par::for_each_chunk(&mut own[block.clone()], d, |t, part| {
-                    pawn_indices(&ladders[t], &draw, wide, statistic, part);
-                });
+        let ladders = par::map(&slices, |&t| ladder_of(&y[t * n..(t + 1) * n], &classes));
+        par::for_each_chunk(out, LANES * s * d, |at, own| {
+            let rows = &rows[at * LANES * n..][..own.len() / (s * d) * n];
+            if rows.len() == n {
+                fill::<1>(&ladders, rows, &classes, statistic, first, own);
+            } else {
+                fill::<LANES>(&ladders, rows, &classes, statistic, first, own);
             }
-        }
+        });
     }
     0
 }
