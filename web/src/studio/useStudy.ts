@@ -333,7 +333,7 @@ export function useStudy(engine: EngineKey) {
   // The design of an example is there: fill it in, as the button of that name does.
   useEffect(() => {
     if (!view.filling || !design || !recipe || !example) return;
-    const filled = open(readText(filledDesign(example, design), `${example.label} example`), recipe, example);
+    const filled = open(readText(filledDesign(example, design), example.label), recipe, example);
     setView((v) => ({ ...filled, opened: v.opened + 1 }));
   }, [view.filling, design, recipe, example]);
 
@@ -368,7 +368,9 @@ export function useStudy(engine: EngineKey) {
 
       if (!found) return;
 
-      if (found.id === "reactor") show(open(readText(exampleTable(), "Reactor runs"), null, found));
+      if (found.opensAt) setShown(found.opensAt);
+
+      if (found.id === "reactor") show(open(readText(exampleTable(), found.label), null, found));
       else show({ ...BLANK, example: found, filling: true, recipe: exampleRecipe(found) });
     },
     startStudy: (next: DesignRecipe) => show({ ...BLANK, recipe: next }),
@@ -377,7 +379,9 @@ export function useStudy(engine: EngineKey) {
     /** Back to the empty design. */
     emptyRuns: () => recipe && show({ ...BLANK, recipe }),
     fillExample: () => {
-      if (design && example) show(open(readText(filledDesign(example, design), "Example runs"), recipe, example));
+      if (design && example) show(open(readText(filledDesign(example, design), example.label), recipe, example));
+
+      if (example?.opensAt) setShown(example.opensAt);
     },
     fillableBy: example,
     /** Exact indices, only when the outputs came from the unchanged benchmark. */

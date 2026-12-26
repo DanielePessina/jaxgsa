@@ -17,6 +17,8 @@ export interface Example {
   about: string;
   inputs: ProblemRow[];
   outputs: string[];
+  /** The output that shows first, when it is not the first one. */
+  opensAt?: string;
   /** One column per output. */
   evaluate: (design: GeneratedDesign) => Float64Array[];
   /** Exact indices, for the benchmark functions. */
@@ -70,6 +72,8 @@ export const EXAMPLES: Example[] = [
     about: "A pollutant is spilled twice into a channel. Three places, before and after the second spill.",
     inputs: [uniform("M", "7", "13"), uniform("D", "0.02", "0.12"), uniform("L", "0.01", "3"), uniform("tau", "30.01", "30.295")],
     outputs: SPILL_POINTS.map((p) => p.name),
+    // Before the second spill, two of the four inputs have no effect.
+    opensAt: "s0.5_t40",
     evaluate: perRow(SPILL_POINTS.map(({ s, t }) => (x) => spill(x, s, t))),
     reference: null,
   },

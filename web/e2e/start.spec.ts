@@ -51,11 +51,20 @@ for (const name of ["Ishigami", "Linear", "Gaussian linear", "Sobol' G"]) {
   });
 }
 
-for (const [name, outputs] of [["Environmental model", 6], ["Campbell2D", 5]] as const) {
+for (const [name, outputs, first] of [["Environmental model", 6, "s0.5_t40 against"], ["Campbell2D", 5, "y(0, 0) against"]] as const) {
   test(`start: the ${name} example comes with ${outputs} outputs and its description`, async ({ blank, page }) => {
     await blank.example(name);
     await blank.done();
     expect((await blank.methods())[0]).toBe("Sobol");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
+    await expect(page.getByRole("figure", { name: first })).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    const outside = await blank.grid.evaluate((grid) =>
+      [...grid.querySelectorAll("th, td")].flatMap((cell) =>
+        [...cell.querySelectorAll("button, [role=meter] > span:not([role=presentation])")].flatMap((e) => (e.getBoundingClientRect().right > cell.getBoundingClientRect().right - 3 || e.scrollWidth > e.clientWidth + 1 ? [e.textContent] : []))));
+
+    expect(outside, "nothing in the grid runs into the next column").toEqual([]);
     await blank.button("About this example").click();
     const pane = page.getByRole("dialog", { name });
     await expect(pane.locator("math")).toBeVisible();

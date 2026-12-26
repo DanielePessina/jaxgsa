@@ -12,6 +12,7 @@
 - `optimal_transport` with `engine="blood"` runs all three modes. In the mode `"univariate"` the indices agree with JAX to rounding. With 4,096 rows, 8 inputs, 100 outputs (2 series of 50 time points) and 100 resamples in float64, on 4 threads of an Apple M1 Pro, a repeated call takes 0.30 s instead of 2.5 s with `engine="jax"`.
 - `hdmr` with `engine="blood"` runs the fit and the bootstrap of `order=1` and `order=2`. For the same data size, a repeated call with `order=1` takes 0.07 s instead of 0.19 s with `engine="jax"`.
 - `shapley` with `engine="blood"` runs the fit and the bootstrap of both backends. For the same data size, a repeated call takes 0.16 s instead of 0.55 s with `backend="pce"`, and 0.64 s instead of 3.4 s with `backend="hdmr"`.
+- jaxgsa studio has two new examples with several outputs: the environmental model of Bliznyuk et al. (2008), with 4 inputs and 6 outputs, and Campbell2D of Marrel et al. (2011), with 8 inputs and 5 outputs. An "i" beside the name of a loaded example opens a panel. It shows the equation, the inputs, the outputs and the reference, and the exact Sobol indices where they are known.
 
 ### Fixed
 

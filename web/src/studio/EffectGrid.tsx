@@ -73,7 +73,7 @@ function Missing({ state, output }: { state: MethodState; output: string }) {
 /** The intervals follow the numbers, so their state has a line of its own. The line is there from the start. */
 function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
   const start = (text: string, long: string) => (
-    <Button variant="outline" size="xs" className="max-w-full @max-[42rem]:px-1.5" aria-label={`${title}: ${long}`} title={long} onClick={intervals.start}><span className="truncate">{text}</span></Button>
+    <Button variant="outline" size="xs" className="min-w-0 shrink px-1.5" aria-label={`${title}: ${long}`} title={long} onClick={intervals.start}><span className="truncate">{text}</span></Button>
   );
 
   switch (intervals.status) {
@@ -89,13 +89,13 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
     case "offered": {
       const time = timeText(intervals.seconds);
 
-      return start(`Intervals (${time.replace(" seconds", " s").replace(/ minutes?/, " min")})`, `add the 95% intervals, about ${time}`);
+      return start(`Add ± (${time.replace(" seconds", " s").replace(/ minutes?/, " min")})`, `add the 95% intervals, about ${time}`);
     }
 
     case "stopped":
-      return start("Add intervals", "add the 95% intervals");
+      return start("Add ±", "add the 95% intervals");
     case "failed":
-      return start("Failed, try again", "the intervals failed, try again");
+      return start("Try again", "the intervals failed, try again");
     case "done":
       return "95% intervals";
     default:

@@ -67,6 +67,7 @@ export const EXAMPLE_TEXT = {
     where: [
       "s is the place and t is the time. The first spill is at s = 0 and t = 0.",
       "The bold 1 is 1 after the second spill and 0 before it. So L and tau have no effect on the outputs at time 15.",
+      "At time 40, tau has almost no effect. It matters only just after the second spill.",
       "f is a scaled concentration: √(4π) times the concentration.",
     ],
     inputs: [
