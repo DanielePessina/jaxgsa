@@ -88,6 +88,40 @@ def test_same_result(shape, rho):
 
 
 @needs_blood
+def test_float32_inputs_with_non_unit_bounds_use_the_jax_mapping():
+    """Both engines map float32 uniform inputs with the same reciprocal multiply."""
+    bounds = [(2.3, 5.1), (-3.0, -1.5), (0.2, 1.7)]
+    problem = jaxgsa.Problem([f"x{i}" for i in range(3)], bounds)
+    rng = np.random.default_rng(0)
+    X = np.stack([rng.uniform(low, high, 240) for low, high in bounds], axis=1)
+    c = np.arange(1, 4)[None, :]
+    Y = np.sin(6 * (X[:, :1] - 2.3) / 2.8) * c + (X[:, 1:2] + 3) * X[:, 2:3] + 5
+    kwargs = _SMALL | {"key": 0, "verbose": False, "gamma": 5.0, "ridge": 1e-6}
+    with recorded_warnings():
+        jax_result = vkoga.analyze(
+            problem, jnp.asarray(X, dtype="float32"), jnp.asarray(Y), engine="jax", **kwargs
+        )
+        blood_result = vkoga.analyze(
+            problem, jnp.asarray(X, dtype="float32"), jnp.asarray(Y), engine="blood", **kwargs
+        )
+    assert jax_result.n_centers == blood_result.n_centers
+    np.testing.assert_allclose(
+        np.asarray(blood_result.S_TC), np.asarray(jax_result.S_TC), rtol=0, atol=1e-10
+    )
+
+
+@needs_blood
+@pytest.mark.verbose_output
+def test_verbose_names_the_blood_engine_instead_of_batch_size(capsys):
+    X, Y = _data()
+    with recorded_warnings():
+        vkoga.analyze(_problem(), X, Y, engine="blood", verbose=True, **_SMALL, key=0, gamma=5.0)
+    out = capsys.readouterr().out
+    assert "engine: blood" in out
+    assert "batch_size:" not in out
+
+
+@needs_blood
 def test_same_grid_choice():
     X, Y = _data((2,))
     (ref, _), (got, _) = (_run(X, Y, engine) for engine in ("jax", "blood"))
@@ -95,6 +129,16 @@ def test_same_grid_choice():
     np.testing.assert_allclose(got.cv_rmse, ref.cv_rmse, rtol=0.05)
     for name in _INDICES:
         np.testing.assert_allclose(getattr(got, name), getattr(ref, name), atol=1e-4)
+
+
+@needs_blood
+def test_float32_blood_fit_does_not_warn_of_single_precision():
+    """The Blood kernel fits float32 data in float64, so the warning is for JAX only."""
+    X, Y = _data(dtype="float32")
+    _, blood_messages = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
+    assert not any("single precision" in message for message in blood_messages)
+    _, jax_messages = _run(X, Y, "jax", gamma=1.0, ridge=1e-5)
+    assert any("single precision" in message for message in jax_messages)
 
 
 @needs_blood
@@ -113,10 +157,7 @@ def test_same_intervals(monkeypatch):
 def test_float32_data_is_fitted_in_float64():
     X, Y = _data()
     exact, _ = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
-    got, messages = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
-    assert (
-        messages == _run(X.astype("float32"), Y.astype("float32"), "jax", gamma=1.0, ridge=1e-5)[1]
-    )
+    got, _ = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
     for name in _INDICES:
         assert getattr(got, name).dtype == jnp.float32
         np.testing.assert_allclose(getattr(got, name), getattr(exact, name), atol=1e-4)

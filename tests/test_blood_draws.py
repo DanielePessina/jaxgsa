@@ -145,6 +145,28 @@ def test_whole_number_outputs_give_the_result_type_of_jax(name, dtype):
             assert a.dtype == b.dtype
 
 
+@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("key", [-1, 0, 2**32 - 1, 2**32, 2**32 + 5, 2**63 - 1])
+def test_an_integer_key_gives_the_same_draws_as_jax_random_key(key, x64):
+    """The documented rule holds for negative and wide integers in both precisions.
+
+    The same seed draws the same rows, so the intervals can be compared exactly.
+    """
+    with jax.enable_x64(x64):
+        by_int = _analyze("pawn", count=4, key=key, keep_replicates=True)
+        by_key = _analyze("pawn", count=4, key=jax.random.key(key), keep_replicates=True)
+    np.testing.assert_array_equal(np.asarray(by_int.pawn_conf), np.asarray(by_key.pawn_conf))
+
+
+@pytest.mark.parametrize("key", [2**63, -(2**63) - 1])
+def test_an_integer_key_too_wide_for_jax_raises_the_same_error(key):
+    with pytest.raises(Exception) as expected:
+        jax.random.key(key)
+    with pytest.raises(type(expected.value)) as got:
+        _analyze("pawn", count=2, key=key)
+    assert str(got.value) == str(expected.value)
+
+
 @pytest.mark.parametrize("name", RANDOM)
 def test_a_key_sets_the_draws(name):
     keys = (3, jax.random.key(3), np.int64(3), 4)

@@ -462,8 +462,10 @@ def test_float32_cheap_s_tc_matches_a_float64_evaluation(monkeypatch):
     reference, against about 6e-3 for the plain path. The block mean and
     product now run in float64, which matched the plain path (2e-2 against
     2.1e-2 at the larger reviewer budget). Both errors are rounding noise, so
-    the bound allows the cheap path 1.5 times the plain path's error plus 5e-3.
-    A float32 block mean is at least 1e-2 above 1.5 times that error.
+    the bound allows the cheap path 1.5 times the plain path's error plus 2e-3:
+    the worst correct run measured 4.7e-4 above 1.5 times that error, while
+    the smallest value with the real float32 block-mean fault is 5.2e-3 above
+    it.
     """
     import jax
 
@@ -509,7 +511,7 @@ def test_float32_cheap_s_tc_matches_a_float64_evaluation(monkeypatch):
             out[mode] = np.asarray(r.S_TC, dtype=np.float64)
     plain = np.abs(out["plain"] - out["ref"]).mean()
     cheap = np.abs(out["cheap"] - out["ref"]).mean()
-    assert cheap <= 1.5 * plain + 5e-3, (cheap, plain)
+    assert cheap <= 1.5 * plain + 2e-3, (cheap, plain)
 
 
 _VKOGA_COMPILES: list[str] = []

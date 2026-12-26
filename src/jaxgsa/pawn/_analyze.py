@@ -103,6 +103,7 @@ from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.pawn import _blood, _resample
+from jaxgsa.pawn._edges import class_edges
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -204,12 +205,10 @@ def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
     and drops out of every conditional set. This happens when the caller
     passes inputs beyond the declared bounds of a ``uniform`` parameter. A
     value of exactly ``0.0`` maps to the first bin and ``1.0`` maps to the
-    last bin. Bin ``k`` is ``[k / n_classes, (k + 1) / n_classes)``, so a value
-    of exactly ``k / n_classes`` maps to bin ``k``. The edges are the
-    correctly rounded quotients ``k / n_classes``, not ``linspace(0, 1, ...)``:
-    ``linspace`` can put an interior edge one ulp high, and a sample that sits
-    exactly on that edge (a lattice design, for example) then falls into the
-    bin below.
+    last bin. Bin ``k`` is ``[k / n_classes, (k + 1) / n_classes)``, with each
+    interior edge lowered by one ulp (see
+    :func:`~jaxgsa.pawn._edges.class_edges`), so a value of exactly
+    ``k / n_classes`` maps to bin ``k``.
 
     A non-finite input takes the same sentinel. Under the two policies that
     remove or refuse it, ``"raise"`` and ``"drop"``, :func:`analyze` settles
@@ -227,7 +226,7 @@ def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
         Integer bin indices, shape ``(N, D)``, in ``[0, n_classes)``, or ``-1``
         for out-of-range or ``NaN`` samples.
     """
-    bin_edges = jnp.asarray(np.arange(n_classes + 1) / n_classes, dtype=X_u01.dtype)
+    bin_edges = jnp.asarray(class_edges(n_classes, X_u01.dtype))
     if n_classes <= _MAX_COMPARED_CLASSES:
         # The interior edges at or below a value are its bin.
         idx = jnp.zeros(X_u01.shape, dtype=jnp.int32)
@@ -1367,15 +1366,21 @@ def analyze(
         itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
         if ctx.blood is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
             shape = (N, problem.n_params, T * K)
-            cs = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size).outputs
-            origin = "one output per thread"
+            layout = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size)
+            cs = 1 if layout.split else layout.outputs
+            if layout.split:
+                origin = "threads share the resamples"
+            elif slice_chunk_size is not None:
+                origin = "user-set"
+            else:
+                origin = "one output per thread"
         else:
             cs = resolve_batch_size(
                 2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
             )
             origin = "resolved from the memory budget"
-        if slice_chunk_size is not None:
-            cs, origin = min(slice_chunk_size, T * K), "user-set"
+            if slice_chunk_size is not None:
+                cs, origin = min(slice_chunk_size, T * K), "user-set"
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",
             problem=problem,

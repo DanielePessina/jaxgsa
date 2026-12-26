@@ -331,9 +331,10 @@ def analyze(
 
     Warns:
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
-            The surrogate is fitted in single precision (float32 inputs, or
+            The JAX surrogate is fitted in single precision (float32 inputs, or
             JAX without x64), where the greedy centre selection stops early
-            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The cross-validated
+            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The Blood engine
+            always fits in float64 and does not warn. The cross-validated
             surrogate error is a large fraction of the output standard
             deviation, which makes every index untrustworthy. ``S_U`` had to be
             clipped to ``S_TU`` by a wide margin, which says the additive
@@ -466,7 +467,8 @@ def analyze(
     else:
         U = host_unit_interval(X, problem.input_specs)
     U = U.astype(fit_dtype)
-    _warn_single_precision(fit_dtype)
+    if blood is None:
+        _warn_single_precision(fit_dtype)
     # The input draws are built once and shared by the point estimate and every
     # bootstrap replicate. The dependence comes from the problem alone, so the
     # result's ``dependence`` always equals ``problem.dependence``.
@@ -704,9 +706,12 @@ def analyze(
         elapsed = _verbose.stop(t0, result.S_TC)
         # The rows per surrogate call the index estimators queued, the
         # same resolver they ran.
-        rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-        origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-        batching = f"batch_size: {rows} ({origin})"
+        if engine == "blood":
+            batching = "engine: blood"
+        else:
+            rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
+            origin = "user-set" if batch_size is not None else "resolved from the memory budget"
+            batching = f"batch_size: {rows} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,
