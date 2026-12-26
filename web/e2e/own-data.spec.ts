@@ -120,12 +120,18 @@ test("own data: left-out rows no longer set the input ranges", async ({ studio }
   }
 });
 
-test("own data: a column that becomes constant after leaving rows out stops the calculation", async ({ studio }) => {
+test("own data: roles use the rows in use after leaving rows out", async ({ studio }) => {
   const rows = Array.from({ length: 30 }, (_, i) => [i + 1, 7, i % 5]);
-  await studio.open(file("constant.csv", toText([["T", "pH", "Yield"], ...rows, ["Average", 7, 2]])));
-  await studio.button("Leave them out").click();
-  await expect(studio.alerts).toContainText('"pH" has the same value in every row, so it cannot show an effect. Ignore it to continue.');
-  await expect(studio.grid).toHaveCount(0);
+  await studio.open(file("constant.csv", toText([["T", "pH", "Yield"], ...rows, ["Max", 9, 2]])));
+  await studio.button("Leave it out").click();
+  await expect(studio.counts).toHaveText("31 rows, 1 input, 1 output");
+  await studio.done();
+
+  const counter = Array.from({ length: 30 }, (_, i) => [i, 60 + i, i % 5]);
+  await studio.open(file("counter.csv", toText([["", "T", "Yield"], ...counter, ["Max", 89, 2]])));
+  await expect(studio.alerts).toContainText('looks like a summary ("Max")');
+  await studio.button("Leave it out").click();
+  await expect(studio.counts).toHaveText("31 rows, 1 input, 1 output");
 });
 
 test("own data: an Excel workbook with several sheets and title rows", async ({ studio, page }) => {
