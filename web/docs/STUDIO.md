@@ -31,7 +31,7 @@ The table header, the grid and the plot share one chosen input. A click on a met
 | `src/site/engine.ts` | Sampling designs, and results from the numbers of an engine. The page does not import it. |
 | `src/site/kernels.ts` | What an engine must compute. `jaxKernels.ts` and `bloodKernels.ts` do it. |
 | `src/site/model.ts` | Plain types that the page and the engine share. |
-| `src/jaxgsa/` | The method ports, checked against `../goldens`. |
+| `src/jaxgsa/` | The method ports, checked against `../goldens` and the shared Python problems. |
 
 ## Rules
 
@@ -71,7 +71,7 @@ Time from opening a file to all automatic results, measured once on an Apple M1 
 
 ## The PCE fit
 
-The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. `range.golden.json` pins that case. `scripts/pce_range_golden.py` makes it.
+The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. The shared problems pin that case (`range-order-3` and `range-order-5` in `src/site/shared-problems.golden.json`).
 
 PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
 
@@ -93,13 +93,23 @@ The equations are LaTeX files in `src/studio/equations/`. The build turns them i
 
 Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
 
-The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/interval_goldens.py` makes the Python numbers.
+The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/shared_problems.py` makes the Python numbers and stores them in `src/site/shared-problems.golden.json`.
 
 The intervals never hold up the results. They start when the results that start by themselves are there, and the output on screen goes first. The same limits apply: more than 5 s for one output waits for a click, and more than 60 s for all outputs together computes only the output on screen. `expectedIntervalSeconds` in `useAnalyses.ts` makes the estimate. The number of resamples is a setting (1,000 at the start, 100 to 10,000). The studio never lowers it by itself.
 
 Every PCE resample chooses its ridge from its own rows, as in Python. The page and the About sheet count the resamples with a near singular design, and those whose indices depend on the ridge. These resamples stay in the interval.
 
 In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
+
+## Shared test problems
+
+`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the eight studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
+
+`src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
+
+To add a case, add its input and output in `build()` in the Python script, call `add_case`, regenerate the file, and run `npm test` in `web/`. Adding an engine needs one line in `ENGINES` in `sharedProblems.spec.ts`.
+
+Regenerate with `uv run python web/scripts/shared_problems.py`. CI runs the same script with `--check`; it compares the fresh answers with the committed file using a tolerance and fails when the file is out of date. A change in `src/jaxgsa` that moves a number therefore forces a new file, and the new file makes the studio test fail until the studio follows.
 
 ## Engines
 
