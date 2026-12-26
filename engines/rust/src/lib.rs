@@ -14,6 +14,7 @@ mod kde;
 mod morris;
 mod order;
 mod par;
+mod pawn;
 mod pce;
 mod point;
 mod quant;
@@ -402,6 +403,35 @@ pub extern "C" fn gsa_morris(
             as_slice(rows, rows_len),
             d as usize,
             least,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// The PAWN indices on resamples of the rows.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_pawn(
+    y: *const f64,
+    y_len: usize,
+    class: *const i32,
+    class_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    n: u64,
+    classes: u64,
+    statistic: u64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        pawn::pawn(
+            as_slice(y, y_len),
+            as_slice(class, class_len),
+            as_slice(rows, rows_len),
+            n as usize,
+            classes as usize,
+            statistic,
             as_slice_mut(out, out_len),
         )
     })

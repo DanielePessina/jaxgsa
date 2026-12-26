@@ -108,24 +108,6 @@ pub extern "C" fn gsa_ot1d(
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_pawn(
-    y: P<F>,
-    y_len: usize,
-    classes: P<i32>,
-    classes_len: usize,
-    rows: P<i32>,
-    rows_len: usize,
-    n: u64,
-    n_classes: u64,
-    code: u64,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_rank(
     y: P<F>,
     y_len: usize,
