@@ -73,7 +73,7 @@ class SobolResult(SchemaResult):
             Saltelli layout, which is the number the estimator divides by
             when it standardizes the outputs. :meth:`aggregate` uses it as
             the weight of each output.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S1: Array  # (D,), (K, D), or (T, K, D)

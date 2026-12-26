@@ -596,8 +596,8 @@ def _bootstrap_indices(
     return dict(zip(_INDEX_FIELDS, draws, strict=True))
 
 
-def _blood_draws(
-    blood: ModuleType,
+def _rust_draws(
+    rust: ModuleType,
     problem: "Problem",
     X: np.ndarray,
     Y_3d: np.ndarray,
@@ -614,16 +614,16 @@ def _blood_draws(
     point estimate has already checked that the engine serves the fit.
     """
     if backend == "pce":
-        from jaxgsa.pce import _blood as pce_blood
+        from jaxgsa.pce import _compiled as pce_compiled
 
-        fit = pce_blood.fit(blood, problem, X, Y_3d, second=False, **backend_kwargs)
-        draws = pce_blood.bootstrap_indices(
-            blood, seed, n_bootstrap, fit, fields=("Sh", "S1", "ST")
+        fit = pce_compiled.fit(rust, problem, X, Y_3d, second=False, **backend_kwargs)
+        draws = pce_compiled.bootstrap_indices(
+            rust, seed, n_bootstrap, fit, fields=("Sh", "S1", "ST")
         )
         return dict(zip(_INDEX_FIELDS, draws, strict=True))
 
-    from jaxgsa.hdmr import _blood as hdmr_blood
-    from jaxgsa.hdmr._analyze import _blood_zero_variance, _fit_dtype, _get_hdmr_static_data
+    from jaxgsa.hdmr import _compiled as hdmr_compiled
+    from jaxgsa.hdmr._analyze import _fit_dtype, _get_hdmr_static_data, _rust_zero_variance
 
     # The defaults are those of hdmr.analyze.
     options: dict[str, Any] = {
@@ -633,17 +633,17 @@ def _blood_draws(
         "ridge": 1e-6,
     } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
-    fit_dtype = _fit_dtype(X, Y_3d, order, engine=blood.ENGINE)
-    zero_var = _blood_zero_variance(blood, Y_3d, fit_dtype)
+    fit_dtype = _fit_dtype(X, Y_3d, order, engine="rust")
+    zero_var = _rust_zero_variance(rust, Y_3d, fit_dtype)
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
-    fields = hdmr_blood.bootstrap_indices(
-        blood,
+    fields = hdmr_compiled.bootstrap_indices(
+        rust,
         seed,
         n_bootstrap,
         problem,
         X,
         Y_3d,
-        hdmr_blood.bases(blood, problem, X, order=order, n_intervals=n_intervals),
+        hdmr_compiled.bases(rust, problem, X, order=order, n_intervals=n_intervals),
         zero_var=zero_var,
         **options,
     )
@@ -669,7 +669,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
     **backend_kwargs: Any,
 ) -> ShapleyResult | IrregularResult:
     """Fit a surrogate and return its Shapley effects (convenience wrapper).
@@ -745,11 +745,10 @@ def analyze(
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the
-            JAX code. ``"blood"`` and ``"rust"`` run the fit and the bootstrap
-            in compiled CPU kernels, through the same keyword of the backend's
-            ``analyze``. See there for the fits that they serve and for their
-            random draws. They do not take ``batch_size`` or
-            ``slice_chunk_size``.
+            JAX code. ``"rust"`` runs the fit and the bootstrap in compiled CPU
+            kernels, through the same keyword of the backend's ``analyze``. See
+            there for the fits that it serves and for its random draws. It does
+            not take ``batch_size`` or ``slice_chunk_size``.
         **backend_kwargs: Passed through unchanged to the selected backend's
             ``analyze`` (e.g. ``order``/``ridge``/``fit_ratio`` for PCE,
             ``order``/``n_intervals``/``ridge`` for HDMR). The two chunking
@@ -763,8 +762,8 @@ def analyze(
         method, plus the confidence intervals when ``n_bootstrap > 0``.
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``backend`` is unknown, ``include_correlative`` is
             requested with the PCE backend, ``problem.correlation`` declares
             a dependence structure with the PCE backend (use
@@ -839,7 +838,7 @@ def analyze(
         method="jaxgsa.shapley.analyze",
     )
     # Before any work, in case it is missing.
-    blood = None if engine == "jax" else load_engine(engine, "jaxgsa.shapley.analyze")
+    rust = None if engine == "jax" else load_engine("jaxgsa.shapley.analyze")
     backend_kwargs = _chunk_kwargs(
         backend, batch_size, slice_chunk_size, backend_kwargs, "jaxgsa.shapley.analyze"
     )
@@ -867,7 +866,7 @@ def analyze(
             raise AssertionError("shapley pce backend returned an irregular result")
         # No fit-quality warning here. jaxgsa.pce.analyze, one frame below,
         # already read both diagnostics off this fit and warned about them.
-        if blood is not None:
+        if rust is not None:
             pce_result = _in_numpy(pce_result, "coefficients", "explained_variance")
         result = pce_result.shapley()
     elif backend == "hdmr":
@@ -881,7 +880,7 @@ def analyze(
             hdmr_result = analyze_hdmr(problem, X, Y, **options)
         if isinstance(hdmr_result, IrregularResult):
             raise AssertionError("shapley hdmr backend returned an irregular result")
-        if blood is not None:
+        if rust is not None:
             hdmr_result = _in_numpy(hdmr_result, "Sa", "Sb")
         result = hdmr_result.shapley(include_correlative=include_correlative)
     else:
@@ -902,9 +901,9 @@ def analyze(
             backend=backend,
             include_correlative=include_correlative,
             backend_kwargs=backend_kwargs,
-            blood=blood,
+            rust=rust,
         )
-    if blood is not None:
+    if rust is not None:
         fields = (*_INDEX_FIELDS, "explained_variance")
         arrays = {name: to_device(getattr(result, name)) for name in fields}
         result = dataclasses.replace(result, **arrays)
@@ -1046,7 +1045,7 @@ def _with_intervals(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: dict[str, Any],
-    blood: ModuleType | None,
+    rust: ModuleType | None,
 ) -> ShapleyResult:
     """Attach bootstrap intervals to a point-estimate Shapley result.
 
@@ -1069,13 +1068,13 @@ def _with_intervals(
         backend: Which surrogate to refit per replicate.
         include_correlative: HDMR-only allocation flag.
         backend_kwargs: Fit arguments for the backend.
-        blood: The compiled engine, if the caller asked for one.
+        rust: The compiled engine, if the caller asked for one.
 
     Returns:
         A copy of ``result`` carrying ``Sh_conf``, ``S1_conf``, ``ST_conf``
         and ``ci``.
     """
-    kept = [host_array(a) if blood else jnp.asarray(a) for a in (X, Y)]
+    kept = [host_array(a) if rust else jnp.asarray(a) for a in (X, Y)]
     X_kept, Y_kept = cast("list[Any]", kept)
     if result.invalid.policy == "drop" and result.invalid.any_invalid:
         dropped = np.asarray(result.invalid.row_indices, dtype=int)
@@ -1088,14 +1087,14 @@ def _with_intervals(
         "include_correlative": include_correlative,
         "backend_kwargs": backend_kwargs,
     }
-    if blood is None:
+    if rust is None:
         Y_3d, layout = _prepare_Y(Y_kept)
         draws = _bootstrap_indices(problem, X_kept, Y_3d, key, **options)
         summarize = interval
     else:
         Y_3d, layout = promote(Y_kept)
-        draws = _blood_draws(blood, problem, X_kept, Y_3d, key, **options)
-        summarize = partial(host.interval, blood)
+        draws = _rust_draws(rust, problem, X_kept, Y_3d, key, **options)
+        summarize = partial(host.interval, rust)
     # The leading replicate axis survives the squeeze, which addresses the
     # T/K axes from the end.
     points = {name: getattr(result, name) for name in _INDEX_FIELDS}

@@ -1,9 +1,10 @@
-"""Which files of the compiled engines go into a wheel, with stand-ins for the built files.
+"""Which files of the compiled engine go into a wheel, with stand-ins for the built files.
 
 No test here needs Rust or the network.
 """
 
 import importlib.util
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -12,14 +13,14 @@ from types import ModuleType
 import pytest
 
 HOOK = Path(__file__).parents[1] / "engines/hatch_build.py"
-# A platform tag, the library of an engine and the OpenBLAS copy next to it.
+# A platform tag, the library of the engine and the OpenBLAS copy next to it.
 SYSTEMS = [
-    ("macosx_15_0_arm64", "libjaxgsa_{}.dylib", None),
-    ("manylinux_2_27_x86_64", "libjaxgsa_{}.so", "libscipy_openblas.so"),
-    ("manylinux_2_27_aarch64", "libjaxgsa_{}.so", "libscipy_openblas.so"),
-    ("win_amd64", "jaxgsa_{}.dll", "scipy_openblas.dll"),
+    ("macosx_11_0_arm64", "libjaxgsa_rust.dylib", None),
+    ("manylinux_2_27_x86_64", "libjaxgsa_rust.so", "libscipy_openblas.so"),
+    ("manylinux_2_27_aarch64", "libjaxgsa_rust.so", "libscipy_openblas.so"),
+    ("win_amd64", "jaxgsa_rust.dll", "scipy_openblas.dll"),
 ]
-LICENCES = {"blood": "engines/blood/licenses", "rust": "src/jaxgsa/_engines/rust/licenses"}
+PACKAGE = "jaxgsa/_engines/rust"
 
 
 @pytest.fixture
@@ -45,25 +46,14 @@ def _add(root: Path, *files: str) -> None:
         (root / file).touch()
 
 
-@pytest.mark.parametrize("engines", [["blood"], ["rust"], ["blood", "rust"]], ids=str)
 @pytest.mark.parametrize(("tag", "library", "openblas"), SYSTEMS)
-def test_a_wheel_gets_every_engine_that_is_built(hook, tmp_path, tag, library, openblas, engines):
-    wanted = {}
-    for engine in LICENCES:
-        folder = f"src/jaxgsa/_engines/{engine}"
-        # Files of other systems, which a developer's computer can have.
-        _add(tmp_path, f"{folder}/__init__.py", f"{folder}/x.dylib", f"{folder}/x.so")
-        _add(tmp_path, f"{folder}/x.dll", f"{LICENCES[engine]}/LICENSE.txt")
-        for path in (tmp_path / folder).glob(f"x{Path(library).suffix}"):
-            path.unlink()
-        if openblas:
-            _add(tmp_path, f"{folder}/{openblas}")
-        if engine in engines:
-            _add(tmp_path, f"{folder}/{library.format(engine)}")
-            for name in filter(None, (library.format(engine), openblas)):
-                wanted[str(tmp_path / folder / name)] = f"jaxgsa/_engines/{engine}/{name}"
-            licence = tmp_path / LICENCES[engine] / "LICENSE.txt"
-            wanted[str(licence)] = f"jaxgsa/_engines/{engine}/licenses/LICENSE.txt"
+def test_a_wheel_gets_the_files_of_its_system(hook, tmp_path, tag, library, openblas):
+    folder = f"src/{PACKAGE}"
+    built = [*filter(None, (library, openblas)), "licenses/LICENSE.txt", "licenses/crates/a/MIT"]
+    # The others are of other systems, which a developer's computer can have.
+    others = {f"x{end}" for end in (".dylib", ".so", ".dll")} - {f"x{Path(library).suffix}"}
+    _add(tmp_path, *(f"{folder}/{name}" for name in ("__init__.py", *others, *built)))
+    wanted = {str(tmp_path / folder / name): f"{PACKAGE}/{name}" for name in built}
     assert hook.engine_files(tmp_path, tag) == wanted
 
 
@@ -71,7 +61,7 @@ def test_a_build_without_an_engine_or_its_licences_stops(hook, tmp_path):
     with pytest.raises(ValueError, match="no compiled engine for win_amd64"):
         hook.engine_files(tmp_path, "win_amd64")
     _add(tmp_path, "src/jaxgsa/_engines/rust/jaxgsa_rust.dll")
-    with pytest.raises(ValueError, match="'rust' has no licences"):
+    with pytest.raises(ValueError, match="engine has no licences"):
         hook.engine_files(tmp_path, "win_amd64")
 
 
@@ -141,9 +131,15 @@ def test_a_crate_without_a_licence_file_stops_the_build(check_wheel, tmp_path):
         check_wheel.notices.crates_of(metadata)
 
 
-# The first bytes of a library for each tag, up to the number of the processor.
+def _mach_o(major: int) -> bytes:
+    """Return the start of a macOS library that needs macOS ``major``."""
+    header = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 6, 1, 24, 0, 0)
+    return header + struct.pack("<6I", 0x32, 24, 1, major << 16, 0, 0)
+
+
+# The first bytes of a library for each tag, up to what the check reads.
 HEADERS = {
-    "macosx_15_0_arm64": bytes.fromhex("cffaedfe 0c000001"),
+    "macosx_11_0_arm64": _mach_o(11),
     "manylinux_2_27_x86_64": b"\x7fELF" + bytes(14) + b"\x3e\0",
     "manylinux_2_27_aarch64": b"\x7fELF" + bytes(14) + b"\xb7\0",
     "win_amd64": b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86",
@@ -153,8 +149,8 @@ HEADERS = {
 @pytest.mark.parametrize(("tag", "library", "openblas"), SYSTEMS)
 def test_the_check_finds_a_wrong_wheel(check_wheel, tmp_path, tag, library, openblas):
     crates = check_wheel.notices.crates_of(_metadata(tmp_path))
-    files = check_wheel.expected_files(tag, ["rust"], crates)
-    for name in filter(None, (library.format("rust"), openblas)):
+    files = check_wheel.expected_files(tag, crates)
+    for name in filter(None, (library, openblas)):
         assert f"jaxgsa/_engines/rust/{name}" in files
 
     def check(folder: str, *missing: str, header: bytes = HEADERS[tag]) -> None:
@@ -165,7 +161,7 @@ def test_the_check_finds_a_wrong_wheel(check_wheel, tmp_path, tag, library, open
             wheel.writestr("jaxgsa-1.dist-info/WHEEL", settings)
             for name in files - {f"jaxgsa/_engines/rust/licenses/{name}" for name in missing}:
                 wheel.writestr(name, header if "/licenses/" not in name else "text")
-        check_wheel.check(path, tag, ["rust"], crates)
+        check_wheel.check(path, tag, crates)
 
     check("whole")
     with pytest.raises(ValueError, match=r"crate two 1\.2\.3: COPYING\."):
@@ -175,4 +171,7 @@ def test_the_check_finds_a_wrong_wheel(check_wheel, tmp_path, tag, library, open
     for other in HEADERS.keys() - {tag}:
         with pytest.raises(ValueError, match=f"is not for the processor of {tag}"):
             check(other, header=HEADERS[other])
+    if tag.startswith("macosx"):
+        with pytest.raises(ValueError, match=r"needs macOS \(15, 0\)"):
+            check("newer", header=_mach_o(15))
     assert check_wheel.rust_target(tag) in check_wheel.TARGETS.values()

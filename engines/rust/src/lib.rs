@@ -1,6 +1,6 @@
-//! The compiled engine of jaxgsa, ported to Rust. The kernels export the C ABI of the Blood
-//! kernels (`gsa_*` and `gsa32_*`), so the Python and TypeScript glue stay unchanged.
-
+//! The compiled engine of jaxgsa. It exports each kernel as a C function: `gsa_*` in float64 and
+//! `gsa32_*` in float32.
+//!
 //! Each C export is `unsafe` because it reads raw caller pointers; the Python loader passes NumPy
 //! buffers valid for the stated lengths, and all other callers must do the same.
 #![allow(clippy::missing_safety_doc)]
@@ -64,7 +64,7 @@ thread_local! {
 /// The trap code of the last call on this thread: 0 for no trap, [`PANIC`] or [`NO_MEMORY`].
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
-pub extern "C" fn blood_last_trap_code() -> i32 {
+pub extern "C" fn jaxgsa_last_trap_code() -> i32 {
     LAST_TRAP.with(|c| c.get())
 }
 

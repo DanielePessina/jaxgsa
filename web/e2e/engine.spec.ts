@@ -45,13 +45,6 @@ test("engine: the switch keeps the table, the settings and the open method, and 
   studio.expectClean();
 });
 
-test("engine: a browser that saved the Blood engine opens with Rust", async ({ studio, page }) => {
-  await page.evaluate(() => localStorage.setItem("jaxgsa-studio:v2:engine", "blood"));
-  await page.reload();
-  await expect(page.getByRole("radio", { name: "Rust" })).toBeChecked();
-  studio.expectClean();
-});
-
 for (const method of ["Sobol", "Morris", "Kucherenko", "eFAST"]) {
   test(`engine: ${method} gives the same numbers with both`, async ({ studio, page }) => {
     await studio.button("Generate a sampling design").click();
@@ -261,7 +254,7 @@ test("engine: Rust is called experimental, and its licences are there to read", 
   await page.getByRole("radio", { name: "Rust" }).click();
   await expect(note).toBeVisible();
 
-  for (const [name, text] of [["Rust: Notice", "The Rust standard library"], ["Rust: Licence", "Permission is hereby granted"], ["Rust: MIT", "Permission is hereby granted"], ["Rust: Apache 2.0", "Apache License"], ["Rust: Third-party notices", "Copyright"]]) {
+  for (const [name, text] of [["Rust: Notice", "The Rust standard library"], ["Rust: Licence", "Redistribution and use"], ["Rust: MIT", "Permission is hereby granted"], ["Rust: Apache 2.0", "Apache License"], ["Rust: Third-party notices", "Copyright"]]) {
     const href = await page.getByRole("link", { name, exact: true }).getAttribute("href");
     const answer = await page.request.get(new URL(href ?? "", page.url()).href);
     expect(answer.headers()["content-type"]).toContain(href?.endsWith(".html") ? "text/html" : "text/plain");

@@ -50,7 +50,7 @@ class HSICResult(SchemaResult):
             confidence interval, because a row bootstrap of a V-statistic is
             biased upward. The field exists so every result carries ``ci``.
             See :class:`jaxgsa._core.result.CIInfo` for the other methods.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     R2: Array

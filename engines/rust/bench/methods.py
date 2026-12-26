@@ -3,11 +3,10 @@
 Run one engine per process, so their libraries and JAX caches do not mix:
 
     uv run python engines/rust/bench/methods.py --engine jax
-    uv run python engines/rust/bench/methods.py --engine blood --lib /path/to/libjaxgsa_blood.dylib
     uv run python engines/rust/bench/methods.py --engine rust --lib /path/to/libjaxgsa_rust.dylib
 
-With ``--lib``, the library is copied to the folder of its engine in ``src/jaxgsa/_engines`` before
-jaxgsa is imported. Without it, the run uses the library that is there.
+With ``--lib``, the library is copied to ``src/jaxgsa/_engines/rust`` before jaxgsa is imported.
+Without it, the run uses the library that is there.
 """
 
 from __future__ import annotations
@@ -22,24 +21,24 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ENGINES = ROOT / "src/jaxgsa/_engines"
+ENGINE = ROOT / "src/jaxgsa/_engines/rust"
 
 
-def _place_library(engine: str, lib: str) -> None:
+def _place_library(lib: str) -> None:
     suffix = ".dylib" if platform.system() == "Darwin" else ".so"
-    shutil.copy2(lib, ENGINES / engine / f"libjaxgsa_{engine}{suffix}")
+    shutil.copy2(lib, ENGINE / f"libjaxgsa_rust{suffix}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--engine", choices=("jax", "blood", "rust"), required=True)
-    parser.add_argument("--lib", help="library to load for the blood or rust engine")
+    parser.add_argument("--engine", choices=("jax", "rust"), required=True)
+    parser.add_argument("--lib", help="library to load for the rust engine")
     parser.add_argument("--repeats", type=int, default=5)
     args = parser.parse_args()
     if args.lib:
         if args.engine == "jax":
-            parser.error("--lib needs --engine blood or --engine rust")
-        _place_library(args.engine, args.lib)
+            parser.error("--lib needs --engine rust")
+        _place_library(args.lib)
 
     import jax
     import jax.numpy as jnp

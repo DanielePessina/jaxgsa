@@ -38,8 +38,6 @@ LIBRARIES = {
     "linux": "libjaxgsa_rust.so",
     "windows": "jaxgsa_rust.dll",
 }
-# Must stay the same version as the OpenBLAS of engines/blood/build.py: on Linux both engines load
-# a library called libscipy_openblas.so, so the loader can share one copy between them.
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
 # Cargo target -> (uv platform, SHA-256 of the scipy-openblas32 wheel).
 OPENBLAS_WHEELS = {
@@ -61,6 +59,8 @@ OPENBLAS_FILES = {
     "linux": ("libscipy_openblas.so", "libscipy_openblas.so"),
     "windows": ("scipy_openblas.dll", "scipy_openblas.lib"),
 }
+# The oldest macOS that the library runs on, as in the wheel's tag macosx_11_0 and as for jaxlib.
+MACOS = "11.0"
 # The oldest glibc that the Linux library runs on, as in the wheel's tag manylinux_2_27.
 GLIBC = "2.27"
 # The import library of Windows is only for the linker, so it stays out of the package.
@@ -163,6 +163,8 @@ def main() -> None:
 
     if system == "linux":
         target = target or host_target()
+    if system == "macos":
+        env["MACOSX_DEPLOYMENT_TARGET"] = MACOS
     # Fetch OpenBLAS before cargo builds, because build.rs links against it.
     if system != "macos":
         openblas_target = target or host_target()

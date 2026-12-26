@@ -9,10 +9,9 @@ from pathlib import Path
 from jaxgsa._engines._adapters import Kernels
 from jaxgsa._engines._loader import library_path, load_library
 
-ENGINE = "rust"
-_LIBRARY = library_path(ENGINE, Path(__file__).parent)
+_LIBRARY = library_path(Path(__file__).parent)
 _LIB = load_library(_LIBRARY)
-_KERNELS = Kernels(ENGINE, _LIB)
+_KERNELS = Kernels(_LIB)
 
 scan = _KERNELS.scan
 draw_rows = _KERNELS.draw_rows

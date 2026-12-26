@@ -1,1 +1,1 @@
-"""Compiled engines, one subpackage each. ``jaxgsa._core.engines`` imports them."""
+"""The compiled engine. ``jaxgsa._core.engines`` imports it."""

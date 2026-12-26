@@ -34,7 +34,7 @@ class RankResult(SchemaResult):
             endpoint rule, the resample count, and the bootstrap draws when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S1: Array

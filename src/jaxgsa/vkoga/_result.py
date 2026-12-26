@@ -103,7 +103,7 @@ class VKOGAResult(SchemaResult, SurrogateResult):
             ``gamma`` and ``ridge``. It says nothing about how far the
             surrogate is from the true model; read ``cv_rmse`` for that. See
             :class:`jaxgsa._core.result.CIInfo`.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S_TC: Array
