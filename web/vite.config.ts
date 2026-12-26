@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 import temml from "temml";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
-import { BLOOD_LICENCES } from "./src/site/bloodLicences";
+import { RUST_LICENCES } from "./src/site/rustLicences";
 
 /**
  * Read the Python package version from the repository's pyproject.toml.
@@ -26,19 +26,19 @@ function jaxgsaVersion(): string {
   return match[1];
 }
 
-/** Serve the licence texts of the Blood engine beside the page, as its licence asks. */
-function bloodLicences(): Plugin {
-  const files = BLOOD_LICENCES.map(({ source, path }) => ({ path, text: readFileSync(new URL(`../engines/blood/web/wasm/${source}`, import.meta.url)) }));
+/** Serve the licence texts of the Rust engine beside the page, as its licences ask. */
+function rustLicences(): Plugin {
+  const files = RUST_LICENCES.map(({ source, path }) => ({ path, text: readFileSync(new URL(`../engines/rust/web/wasm/${source}`, import.meta.url)) }));
 
   return {
-    name: "blood-licences",
+    name: "rust-licences",
     generateBundle() {
       for (const { path, text } of files) this.emitFile({ type: "asset", fileName: path, source: text });
     },
     configureServer(server) {
       for (const { path, text } of files) {
         server.middlewares.use(`/${path}`, (_, answer) => {
-          answer.setHeader("Content-Type", "text/plain; charset=utf-8");
+          answer.setHeader("Content-Type", `text/${path.endsWith(".html") ? "html" : "plain"}; charset=utf-8`);
           answer.end(text);
         });
       }
@@ -66,13 +66,13 @@ export default defineConfig(({ command }) => ({
   // The repository is a GitHub Pages project site. Keep dev at `/`, while
   // production assets resolve below `/jaxgsa/` instead of `/assets`.
   base: process.env.VITE_BASE ?? (command === "build" ? "/jaxgsa/" : "/"),
-  plugins: [react(), tailwindcss(), equations(), bloodLicences()],
+  plugins: [react(), tailwindcss(), equations(), rustLicences()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
-  // The Blood engine lives next to the web app, in engines/blood/web.
+  // The Rust engine lives next to the web app, in engines/rust/web.
   server: { fs: { allow: [".."] } },
   // jax-js loads parts of itself on demand, which the default worker format cannot do.
   worker: { format: "es" },

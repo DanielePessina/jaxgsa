@@ -16,7 +16,7 @@ import type { EngineKey } from "./engines";
 /** Each engine loads only when it is used. The import and its start are one failure. */
 async function load(engine: EngineKey): Promise<Kernels> {
   try {
-    if (engine === "blood") return await (await import("@/site/bloodKernels")).loadBlood();
+    if (engine === "rust") return await (await import("@/site/rustKernels")).loadRust();
 
     return await (await import("@/site/jaxKernels")).loadJax();
   } catch (err) {

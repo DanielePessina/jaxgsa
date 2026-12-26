@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
-import { BLOOD_LICENCES } from "@/site/bloodLicences";
+import { RUST_LICENCES } from "@/site/rustLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { ExampleInfo, TABLE_SIDE } from "@/studio/ExampleInfo";
@@ -164,10 +164,10 @@ function Page() {
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
         <span className="mr-auto truncate">Your data stays in this browser.</span>
-        {engine === "blood" && (
+        {engine === "rust" && (
           <span className="flex gap-3">
-            The Blood engine is experimental.
-            {BLOOD_LICENCES.map(({ path, title }) => <a key={path} className="hover:underline" href={import.meta.env.BASE_URL + path} target="_blank" rel="noreferrer"><span className="sr-only">Blood: </span>{title}</a>)}
+            The Rust engine is experimental.
+            {RUST_LICENCES.map(({ path, title }) => <a key={path} className="hover:underline" href={import.meta.env.BASE_URL + path} target="_blank" rel="noreferrer"><span className="sr-only">Rust: </span>{title}</a>)}
           </span>
         )}
         <a className="hover:underline" href="https://danielepessina.github.io/jaxgsa/">jaxgsa {__JAXGSA_VERSION__}</a>

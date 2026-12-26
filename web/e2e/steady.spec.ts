@@ -71,7 +71,7 @@ for (const width of [1440, 1024]) {
 
     // The other engine computes everything again.
     await watch(page, "lab.csv");
-    await page.getByRole("radio", { name: "Blood" }).click();
+    await page.getByRole("radio", { name: "Rust" }).click();
     await expect(withIntervals(studio)).toHaveCount(0);
     await everythingIsThere(studio);
     const second = await seen(page);
