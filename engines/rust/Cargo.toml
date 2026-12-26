@@ -1,0 +1,18 @@
+[package]
+name = "jaxgsa-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "jaxgsa_blood"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"

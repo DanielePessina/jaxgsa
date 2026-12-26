@@ -1,0 +1,41 @@
+# The compiled engine of jaxgsa, in Rust
+
+This folder is a port of the Blood kernels of `engine="blood"` to Rust. It exports the same C ABI
+(`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so the Python and TypeScript glue stays the
+same.
+
+Status: work in progress, branch `feat/rust-engine`. Ported:
+
+- Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
+
+Everything else is a stub that returns code 1.
+
+## Build and test
+
+Needs Rust (rustup) and the Python environment of jaxgsa.
+
+```sh
+uv run --script engines/rust/build.py                 # library into src/jaxgsa/_engines/blood
+uv run pytest tests/test_sobol_blood.py tests/test_blood_draws.py -k "sobol or shared"
+uv run pytest engines/blood/tests/test_shared.py engines/blood/tests/test_against_jaxgsa.py
+```
+
+The library links Accelerate on macOS. On Linux it links OpenBLAS (`scipy_openblas`, from the
+wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its folder).
+
+## Layout
+
+| File | Contents |
+|---|---|
+| `src/real.rs` | The scalar trait (`f32`/`f64`), with the constants each precision uses |
+| `src/blas.rs` | The BLAS and LAPACK calls: Accelerate on macOS, OpenBLAS on Linux |
+| `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
+| `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
+| `src/rows.rs` | Row loops, sums and squared sums |
+| `src/scan.rs` | The scan of outputs: finite rows, range and variance |
+| `src/quant.rs` | Selection and the linear-interpolation quantile |
+| `src/intervals.rs` | Percentile and normal intervals of the draws |
+| `src/design.rs` | Saltelli design sizes and accumulators |
+| `src/point.rs` | Sobol point estimates |
+| `src/boot.rs` | Bootstrap counts, feature matrix product and draws |
+| `src/lib.rs` | C ABI exports, panic guard, stubs of unported kernels |
