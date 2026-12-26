@@ -127,4 +127,32 @@ describe.each([["JAX", jaxKernels], ["Blood", bloodKernels]] as const)("%s", (_,
   it("refuses an output with few values in Borgonovo", () => {
     expect(() => kernels.borgonovo(problem, x, y.map((_v, i) => i % 3))).toThrow("borgonovo: the output takes only 3 distinct values");
   });
+
+  // Python (`uv run`) for X = 0..w repeated four times, Y = sin(13 X), median.
+  // The widths are those where the reciprocal unit map lands one ulp below a class edge.
+  const edgeWidths: [number, number][] = [
+    [35, 0.5555555555555556], [55, 0.4375], [70, 0.33098591549295775],
+    [95, 0.27465277777777775], [98, 0.22575757575757577], [110, 0.20065520065520065],
+    [140, 0.07725430597771024], [190, 0.14246348856434282], [196, 0.1326810045418114],
+  ];
+
+  it("puts whole-number PAWN inputs on class edges into the upper class", () => {
+    for (const [width, want] of edgeWidths) {
+      const xs = Array.from({ length: width + 1 }, (_, k) => k);
+      const rows = xs.length * 4;
+      const xe = new Float64Array(rows);
+      const ye = new Float64Array(rows);
+
+      for (let r = 0; r < 4; r++) {
+        xs.forEach((v, k) => {
+          xe[r * xs.length + k] = v;
+          ye[r * xs.length + k] = Math.sin(13 * v);
+        });
+      }
+
+      const own = { names: ["x"], marginals: [{ kind: "uniform", low: 0, high: width } as const] };
+      const got = kernels.pawn(own, xe, ye).pawn[0];
+      expect(Math.abs(got - want), `width ${width}`).toBeLessThanOrEqual(1e-12);
+    }
+  });
 });

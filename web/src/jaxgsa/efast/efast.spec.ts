@@ -58,3 +58,29 @@ describe("efast port vs golden fixture", () => {
     expect(minNPerCurve(3, 4)).toBe(4 * 16 * 2 + 1);
   });
 });
+
+describe("eFAST is independent of the output scale and offset", () => {
+  it("keeps the golden indices when the output is scaled by 1e160", async () => {
+    const golden = loadEfastGolden();
+    const design = { samples: new Float64Array(0), nParams: 3, nPerCurve: golden.config.n_per_curve, M: golden.config.M };
+    const y = Float64Array.from(golden.y, (v) => v * 1e160);
+    const { S1, ST } = await analyzeEfast(design, y);
+
+    approx(S1, golden.expected.S1, golden.tolerance);
+    approx(ST, golden.expected.ST, golden.tolerance);
+  });
+
+  it("keeps the digits next to a large mean, as Python does", async () => {
+    const golden = loadEfastGolden();
+    const design = { samples: new Float64Array(0), nParams: 3, nPerCurve: golden.config.n_per_curve, M: golden.config.M };
+    const y = Float64Array.from(golden.y, (v) => 1e12 + 0.01 * v);
+    const { S1, ST } = await analyzeEfast(design, y);
+    // Python (`uv run`) on the same rounded outputs.
+    const wantS1 = [0.30776233998307256, 0.4426947864708131, 8.451910974615024e-06];
+    const wantST = [0.5490417935468637, 0.46171253799751544, 0.23922122523515543];
+    const tol = { rtol: 1e-7, atol: 1e-9 };
+
+    approx(S1, wantS1, tol);
+    approx(ST, wantST, tol);
+  });
+});

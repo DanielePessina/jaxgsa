@@ -9,6 +9,8 @@
  * themselves are the same with and without it.
  */
 
+import { classEdges, classOf } from "./pawnEdges";
+
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }
   | { kind: "gaussian"; mean: number; variance: number; low?: number; high?: number }
@@ -614,11 +616,12 @@ function classesOf(spec: MarginalSpec, values: Float64Array, classes: number): I
     share = (v) => (normalCdf((v - spec.mean) / std) - low) / range;
   }
 
+  const edges = classEdges(classes);
   const out = new Int32Array(values.length);
 
   for (let i = 0; i < out.length; i++) {
     const u = share(values[i]);
-    out[i] = u >= 0 && u <= 1 ? Math.min(Math.floor(u * classes), classes - 1) : classes;
+    out[i] = u >= 0 && u <= 1 ? classOf(edges, u, classes) : classes;
   }
 
   return out;
