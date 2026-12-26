@@ -213,7 +213,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   // R write.table with row names writes a header one raw cell shorter than the
   // data rows. Use it only when the first column is row names and the last
-  // column holds numbers; otherwise read the header as dev does.
+  // column holds numbers.
   let headerCells: Cell[] | null = null;
 
   if (headerRow !== null && sheet.delimiter !== undefined && dataRows.length > 0) {

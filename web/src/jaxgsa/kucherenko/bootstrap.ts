@@ -22,20 +22,12 @@ export function bootstrapKucherenko(y: Float64Array, nParams: number, options: B
 
     for (let i = 0; i < n; i++) variance += (counts[i] * (joint[i] - mean) ** 2) / n;
 
-    if (!(variance > 0)) {
-      variance = NaN;
-    } else if (variance <= 1e-20 * mean * mean) {
-      let least = Infinity;
-      let most = -Infinity;
+    // Equal outputs have no variance to share out. Compare the drawn values
+    // themselves: rounding can leave a small variance. The test ends at the
+    // first drawn value that differs.
+    const firstRow = counts.findIndex((c) => c > 0);
 
-      for (let i = 0; i < n; i++) {
-        if (counts[i] === 0) continue;
-        least = Math.min(least, joint[i]);
-        most = Math.max(most, joint[i]);
-      }
-
-      if (least === most) variance = NaN;
-    }
+    if (!(variance > 0) || joint.every((v, i) => counts[i] === 0 || v === joint[firstRow])) variance = NaN;
 
     for (let d = 0; d < D; d++) {
       const first = (1 + d) * n;

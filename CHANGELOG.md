@@ -70,6 +70,10 @@
 - Gradients of `pce.indices` and `shapley.indices` (PCE backend) were wrong for large outputs, with no warning: from about `1e10` in float32 and `1e78` in float64. The derivative divides by the square of the variance, and that square overflowed. The gradients now match those of the same output in a smaller unit. Two limits remain. Gradients are NaN for very small outputs, from about `1e-10` down in float32 and `1e-80` in float64. In float64 they can also be wrong or NaN from about `4e115` to `1e116`.
 - `optimal_transport` in the `"multivariate"` mode with `standardize_outputs=False` no longer gives 0 for every index when a very large constant output stands beside a normal one. In 1.3.1 this happened for a constant of 1e10 in float32 or 1e100 in float64.
 - PCE in jaxgsa studio chooses its ridge as Python does, so indices can move slightly when the data fill a small part of the ranges. A constant output no longer gives PCE indices.
+- jaxgsa studio gives no Sobol or Kucherenko index when all runs that measure the variance are equal, as in Python. Before, `ST` could be near 1e32. With one very large output, Sobol could also show 0 instead of no value.
+- jaxgsa studio puts whole-number inputs on a PAWN class edge into the same class as Python. Before, an index could be slightly wrong, for example 0.216 instead of 0.220.
+- eFAST in jaxgsa studio gives the same values as Python when the outputs of one curve are very small.
+- jaxgsa studio reads the names in files from R's `write.table` correctly. It also asks you to set the decimals when a column can hold thousands points, such as 987 and 1.234.
 
 ### Changed
 
