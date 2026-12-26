@@ -9,6 +9,10 @@ const ABOUT: usize = 6;
 const RUN: usize = 256;
 /// Values per task. The split depends on the data only.
 const SCAN: usize = 131072;
+/// Bytes of part results held at once. Parts run in batches, so memory does not grow with the rows.
+const HELD: usize = 32 << 20;
+/// Smallest batch, so that very wide outputs still run in parallel.
+const LEAST: usize = 8;
 
 struct Extent<T> {
     low: Vec<T>,
@@ -87,6 +91,39 @@ fn spread_of<T: Real>(y: &[T], m: usize, mean: &[T]) -> Vec<T> {
     sum
 }
 
+/// Joins the next `parts`, in row order, to the totals in `mean`, `ok` and `out`.
+fn add_extents<T: Real>(
+    parts: &[Extent<T>],
+    n: T,
+    mean: &mut [T],
+    ok: &mut [u8],
+    out: &mut [[T; ABOUT]],
+) {
+    for (s, about) in out.iter_mut().enumerate() {
+        for part in parts {
+            about[0] = about[0].min_num(part.low[s]);
+            about[1] = about[1].max_num(part.high[s]);
+            about[4] = about[4] + part.nans[s];
+            about[5] = about[5].max_num(part.most[s]);
+            mean[s] = mean[s] + part.sum[s] / n;
+        }
+    }
+    for &i in parts.iter().flat_map(|part| &part.bad) {
+        ok[i] = 0;
+    }
+}
+
+/// Joins the next `parts`, in row order: the mean square to place 2 of `out`, the shift to place 3.
+fn add_spreads<T: Real>(parts: &[Vec<T>], n: T, out: &mut [[T; ABOUT]]) {
+    let m = out.len();
+    for (s, about) in out.iter_mut().enumerate() {
+        for part in parts {
+            about[2] = about[2] + part[m + s] / n;
+            about[3] = about[3] + part[s] / n;
+        }
+    }
+}
+
 /// Marks the finite rows of `y`, `(n, m)`, in `ok` and describes each column in `out`, `(m, 6)`.
 pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
     if n == 0 || y.is_empty() || !y.len().is_multiple_of(n) || ok.len() != n {
@@ -103,48 +140,26 @@ pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
         starts.push(at);
         at += per;
     }
-    ok.fill(1);
+    let part_bytes = 5 * m * size_of::<T>();
+    let batch = (HELD / part_bytes).max(LEAST);
+    let rows_of = |a: usize| &y[a * m..(a + per).min(n) * m];
     let n_t = T::usz(n);
-    let parts = par::map(&starts, |&a| {
-        let end = (a + per).min(n);
-        extent_of(&y[a * m..end * m], m, a)
-    });
+
+    ok.fill(1);
+    let out = out.as_chunks_mut::<ABOUT>().0;
+    out.fill([T::INF, T::NEG_INF, T::ZERO, T::ZERO, T::ZERO, T::ZERO]);
     let mut mean = crate::alloc::filled(m, T::ZERO);
-    for s in 0..m {
-        let mut low = T::INF;
-        let mut high = T::NEG_INF;
-        let mut most = T::ZERO;
-        let mut nans = T::ZERO;
-        for part in &parts {
-            low = low.min_num(part.low[s]);
-            high = high.max_num(part.high[s]);
-            most = most.max_num(part.most[s]);
-            nans = nans + part.nans[s];
-            mean[s] = mean[s] + part.sum[s] / n_t;
-        }
-        out[ABOUT * s] = low;
-        out[ABOUT * s + 1] = high;
-        out[ABOUT * s + 4] = nans;
-        out[ABOUT * s + 5] = most;
+    for some in starts.chunks(batch) {
+        let parts = par::map(some, |&a| extent_of(rows_of(a), m, a));
+        add_extents(&parts, n_t, &mut mean, ok, out);
     }
-    for part in &parts {
-        for &i in &part.bad {
-            ok[i] = 0;
-        }
+    for some in starts.chunks(batch) {
+        let parts = par::map(some, |&a| spread_of(rows_of(a), m, &mean));
+        add_spreads(&parts, n_t, out);
     }
-    let sums = par::map(&starts, |&a| {
-        let end = (a + per).min(n);
-        spread_of(&y[a * m..end * m], m, &mean)
-    });
-    for s in 0..m {
-        let mut shift = T::ZERO;
-        let mut square = T::ZERO;
-        for part in &sums {
-            shift = shift + part[s] / n_t;
-            square = square + part[m + s] / n_t;
-        }
-        out[ABOUT * s + 2] = square;
-        out[ABOUT * s + 3] = square - shift * shift;
+    for about in out {
+        let shift = about[3];
+        about[3] = about[2] - shift * shift;
     }
     0
 }
