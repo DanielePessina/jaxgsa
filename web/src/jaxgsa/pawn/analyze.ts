@@ -16,6 +16,7 @@
 
 import type { MarginalSpec, ProblemSpec } from "@/jaxgsa/sampling";
 import { normalCdf } from "@/jaxgsa/sampling";
+import { classEdges } from "../../../../engines/blood/web/src/pawnEdges";
 
 const UNIT_CLIP = 1e-12;
 
@@ -183,6 +184,7 @@ export function binRows(problem: ProblemSpec, xf: Float64Array, nClasses: number
   const N = xf.length / D;
   // Equal-width binning on the CDF-transformed unit interval.
   const binIdx = new Int32Array(N * D);
+  const edges = classEdges(nClasses);
 
   for (let d = 0; d < D; d++) {
     const col = new Float64Array(N);
@@ -192,11 +194,19 @@ export function binRows(problem: ProblemSpec, xf: Float64Array, nClasses: number
     const u = cdfToUnitInterval(col, problem.marginals[d]);
 
     for (let i = 0; i < N; i++) {
-      const inRange = u[i] >= 0 && u[i] <= 1;
-      const idx = Math.floor(u[i] * nClasses);
-      const clipped = Math.min(Math.max(idx, 0), nClasses - 1);
+      const value = u[i];
 
-      binIdx[i * D + d] = inRange ? clipped : -1;
+      if (!(value >= 0 && value <= 1)) {
+        binIdx[i * D + d] = -1;
+        continue;
+      }
+
+      let k = Math.floor(value * nClasses);
+
+      if (k >= nClasses) k = nClasses - 1;
+      else if (value >= edges[k + 1]) k++;
+
+      binIdx[i * D + d] = k;
     }
   }
 

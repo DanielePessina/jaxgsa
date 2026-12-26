@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultDevice, init } from "@jax-js/jax";
 import { loadSobolGolden } from "../../goldens";
 import { analyzeSobol } from "./analyze";
+import { bootstrapSobol } from "./bootstrap";
 import { sample, type ProblemSpec } from "./sample";
 
 // ---------------------------------------------------------------------------
@@ -232,5 +233,29 @@ describe("analyzeSobol validation", () => {
   it("raises when an explicit baseN disagrees with the derived base_n", () => {
     const y = new Float64Array(2560); // derived base_n = 512
     expect(() => analyzeSobol(y, 3, { baseN: 256 })).toThrow(/does not match/);
+  });
+});
+
+describe("bootstrapSobol equal A and B runs", () => {
+  it("gives no interval at base N 65,536 when every A and B run is 3.3", () => {
+    const D = 3;
+    const baseN = 65_536;
+    const step = D + 2;
+    const y = new Float64Array(baseN * step);
+
+    for (let i = 0; i < baseN; i++) {
+      const at = i * step;
+      y[at] = 3.3;
+      y[at + step - 1] = 3.3;
+
+      for (let j = 1; j <= D; j++) y[at + j] = 3.3 + 1e-9 * (j + 1);
+    }
+
+    const { conf } = bootstrapSobol(y, D, undefined, { resamples: 10, seed: 0 });
+
+    for (const key of ["S1", "ST"] as const) {
+      expect(Array.from(conf[key].low).every(Number.isNaN)).toBe(true);
+      expect(Array.from(conf[key].high).every(Number.isNaN)).toBe(true);
+    }
   });
 });

@@ -138,6 +138,42 @@ export function detectDelimiter(text: string): Delimiter {
   return best;
 }
 
+const NUMERIC_WORD_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/** Words of one line, where double or single quotes may hold spaces. */
+function whitespaceWords(line: string): string[] {
+  const words: string[] = [];
+
+  for (const match of line.matchAll(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\S+/g)) {
+    let word = match[0];
+
+    const quoted = (word.startsWith('"') && word.endsWith('"')) || (word.startsWith("'") && word.endsWith("'"));
+
+    if (quoted) word = word.slice(1, -1).replaceAll('""', '"').replaceAll("''", "'");
+    words.push(word);
+  }
+
+  return words;
+}
+
+/** R write.table and other text with spaces between columns. The header may lack the row-name name. */
+function looksSpaceSeparated(body: string): boolean {
+  if (/[,;\t|]/.test(body)) return false;
+
+  const lines = body.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
+
+  if (lines.length < 2) return false;
+
+  const split = lines.map(whitespaceWords);
+  const width = split[1].length;
+
+  if (width < 2 || (split[0].length !== width && split[0].length !== width - 1)) return false;
+
+  if (!split.slice(1).every((row) => row.length === width)) return false;
+
+  return split.slice(1).some((row) => row.filter((cell) => NUMERIC_WORD_RE.test(cell)).length > width / 2);
+}
+
 /** Parse delimited text into a raw table with one sheet. */
 export function readText(text: string, source: string, notes: string[] = []): RawTable {
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -148,8 +184,13 @@ export function readText(text: string, source: string, notes: string[] = []): Ra
     throw new Error(`${source} is not a text table. Use .xlsx, .csv, .tsv or .parquet.`);
   }
 
+  if (looksSpaceSeparated(body)) {
+    throw new Error(`${source} has columns separated by spaces. Use commas or tabs between the columns, or save the table as .csv or .tsv.`);
+  }
+
   const delimiter = detectDelimiter(body);
   const records = splitRecords(body, delimiter);
+
   const { width } = usualWidth(records);
 
   let widest = 0;
@@ -169,7 +210,7 @@ export function readText(text: string, source: string, notes: string[] = []): Ra
 
   checkTableSize(rows.length, Math.max(widest, 1), source);
 
-  const sheet: RawSheet = { name: "Table", hidden: false, rows, raggedRows };
+  const sheet: RawSheet = { name: "Table", hidden: false, rows, raggedRows, delimiter };
 
   return {
     source,

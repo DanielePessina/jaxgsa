@@ -46,6 +46,9 @@ jobs:
       - name: Run tests
         run: uv run pytest -q tests/test_feature_matrix.py tests/test_registry.py tests/test_imports.py
 
+      - name: Check the shared studio problem answers
+        run: uv run python web/scripts/shared_problems.py --check
+
   # The same package-only matrix in double precision.
   #
   # jaxgsa ships no x64 wrapper and sets no flag: it computes in whatever

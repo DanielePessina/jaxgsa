@@ -172,3 +172,31 @@ test("sampling design: normal inputs with limits, and the methods that cannot us
   await studio.about();
   await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });
+
+for (const method of ["Sobol", "eFAST", "Morris"] as const) {
+  test(`sampling design: a plain ${method} CSV in a new browser asks before it runs as a sample`, async ({ studio, browser }) => {
+    await makeStudy(studio, method);
+    const filled = fill(await takeCsv(studio));
+
+    const context = await browser.newContext({ baseURL: studio.page.url(), acceptDownloads: true });
+    const other = new Studio(await context.newPage());
+    await other.page.goto("/");
+    await other.open(file("back.csv", toText(filled)));
+    await expect(other.grid).toBeVisible();
+    await expect(other.alerts).toHaveCount(0);
+    await expect(other.counts).toContainText("3 inputs, 1 output");
+    await other.page.getByRole("button", { name: /note/ }).click();
+    await expect(other.page.getByText(/the rows of a design are not a random sample, so these results can be wrong/)).toBeVisible();
+    other.expectClean();
+    await context.close();
+  });
+}
+
+test("sampling design: the form warns for an odd number of Morris levels", async ({ studio, page }) => {
+  await studio.button("Generate a sampling design").click();
+  await page.getByRole("radio", { name: /^Morris/ }).check();
+  await page.getByLabel("Levels per input").fill("3");
+  await expect(page.getByText(/Levels per input is odd \(3\)/)).toBeVisible();
+  await page.getByLabel("Levels per input").fill("4");
+  await expect(page.getByText(/Levels per input is odd/)).toHaveCount(0);
+});

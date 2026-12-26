@@ -157,6 +157,37 @@ export function generateDesign(
   };
 }
 
+/** Constant, or variance that underflows to 0 in float64, as Python's zero-variance check sees it. */
+function varianceState(values: Float64Array): "constant" | "tiny" | null {
+  const [first] = values;
+
+  if (first === undefined) return null;
+  let low = first;
+  let high = first;
+
+  for (const v of values) {
+    if (v < low) low = v;
+
+    if (v > high) high = v;
+  }
+
+  if (low === high) return "constant";
+  let mean = 0;
+
+  for (const v of values) mean += v / values.length;
+  let variance = 0;
+
+  for (const v of values) variance += (v - mean) ** 2 / values.length;
+
+  return variance < 2 ** -1022 ? "tiny" : null;
+}
+
+function varianceWarning(label: string, state: "constant" | "tiny", outcome: string): string {
+  if (state === "constant") return `${label} has zero variance in these rows, so ${outcome}`;
+
+  return `The variance of ${label} is too small to compute in these rows, so ${outcome}`;
+}
+
 function result(
   method: string,
   parameters: string[],
@@ -185,6 +216,7 @@ export async function analyzeGenerated(
   const params = gen.problem.names;
   const failed: FailedOutput[] = [];
   const slices: ResultSlice[] = [];
+  const warnings: string[] = [];
 
   for (const [k, col] of y.columns.entries()) {
     onSlice?.(k, y.columns.length);
@@ -245,12 +277,26 @@ export async function analyzeGenerated(
       }
     } catch (err) {
       failed.push(failedOutput(col, err instanceof Error ? err.message : String(err)));
+      continue;
+    }
+
+    const state = varianceState(col.values);
+
+    if (state) {
+      const label = yColumnLabel(col.output, col.time);
+
+      const outcome =
+        gen.method === "morris"
+          ? state === "constant"
+            ? "the screening measures are 0."
+            : "mu and mu* are very small and sigma is 0."
+          : "every index is NaN.";
+
+      warnings.push(varianceWarning(label, state, outcome));
     }
   }
 
   throwIfAllFailed(y.columns, failed);
-
-  const warnings: string[] = [];
 
   if (gen.method === "efast") {
     // SAFETY: the generated design's method discriminator matches its eFAST port.
@@ -302,6 +348,7 @@ export function analyzeCloud(
   /** Outputs with a value for every row, for the shared fit. */
   const sound: YColumn[] = [];
   const fits: SliceFit[] = [];
+  const states = new Map<string, "constant" | "tiny">();
   let effectiveOrder = order;
 
   for (const [k, col] of y.columns.entries()) {
@@ -316,6 +363,9 @@ export function analyzeCloud(
 
       if (method === "pce" || method === "shapley") {
         sound.push(col);
+        const state = varianceState(col.values);
+
+        if (state) states.set(yColumnLabel(col.output, col.time), state);
 
         continue;
       }
@@ -354,8 +404,12 @@ export function analyzeCloud(
   // Outputs of one table can share a part of the fit, so an engine gets them together.
   for (const [{ output, time }, fit] of together(sound, failed, (ys) => kernels.surrogate(problem, xf, ys, order))) {
     effectiveOrder = fit.order;
+    const label = yColumnLabel(output, time);
+    const state = states.get(label);
 
-    if (fit.diagnostics) fits.push({ ...fit.diagnostics, label: yColumnLabel(output, time) });
+    if (state) warnings.push(varianceWarning(label, state, "every index is NaN."));
+
+    if (fit.diagnostics) fits.push({ ...fit.diagnostics, label });
 
     slices.push({
       output, time,
@@ -379,7 +433,7 @@ export function analyzeCloud(
       slices,
       [],
       { order: effectiveOrder, order_requested: order },
-      pceFitWarnings(fits, { requested: order, effective: effectiveOrder, nRows: N }),
+      [...warnings, ...pceFitWarnings(fits, { requested: order, effective: effectiveOrder, nRows: N })],
     ),
     failed,
   };
