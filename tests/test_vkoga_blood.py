@@ -121,6 +121,16 @@ def test_same_grid_choice():
 
 
 @needs_blood
+def test_float32_blood_fit_does_not_warn_of_single_precision():
+    """The Blood kernel fits float32 data in float64, so the warning is for JAX only."""
+    X, Y = _data(dtype="float32")
+    _, blood_messages = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
+    assert not any("single precision" in message for message in blood_messages)
+    _, jax_messages = _run(X, Y, "jax", gamma=1.0, ridge=1e-5)
+    assert any("single precision" in message for message in jax_messages)
+
+
+@needs_blood
 def test_same_intervals(monkeypatch):
     def by_jax(blood, seed, *sizes):
         return (
@@ -136,10 +146,7 @@ def test_same_intervals(monkeypatch):
 def test_float32_data_is_fitted_in_float64():
     X, Y = _data()
     exact, _ = _run(X, Y, "blood", gamma=1.0, ridge=1e-5)
-    got, messages = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
-    assert (
-        messages == _run(X.astype("float32"), Y.astype("float32"), "jax", gamma=1.0, ridge=1e-5)[1]
-    )
+    got, _ = _run(X.astype("float32"), Y.astype("float32"), "blood", gamma=1.0, ridge=1e-5)
     for name in _INDICES:
         assert getattr(got, name).dtype == jnp.float32
         np.testing.assert_allclose(getattr(got, name), getattr(exact, name), atol=1e-4)
