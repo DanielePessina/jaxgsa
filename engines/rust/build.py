@@ -28,7 +28,7 @@ def main() -> None:
     cmd = [cargo, "build", "--release", "--manifest-path", str(HERE / "Cargo.toml")]
     if target:
         cmd += ["--target", target]
-    subprocess.run(cmd, check=True, env=env)
+    subprocess.run(cmd, check=True, env=env, cwd=HERE)
     suffix = ".dylib" if platform.system() == "Darwin" else ".so"
     base = HERE / "target" / (f"{target}/" if target else "")
     built = base / "release" / f"libjaxgsa_blood{suffix}"

@@ -438,6 +438,7 @@ pub extern "C" fn gsa_pawn(
     })
 }
 
+/// The rank estimates of the first-order indices on samples of rows.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_rank(
