@@ -335,3 +335,25 @@ test("own data: the image of a long grid holds every input", async ({ studio, pa
   expect(bytes.readUInt32BE(20) / 3).toBeGreaterThan(height);
   expect(await studio.grid.evaluate((e) => e.scrollHeight > e.clientHeight), "the page is as before").toBe(true);
 });
+
+test("own data: a space-separated table names the cause", async ({ studio, page }) => {
+  await page.getByLabel("Table file").setInputFiles(file("space.txt", "x1 x2 y\n1 2 3\n4 5 7\n2 6 9\n"));
+  await expect(studio.alerts).toContainText("columns separated by spaces");
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("space.txt");
+});
+
+test("own data: an output near 1e-200 says that its variance is too small", async ({ studio, page }) => {
+  const rows = Array.from({ length: 60 }, (_, i) => {
+    const a = (i % 10) / 10;
+    const b = (i % 7) / 7;
+
+    return [a, b, (a + 2 * b + a * b) * 1e-200];
+  });
+
+  await studio.open(file("tiny.csv", toText([["a", "b", "y"], ...rows])));
+  await studio.done();
+  await studio.method("PCE");
+  await expect(page.getByRole("alert")).toContainText("variance of y is too small to compute");
+  await studio.method("Shapley");
+  await expect(page.getByRole("alert")).toContainText("variance of y is too small to compute");
+});

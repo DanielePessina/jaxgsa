@@ -21,6 +21,8 @@ export interface RawSheet {
    * delimited text only, where a stray delimiter shifts the cells.
    */
   raggedRows: number[];
+  /** The delimiter of a text table. Absent for a workbook or Parquet table. */
+  delimiter?: "," | ";" | "\t" | "|";
 }
 
 export interface RawTable {

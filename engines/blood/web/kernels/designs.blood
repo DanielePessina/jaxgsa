@@ -6,6 +6,9 @@ fn all_equal(y: [f64]) -> bool {
     true
 }
 
+const VERY_LARGE: f64 = 3.940200619639448e+115
+const SCALE_DOWN: f64 = 2.191809349008403e-193
+
 /// Elementary effects `(y[map[after]] - y[map[before]]) / delta`, each `(r, d)`. `out` receives their
 /// mean, the mean of their sizes and their sample deviation, each of length `d`. Returns 0, or 1 when a
 /// size does not match.
@@ -15,17 +18,24 @@ pub fn morris(y: [f64], map: [i32], after: [i32], before: [i32], delta: [f64], d
     let r = delta.len() / d
     for j in 0..d {
         let effect: Vec<f64> = []
-        let size: f64 = 0.0
+        let most: f64 = 0.0
         for i in 0..r {
             let at = i * d + j
             let e = (y[map[after[at].to_u64()].to_u64()] - y[map[before[at].to_u64()].to_u64()]) / delta[at]
             effect.push(e)
-            size += e.abs()
+            let size = e.abs()
+            most = if size > most && size < std.f64.INFINITY { size } else { most }
+        }
+        let scale = if most > VERY_LARGE { SCALE_DOWN } else { 1.0 }
+        let size: f64 = 0.0
+        for i in 0..r {
+            effect[i] *= scale
+            size += effect[i].abs()
         }
         let mean = sum_of(effect) / r.to_f64()
-        out[j] = mean
-        out[d + j] = size / r.to_f64()
-        out[2 * d + j] = (sum_squares(effect, mean) / (r - 1).to_f64()).sqrt()
+        out[j] = mean / scale
+        out[d + j] = size / r.to_f64() / scale
+        out[2 * d + j] = (sum_squares(effect, mean) / (r - 1).to_f64()).sqrt() / scale
     }
     0
 }
@@ -94,7 +104,7 @@ pub fn efast(y: [f64], n: u64, omega: u64, harmonics: u64, low: u64, mut out: [f
         let own: Vec<f64> = []
         for v in curve { own.push(v - mean) }
         let total = n.to_f64() * sum_squares(own, 0.0)
-        let inv = if all_equal(curve) || !(total >= std.f64.MIN_POSITIVE) { std.f64.NAN } else { 2.0 / total }
+        let inv = if all_equal(curve) { std.f64.NAN } else { 2.0 / total }
         let (first, rest): (f64, f64) = (0.0, 0.0)
         for p in 1..harmonics + 1 { first += power(own, p * omega, turn) }
         for k in 1..low + 1 { rest += power(own, k, turn) }

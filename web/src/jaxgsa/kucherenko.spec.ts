@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { loadKucherenkoGolden } from "../goldens";
 import { analyzeKucherenko } from "./kucherenko";
+import { bootstrapKucherenko } from "./kucherenko/bootstrap";
 
 function allclose(
   actual: Float64Array,
@@ -32,7 +33,7 @@ describe("kucherenko port vs golden fixture (Phase 0 spike)", () => {
 
     const x = np.array(golden.x, { dtype: np.float64 });
     const y = np.array(golden.y, { dtype: np.float64 });
-    const result = analyzeKucherenko(x, y);
+    const result = analyzeKucherenko(x, y, false);
     S1 = result.S1;
     ST = result.ST;
     variance = result.variance;
@@ -65,4 +66,15 @@ describe("kucherenko port vs golden fixture (Phase 0 spike)", () => {
     expect(variance[0]).toBeGreaterThan(0);
     expect(Number.isFinite(variance[0])).toBe(true);
   });
+});
+
+it("gives no interval when all joint outputs are equal, at a large N", () => {
+  const D = 2;
+  const n = 300_000;
+  const y = new Float64Array(n * (2 * D + 1)).fill(3.3);
+
+  for (let i = n; i < y.length; i++) y[i] += 1e-9 * (i % 7);
+  const { conf } = bootstrapKucherenko(y, D, { resamples: 5, seed: 0 });
+
+  for (const key of ["S1", "ST"] as const) expect([...conf[key].low, ...conf[key].high].every(Number.isNaN)).toBe(true);
 });

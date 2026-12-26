@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { CircleHelp, FileSpreadsheet, FolderOpen, Route, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, Route, TableProperties, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -88,8 +88,8 @@ function HelpButtons({ onTour }: { onTour: () => void }) {
 
   return (
     <span className="flex items-center">
-      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[80rem]:sr-only">Help</span></Button>
-      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[80rem]:sr-only">Show me around</span></Button>
+      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[85rem]:sr-only">Help</span></Button>
+      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[85rem]:sr-only">Show me around</span></Button>
     </span>
   );
 }
@@ -125,7 +125,7 @@ function Page() {
         <span className="shrink-0 font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
         {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
-          <span className="flex min-w-0 items-center gap-2 text-sm">
+          <span className="flex min-w-[15rem] items-center gap-2 text-sm">
             <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             {blank ? <span role="status" className="truncate font-medium">{name}</span> : <h1 className="truncate font-medium">{name}</h1>}
             {study.view.example && !study.opening && (
@@ -141,8 +141,8 @@ function Page() {
           {!blank && (
             <>
               <ExampleMenu study={study} quiet />
-              <Button variant="ghost" onClick={() => setAsking(true)}>Generate a sampling design</Button>
-              <Button variant="outline" onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+              <Button variant="ghost" title="Generate a sampling design" onClick={() => setAsking(true)}><TableProperties aria-hidden /> <span className="max-[75rem]:sr-only">Generate a sampling design</span></Button>
+              <Button variant="outline" title="Open your file" onClick={open}><FolderOpen aria-hidden /> <span className="max-[75rem]:sr-only">Open your file</span></Button>
             </>
           )}
           <HelpButtons onTour={startTour} />

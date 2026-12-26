@@ -22,6 +22,30 @@ export interface RowProblem {
   problems: string[];
 }
 
+/**
+ * True when a table looks like the CSV that the studio writes for a sampling
+ * design: `run_id` names the first column and its values are the runs 0 to N-1,
+ * in any order. The Excel file of the design also holds the study settings;
+ * a plain CSV does not.
+ */
+export function looksLikeDesignCsv(sheet: RawSheet, table: Interpretation): boolean {
+  const first = table.columns[0];
+
+  if (!first || matchName(first.name) !== RUN_ID || table.dataRows.length === 0) return false;
+  const n = table.dataRows.length;
+  const seen = new Uint8Array(n);
+
+  for (const row of table.dataRows) {
+    const value = readNumber(sheet.rows[row][first.index], table.decimalMark);
+
+    if (!isNumber(value) || !Number.isInteger(value) || value < 0 || value >= n || seen[value] === 1) return false;
+
+    seen[value] = 1;
+  }
+
+  return true;
+}
+
 const columnsWith = (roles: Map<number, Role>, table: Interpretation, role: Role): TableColumn[] =>
   table.columns.filter((c) => roles.get(c.index) === role);
 
@@ -100,6 +124,15 @@ export function findColumnProblems(
   const out: string[] = [];
   const inputs = columnsWith(roles, table, "input");
   const outputs = columnsWith(roles, table, "output");
+
+  for (const c of [...inputs, ...outputs]) {
+    if (c.decimalAmbiguous) {
+      out.push(
+        `"${c.name}" mixes whole numbers such as "${c.decimalAmbiguous.whole}" with numbers such as "${c.decimalAmbiguous.point}", ` +
+          `so the point can mean decimals or thousands. Set Decimals under Reading options, or ignore the column.`,
+      );
+    }
+  }
 
   if (!returned && inputs.length === 0) out.push("Choose at least one input column.");
 

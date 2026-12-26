@@ -143,7 +143,7 @@ describe("kucherenko sampler: indices on a JS-sampled design", () => {
 
     // SAFETY: the benchmark evaluator returns a host Float64Array.
     const yNp = np.array(y as Float64Array<ArrayBuffer>, { dtype: np.float64 });
-    const { S1, ST } = analyzeKucherenko(xNp, yNp);
+    const { S1, ST } = analyzeKucherenko(xNp, yNp, false);
 
     const s1Exp = [0.314, 0.443, 0.0];
     const stExp = [0.558, 0.443, 0.244];

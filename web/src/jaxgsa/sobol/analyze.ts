@@ -23,12 +23,23 @@ export interface SobolIndices {
 
 /**
  * `_pooled_inv_var` from src/jaxgsa/sobol/_estimators.py: `1 / Var(concat(A, B))`
- * with ddof=0, or NaN when the pooled variance is exactly zero. Centering
- * before squaring avoids catastrophic cancellation for large-magnitude outputs.
- * `A` and `B` are consumed.
+ * with ddof=0, or NaN when the pooled variance is not above zero. The caller
+ * has already returned NaN when A and B are all one value, so the exact test
+ * does not run on ordinary data. Centering before squaring avoids catastrophic
+ * cancellation for large-magnitude outputs. `A` and `B` are consumed.
  */
-function pooledInvVar(A: np.Array, B: np.Array): np.Array {
+function pooledInvVar(A: np.Array, B: np.Array, checkConstant: boolean): np.Array {
   const N = A.shape[0];
+  let constant: np.Array | null = null;
+
+  if (checkConstant) {
+    const head = A.ref.slice(0);
+
+    constant = np.logicalAnd(
+      np.all(np.equal(A.ref, head.ref), 0),
+      np.all(np.equal(B.ref, head), 0),
+    );
+  }
 
   const pooledMean = np.divide(
     np.add(np.mean(A.ref, 0), np.mean(B.ref, 0)),
@@ -43,8 +54,14 @@ function pooledInvVar(A: np.Array, B: np.Array): np.Array {
     2 * N,
   );
 
-  // pooledVar consumed on its last (raw) use
-  return np.where(np.equal(pooledVar.ref, 0), np.nan, np.divide(1, pooledVar));
+  const positive = np.greater(pooledVar.ref, 0);
+  const usable = constant === null ? positive : np.logicalAnd(positive, np.logicalNot(constant));
+
+  return np.where(
+    usable.ref,
+    np.divide(1, np.where(usable, pooledVar, 1)),
+    np.nan,
+  );
 }
 
 /**
@@ -80,20 +97,9 @@ export function analyzeSobol(
 
   const D = nParams;
   const step = D + 2;
-
-  // SAFETY: the caller supplies the scalar output as a host float64 buffer.
-  let expanded = np.array(y as Float64Array<ArrayBuffer>, { dtype: np.float64 }); // (n_expanded,)
-
-  if (options.expandedToUnique !== undefined) {
-    // SAFETY: the sampler's expandedToUnique map is an Int32Array of row indices.
-    const idx = np.array(options.expandedToUnique as Int32Array<ArrayBuffer>, {
-      dtype: np.int32,
-    });
-
-    expanded = np.take(expanded, idx, 0);
-  }
-
-  const nExpanded = expanded.shape[0];
+  const host = y instanceof Float64Array ? y : Float64Array.from(y);
+  const map = options.expandedToUnique;
+  const nExpanded = map ? map.length : host.length;
   const baseN = nExpanded / step;
 
   if (!Number.isInteger(baseN)) {
@@ -109,6 +115,80 @@ export function analyzeSobol(
       `jaxgsa.sobol.analyze: baseN=${options.baseN} does not match the ` +
         `derived base_n=${baseN} (n_expanded / step)`,
     );
+  }
+
+  // The exact constant tests run on the host, so ordinary data pays no device
+  // scan. A constant output, or equal A and B rows, has no value.
+  let yConstant = nExpanded > 0;
+  let pooledConstant = nExpanded > 0 && baseN > 0;
+  let maxAbs = 0;
+  let abMin = Infinity;
+  let abMax = -Infinity;
+
+  if (nExpanded > 0) {
+    const first = map ? host[map[0]] : host[0];
+
+    if (first === undefined) {
+      yConstant = false;
+      pooledConstant = false;
+    }
+
+    for (let i = 0; i < baseN; i++) {
+      const base = i * step;
+      const a = map ? host[map[base]] : host[base];
+      const b = map ? host[map[base + D + 1]] : host[base + D + 1];
+
+      if (a !== first || b !== first) {
+        yConstant = false;
+        pooledConstant = false;
+      }
+
+      if (a < abMin) abMin = a;
+
+      if (a > abMax) abMax = a;
+
+      if (b < abMin) abMin = b;
+
+      if (b > abMax) abMax = b;
+
+      const sizeA = a < 0 ? -a : a;
+      const sizeB = b < 0 ? -b : b;
+
+      if (sizeA > maxAbs) maxAbs = sizeA;
+
+      if (sizeB > maxAbs) maxAbs = sizeB;
+
+      for (let j = 1; j <= D; j++) {
+        const v = map ? host[map[base + j]] : host[base + j];
+
+        if (v !== first) yConstant = false;
+        const size = v < 0 ? -v : v;
+
+        if (size > maxAbs) maxAbs = size;
+      }
+    }
+  }
+
+  if (yConstant || pooledConstant) {
+    return { S1: new Float64Array(D).fill(NaN), ST: new Float64Array(D).fill(NaN) };
+  }
+
+  // Standardization can collapse A and B to one value when a huge row makes
+  // the spread of A and B tiny next to the largest output. Only then is the
+  // device exact test needed.
+  const abSpread = abMax - abMin;
+  const checkConstant = abSpread > 0 && maxAbs > 1e12 * abSpread;
+
+  // SAFETY: the caller supplies the scalar output as a host float64 buffer.
+  let expanded = np.array(host as Float64Array<ArrayBuffer>, { dtype: np.float64 }); // (n_expanded,)
+
+  if (map !== undefined) {
+    // SAFETY: the sampler's expandedToUnique map is an Int32Array of row indices.
+    const idx = np.array(map as Int32Array<ArrayBuffer>, {
+      dtype: np.int32,
+    });
+
+    expanded = np.take(expanded, idx, 0);
   }
 
   // _standardize_outputs: (Y - mean) / std over the sample axis (ddof=0),
@@ -155,7 +235,7 @@ export function analyzeSobol(
     baseN,
   );
 
-  const invVar = pooledInvVar(A, B); // consumes A, B
+  const invVar = pooledInvVar(A, B, checkConstant); // consumes A, B
 
   // Saltelli-Jansen uses the optimized Mauntz-Kucherenko first-order
   // cross-moment, while Jansen's squared-difference form supplies ST.

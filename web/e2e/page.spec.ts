@@ -138,6 +138,42 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("the header fits at 1024 px and keeps the table name at 1280 px", async ({ studio, page }) => {
+  await studio.done();
+  const h1 = page.locator("header h1");
+
+  const overlaps = async () =>
+    page.evaluate(() => {
+      const header = document.querySelector("header");
+      const name = header.querySelector("h1").parentElement;
+      const firstAction = [...header.querySelectorAll("button")].find((b) => b.textContent?.includes("Load an example"));
+      const a = name.getBoundingClientRect();
+      const b = firstAction.getBoundingClientRect();
+
+      return a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top;
+    });
+
+  for (const width of [1024, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await overlaps(), `header overlap at ${width}`).toBe(false);
+    const box = await h1.boundingBox();
+    expect(box?.width ?? 0, `table name at ${width}`).toBeGreaterThanOrEqual(50);
+    await expect(h1).toHaveText("Reactor");
+  }
+
+  await page.setViewportSize({ width: 1024, height: 800 });
+  const generate = page.getByRole("button", { name: "Generate a sampling design", exact: true });
+  const open = page.getByRole("button", { name: "Open your file", exact: true });
+  await expect(generate).toBeVisible();
+  await expect(open).toBeVisible();
+  expect((await generate.boundingBox())?.width ?? Infinity).toBeLessThanOrEqual(44);
+  expect((await open.boundingBox())?.width ?? Infinity).toBeLessThanOrEqual(44);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect((await generate.boundingBox())?.width ?? 0).toBeGreaterThan(150);
+  expect((await open.boundingBox())?.width ?? 0).toBeGreaterThan(100);
+});
+
 for (const width of [1920, 1280, 1024]) {
   test(`the page does not scroll in a window ${width} px wide`, async ({ studio, page }) => {
     await page.setViewportSize({ width, height: 800 });
