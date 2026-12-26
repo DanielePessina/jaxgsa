@@ -58,6 +58,7 @@ import numpy as np
 from jax import Array
 from jax.typing import DTypeLike
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
@@ -1780,6 +1781,7 @@ def indices(
             integer counterpart for the median-heuristic selection.
     """
     key = as_key(key, "hsic")
+    X = cpu.native(X)
     _check_sample_size(X.shape[0])
     D = problem.n_params
     X_unit = cdf_to_unit_interval(X, problem)

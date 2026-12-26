@@ -21,7 +21,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from jaxgsa._core import host
+from jaxgsa._core import cpu, host
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import (
     bootstrap_draws,
@@ -419,7 +419,7 @@ def indices(
         _raise_correlated_pce_backend(problem, "jaxgsa.shapley.indices")
     else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.indices")
-    X = jnp.asarray(X)
+    X = jnp.asarray(cpu.native(X))
     Y = _validate_output(Y, None, None)
     Y_3d, layout = _prepare_Y(Y)
     Sh, S1, ST = _indices_3d(

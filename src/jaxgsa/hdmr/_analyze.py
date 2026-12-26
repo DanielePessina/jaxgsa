@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
@@ -1265,6 +1266,7 @@ def indices(
     # The same registry gates analyze applies in its preamble. problem is
     # static host-side metadata, so they run at trace time.
     gates(_SPEC, problem, method="jaxgsa.hdmr.indices")
+    X = cpu.native(X)
     Y = _validate_output(Y, None, None)
     core = _hdmr_core(
         problem,

@@ -13,6 +13,7 @@ import numpy as np
 from jax import Array
 from jax.scipy.linalg import solve_triangular
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
@@ -1502,6 +1503,7 @@ def indices(
     """
     from jaxgsa.pce import _SPEC
 
+    X = cpu.native(X)
     D = problem.n_params
     N = X.shape[0]
     min_terms = D + 1  # term count of the order-1 expansion

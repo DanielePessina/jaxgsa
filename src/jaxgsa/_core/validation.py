@@ -132,6 +132,7 @@ def to_device(a: object, *, like: Any = None) -> Array:
     Returns:
         The array on the device, in the dtype ``jnp.asarray`` would give it.
     """
+    a = cpu.native(a)
     # Only a plain ndarray: subclasses such as masked arrays keep the
     # jnp.asarray path, which refuses them instead of dropping the mask.
     if type(a) is np.ndarray and a.dtype.kind in "fiub":

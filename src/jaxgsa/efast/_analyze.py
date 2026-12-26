@@ -35,6 +35,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
@@ -607,7 +608,7 @@ def analyze(
     D = problem.n_params
     N = samples.n_per_curve
 
-    Y_arr = host_array(Y) if engine == "blood" else jnp.asarray(Y)
+    Y_arr = host_array(Y) if engine == "blood" else jnp.asarray(cpu.native(Y))
     # A row-count complaint reads better in the design's own terms than in the
     # generic one, so it is phrased here and handed to prepare as a check.
     rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] in (0, samples.n_runs)
