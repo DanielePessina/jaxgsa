@@ -511,11 +511,9 @@ export interface RangeGuess {
   high: number;
 }
 
-/** Round to the digits of `step`, so 0.30000000000000004 reads as 0.3. */
-function tidy(value: number, step: number): number {
-  const digits = Math.min(Math.max(Math.ceil(-Math.log10(step)) + 1, 0), 15);
-
-  return Number(value.toFixed(digits));
+/** Round to 15 significant digits, so 0.30000000000000004 reads as 0.3 at any size. */
+function tidy(value: number): number {
+  return Number(value.toPrecision(15));
 }
 
 /** Widen to the nearest round numbers: 60.07 to 89.94 becomes 60 to 90. */
@@ -524,11 +522,16 @@ export function roundOutward({ low, high }: RangeGuess): RangeGuess {
 
   if (!(span > 0) || !Number.isFinite(span)) return { low, high };
   const raw = span / 40;
+
+  if (!(raw > 0)) return { low, high };
   const power = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 5, 10].map((m) => m * power).find((s) => s >= raw * 0.999) ?? raw;
+  const roundedLow = tidy(Math.floor(low / step + 1e-9) * step);
+  const roundedHigh = tidy(Math.ceil(high / step - 1e-9) * step);
 
+  // The display rounding must never move an end inwards or make the range empty.
   return {
-    low: tidy(Math.floor(low / step + 1e-9) * step, step),
-    high: tidy(Math.ceil(high / step - 1e-9) * step, step),
+    low: roundedLow <= low ? roundedLow : low,
+    high: roundedHigh >= high ? roundedHigh : high,
   };
 }

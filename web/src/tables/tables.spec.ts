@@ -252,11 +252,17 @@ describe("ranges and checks", () => {
   it("rounds outward, never inward", () => {
     expect(roundOutward({ low: 60.07, high: 89.94 })).toEqual({ low: 60, high: 90 });
     expect(roundOutward({ low: 0.5031, high: 2.4982 })).toEqual({ low: 0.5, high: 2.5 });
+    expect(roundOutward({ low: 1.02e-17, high: 8.95e-17 })).toEqual({ low: 1e-17, high: 9e-17 });
 
-    for (const [low, high] of [[-3.1, 1e5], [1e-9, 3e-9], [0, 1], [-0.3, 0.3]]) {
+    for (const [low, high] of [
+      [-3.1, 1e5], [1e-9, 3e-9], [0, 1], [-0.3, 0.3],
+      [1.02e-17, 8.95e-17], [-8.95e-17, -1.02e-17], [1e-300, 2e-300],
+      [1e300, 2e300], [1e-200, 1.000001e-200],
+    ]) {
       const r = roundOutward({ low, high });
       expect(r.low).toBeLessThanOrEqual(low);
       expect(r.high).toBeGreaterThanOrEqual(high);
+      expect(r.low).toBeLessThan(r.high);
     }
   });
 
