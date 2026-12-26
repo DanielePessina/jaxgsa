@@ -13,6 +13,7 @@ import numpy as np
 from jaxgsa._core.entry import Context
 from jaxgsa._core.host import index_dtype, kernel_outputs
 from jaxgsa._core.transforms import host_unit_interval
+from jaxgsa.pawn._edges import class_edges
 from jaxgsa.problem import _categorical_dims
 
 
@@ -25,10 +26,7 @@ def bin_indices(ctx: Context, n_classes: int) -> tuple[np.ndarray, int]:
     if cont:
         specs = [problem.input_specs[d] for d in cont]
         unit = host_unit_interval(X[:, cont], specs)
-        edges = (np.arange(n_classes + 1) / n_classes).astype(unit.dtype)
-        if n_classes > 1:
-            edges[1:n_classes] = np.nextafter(edges[1:n_classes], unit.dtype.type(0))
-        out[:, cont] = ctx.blood.bins(unit, edges)
+        out[:, cont] = ctx.blood.bins(unit, class_edges(n_classes, unit.dtype))
     for d, n_levels in levels.items():
         column = X[:, d]
         valid = (np.round(column) == column) & (column >= 0) & (column < n_levels)
