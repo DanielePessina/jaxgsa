@@ -16,6 +16,9 @@ import { sliceOf, type MethodState } from "./useAnalyses";
 /** With more inputs than this, a row is one line high. */
 const TALL_ROWS = 6;
 
+/** The browser writes smaller numbers as "7e-7", which is not valid in these attributes. The text of the bar has the exact number. */
+const withoutPower = (v: number) => (Math.abs(v) < 1e-6 ? 0 : v);
+
 /** Shown when the mouse or the keyboard reaches the column. A touch screen has neither, so there it always shows. */
 const QUIET_ARROW = "opacity-0 group-focus-within:opacity-70 group-hover:opacity-70 [@media(hover:none)]:opacity-70";
 
@@ -70,7 +73,7 @@ function Missing({ state, output }: { state: MethodState; output: string }) {
 /** The intervals follow the numbers, so their state has a line of its own. The line is there from the start. */
 function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
   const start = (text: string, long: string) => (
-    <Button variant="outline" size="xs" className="max-w-full @max-[42rem]:px-1.5" aria-label={`${title}: ${long}`} title={long} onClick={intervals.start}><span className="truncate">{text}</span></Button>
+    <Button variant="outline" size="xs" className="min-w-0 shrink px-1.5" aria-label={`${title}: ${long}`} title={long} onClick={intervals.start}><span className="truncate">{text}</span></Button>
   );
 
   switch (intervals.status) {
@@ -86,13 +89,13 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
     case "offered": {
       const time = timeText(intervals.seconds);
 
-      return start(`Intervals (${time.replace(" seconds", " s").replace(/ minutes?/, " min")})`, `add the 95% intervals, about ${time}`);
+      return start(`Add ± (${time.replace(" seconds", " s").replace(/ minutes?/, " min")})`, `add the 95% intervals, about ${time}`);
     }
 
     case "stopped":
-      return start("Add intervals", "add the 95% intervals");
+      return start("Add ±", "add the 95% intervals");
     case "failed":
-      return start("Failed, try again", "the intervals failed, try again");
+      return start("Try again", "the intervals failed, try again");
     case "done":
       return "95% intervals";
     default:
@@ -116,6 +119,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
   return (
     <Meter.Root
       value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`}
+      aria-valuenow={withoutPower(value || 0)} aria-valuemin={withoutPower(bottom)} aria-valuemax={withoutPower(top > bottom ? top : bottom + 1)}
       title={known ? `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}` : undefined}
       getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}`}
       className={tall ? "grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1" : "grid items-center gap-x-2"}

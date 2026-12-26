@@ -20,6 +20,10 @@ export function Estimate({ value, low, high, decimals }: { value: number; low: n
 
   if (!parts) return <span className="font-semibold"><NumberView value={value} decimals={decimals} /></span>;
   const { centre, same, range, up, down, exponent } = parts;
+  // In one line, a long one would run into the next column.
+  const stacked = range !== null && (exponent !== null || centre.length + range.length > 17);
+  const [from, to] = range?.split(" to ") ?? [];
+  const [above, below] = stacked ? [`${from} to`, to] : [up, down];
   const quiet = "font-normal text-muted-foreground";
 
   return (
@@ -27,10 +31,10 @@ export function Estimate({ value, low, high, decimals }: { value: number; low: n
       <span aria-hidden className="inline-flex items-center whitespace-nowrap">
         {exponent !== null && <span className={quiet}>(</span>}
         <span className="font-semibold">{centre}</span>
-        {range !== null ? (
+        {range !== null && !stacked ? (
           <span className={`text-[0.6875rem] tracking-tight ${quiet}`}>&nbsp;({range})</span>
-        ) : same === null ? (
-          <span className={`ml-0.5 inline-flex flex-col text-[0.6875em] leading-[1.05] ${quiet}`}><span>{up}</span><span>{down}</span></span>
+        ) : same === null || stacked ? (
+          <span className={`ml-0.5 inline-flex flex-col text-[0.6875em] leading-[1.05] ${quiet}`}><span>{above}</span><span>{below}</span></span>
         ) : (
           <span className={quiet}>&thinsp;±&thinsp;{same}</span>
         )}

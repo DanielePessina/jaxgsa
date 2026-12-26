@@ -26,7 +26,7 @@ import {
   countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
-import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample } from "./examples";
+import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample, type Example } from "./examples";
 import { inputColour } from "./inputLook";
 import { METHOD_FACTS } from "./methodFacts";
 import { independentRuns, type Sample } from "./plan";
@@ -41,8 +41,8 @@ interface View {
   /** Counts the opened tables, so results never move from one to the next. */
   opened: number;
   raw: RawTable | null;
-  /** The table came from the studio itself. */
-  example: boolean;
+  /** The example whose table this is. The studio itself made that table. */
+  example: Example | null;
   /** The model of the example fills the design as soon as it is there. */
   filling: boolean;
   recipe: DesignRecipe | null;
@@ -62,7 +62,7 @@ const FRESH = {
   leaveOut: false, orderAccepted: false, filling: false,
 } satisfies Partial<View>;
 
-const BLANK: View = { ...FRESH, opened: 0, raw: null, example: false, recipe: null, sheet: 0 };
+const BLANK: View = { ...FRESH, opened: 0, raw: null, example: null, recipe: null, sheet: 0 };
 
 /** The visible sheet with the most rows is the likely one. */
 function guessSheet(raw: RawTable): number {
@@ -78,7 +78,7 @@ function belongsTo(table: Interpretation, { problem, outputs }: DesignRecipe): b
 
 const columnKey = (t: Interpretation) => JSON.stringify(t.columns.map((c) => [c.index, c.name]));
 
-const open = (raw: RawTable, recipe: DesignRecipe | null, example = false): View => ({
+const open = (raw: RawTable, recipe: DesignRecipe | null, example: Example | null = null): View => ({
   ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw),
 });
 
@@ -333,7 +333,7 @@ export function useStudy(engine: EngineKey) {
   // The design of an example is there: fill it in, as the button of that name does.
   useEffect(() => {
     if (!view.filling || !design || !recipe || !example) return;
-    const filled = open(readText(filledDesign(example, design), `${example.label} example`), recipe, true);
+    const filled = open(readText(filledDesign(example, design), example.label), recipe, example);
     setView((v) => ({ ...filled, opened: v.opened + 1 }));
   }, [view.filling, design, recipe, example]);
 
@@ -366,8 +366,12 @@ export function useStudy(engine: EngineKey) {
     loadExample: (id: string) => {
       const found = EXAMPLES.find((e) => e.id === id);
 
-      if (!found?.reference) show(open(readText(exampleTable(), "Reactor runs"), null, true));
-      else show({ ...BLANK, example: true, filling: true, recipe: exampleRecipe(found) });
+      if (!found) return;
+
+      if (found.opensAt) setShown(found.opensAt);
+
+      if (found.id === "reactor") show(open(readText(exampleTable(), found.label), null, found));
+      else show({ ...BLANK, example: found, filling: true, recipe: exampleRecipe(found) });
     },
     startStudy: (next: DesignRecipe) => show({ ...BLANK, recipe: next }),
     /** Read a returned table without its study. */
@@ -375,11 +379,13 @@ export function useStudy(engine: EngineKey) {
     /** Back to the empty design. */
     emptyRuns: () => recipe && show({ ...BLANK, recipe }),
     fillExample: () => {
-      if (design && example) show(open(readText(filledDesign(example, design), "Example runs"), recipe, true));
+      if (design && example) show(open(readText(filledDesign(example, design), example.label), recipe, example));
+
+      if (example?.opensAt) setShown(example.opensAt);
     },
     fillableBy: example,
     /** Exact indices, only when the outputs came from the unchanged benchmark. */
-    reference: view.example && example?.reference ? example : null,
+    reference: view.example?.reference ? view.example : null,
 
     setSheet: (index: number) => patch({ ...FRESH, sheet: index }),
     setHeaderRow: (row: number | null) => patch({ ...FRESH, decimalMark: view.decimalMark, headerRow: row }),

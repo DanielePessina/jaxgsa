@@ -56,28 +56,36 @@ outputs.
 
 <sup>2</sup> The three models with more than one output. 1.3.1 was stopped at 200 s, so the values are lower bounds.
 
-The next table shows the time of a first call, compilation included, for one
-model with 8 inputs and 1 to 5,000 outputs (a solute pulse through a packed
-column, at different times and positions). A dash means that the case was not
-timed, because 1.3.1 would need an estimated 16 minutes or more.
+The next table shows the time of a first call, compilation included, for the
+Campbell2D function of [Marrel et al. (2011)](https://arxiv.org/abs/0911.1189).
+It has 8 inputs, uniform on [-1, 5], and its output is a map of 64 × 64 = 4,096
+points. The smaller cases use evenly spaced points of the map. A dash means that
+the case was not timed, because 1.3.1 would need an estimated 15 minutes or more.
 
-| Method | Version | 1 output | 10 | 100 | 1,000 | 5,000 |
+| Method | Version | 1 output | 10 | 100 | 1,000 | 4,096 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `sobol` | 1.3.1 | 763 ms | 843 ms | 937 ms | 1.6 s | 3.6 s |
-| `sobol` | 1.4.0, JAX | 235 ms | 296 ms | 304 ms | 500 ms | 1.4 s |
-| `sobol` | 1.4.0, Blood | 4.1 ms | 3.2 ms | 12 ms | 104 ms | 519 ms |
-| `morris` | 1.3.1 | 676 ms | 524 ms | 567 ms | 1.1 s | 3.3 s |
-| `morris` | 1.4.0, JAX | 226 ms | 221 ms | 242 ms | 321 ms | 714 ms |
-| `morris` | 1.4.0, Blood | 1.9 ms | 3.1 ms | 9.8 ms | 71 ms | 384 ms |
-| `borgonovo` | 1.3.1 | 1.3 s | 12 s | 95 s | - | - |
-| `borgonovo` | 1.4.0, JAX | 256 ms | 514 ms | 2.2 s | 21 s | 107 s |
-| `borgonovo` | 1.4.0, Blood | 33 ms | 201 ms | 1.2 s | 12 s | 61 s |
+| `sobol` | 1.3.1 | 794 ms | 780 ms | 888 ms | 1.6 s | 3.0 s |
+| `sobol` | 1.4.0, JAX | 248 ms | 326 ms | 310 ms | 532 ms | 1.2 s |
+| `sobol` | 1.4.0, Blood | 3.0 ms | 3.4 ms | 12 ms | 106 ms | 435 ms |
+| `morris` | 1.3.1 | 546 ms | 537 ms | 565 ms | 1.0 s | 4.1 s |
+| `morris` | 1.4.0, JAX | 224 ms | 221 ms | 239 ms | 319 ms | 650 ms |
+| `morris` | 1.4.0, Blood | 2.1 ms | 3.5 ms | 10 ms | 74 ms | 335 ms |
+| `borgonovo` | 1.3.1 | 1.3 s | 11 s | 88 s | - | - |
+| `borgonovo` | 1.4.0, JAX | 261 ms | 485 ms | 2.3 s | 21 s | 84 s |
+| `borgonovo` | 1.4.0, Blood | 40 ms | 215 ms | 1.3 s | 13 s | 51 s |
+| `hdmr`, order 1 | 1.3.1 | 1.5 s | 1.8 s | 2.7 s | 27 s | 114 s |
+| `hdmr`, order 1 | 1.4.0, JAX | 779 ms | 849 ms | 1.2 s | 3.7 s | 13 s |
+| `hdmr`, order 1 | 1.4.0, Blood | 22 ms | 34 ms | 139 ms | 1.2 s | 5.8 s |
+| `optimal_transport`, multivariate, 1,024 runs, no intervals | 1.3.1 | 24 s | 17 s | 19 s | 19 s | 20 s |
+| `optimal_transport`, multivariate, 1,024 runs, no intervals | 1.4.0, JAX | 1.0 s | 987 ms | 1.0 s | 1.1 s | 1.0 s |
+| `optimal_transport`, multivariate, 1,024 runs, no intervals | 1.4.0, Blood | 76 ms | 77 ms | 76 ms | 167 ms | 528 ms |
 
-Set-up: Apple M1 Pro, 4 threads, float64, about 4,096 model runs and 200
-bootstrap resamples (multivariate `optimal_transport`: 1,024 and 20), each
-case in a new process. The first table is the median of two rounds, the second
-is one round. Measured on 25 December 2026. The other tables on
-this page were measured with a 1.3.1 development version.
+Set-up: Apple M1 Pro, 4 threads, float64, each case in a new process. A call
+uses about 4,096 model runs and 200 bootstrap resamples. Multivariate
+`optimal_transport` uses 1,024 runs, with 20 resamples in the first table and
+no intervals in the second. The first table is the median of two rounds, the
+second is one round. Measured on 25 December 2026. The other tables on this
+page were measured with a 1.3.1 development version.
 
 ## Results at a glance
 
