@@ -126,6 +126,48 @@ test("engine: Try again loads Blood after a temporary network fault", async ({ s
   expectSame(await studio.results(), before);
 });
 
+test("engine: a blocked Blood script shows one message and Try again recovers", async ({ studio, page }) => {
+  await studio.done();
+  const script = /bloodKernels/;
+  await page.route(script, (route) => route.abort());
+  await page.getByRole("radio", { name: "Blood" }).click();
+
+  const message = page.getByText("The Blood engine could not start in this browser.");
+  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(alert.getByRole("button", { name: "Use JAX" })).toBeVisible();
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByText(/Failed to fetch dynamically imported module/)).toHaveCount(1);
+
+  await page.unroute(script);
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await studio.done();
+  await studio.method("Borgonovo");
+  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+});
+
+test("engine: a blocked JAX script shows one message and Try again recovers", async ({ page }) => {
+  const script = /jaxKernels/;
+  await page.route(script, (route) => route.abort());
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load an example" }).click();
+  await page.getByRole("menuitem", { name: /^Reactor/ }).click();
+
+  const message = page.getByText("The engine could not start in this browser.");
+  const alert = page.getByRole("alert").filter({ hasText: "The engine could not start in this browser." });
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(alert).toContainText(/Failed to fetch dynamically imported module/);
+  await expect(alert.getByRole("button", { name: "Use JAX" })).toHaveCount(0);
+
+  await page.unroute(script);
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Results are ready" })).toBeAttached({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Details of PAWN", exact: true }).click();
+  await expect(page.getByText(/JAX computed this in/)).toBeVisible();
+});
+
 test("engine: without WebAssembly the default JAX engine shows the single message", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(globalThis, "WebAssembly", { value: undefined, configurable: true, writable: true });

@@ -22,7 +22,6 @@ import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
 import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
-import { EngineStartError } from "./engineStart";
 import type { Kernels } from "./kernels";
 
 let started: Promise<void> | null = null;
@@ -107,11 +106,7 @@ export const jaxKernels: Kernels = {
 };
 
 export async function loadJax(): Promise<Kernels> {
-  try {
-    await initJax();
-  } catch (err) {
-    throw new EngineStartError("jax", err instanceof Error ? err.message : String(err), Boolean(globalThis.WebAssembly));
-  }
+  await initJax();
 
   return jaxKernels;
 }
