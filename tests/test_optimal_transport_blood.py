@@ -321,7 +321,7 @@ def test_a_missing_module_is_reported(monkeypatch):
 def test_a_huge_constant_slice_does_not_set_the_scale(dtype, big, standardize):
     """Both engines ignore a constant slice, whatever its scale."""
     X, Y = _data((1, 2), dtype=dtype, n=80)
-    Y = Y.at[:, :, 0].set(jnp.full(Y.shape[0], big, dtype))
+    Y = Y.at[:, :, 0].set(big)
     kwargs = {
         "mode": "multivariate",
         "standardize_outputs": standardize,
