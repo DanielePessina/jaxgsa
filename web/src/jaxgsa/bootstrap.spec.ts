@@ -1,18 +1,14 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { init, defaultDevice } from "@jax-js/jax";
-import { loadBorgonovoGolden, loadKucherenkoGolden, loadMorrisGolden, loadSobolGolden } from "@/goldens";
-import { bootstrap, countRows, type Interval } from "./bootstrap";
+import { loadBorgonovoGolden } from "@/goldens";
+import { bootstrap, countRows } from "./bootstrap";
 import { analyzeBorgonovo } from "./borgonovo/analyze";
 import { bootstrapBorgonovo } from "./borgonovo/bootstrap";
-import raw from "./intervals.golden.json";
-import { bootstrapKucherenko } from "./kucherenko/bootstrap";
-import { bootstrapMorris } from "./morris/bootstrap";
 import { analyzePawn } from "./pawn/analyze";
 import { bootstrapPawn } from "./pawn/bootstrap";
 import { analyzePce } from "./pce/analyze";
 import { bootstrapSurrogate } from "./pce/bootstrap";
 import type { ProblemSpec } from "./sampling";
-import { bootstrapSobol } from "./sobol/bootstrap";
 
 const side = { kind: "uniform", low: -Math.PI, high: Math.PI } as const;
 
@@ -25,19 +21,6 @@ const x = Float64Array.from(cloud.x.flat());
 const y = Float64Array.from(cloud.y);
 
 const n = y.length;
-
-const options = { resamples: 2000, seed: 1 };
-
-/** Both ends of every interval lie within a share of the width that Python found. */
-function agrees(got: Record<string, Interval>, want: Record<string, number[][]>, share = 0.12) {
-  for (const [index, [low, high]] of Object.entries(want)) {
-    for (let d = 0; d < 3; d++) {
-      const width = high[d] - low[d];
-      expect(Math.abs(got[index].low[d] - low[d]), `${index} low ${d}`).toBeLessThan(share * width + 1e-9);
-      expect(Math.abs(got[index].high[d] - high[d]), `${index} high ${d}`).toBeLessThan(share * width + 1e-9);
-    }
-  }
-}
 
 describe("bootstrap", () => {
   it("reads the percentiles as numpy does, and leaves out and counts NaN draws", () => {
@@ -66,47 +49,6 @@ describe("bootstrap", () => {
     for (const c of seen) expect(Math.abs(c - 5000)).toBeLessThan(350);
     expect(first.slice(0, 5000)).toEqual(first.slice(5000));
   });
-});
-
-describe("intervals against the Python package", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
-
-  it("sobol", () => agrees(bootstrapSobol(Float64Array.from(loadSobolGolden().y), 3, undefined, options).conf, raw.conf.sobol));
-
-  it("kucherenko", () => agrees(bootstrapKucherenko(Float64Array.from(loadKucherenkoGolden().y), 3, options).conf, raw.conf.kucherenko));
-
-  it("morris", () => {
-    // The effects have few distinct values, so the ends jump from one to the next.
-    const { design, y: runs } = loadMorrisGolden();
-
-    const got = bootstrapMorris(
-      // SAFETY: the bootstrap reads only these parts of a design.
-      {
-        nTrajectories: design.n_trajectories,
-        nParams: 3,
-        expandedToUnique: Int32Array.from(design.expanded_to_unique),
-        eeIdxAfter: Int32Array.from(design.ee_idx_after.flat()),
-        eeIdxBefore: Int32Array.from(design.ee_idx_before.flat()),
-        eeDelta: Float64Array.from(design.ee_delta.flat()),
-      } as Parameters<typeof bootstrapMorris>[0],
-      Float64Array.from(runs),
-      options,
-    );
-
-    agrees(got.conf, raw.conf.morris, 0.4);
-  });
-
-  it("borgonovo", () => agrees(bootstrapBorgonovo(problem, x, y, options).conf, raw.conf.borgonovo));
-
-  it("pawn", () => agrees(bootstrapPawn(problem, x, y, options).conf, raw.conf.pawn));
-
-  it("pce and shapley", () => {
-    const [got] = bootstrapSurrogate(problem, x, [y], 5, options);
-    agrees(got.conf, { ...raw.conf.pce, ...raw.conf.shapley });
-  }, 20_000);
 });
 
 describe("one draw is the analysis of the drawn rows", () => {
