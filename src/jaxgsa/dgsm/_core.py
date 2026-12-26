@@ -373,6 +373,9 @@ class _JacobianSums:
             ``sum_jac``. From :func:`jaxgsa._core.moments.overflow_scale`.
         y_scale: The same for the output sums in ``resample``, shape of one
             row of ``Y``. ``Y`` itself is not scaled.
+        jac_scale_kept: The same for ``sum_jac_kept`` and ``sum_jac2_kept``,
+            built from the rows in ``row_ok`` only.
+        y_scale_kept: The same for the outputs of those rows.
     """
 
     Y: Array
@@ -386,6 +389,8 @@ class _JacobianSums:
     _: KW_ONLY
     jac_scale: Array
     y_scale: Array
+    jac_scale_kept: Array
+    y_scale_kept: Array
 
 
 def _merge_scale(old: Array | None, values: Array) -> tuple[Array, Array | None]:
@@ -471,20 +476,19 @@ def jacobian_sums(
     shift: Array | None = None
     jac_scale: Array | None = None
     y_scale: Array | None = None
+    jac_scale_kept: Array | None = None
+    y_scale_kept: Array | None = None
 
-    for jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
+    for raw_jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
         Y_parts.append(Y_chunk)
         # The squares of very large values overflow, so the sums are of scaled
         # values. For ordinary values both scales are 1.
-        jac_scale, jac_shrink = _merge_scale(jac_scale, jac)
+        jac_scale, jac_shrink = _merge_scale(jac_scale, raw_jac)
         y_scale, y_shrink = _merge_scale(y_scale, Y_chunk)
-        jac = jac * jac_scale
+        jac = raw_jac * jac_scale
         if sum_jac is not None and jac_shrink is not None:
-            assert sum_jac2 is not None and sum_jac_kept is not None and sum_jac2_kept is not None
+            assert sum_jac2 is not None
             sum_jac, sum_jac2 = _shrink_sums((sum_jac, sum_jac2), jac_shrink, None)
-            sum_jac_kept, sum_jac2_kept = _shrink_sums(
-                (sum_jac_kept, sum_jac2_kept), jac_shrink, None
-            )
         if counts is not None:
             if resample is not None:
                 resample = _shrink_sums(resample, jac_shrink, y_shrink)
@@ -501,11 +505,23 @@ def jacobian_sums(
             offset += int(jac.shape[0])
         # The mask is built and applied here, before the sums below fold this
         # batch into the running totals. After that point the batch is gone.
-        chunk_jac_finite = _row_finite(jac)
+        chunk_jac_finite = _row_finite(raw_jac)
         chunk_row_ok = chunk_jac_finite & _row_finite(Y_chunk) & _row_finite(X_chunk)
         jac_finite_parts.append(chunk_jac_finite)
         row_ok_parts.append(chunk_row_ok)
-        jac_kept = _mask_rows(jac, chunk_row_ok)
+        # The kept sums get scales of their own, built from the kept rows
+        # only. A dropped row with a huge finite value must not shrink the
+        # kept rows until their variances underflow to zero.
+        raw_jac_kept = _mask_rows(raw_jac, chunk_row_ok)
+        raw_y_kept = _mask_rows(Y_chunk, chunk_row_ok)
+        jac_scale_kept, jac_shrink_kept = _merge_scale(jac_scale_kept, raw_jac_kept)
+        y_scale_kept, _ = _merge_scale(y_scale_kept, raw_y_kept)
+        jac_kept = raw_jac_kept * jac_scale_kept
+        if sum_jac_kept is not None and jac_shrink_kept is not None:
+            assert sum_jac2_kept is not None
+            sum_jac_kept, sum_jac2_kept = _shrink_sums(
+                (sum_jac_kept, sum_jac2_kept), jac_shrink_kept, None
+            )
 
         sj = jnp.sum(jac, axis=0)
         sj2 = jnp.sum(jac**2, axis=0)
@@ -519,6 +535,7 @@ def jacobian_sums(
     if sum_jac is None or sum_jac2 is None or sum_jac_kept is None or sum_jac2_kept is None:
         raise ValueError("X has no sample rows, so there is no derivative to average")
     assert jac_scale is not None and y_scale is not None
+    assert jac_scale_kept is not None and y_scale_kept is not None
 
     return _JacobianSums(
         Y=_join(Y_parts),
@@ -533,6 +550,8 @@ def jacobian_sums(
         else (resample[0], resample[1], resample[2], resample[3]),
         jac_scale=jac_scale,
         y_scale=y_scale,
+        jac_scale_kept=jac_scale_kept,
+        y_scale_kept=y_scale_kept,
     )
 
 

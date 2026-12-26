@@ -862,8 +862,12 @@ def analyze(
             nu = moments.sum_jac2_kept / n_kept
         mu = promote_moments(mu)
         nu = promote_moments(nu)
-        jac_scale = promote_moments(moments.jac_scale)  # (T, K, D)
-        y_scale = moments.y_scale.reshape(ctx.Y3.shape[1:])  # (T, K)
+        if keep.all():
+            jac_scale = promote_moments(moments.jac_scale)  # (T, K, D)
+            y_scale = moments.y_scale.reshape(ctx.Y3.shape[1:])  # (T, K)
+        else:
+            jac_scale = promote_moments(moments.jac_scale_kept)  # (T, K, D)
+            y_scale = moments.y_scale_kept.reshape(ctx.Y3.shape[1:])  # (T, K)
     else:
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
@@ -981,7 +985,7 @@ def analyze(
                 # resample draws from the same rows the point estimate averaged.
                 assert ctx.X is not None  # the autodiff path always passes X to prepare()
                 batches = (
-                    (jac * moments.jac_scale, y * moments.y_scale)
+                    (jac * moments.jac_scale_kept, y * moments.y_scale_kept)
                     for jac, y, _ in jac_batches(fn, ctx.X, batch_size)
                 )
             else:
