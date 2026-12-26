@@ -388,11 +388,15 @@ const words = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").repl
 
 const soundsLikeOutput = (name: string) => OUTPUT_RE.test(name) || OUTPUT_RE.test(words(name));
 
-function isCounter(column: TableColumn, value: (row: number) => number | string, rows: number[]): boolean {
-  if (column.bad.length > 0 || rows.length < 3) return false;
+/** A number with a unit, a % sign, thousands marks or a D exponent, or a formula without a result. */
+const NOT_PLAIN_RE = /^=|^[+-]?\d{1,3}(?:[.,'\u2019\s]\d{3})+(?:[.,]\d+)?$|^[+-]?[\d.,]+(?:[dD][+-]?\d+|\s*(?:%|°\w?|[A-Za-zµμΩ]\S*))$/;
+
+/** True for 0, 1, 2 or 1, 2, 3. A summary row at the end may have a label or nothing here. */
+function isCounter(value: (row: number) => number | string, rows: number[]): boolean {
+  if (rows.length < 3) return false;
   const start = value(rows[0]);
 
-  return isNumber(start) && (start === 0 || start === 1) && rows.every((r, i) => value(r) === start + i);
+  return isNumber(start) && (start === 0 || start === 1) && rows.every((r, i) => !isNumber(value(r)) || value(r) === start + i);
 }
 
 /**
@@ -425,20 +429,29 @@ export function guessRoles(
     else if (c.kind === "date") ignore("dates");
     else if (c.kind === "text") {
       ignore("text, not numbers");
-      const grouped = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim()).filter((t) => GROUPED_RE.test(t));
 
-      if (grouped.length > table.dataRows.length / 4) {
+      const texts = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim());
+      const grouped = texts.filter((t) => GROUPED_RE.test(t));
+      const notPlain = texts.filter((t) => NOT_PLAIN_RE.test(t));
+
+      if (grouped.length > texts.length / 4) {
         roles.set(c.index, {
           role: "ignore",
           reason: "numbers with a comma that can mean two things",
           doubt: `"${c.name}" is ignored, because "${grouped[0]}" can mean two different numbers. Remove the thousands commas in your file, or set Decimals to 1,5.`,
+        });
+      } else if (notPlain.length > texts.length / 2) {
+        roles.set(c.index, {
+          role: "ignore",
+          reason: "not plain numbers",
+          doubt: `"${c.name}" is ignored, because its cells are not plain numbers, such as "${notPlain[0]}". To use the column, write plain numbers in your file.`,
         });
       }
     }
     else if (ID_RE.test(c.name)) ignore("looks like a row number or ID");
     else if (c.constant) ignore("the same value in every row");
     else {
-      const counts = isCounter(c, cellAt, table.dataRows);
+      const counts = isCounter(cellAt, table.dataRows);
 
       // A real input can also go 0, 1, 2, so only a column without a name is dropped.
       if (counts && c.name === `Column ${c.letter}`) ignore("counts the rows");
@@ -466,6 +479,7 @@ export function guessRoles(
   }
 
   const firstNamed = open.findIndex((c) => soundsLikeOutput(c.name));
+  const lostResult = table.columns.some((c) => soundsLikeOutput(c.name) && roles.get(c.index)?.doubt);
 
   open.forEach((c, i) => {
     let guess: RoleGuess;
@@ -478,7 +492,7 @@ export function guessRoles(
         doubt: `"${c.name}" is used as an output only because it comes after "${open[firstNamed].name}". Set it to Input if you chose its values.`,
       };
     }
-    else if (firstNamed < 0 && i === open.length - 1 && i > 0) {
+    else if (firstNamed < 0 && !lostResult && i === open.length - 1 && i > 0) {
       guess = {
         role: "output",
         reason: "the last number column",

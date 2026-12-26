@@ -389,6 +389,18 @@ describe("text tables", () => {
     expect(() => readText("x1 x2\none two\n", "words.txt")).not.toThrow();
   });
 
+  it("names R write.table with quotes or without, and leaves single columns and text alone", () => {
+    const quoted = '"T" "c" "Yield"\n"1" 87 2.416 43.182\n"2" 68 1.064 17.377\n';
+    const noQuote = "T c y\n1 60 0.00 0\n2 61 0.10 1\n3 62 0.20 4\n";
+    expect(() => readText(quoted, "r.txt")).toThrow("columns separated by spaces");
+    expect(() => readText(noQuote, "r.txt")).toThrow("columns separated by spaces");
+
+    const single = readText("y\n1\n2\n3\n", "one.csv");
+    expect(single.sheets[0].rows).toEqual([["y"], ["1"], ["2"], ["3"]]);
+    const text = readText("note\nhello world\nfoo bar\n", "text.txt");
+    expect(text.sheets[0].rows).toEqual([["note"], ["hello world"], ["foo bar"]]);
+  });
+
   it("picks the delimiter from the body, not the title", () => {
     expect(detectDelimiter("Runs; exported, today, by, me\na\tb\n1\t2\n3\t4\n5\t6\n")).toBe("\t");
   });
@@ -500,21 +512,11 @@ describe("exports", () => {
 });
 
 describe("a design CSV without its study", () => {
-  it("is recognised by run_id and the runs 0 to N-1", () => {
-    const t = readText("run_id,x1,y\n0,1,2\n1,3,4\n2,5,6\n", "runs.csv");
-    expect(looksLikeDesignCsv(t.sheets[0], interpretSheet(t.sheets[0]))).toBe(true);
-
-    const sorted = readText("run_id,x1,y\n2,5,6\n0,1,2\n1,3,4\n", "runs.csv");
-    expect(looksLikeDesignCsv(sorted.sheets[0], interpretSheet(sorted.sheets[0]))).toBe(true);
-
-    const ordinary = readText("run_id,x1,y\n0,1,2\n2,3,4\n", "other.csv");
-    expect(looksLikeDesignCsv(ordinary.sheets[0], interpretSheet(ordinary.sheets[0]))).toBe(false);
-
-    const noId = readText("a,x1,y\n0,1,2\n1,3,4\n", "other.csv");
-    expect(looksLikeDesignCsv(noId.sheets[0], interpretSheet(noId.sheets[0]))).toBe(false);
-
-    const repeated = readText("run_id,x1,y\n0,1,2\n0,3,4\n1,5,6\n", "other.csv");
-    expect(looksLikeDesignCsv(repeated.sheets[0], interpretSheet(repeated.sheets[0]))).toBe(false);
+  it("is recognised by a run_id column at any position", () => {
+    const recognised = (text: string) => looksLikeDesignCsv(interpretSheet(readText(text, "runs.csv").sheets[0]));
+    expect(recognised("run_id,x1,y\n0,1,2\n1,3,4\n3,5,6\n")).toBe(true);
+    expect(recognised("note,run_id,x1,y\nok,2,1,2\nok,0,3,4\n")).toBe(true);
+    expect(recognised("a,x1,y\n0,1,2\n1,3,4\n")).toBe(false);
   });
 });
 
@@ -731,6 +733,75 @@ describe("tables that are easy to misread", () => {
   it("says that thousands commas keep a column out, and that a header is missing", () => {
     expect(read('cost,t,yield\n"1,234",6,4\n"2,500",7,5\n"3,750",9,6\n').doubts[0]).toContain('"1,234" can mean two different numbers');
     expect(read("s,0,5,10\nA,1,2,3\nB,2,4,3\nC,4,4,5\n").table.notes[0]).toContain("No row with column names");
+  });
+
+  it("names a percent column and does not use another column as output", () => {
+    const r = rolesOf(readText("T,c,Yield\n87,2.42,43.2%\n68,1.06,17.4%\n73,0.81,20.8%\n", "x.csv"));
+    expect(r.outputs).toEqual([]);
+    expect(r.guess.get(2)?.doubt).toBe('"Yield" is ignored, because its cells are not plain numbers, such as "43.2%". To use the column, write plain numbers in your file.');
+    expect(findColumnProblems(r.table, r.roles)).toContain("Choose at least one output column.");
+  });
+
+  it.each([
+    ["thousands commas", 'P,c,yield\n"106,256.95",1.591,37.84\n"106,710.43",0.959,47.54\n"108,403.82",0.874,82.25\n', "P"],
+    ["thousands points", "P;c;yield\n106.256,95;1,591;37,84\n106.710,43;0,959;47,54\n108.403,82;0,874;82,25\n", "P"],
+    ["units", "T,c,Yield\n87 °C,2.42,43.2\n68 °C,1.06,17.4\n73 °C,0.81,20.8\n", "T"],
+    ["apostrophe thousands", "P;c;Yield\n8'127;2,42;43,18\n1'195;1,06;17,38\n4'917;0,81;20,76\n", "P"],
+    ["narrow space thousands", "P;c;Rendement\n8\u202f127;2,42;43,18\n1\u202f195;1,06;17,38\n4\u202f917;0,81;20,76\n", "P"],
+    ["D exponent", "T,c,Yield\n87,2.4159D+00,43.18\n68,1.0639D+00,17.38\n73,8.0856D-01,20.76\n", "c"],
+  ])("names a %s column", (_name, text, column) => {
+    const r = rolesOf(readText(text, "x.csv"));
+    const doubt = [...r.guess.values()].find((g) => g.doubt?.startsWith(`"${column}"`))?.doubt;
+    expect(doubt).toContain("its cells are not plain numbers");
+  });
+
+  it("names formula cells without saved results and does not use another column as output", async () => {
+    const bytes = await writeXlsx({
+      sheets: [{
+        name: "Sheet1",
+        rows: [
+          ["Durchlauf", "T", "c", "Yield"],
+          ["", "°C", "g/L", "%"],
+          [1, 87, 2.4, { formula: "B3*2" }],
+          [2, 68, 1.1, { formula: "B4*2" }],
+          [3, 73, 0.8, { formula: "B5*2" }],
+        ],
+      }],
+    });
+
+    const r = rolesOf(await openTable(new Uint8Array(bytes).buffer, "formula.xlsx"));
+    expect(r.outputs).toEqual([]);
+    expect(r.guess.get(3)?.doubt).toContain('"Yield" is ignored, because its cells are not plain numbers, such as "=B3*2".');
+  });
+
+  it("does not name Reading options for an Excel table with grouped text", async () => {
+    const bytes = await writeXlsx({
+      sheets: [{
+        name: "Sheet1",
+        rows: [["P", "Q", "Yield"], ["662", "1.451", 4], ["859", "8.352", 5], ["1.048", "1.195", 6]],
+      }],
+    });
+
+    const r = rolesOf(await openTable(new Uint8Array(bytes).buffer, "mixed.xlsx"));
+    expect(findColumnProblems(r.table, r.roles, false, false)[0]).toContain(
+      '"P" mixes whole numbers such as "662" with numbers such as "1.048", so the point can mean decimals or thousands. Ignore the column to continue.',
+    );
+    expect(findColumnProblems(r.table, r.roles)[0]).toContain("Set Decimals under Reading options");
+  });
+
+  it("stops when the last two columns have no name, but not for trailing separators", () => {
+    const problems = (text: string) => {
+      const t = read(text);
+
+      return findColumnProblems(t.table, t.roles);
+    };
+
+    expect(problems("T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n")[0]).toContain("The last two columns have no name");
+    expect(problems("a,b,y\n1,2,3,,\n5,6,7,,\n8,1,2,,\n")).toEqual([]);
+  });
+
+  it("ignores a row counter without a name, also with a label below it or a failed run", () => {
+    expect(read(",T,Yield\n1,60,4\n2,70,failed\n3,65,6\nAverage,65,5\n").inputs).toEqual(["T"]);
   });
 
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {

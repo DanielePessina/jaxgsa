@@ -17,21 +17,25 @@ const ROLES = [["input", "Input"], ["output", "Output"], ["ignore", "Ignored"]] 
 
 const BINS = 16;
 
-/** The usable numbers of a column. */
+/** The usable numbers of a column, from the rows in use. */
 function useValues(study: Study, column: TableColumn): number[] {
-  const { sheet, table } = study;
+  const { sheet, table, rowProblems, view } = study;
 
-  return useMemo(
-    () => (table?.dataRows ?? []).map((r) => readNumber(sheet?.rows[r][column.index], table?.decimalMark ?? "point")).filter(isNumber),
-    [sheet, table, column],
-  );
+  return useMemo(() => {
+    const skip = new Set(view.leaveOut ? rowProblems.map((p) => p.row) : []);
+
+    return (table?.dataRows ?? [])
+      .filter((r) => !skip.has(r))
+      .map((r) => readNumber(sheet?.rows[r][column.index], table?.decimalMark ?? "point"))
+      .filter(isNumber);
+  }, [sheet, table, column, rowProblems, view.leaveOut]);
 }
 
-function Histogram({ values, column, className }: { values: number[]; column: TableColumn; className: string }) {
+function Histogram({ values, low, high, className }: { values: number[]; low: number; high: number; className: string }) {
   const bins = Array.from({ length: BINS }, () => 0);
-  const span = column.max - column.min || 1;
+  const span = high - low || 1;
 
-  for (const v of values) bins[Math.min(BINS - 1, Math.floor((BINS * (v - column.min)) / span))]++;
+  for (const v of values) bins[Math.min(BINS - 1, Math.floor((BINS * (v - low)) / span))]++;
   const top = Math.max(...bins, 1);
 
   return (
@@ -55,6 +59,8 @@ export function ColumnSettings({ study, column }: { study: Study; column: TableC
   const role = study.roles.get(column.index) ?? "ignore";
   const range = study.inputRanges.find((r) => r.index === column.index);
   const values = useValues(study, column);
+  const low = values.length > 0 ? values.reduce((a, v) => Math.min(a, v), Infinity) : column.min;
+  const high = values.length > 0 ? values.reduce((a, v) => Math.max(a, v), -Infinity) : column.max;
   const guess = study.guesses?.get(column.index);
 
   /** A normal distribution starts from the mean and variance of the column. */
@@ -72,10 +78,10 @@ export function ColumnSettings({ study, column }: { study: Study; column: TableC
         <PopoverTitle>{column.name}</PopoverTitle>
         <PopoverDescription>
           Column {column.letter}
-          {column.kind === "number" ? `, ${short(column.min)} to ${short(column.max)} in your table` : `, for example ${column.examples.slice(0, 2).join(", ") || "blank"}`}
+          {column.kind === "number" ? `, ${short(low)} to ${short(high)} in your table` : `, for example ${column.examples.slice(0, 2).join(", ") || "blank"}`}
         </PopoverDescription>
       </PopoverHeader>
-      {column.kind === "number" && <Histogram values={values} column={column} className={role === "output" ? "text-output" : "text-chart-1"} />}
+      {column.kind === "number" && <Histogram values={values} low={low} high={high} className={role === "output" ? "text-output" : "text-chart-1"} />}
       <FieldGroup className="gap-4">
         {!(study.recipe && role !== "output" && guess?.role !== "output") && (
           <Field>

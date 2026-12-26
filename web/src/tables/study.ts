@@ -22,29 +22,8 @@ export interface RowProblem {
   problems: string[];
 }
 
-/**
- * True when a table looks like the CSV that the studio writes for a sampling
- * design: `run_id` names the first column and its values are the runs 0 to N-1,
- * in any order. The Excel file of the design also holds the study settings;
- * a plain CSV does not.
- */
-export function looksLikeDesignCsv(sheet: RawSheet, table: Interpretation): boolean {
-  const first = table.columns[0];
-
-  if (!first || matchName(first.name) !== RUN_ID || table.dataRows.length === 0) return false;
-  const n = table.dataRows.length;
-  const seen = new Uint8Array(n);
-
-  for (const row of table.dataRows) {
-    const value = readNumber(sheet.rows[row][first.index], table.decimalMark);
-
-    if (!isNumber(value) || !Number.isInteger(value) || value < 0 || value >= n || seen[value] === 1) return false;
-
-    seen[value] = 1;
-  }
-
-  return true;
-}
+/** True when a table may be the CSV of a sampling design: it has a `run_id` column. */
+export const looksLikeDesignCsv = (table: Interpretation): boolean => table.columns.some((c) => matchName(c.name) === RUN_ID);
 
 const columnsWith = (roles: Map<number, Role>, table: Interpretation, role: Role): TableColumn[] =>
   table.columns.filter((c) => roles.get(c.index) === role);
@@ -120,6 +99,8 @@ export function findColumnProblems(
   roles: Map<number, Role>,
   /** A returned sampling design: the study says what the inputs are. */
   returned = false,
+  /** Text files have the Decimals setting under Reading options. */
+  canSetDecimals = true,
 ): string[] {
   const out: string[] = [];
   const inputs = columnsWith(roles, table, "input");
@@ -127,9 +108,10 @@ export function findColumnProblems(
 
   for (const c of [...inputs, ...outputs]) {
     if (c.decimalAmbiguous) {
+      const action = canSetDecimals ? "Set Decimals under Reading options, or ignore the column." : "Ignore the column to continue.";
       out.push(
         `"${c.name}" mixes whole numbers such as "${c.decimalAmbiguous.whole}" with numbers such as "${c.decimalAmbiguous.point}", ` +
-          `so the point can mean decimals or thousands. Set Decimals under Reading options, or ignore the column.`,
+          `so the point can mean decimals or thousands. ${action}`,
       );
     }
   }
@@ -140,6 +122,12 @@ export function findColumnProblems(
 
   if (returned && outputs.length > 0 && outputs.every((c) => c.numbers === 0)) {
     return ["The result column is still empty. Run your model once per row, write each result in that column, and add the table again."];
+  }
+
+  const unnamed = table.columns.slice(-2).filter((c) => c.name === `Column ${c.letter}` && ["input", "output"].includes(roles.get(c.index) ?? ""));
+
+  if (table.headerRow !== null && unnamed.length === 2) {
+    out.push("The last two columns have no name, so values may be in the wrong columns. Check the separators and the decimal mark in your file, or ignore these columns.");
   }
 
   const slices = new Map<string, string>();
@@ -162,6 +150,16 @@ export function findColumnProblems(
   }
 
   return out;
+}
+
+/** Columns that hold one value in all rows in use. */
+export function findConstantColumns({ inputNames, x, outputs, rows }: TableData): string[] {
+  const D = inputNames.length;
+
+  return [
+    ...inputNames.filter((_, j) => rows.every((_row, i) => x[i * D + j] === x[j])),
+    ...outputs.filter((c) => c.values.every((v) => v === c.values[0])).map((c) => yColumnLabel(c.output, c.time)),
+  ].map((name) => `"${name}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
 }
 
 /** Read the chosen columns, leaving out `skip`. Throws on any unusable cell. */
@@ -202,6 +200,25 @@ export function readData(
 // ---------------------------------------------------------------------------
 // Facts about the data that change how results read
 // ---------------------------------------------------------------------------
+
+/** Lowest and highest value of each input, over the rows in use only. */
+export function inputExtents(data: TableData): { low: number; high: number }[] {
+  const D = data.inputNames.length;
+  const low = Array.from({ length: D }, () => Infinity);
+  const high = Array.from({ length: D }, () => -Infinity);
+
+  for (let i = 0; i < data.rows.length; i++) {
+    for (let j = 0; j < D; j++) {
+      const value = data.x[i * D + j];
+
+      if (value < low[j]) low[j] = value;
+
+      if (value > high[j]) high[j] = value;
+    }
+  }
+
+  return low.map((lo, j) => ({ low: lo, high: high[j] }));
+}
 
 /** How many rows fall outside a stated range. */
 export function countOutside(data: TableData, column: number, low: number, high: number): number {
