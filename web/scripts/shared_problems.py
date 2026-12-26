@@ -504,10 +504,12 @@ def build() -> dict[str, Any]:
     outside_x[2, 2] = 1.25
     add_given("given_outside", "uniform3", outside_x, {"base": _model(outside_x)["base"]})
 
-    trunc_x = np.column_stack([
-        np.linspace(-0.9, 0.9, 40),
-        _uniform_rows(40, 1, seed=16)[:, 0],
-    ])
+    trunc_x = np.column_stack(
+        [
+            np.linspace(-0.9, 0.9, 40),
+            _uniform_rows(40, 1, seed=16)[:, 0],
+        ]
+    )
     trunc_y = trunc_x[:, 0] + 2.0 * trunc_x[:, 1] ** 2
     add_given("given_truncated", "truncated", trunc_x, {"base": trunc_y})
 
