@@ -291,3 +291,29 @@ def test_the_engine_argument_is_checked(monkeypatch):
         monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
         with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*no compiled engine"):
             hdmr.analyze(problem, X, Y, engine="blood", **boot)
+
+
+@needs_blood
+@pytest.mark.parametrize("rows", [10, 25])
+def test_order_two_too_few_rows_gives_the_jax_message(rows):
+    """Blood refuses a fit below the coefficient count with the same error as JAX."""
+    problem = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
+    X = jnp.asarray(np.random.default_rng(0).random((rows, 3)))
+    Y = jnp.asarray(np.sin(X[:, 0]) + X[:, 1])
+
+    def call(method, engine):
+        if method == "hdmr":
+            return hdmr.analyze(problem, X, Y, order=2, engine=engine, verbose=False)
+        return jaxgsa.shapley.analyze(
+            problem, X, Y, backend="hdmr", order=2, engine=engine, verbose=False
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for method in ("hdmr", "shapley"):
+            with pytest.raises(ValueError) as jax_error:
+                call(method, "jax")
+            with pytest.raises(ValueError) as blood_error:
+                call(method, "blood")
+    assert str(blood_error.value) == str(jax_error.value)
+    assert "rows is too few" in str(blood_error.value)

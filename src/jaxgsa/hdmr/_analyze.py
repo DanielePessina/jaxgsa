@@ -436,6 +436,7 @@ def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals:
         ValueError: If the kernel does not serve the fit.
     """
     N, D = X.shape
+    _check_rows(N, D, order, n_intervals)
     if min(order, D) > 1 and not can_resample(
         N,
         D,
