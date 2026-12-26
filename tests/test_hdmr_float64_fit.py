@@ -245,4 +245,4 @@ def test_blood_fit_dtype_ignores_the_jax_default_device(monkeypatch):
 
     assert hdmr_impl._fit_dtype(X, Y, 2, engine="jax") == np.dtype(np.float32)
     assert hdmr_impl._fit_dtype(X, Y, 2, engine="blood") == np.dtype(np.float64)
-    hdmr_impl.check_blood_fit("test", X, Y, order=2, n_intervals=2)
+    hdmr_impl.check_blood_fit("test", jnp.asarray(X), jnp.asarray(Y), order=2, n_intervals=2)

@@ -310,6 +310,7 @@ def test_indices_scaled_output_matches_analyze():
     problem, X, Y = _scaled_case()
     large = _scale_output(Y)
     result = pce.analyze(problem, X, large, order=2, verbose=False)
+    assert isinstance(result, pce.PCEResult)
     S1, ST, S2 = pce.indices(problem, X, large, order=2)
     assert np.isfinite(np.asarray(S1)).all()
     np.testing.assert_allclose(S1, result.S1, rtol=1e-4, atol=1e-5)

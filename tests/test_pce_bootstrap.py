@@ -117,5 +117,6 @@ def test_one_large_value_leaves_the_other_resamples_finite(dtype, outlier):
             keep_replicates=True,
             verbose=False,
         )
+        assert isinstance(result, jaxgsa.pce.PCEResult)
         assert result.ci is not None and result.ci.replicates is not None
         assert np.isfinite(np.asarray(result.ci.replicates["S1"])).all()

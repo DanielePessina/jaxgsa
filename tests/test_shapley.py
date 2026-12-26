@@ -160,6 +160,7 @@ def test_pce_backend_bootstrap_handles_scaled_output():
             keep_replicates=True,
             verbose=False,
         )
+    assert isinstance(result, jaxgsa.shapley.ShapleyResult)
     assert np.isfinite(np.asarray(result.Sh)).all()
     assert result.ci is not None and result.ci.replicates is not None
     for name in ("Sh", "S1", "ST"):
@@ -227,4 +228,6 @@ def test_pce_bootstrap_one_large_value_leaves_other_resamples_finite(dtype, outl
             keep_replicates=True,
             verbose=False,
         )
+    assert isinstance(result, jaxgsa.shapley.ShapleyResult)
+    assert result.ci is not None and result.ci.replicates is not None
     assert np.isfinite(np.asarray(result.ci.replicates["Sh"])).all()
