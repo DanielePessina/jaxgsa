@@ -1635,3 +1635,29 @@ def test_joint_bootstrap_rare_event_lost_matches_small_event(big):
         got = np.asarray(large.ci.replicates["ot"])[lost]
         assert np.any(ref > 0.05)
         np.testing.assert_allclose(got, ref, rtol=1e-3, atol=1e-4)
+
+
+def test_float32_equal_rows_stay_equal_in_the_standardized_cloud():
+    """A float32 resample of equal rows must stay constant in the joint cloud."""
+    with jax.enable_x64(False):
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        X = np.random.default_rng(0).random((130, 2)).astype("f4")
+        Y = np.tile(np.array([1.74, -0.16], "f4"), (130, 1))
+        Y[0] = 2.7, -0.45
+        Y[1] = 1.01, 0.49
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            result = analyze(
+                problem,
+                X,
+                Y[:, None],
+                mode="multivariate",
+                n_classes=4,
+                n_bootstrap=20,
+                key=19,
+                verbose=False,
+            )
+    assert result.ot_conf is not None
+    conf = np.asarray(result.ot_conf)
+    assert np.all(np.isfinite(conf))
+    assert float(conf[1].max()) < 1.0

@@ -678,11 +678,15 @@ def _make_cloud(
     Z = jnp.where(constant, jnp.zeros_like(Z), Z)
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
-    else:
-        # One factor for the whole cloud cancels in the indices.
-        Z = Z * _moments.overflow_scale(Z.reshape(-1))
+    # One factor for the whole cloud cancels in the indices. Keep it in both
+    # paths: equal rows must stay exactly equal here, and multiplying by this
+    # power of two keeps them so in float32 after standardization.
+    Z = Z * _moments.overflow_scale(Z.reshape(-1))
     Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
     if standardize_outputs:
+        # Keep the mean here: a median shift makes equal rows differ in
+        # float32, breaking the constant-resample check; four existing tests
+        # fail on that equality.
         Z = Z - Z.mean(axis=0, keepdims=True)
     else:
         # See the matching comment in _ot_1d_kernel: the cost and the
@@ -694,8 +698,9 @@ def _make_cloud(
     return _Cloud(Z, (Z**2).sum(axis=-1), Z @ Z.T if with_gram else None)
 
 
-# Rows of the full cloud whose median sets its per-column shift. An odd count
-# keeps a rare outlier from moving it, and it is far cheaper than a full sort.
+# Rows of the full cloud whose median sets its per-column shift. The median
+# keeps a rare outlier from moving it, and a subset is far cheaper than a full
+# sort.
 _SHIFT_ROWS = 17
 
 
@@ -1605,9 +1610,9 @@ def analyze(
             ``n_bootstrap * D * n_classes`` transport problems, so keep
             the value modest there. A resample whose joint cloud is
             constant carries no information, so its draw is the point
-            estimate instead of a spurious zero. Above the dtype's overflow
-            limit a resample that lost a rare large output can be constant
-            for the same reason and take that path too.
+            estimate instead of a spurious zero. In float64 a resample that
+            lost a rare large output can be constant for the same reason once
+            that output is above about 4e115, and it takes that path too.
         conf_level: Confidence level for the bootstrap intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
