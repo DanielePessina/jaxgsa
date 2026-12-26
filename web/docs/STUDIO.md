@@ -56,16 +56,16 @@ There is no Run button. The studio runs every method that fits the table. `plan.
 
 A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
 
-Time from opening a file to all automatic results, measured once on an Apple M1 Pro:
+Time from opening a file to all automatic results, measured on an Apple M1 Pro. The JAX rows are from one run. The Rust rows are the median of three runs while other programs used the processor. In that state, JAX took 0.8 s for 400 rows with 4 inputs and 1 output:
 
 | Engine | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | JAX | 400 | 0.4 s | 1.8 s | 0.9 s | 1.7 s |
 | JAX | 2,000 | 0.9 s | 1.9 s | 2.9 s | 20 s |
 | JAX | 10,000 | 1.1 s | 2.8 s | 1.3 s* | 3.6 s* |
-| Blood | 400 | 0.4 s | 1.2 s | 0.4 s | 1.3 s |
-| Blood | 2,000 | 0.4 s | 0.8 s | 1.0 s | 1.0 s |
-| Blood | 10,000 | 0.5 s | 1.6 s | 1.7 s | 2.6 s |
+| Rust | 400 | 0.9 s | 0.9 s | 0.9 s | 0.9 s |
+| Rust | 2,000 | 0.9 s | 0.9 s | 0.9 s | 1.5 s |
+| Rust | 10,000 | 0.9 s | 1.7 s | 2.5 s | 2.9 s |
 
 \* PCE and Shapley wait for a click. The estimate is 15 s per output.
 
