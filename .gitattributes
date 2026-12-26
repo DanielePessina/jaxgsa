@@ -1,0 +1,3 @@
+# Text files end in LF on every system. On Windows, Git would change them to CRLF, and the wheel built
+# there would then differ from the others.
+* text=auto eol=lf
