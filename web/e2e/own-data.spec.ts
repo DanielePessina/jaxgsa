@@ -1,7 +1,7 @@
 /** "I already have data": one table with inputs and results. */
 
 import { readFile } from "node:fs/promises";
-import { readXlsx } from "hucre/xlsx";
+import { readXlsx, writeXlsx } from "hucre/xlsx";
 import { expect, expectClose, file, inputsOf, labTable, LAB_INPUTS, seededRandom, test, toText, values, type Grid, type ResultRow, type UploadFile } from "./helpers";
 
 declare global {
@@ -435,6 +435,43 @@ test("own data: a space-separated table names the cause", async ({ studio, page 
   await page.getByLabel("Table file").setInputFiles(file("space.txt", "x1 x2 y\n1 2 3\n4 5 7\n2 6 9\n"));
   await expect(studio.alerts).toContainText("columns separated by spaces");
   await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("space.txt");
+
+  await page.getByLabel("Table file").setInputFiles(file("r.txt", '"T" "c" "Yield"\n"1" 87 2.416 43.182\n"2" 68 1.064 17.377\n'));
+  await expect(studio.alerts).toContainText("columns separated by spaces");
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("r.txt");
+});
+
+test("own data: a percent column that sounds like a result is not replaced by another output", async ({ studio, page }) => {
+  await studio.open(file("percent.csv", toText([
+    ["T", "c", "Yield"],
+    [87, 2.42, "43.2%"],
+    [68, 1.06, "17.4%"],
+    [73, 0.81, "20.8%"],
+  ])));
+  await expect(studio.alerts).toContainText("Choose at least one output column.");
+  await expect(studio.grid).toHaveCount(0);
+  await studio.button(/note/).click();
+  await expect(page.getByText('"Yield" is ignored, because its cells hold numbers with a % sign. Remove the % sign to use the column.')).toBeVisible();
+});
+
+test("own data: an Excel table with grouped text does not name Reading options", async ({ studio }) => {
+  const bytes = await writeXlsx({
+    sheets: [{
+      name: "Sheet1",
+      rows: [["P", "Q", "Yield"], ["662", "1.451", 4], ["859", "8.352", 5], ["1.048", "1.195", 6]],
+    }],
+  });
+
+  await studio.open(file("mixed.xlsx", Buffer.from(bytes)));
+  await expect(studio.alerts).toContainText("Ignore the column to continue.");
+  await expect(studio.alerts).not.toContainText("Reading options");
+});
+
+test("own data: rows two cells wider than the header stop the page", async ({ studio, page }) => {
+  await page.getByLabel("Table file").setInputFiles(file("dkomma.csv", "T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n"));
+  await expect(studio.alerts).toContainText("at least two cells more than the header row");
+  await expect(studio.grid).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("dkomma.csv");
 });
 
 test("own data: an output near 1e-200 says that its variance is too small", async ({ studio, page }) => {

@@ -811,6 +811,17 @@ describe("tables that are easy to misread", () => {
     expect(findColumnProblems(r.table, r.roles)[0]).toContain("Set Decimals under Reading options");
   });
 
+  it("stops when every data row has at least two cells more than the header", () => {
+    const wide = readText("T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n", "x.csv");
+    expect(interpretSheet(wide.sheets[0]).error).toContain("at least two cells more than the header row");
+
+    const oneMore = readText("a,b,y\n1,2,3,4\n5,6,7,8\n", "x.csv");
+    expect(interpretSheet(oneMore.sheets[0]).error).toBeNull();
+
+    const mixedWidth = readText("a,b,y\n1,2,3,4,5\n1,2,3\n", "x.csv");
+    expect(interpretSheet(mixedWidth.sheets[0]).error).toBeNull();
+  });
+
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
     const known = { inputs: ["Temperature (°C)", "Catalyst (g/L)"], outputs: ["Yield (%)", "Purity"] };
     const t = read("run_id,Temperature...C.,Catalyst..g.L.,Yield....,elapsed\n0,60,1,4,9\n1,70,2,5,7\n2,80,3,7,8\n", known);
