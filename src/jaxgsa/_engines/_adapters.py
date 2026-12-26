@@ -100,6 +100,7 @@ class Kernels:
         """
         self.engine = engine
         self._library = library
+        self._process = None  # the process of the first call
 
     def _run(self, name, Y, d, second, *args):
         """Call a Saltelli-design kernel on ``Y``."""
@@ -110,6 +111,13 @@ class Kernels:
 
         With ``may_fail``, return whether a factorization failed, which is code 2.
         """
+        # A forked process has none of the engine's threads, and would wait for them forever.
+        self._process = self._process or os.getpid()
+        if self._process != os.getpid():
+            raise RuntimeError(
+                f"engine={self.engine!r} was used before this process was forked, and does not "
+                "work in the fork. Start processes with the 'spawn' method of multiprocessing."
+            )
         kernel = getattr(
             self._library,
             f"{'gsa32' if getattr(Y, 'dtype', None) == np.float32 else 'gsa'}_{name}",

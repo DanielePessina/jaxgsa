@@ -148,3 +148,23 @@ def test_the_windows_loader_checks_the_processor(engine_name, monkeypatch, bits,
     else:
         with pytest.raises(ImportError, match=f"this one has no {missing}"):
             spec.loader.exec_module(module)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="this system cannot fork")
+def test_a_fork_after_a_kernel_gets_an_error(compiled_engine):
+    """The threads of the engine do not exist in a fork, which would wait for them forever."""
+    _python(f"""
+import os
+from jaxgsa._core.engines import load_engine
+
+engine = load_engine("{compiled_engine}", "test")
+engine.draw_rows(0, 2, 10)
+child = os.fork()
+if child == 0:
+    try:
+        engine.draw_rows(0, 2, 10)
+    except RuntimeError as error:
+        os._exit(0 if "'spawn'" in str(error) else 1)
+    os._exit(2)
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+""")
