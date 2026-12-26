@@ -1,6 +1,9 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["cargo-zigbuild==0.25.1", "ziglang==0.17.1"]
+# dependencies = [
+#     "cargo-zigbuild==0.25.1; sys_platform != 'win32'",
+#     "ziglang==0.17.1; sys_platform != 'win32'",
+# ]
 # ///
 """Build the Rust kernels and put the library where jaxgsa loads it.
 
