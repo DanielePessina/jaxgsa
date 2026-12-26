@@ -10,12 +10,21 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
 
   // `_standardize_outputs`: over the full sample, once for all resamples.
   let mean = 0;
+  let lowest = expanded[0];
+  let highest = expanded[0];
 
-  for (const v of expanded) mean += v / expanded.length;
+  for (const v of expanded) {
+    mean += v / expanded.length;
+
+    if (v < lowest) lowest = v;
+
+    if (v > highest) highest = v;
+  }
+
   let variance = 0;
 
   for (const v of expanded) variance += (v - mean) ** 2 / expanded.length;
-  const scale = variance > 0 ? Math.sqrt(variance) : 1;
+  const scale = lowest === highest || !(variance > 0) ? 1 : Math.sqrt(variance);
 
   const a = new Float64Array(n);
   const b = new Float64Array(n);
@@ -61,7 +70,7 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
     for (let i = 0; i < n; i++) pooled += counts[i] * ((a[i] - center) ** 2 + (b[i] - center) ** 2);
 
     // Equal outputs have no variance to share out. A tiny rounding error must not hide that.
-    const perPoint = least === most ? NaN : 2 / pooled;
+    const perPoint = least === most || !(pooled > 0) ? NaN : 2 / pooled;
 
     for (let d = 0; d < D; d++) {
       S1[d] *= perPoint;

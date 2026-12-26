@@ -23,12 +23,21 @@ export interface SobolIndices {
 
 /**
  * `_pooled_inv_var` from src/jaxgsa/sobol/_estimators.py: `1 / Var(concat(A, B))`
- * with ddof=0, or NaN when the pooled variance is exactly zero. Centering
- * before squaring avoids catastrophic cancellation for large-magnitude outputs.
- * `A` and `B` are consumed.
+ * with ddof=0, or NaN when the pooled variance is exactly zero. The exact test
+ * compares the values themselves: a constant output has a rounded variance
+ * that is tiny and positive, not 0. Centering before squaring avoids
+ * catastrophic cancellation for large-magnitude outputs. `A` and `B` are
+ * consumed.
  */
 function pooledInvVar(A: np.Array, B: np.Array): np.Array {
   const N = A.shape[0];
+
+  const head = A.ref.slice(0);
+
+  const constant = np.logicalAnd(
+    np.all(np.equal(A.ref, head.ref), 0),
+    np.all(np.equal(B.ref, head), 0),
+  );
 
   const pooledMean = np.divide(
     np.add(np.mean(A.ref, 0), np.mean(B.ref, 0)),
@@ -43,8 +52,16 @@ function pooledInvVar(A: np.Array, B: np.Array): np.Array {
     2 * N,
   );
 
-  // pooledVar consumed on its last (raw) use
-  return np.where(np.equal(pooledVar.ref, 0), np.nan, np.divide(1, pooledVar));
+  const usable = np.logicalAnd(
+    np.greater(pooledVar.ref, 0),
+    np.logicalNot(constant),
+  );
+
+  return np.where(
+    usable.ref,
+    np.divide(1, np.where(usable, pooledVar, 1)),
+    np.nan,
+  );
 }
 
 /**
@@ -113,9 +130,18 @@ export function analyzeSobol(
 
   // _standardize_outputs: (Y - mean) / std over the sample axis (ddof=0),
   // with zero std replaced by 1 so constant slices stay all-zero (NaN-free).
+  // The exact test catches a constant output whose rounded std is tiny.
+  const yHead = expanded.ref.slice(0);
+  const yConstant = np.all(np.equal(expanded.ref, yHead), 0);
   const yMean = np.mean(expanded.ref, 0);
   const yStd = np.std(expanded.ref, 0);
-  const safeScale = np.where(np.equal(yStd.ref, 0), 1, yStd); // yStd consumed
+
+  const safeScale = np.where(
+    np.logicalOr(yConstant, np.equal(yStd.ref, 0)),
+    1,
+    yStd,
+  ); // yStd consumed
+
   const Ystd = np.divide(np.subtract(expanded, yMean), safeScale); // expanded, yMean, safeScale consumed
 
   // _separate_output_values: reshape (base_n, step) then slice.

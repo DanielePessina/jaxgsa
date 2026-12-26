@@ -10,9 +10,18 @@ export function estimateKucherenko(
   fTotal: np.Array,
 ) {
   const variance = np.var_(fJoint.ref, 0); // (S,)
+  const head = fJoint.ref.slice(0);
+  const constant = np.all(np.equal(fJoint.ref, head), 0);
+
+  // A constant joint block has a rounded variance that is tiny and positive,
+  // so the exact test is needed, as in `_safe_variance`.
+  const safe = np.logicalAnd(
+    np.logicalNot(constant),
+    np.greater(variance.ref, 0),
+  );
 
   const safeVariance = np.where(
-    np.greater(variance.ref, 0),
+    safe.ref,
     variance.ref,
     np.nan,
   );

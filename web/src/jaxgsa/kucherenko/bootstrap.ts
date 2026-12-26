@@ -26,7 +26,7 @@ export function bootstrapKucherenko(y: Float64Array, nParams: number, options: B
 
     for (let i = 0; i < n; i++) variance += (counts[i] * (joint[i] - mean) ** 2) / n;
 
-    if (least === most) variance = NaN;
+    if (least === most || !(variance > 0)) variance = NaN;
 
     for (let d = 0; d < D; d++) {
       const first = (1 + d) * n;
