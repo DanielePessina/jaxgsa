@@ -5,10 +5,12 @@
 
 mod blas;
 mod boot;
+mod classes;
 mod design;
 mod hdmr;
 mod intervals;
 mod morris;
+mod order;
 mod par;
 mod pce;
 mod point;
@@ -262,6 +264,53 @@ pub extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
             *value = random_word(seed, i as u64);
         }
         0
+    })
+}
+
+/// Splits each resample into classes of equal size by each input.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_classes(
+    x: *const f64,
+    x_len: usize,
+    n: u64,
+    rows: *const i32,
+    rows_len: usize,
+    m: u64,
+    width: u64,
+    out: *mut i32,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        classes::classes(
+            as_slice(x, x_len),
+            n as usize,
+            as_slice(rows, rows_len),
+            m as usize,
+            width as usize,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// Puts each value in the class between two of the ascending edges.
+#[no_mangle]
+pub extern "C" fn gsa_bins(
+    u: *const f64,
+    u_len: usize,
+    n: u64,
+    edges: *const f64,
+    edges_len: usize,
+    out: *mut i32,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        classes::bins(
+            as_slice(u, u_len),
+            n as usize,
+            as_slice(edges, edges_len),
+            as_slice_mut(out, out_len),
+        )
     })
 }
 

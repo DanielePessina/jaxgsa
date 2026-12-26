@@ -65,36 +65,6 @@ pub extern "C" fn gsa32_borgonovo(
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_bins(
-    u: P<F>,
-    u_len: usize,
-    n: u64,
-    edges: P<F>,
-    edges_len: usize,
-    out: Pm<i32>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_classes(
-    x: P<F>,
-    x_len: usize,
-    n: u64,
-    rows: P<i32>,
-    rows_len: usize,
-    n_classes: u64,
-    pad: u64,
-    out: Pm<i32>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_efast(
     y: P<F>,
     y_len: usize,
