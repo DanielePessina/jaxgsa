@@ -1,8 +1,6 @@
-"""The compiled engines of ``sobol.analyze`` against the JAX kernels.
+"""The compiled engine of ``sobol.analyze`` against the JAX kernels.
 
-The comparison tests run once for each compiled engine, and skip a
-missing one. The
-argument checks always run.
+The comparison tests skip without the engine. The argument checks always run.
 """
 
 import re
@@ -13,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import recorded_warnings
+from _engine_support import recorded_warnings
 
 import jaxgsa
 from jaxgsa.benchmarks import sobol_g
@@ -149,10 +147,10 @@ def test_the_key_sets_the_draws(compiled_engine):
         ({"slice_chunk_size": 4}, "slice_chunk_size"),
     ],
 )
-def test_an_unsupported_request_is_refused(engine_name, kwargs, named):
+def test_an_unsupported_request_is_refused(kwargs, named):
     design = _design()
-    with pytest.raises(ValueError, match=f"engine={engine_name!r} does not support") as err:
-        _run(design, _outputs(design, (), "float32"), engine_name, **kwargs)
+    with pytest.raises(ValueError, match="engine='rust' does not support") as err:
+        _run(design, _outputs(design, (), "float32"), "rust", **kwargs)
     assert named in str(err.value)
 
 
@@ -162,8 +160,8 @@ def test_an_unknown_engine_is_refused():
         _run(design, _outputs(design, (), "float32"), cast(Any, "numpy"))
 
 
-def test_a_missing_module_is_named(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_named(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     design = _design()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(design, _outputs(design, (), "float32"), engine_name)
+        _run(design, _outputs(design, (), "float32"), "rust")

@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import ENGINES
+from _engine_support import ENGINES
 
 import jaxgsa
 from jaxgsa._core import cpu
@@ -203,7 +203,7 @@ def test_every_analyze_handles_both_byte_orders(engine):
     with jax.enable_x64(True), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for name, x, y, call in _analyze_cases(engine):
-            if engine == "blood" and name in ("kucherenko", "dgsm"):
+            if engine == "rust" and name in ("kucherenko", "dgsm"):
                 continue
             warm = call(x, y)
             for xv, yv in (

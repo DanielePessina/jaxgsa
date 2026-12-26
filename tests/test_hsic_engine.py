@@ -1,6 +1,6 @@
-"""The compiled engines of ``hsic.analyze`` against JAX.
+"""The compiled engine of ``hsic.analyze`` against JAX.
 
-A compiled engine gets the permutations of the JAX engine. The comparison tests
+The compiled engine gets the permutations of the JAX engine. The comparison tests
 need the compiled engine and are skipped without it.
 """
 
@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hsic
@@ -122,13 +122,13 @@ def test_splitting_the_outputs_changes_nothing(compiled_engine):
             np.testing.assert_allclose(getattr(got, name), getattr(want, name), atol=1e-12)
 
 
-def test_the_engine_argument_is_checked(engine_name, monkeypatch):
+def test_the_engine_argument_is_checked(monkeypatch):
     X, Y = _data(dtype="float32")
     with pytest.raises(ValueError, match="engine"):
         hsic.analyze(_problem(), X, Y, engine="cuda", key=0)  # ty: ignore[invalid-argument-type]
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.raises(ImportError, match=r"jaxgsa\.hsic.*no compiled engine"):
-        hsic.analyze(_problem(), X, Y, engine=engine_name, key=0, verbose=False)
+        hsic.analyze(_problem(), X, Y, engine="rust", key=0, verbose=False)
 
 
 def test_nonfinite_input_leaves_the_other_inputs(compiled_engine):

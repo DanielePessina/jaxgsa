@@ -3,7 +3,7 @@
     uv run python tests/exact_hdmr.py dump case.npz
     uv run --no-project --with numpy --with mpmath --with gmpy2 python tests/exact_hdmr.py solve case.npz
 
-The equations are those of ``hdmr.blood``: 4 inputs, 5 functions each, ridge 1e-6. Takes about 15 s.
+The equations are those of ``src/hdmr.rs``: 4 inputs, 5 functions each, ridge 1e-6. Takes about 15 s.
 """
 
 import json

@@ -1,4 +1,4 @@
-"""The compiled engines of ``vkoga.analyze`` against JAX.
+"""The compiled engine of ``vkoga.analyze`` against JAX.
 
 Both engines get the same folds and input draws. The comparison tests need the
 compiled engine and are skipped without it.
@@ -13,12 +13,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import recorded_warnings
+from _engine_support import recorded_warnings
 
 import jaxgsa
 from jaxgsa import vkoga
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa.vkoga import _analyze, _blood
+from jaxgsa.vkoga import _analyze, _compiled
 
 _INDICES = ("S_TC", "S_TU", "S_U", "S_C", "S_IU")
 _SMALL: dict[str, Any] = {
@@ -150,7 +150,7 @@ def test_same_intervals(compiled_engine, monkeypatch):
             (np.asarray(rows), i) for rows, i in _analyze._resamples(jax.random.key(seed), *sizes)
         )
 
-    monkeypatch.setattr(_blood, "resamples", by_jax)
+    monkeypatch.setattr(_compiled, "resamples", by_jax)
     X, Y = _data((2,))
     _compare(compiled_engine, X, Y, gamma=5.0, ridge=1e-4, n_bootstrap=6)
 
@@ -220,16 +220,16 @@ def test_predict_without_the_float64_coefficients(compiled_engine, monkeypatch):
     finite, _ = _run(X, Y, compiled_engine, gamma=5.0)
     slope = jax.grad(lambda x: finite.predict(x).sum())(X)
     assert jnp.isfinite(slope).all() and jnp.abs(slope).max() > 1
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{compiled_engine}", None)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.warns(jaxgsa.JaxgsaWarning, match="single precision"):
         np.testing.assert_allclose(got.predict(X), want, atol=1e-3)
 
 
 @pytest.mark.parametrize("option", [{"batch_size": 50}, {"greedy_update": "incremental"}])
-def test_an_option_the_kernel_does_not_have_is_refused(engine_name, option):
+def test_an_option_the_kernel_does_not_have_is_refused(option):
     X, Y = _data()
-    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-        _run(X, Y, engine_name, **option)
+    with pytest.raises(ValueError, match="engine='rust'"):
+        _run(X, Y, "rust", **option)
 
 
 def test_unknown_engine():
@@ -238,8 +238,8 @@ def test_unknown_engine():
         _run(X, Y, "cuda")
 
 
-def test_missing_module(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_missing_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, engine_name)
+        _run(X, Y, "rust")

@@ -1,8 +1,7 @@
-"""The compiled engines of ``hdmr.analyze`` against JAX.
+"""The compiled engine of ``hdmr.analyze`` against JAX.
 
-A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests run once for each compiled engine, and skip a
-missing one.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests skip without the engine.
 """
 
 import importlib
@@ -14,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import hdmr
@@ -239,7 +238,7 @@ def test_an_infinite_value_of_an_unbounded_input_is_valid(compiled_engine, order
 @pytest.mark.parametrize("x64", [False, True])
 def test_float32_data_is_fitted_in_float64(compiled_engine, x64, monkeypatch):
     """The compiled kernel must run, and its draws must be those of the float64 fit."""
-    module, dtypes = importlib.import_module(f"jaxgsa._engines.{compiled_engine}"), []
+    module, dtypes = importlib.import_module("jaxgsa._engines.rust"), []
     kernel = module.hdmr
 
     def spy(B, *args, **kwargs):
@@ -260,7 +259,7 @@ def test_a_fit_the_kernel_cannot_make_is_made_by_jax(compiled_engine, monkeypatc
         shape = (len(rows), Y.shape[1], inputs * (inputs + 1) // 2)
         return np.full(shape, np.nan), np.full(shape, np.nan), np.zeros(len(rows), bool)
 
-    module = importlib.import_module(f"jaxgsa._engines.{compiled_engine}")
+    module = importlib.import_module("jaxgsa._engines.rust")
     monkeypatch.setattr(module, "hdmr", give_up)
     monkeypatch.setattr(module, "hdmr_fit", lambda *_, **__: None)
     with jax.enable_x64(True):
@@ -286,7 +285,7 @@ def test_a_fit_the_kernel_does_not_serve_is_refused(compiled_engine, case):
             jaxgsa.config.set_memory_budget(old)
 
 
-def test_the_engine_argument_is_checked(engine_name, monkeypatch):
+def test_the_engine_argument_is_checked(monkeypatch):
     problem = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
     boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
     with jax.enable_x64(True):
@@ -294,11 +293,11 @@ def test_the_engine_argument_is_checked(engine_name, monkeypatch):
         with pytest.raises(ValueError, match="engine"):
             hdmr.analyze(problem, X, Y, engine="cuda", **boot)  # ty: ignore[invalid-argument-type]
         for option in ({"batch_size": 50}, {"slice_chunk_size": 1}):
-            with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-                hdmr.analyze(problem, X, Y, engine=engine_name, **boot, **option)
-        monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+            with pytest.raises(ValueError, match="engine='rust'"):
+                hdmr.analyze(problem, X, Y, engine="rust", **boot, **option)
+        monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
         with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*no compiled engine"):
-            hdmr.analyze(problem, X, Y, engine=engine_name, **boot)
+            hdmr.analyze(problem, X, Y, engine="rust", **boot)
 
 
 @pytest.mark.parametrize("rows", [10, 25])

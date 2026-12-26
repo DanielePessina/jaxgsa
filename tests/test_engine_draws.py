@@ -1,7 +1,7 @@
-"""What every method promises with a compiled engine: its own draws, and no compilation.
+"""What every method promises with the compiled engine: its own draws, and no compilation.
 
-The other ``*_blood.py`` files compare each compiled engine with JAX on the same
-resamples. The tests run once for each compiled engine, and skip a missing one.
+The other ``*_engine.py`` files compare the compiled engine with JAX on the same
+resamples.
 """
 
 import warnings

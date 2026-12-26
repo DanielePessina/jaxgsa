@@ -1,6 +1,6 @@
-"""The compiled engines of ``optimal_transport.analyze`` against JAX.
+"""The compiled engine of ``optimal_transport.analyze`` against JAX.
 
-A compiled engine gets the bootstrap and dummy draws of the JAX engine. The
+The compiled engine gets the bootstrap and dummy draws of the JAX engine. The
 comparison tests need the compiled engine and are skipped without it.
 """
 
@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import optimal_transport
@@ -293,11 +293,11 @@ def test_a_wrong_engine_is_refused():
         _run(X, Y, "cuda")
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, engine_name)
+        _run(X, Y, "rust")
 
 
 @pytest.mark.parametrize("standardize", [False, True])

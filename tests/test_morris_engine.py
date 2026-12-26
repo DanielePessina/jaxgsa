@@ -1,4 +1,4 @@
-"""The compiled engines of ``morris.analyze`` against JAX.
+"""The compiled engine of ``morris.analyze`` against JAX.
 
 Both engines get the same resamples of the trajectories. The comparison tests need
 the compiled engine and are skipped without it.
@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import morris
@@ -30,7 +30,7 @@ def _float64():
 
 @pytest.fixture
 def same_rows():
-    """Give the compiled engines the resamples that the JAX engine draws."""
+    """Give the compiled engine the resamples that the JAX engine draws."""
     with jax_draws("morris"):
         yield
 
@@ -198,12 +198,12 @@ def test_an_unknown_engine_is_refused():
 
 
 @pytest.mark.parametrize("option", ["slice_chunk_size", "resample_chunk_size"])
-def test_a_wrong_setting_is_refused(engine_name, option):
-    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-        _run(*_data(), engine_name, **{option: 2})
+def test_a_wrong_setting_is_refused(option):
+    with pytest.raises(ValueError, match="engine='rust'"):
+        _run(*_data(), "rust", **{option: 2})
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(*_data(), engine_name)
+        _run(*_data(), "rust")

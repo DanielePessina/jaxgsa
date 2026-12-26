@@ -1,6 +1,6 @@
-"""The compiled engines of ``rank.analyze`` against JAX.
+"""The compiled engine of ``rank.analyze`` against JAX.
 
-A compiled engine gets the subsamples of the JAX engine. The comparison tests need
+The compiled engine gets the subsamples of the JAX engine. The comparison tests need
 the compiled engine and are skipped without it.
 """
 
@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import rank
@@ -113,17 +113,17 @@ def test_an_unknown_engine_is_refused():
         _run(X, Y, "cuda")
 
 
-def test_a_wrong_setting_is_refused(engine_name):
+def test_a_wrong_setting_is_refused():
     X, Y = _data()
-    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-        _run(X, Y, engine_name, slice_chunk_size=2)
+    with pytest.raises(ValueError, match="engine='rust'"):
+        _run(X, Y, "rust", slice_chunk_size=2)
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, engine_name)
+        _run(X, Y, "rust")
 
 
 def test_a_variance_below_single_precision_agrees(compiled_engine):

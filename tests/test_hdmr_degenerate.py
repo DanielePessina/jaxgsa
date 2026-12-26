@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import ENGINES
+from _engine_support import ENGINES
 
 from jaxgsa import JaxgsaWarning, hdmr, shapley
 from jaxgsa._core import moments

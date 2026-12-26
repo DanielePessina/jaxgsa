@@ -1,6 +1,6 @@
-"""The compiled engines of ``pawn.analyze`` against JAX.
+"""The compiled engine of ``pawn.analyze`` against JAX.
 
-A compiled engine gets the resamples of the JAX engine. The comparison tests need
+The compiled engine gets the resamples of the JAX engine. The comparison tests need
 the compiled engine and are skipped without it.
 """
 
@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import pawn
@@ -68,15 +68,15 @@ def test_whole_number_inputs_on_class_edges_agree_for_every_width(compiled_engin
     from types import SimpleNamespace
 
     from jaxgsa._core.engines import load_engine
-    from jaxgsa.pawn import _analyze, _blood
+    from jaxgsa.pawn import _analyze, _compiled
 
-    kernels = load_engine(compiled_engine, "test")
+    kernels = load_engine("test")
     with jax.enable_x64(True):
         for width in range(1, 200):
             problem = jaxgsa.Problem.from_dict({"x": (0.0, float(width))})
             X = np.arange(width + 1, dtype=np.float64)[:, None]
             want = np.minimum(np.arange(width + 1) * 10 // width, 9)[:, None]
-            got, _ = _blood.bin_indices(SimpleNamespace(problem=problem, X=X, blood=kernels), 10)
+            got, _ = _compiled.bin_indices(SimpleNamespace(problem=problem, X=X, rust=kernels), 10)
             np.testing.assert_array_equal(got, want, err_msg=f"width {width}")
             jax_bins = np.asarray(_analyze._bin_indices(problem, jnp.asarray(X), 10)[0])
             np.testing.assert_array_equal(jax_bins, want, err_msg=f"width {width}")
@@ -134,14 +134,14 @@ def test_an_unknown_engine_is_refused():
         _run(X, Y, "cuda")
 
 
-def test_a_wrong_setting_is_refused(engine_name):
+def test_a_wrong_setting_is_refused():
     X, Y = _data()
-    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-        _run(X, Y, engine_name, slice_chunk_size=2)
+    with pytest.raises(ValueError, match="engine='rust'"):
+        _run(X, Y, "rust", slice_chunk_size=2)
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, engine_name)
+        _run(X, Y, "rust")

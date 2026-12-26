@@ -1,2 +1,2 @@
-extend = "../../ruff.toml"
+extend = "../../../ruff.toml"
 line-length = 120

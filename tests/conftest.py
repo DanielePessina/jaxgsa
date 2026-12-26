@@ -26,11 +26,10 @@ os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES", "-1")
 
 import jax  # noqa: E402
 import pytest
-from _blood_support import ENGINE_PARAMS
+from _engine_support import needs_rust
 
 from jaxgsa import JaxgsaWarning
 from jaxgsa._core import verbose as _verbose
-from jaxgsa._core.engines import COMPILED_ENGINES
 
 # Shared fixtures, one module per test group. Loaded as plugins so each
 # session-scoped fixture is built once per process, whatever file asks for it.
@@ -75,15 +74,9 @@ def _silence_verbose(request, monkeypatch):
     monkeypatch.setattr(_verbose, "emit", lambda text: None)
 
 
-@pytest.fixture(params=ENGINE_PARAMS)
+@pytest.fixture(params=[pytest.param("rust", marks=needs_rust)])
 def compiled_engine(request) -> Any:
-    """Name each compiled engine in turn, for a test that runs it. Skip a missing one."""
-    return request.param
-
-
-@pytest.fixture(params=COMPILED_ENGINES)
-def engine_name(request) -> Any:
-    """Name each compiled engine in turn, for a test that needs no library."""
+    """Name the compiled engine, for a test that runs it. Skip the test without its library."""
     return request.param
 
 

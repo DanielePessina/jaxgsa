@@ -1,8 +1,7 @@
-"""The compiled engines of ``borgonovo.analyze`` against JAX.
+"""The compiled engine of ``borgonovo.analyze`` against JAX.
 
-A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests run once for each compiled engine, and skip a
-missing one.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests skip without the engine.
 """
 
 import sys
@@ -12,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import CategoricalSpec, Problem, borgonovo
@@ -149,12 +148,12 @@ def test_integer_outputs_agree(compiled_engine):
         _compare(compiled_engine, PROBLEM, X, jnp.round(10 * Y).astype("int32"), n_bootstrap=10)
 
 
-def test_the_engine_argument_is_checked(engine_name, monkeypatch):
+def test_the_engine_argument_is_checked(monkeypatch):
     X, Y = _data((), "float32")
     with pytest.raises(ValueError, match="engine"):
         borgonovo.analyze(PROBLEM, X, Y, engine="cuda", verbose=False)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="slice_chunk_size"):
-        borgonovo.analyze(PROBLEM, X, Y, engine=engine_name, slice_chunk_size=1, verbose=False)
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+        borgonovo.analyze(PROBLEM, X, Y, engine="rust", slice_chunk_size=1, verbose=False)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.raises(ImportError, match=r"jaxgsa\.borgonovo.*no compiled engine"):
-        borgonovo.analyze(PROBLEM, X, Y, engine=engine_name, verbose=False)
+        borgonovo.analyze(PROBLEM, X, Y, engine="rust", verbose=False)

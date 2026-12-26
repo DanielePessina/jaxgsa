@@ -1,7 +1,6 @@
-"""The compiled engines of ``efast.analyze`` against JAX.
+"""The compiled engine of ``efast.analyze`` against JAX.
 
-The comparison tests run once for each compiled engine, and skip a
-missing one.
+The comparison tests skip without the engine.
 """
 
 import sys
@@ -11,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import recorded_warnings
+from _engine_support import recorded_warnings
 
 import jaxgsa
 from jaxgsa import efast
@@ -134,12 +133,12 @@ def test_an_unknown_engine_is_refused():
         _run(*_data(), "cuda")
 
 
-def test_a_wrong_setting_is_refused(engine_name):
-    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
-        _run(*_data(), engine_name, slice_chunk_size=2)
+def test_a_wrong_setting_is_refused():
+    with pytest.raises(ValueError, match="engine='rust'"):
+        _run(*_data(), "rust", slice_chunk_size=2)
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(*_data(), engine_name)
+        _run(*_data(), "rust")

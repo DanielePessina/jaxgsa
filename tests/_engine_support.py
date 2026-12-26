@@ -1,19 +1,17 @@
-"""What the tests of the compiled engines share.
+"""What the tests of the compiled engine share.
 
-``ENGINE_PARAMS`` gives a test one parameter for each compiled engine and skips an
-engine that does not load here. ``recorded_warnings`` records the warnings of a call.
+``needs_rust`` skips a test where the engine does not load. ``recorded_warnings`` records
+the warnings of a call.
 
-A compiled engine and JAX draw different resamples for one key. To compare their
+The compiled engine and JAX draw different resamples for one key. To compare their
 intervals draw by draw, a test runs the compiled engine inside :func:`jax_draws`,
 which replaces its two random functions by the ones that the JAX engine uses. The
-real draws have their own tests, in ``test_blood_draws.py``.
+real draws have their own tests, in ``test_engine_draws.py``.
 """
 
 import contextlib
-import importlib
 import warnings
 from collections.abc import Iterator
-from types import ModuleType
 from typing import Any
 
 import jax
@@ -22,36 +20,20 @@ import numpy as np
 import pytest
 
 from jaxgsa._core.bootstrap import chain_keys, draw_row_matrix, draw_rows
-from jaxgsa._core.engines import COMPILED_ENGINES
+from jaxgsa._core.engines import load_engine
 
+RUST: Any = None
+"""The module of the compiled engine, or None if it does not load here."""
+_reason = ""
+try:
+    RUST = load_engine("tests")
+except ImportError as err:
+    _reason = str(err)
 
-def _load(name: str) -> ModuleType | str:
-    """Return the module of an engine, or the reason why it does not load."""
-    try:
-        return importlib.import_module(f"jaxgsa._engines.{name}")
-    except (ImportError, OSError) as err:
-        return str(err)
+needs_rust = pytest.mark.skipif(RUST is None, reason=_reason)
 
-
-_LOADED = {name: _load(name) for name in COMPILED_ENGINES}
-
-AVAILABLE = {name: found for name, found in _LOADED.items() if isinstance(found, ModuleType)}
-"""The module of each compiled engine that loads here."""
-
-ENGINE_PARAMS = [
-    pytest.param(
-        name,
-        marks=pytest.mark.skipif(
-            name not in AVAILABLE,
-            reason=f"the compiled engine {name!r} does not load here: {found}",
-        ),
-    )
-    for name, found in _LOADED.items()
-]
-"""A parameter for each compiled engine, skipped without its library."""
-
-# For a test that runs with each engine (JAX and each available compiled engine).
-ENGINES = ["jax", *ENGINE_PARAMS]
+# For a test that runs with each engine.
+ENGINES = ["jax", pytest.param("rust", marks=needs_rust)]
 
 
 @contextlib.contextmanager
@@ -92,7 +74,7 @@ _METHODS: dict[str, dict[str, Any]] = {
 
 @contextlib.contextmanager
 def jax_draws(method: str):
-    """Run every compiled engine with the resamples that ``method`` draws with JAX."""
+    """Run the compiled engine with the resamples that ``method`` draws with JAX."""
     scheme = _METHODS[method]
 
     def draw_rows(seed, count, n, *, first=0, keep=None, shuffled=False):
@@ -109,7 +91,7 @@ def jax_draws(method: str):
         return list(scheme.get("split", jax.random.split)(_key(seed), count))
 
     with pytest.MonkeyPatch.context() as patch:
-        for module in AVAILABLE.values():
-            patch.setattr(module, "draw_rows", draw_rows)
-            patch.setattr(module, "split_seed", split_seed)
+        if RUST is not None:
+            patch.setattr(RUST, "draw_rows", draw_rows)
+            patch.setattr(RUST, "split_seed", split_seed)
         yield

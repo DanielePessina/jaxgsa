@@ -1,8 +1,7 @@
-"""The compiled engines of ``pce.analyze`` against JAX.
+"""The compiled engine of ``pce.analyze`` against JAX.
 
-A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests run once for each compiled engine, and skip a
-missing one.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests skip without the engine.
 """
 
 import re
@@ -14,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, recorded_warnings
+from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import pce
@@ -179,13 +178,13 @@ def test_one_very_large_value_leaves_the_other_resamples_alone(compiled_engine, 
     assert np.isfinite(got.ci.replicates["S1"]).all()
 
 
-def test_the_engine_argument_is_checked(engine_name, monkeypatch):
+def test_the_engine_argument_is_checked(monkeypatch):
     X, Y = _data((), "float32")
     boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
     with pytest.raises(ValueError, match="engine"):
         pce.analyze(PROBLEM, X, Y, engine="cuda", **boot)  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="batch_size"):
-        pce.analyze(PROBLEM, X, Y, engine=engine_name, batch_size=50, **boot)
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+        pce.analyze(PROBLEM, X, Y, engine="rust", batch_size=50, **boot)
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     with pytest.raises(ImportError, match=r"jaxgsa\.pce.*no compiled engine"):
-        pce.analyze(PROBLEM, X, Y, engine=engine_name, **boot)
+        pce.analyze(PROBLEM, X, Y, engine="rust", **boot)

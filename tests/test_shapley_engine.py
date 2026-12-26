@@ -1,8 +1,7 @@
-"""The compiled engines of ``shapley.analyze`` against JAX.
+"""The compiled engine of ``shapley.analyze`` against JAX.
 
-A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests run once for each compiled engine, and skip a
-missing one.
+The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests skip without the engine.
 """
 
 import sys
@@ -13,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws
+from _engine_support import jax_draws
 
 import jaxgsa
 from jaxgsa import shapley
@@ -220,11 +219,11 @@ def test_the_summary_names_the_engine(compiled_engine, backend, capsys):
     ],
     ids=str,
 )
-def test_unsupported_calls_are_refused(engine_name, options, match):
+def test_unsupported_calls_are_refused(options, match):
     X, Y = _data(dtype="float32")
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ValueError, match=match):
-        shapley.analyze(problem, X, Y, engine=engine_name, verbose=False, **options)
+        shapley.analyze(problem, X, Y, engine="rust", verbose=False, **options)
 
 
 def test_an_unknown_engine_is_refused():
@@ -258,11 +257,11 @@ def test_a_fit_that_needs_batches_is_refused(compiled_engine, backend):
         jaxgsa.config.set_memory_budget(before, unit="b")
 
 
-def test_a_missing_module_is_reported(engine_name, monkeypatch):
-    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
+def test_a_missing_module_is_reported(monkeypatch):
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ImportError):
-        shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine=engine_name)
+        shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="rust")
 
 
 def _tiny_variance_data(n: int = 400, d: int = 3):

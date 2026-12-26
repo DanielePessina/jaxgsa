@@ -25,7 +25,7 @@ def _permutations(keys, n, b):
     return np.asarray(jax.vmap(lambda k: draw(jax.random.split(k, b)))(keys))
 
 
-def _both(gb, x, y, *, b=20, bandwidth=1.0, dtype=np.float64):
+def _both(rust, x, y, *, b=20, bandwidth=1.0, dtype=np.float64):
     """Return the values of jaxgsa and of the engine, in the order of ``NAMES``."""
     x, (y, _) = jnp.asarray(x, dtype), host._scaled_outputs(jnp.asarray(y, dtype))
     n, d = x.shape
@@ -33,11 +33,11 @@ def _both(gb, x, y, *, b=20, bandwidth=1.0, dtype=np.float64):
     mx, my = host._medians(x, y)
     want = host._first_order_pass(x, y, mx, my, keys, n_perms=b, bandwidth=bandwidth, chunk=d)
     want += host._total_pass(x, y, mx, my, bandwidth=bandwidth, chunk=d)
-    return [np.asarray(v) for v in want], gb.hsic(x, y, _permutations(keys, n, b), bandwidth=bandwidth)
+    return [np.asarray(v) for v in want], rust.hsic(x, y, _permutations(keys, n, b), bandwidth=bandwidth)
 
 
-def _compare(gb, x, y, tol=1e-13, **options):
-    want, got = _both(gb, x, y, **options)
+def _compare(rust, x, y, tol=1e-13, **options):
+    want, got = _both(rust, x, y, **options)
     for name, a, b in zip(NAMES, want, got):
         assert a.shape == b.shape, name
         if name == "counts":
@@ -49,46 +49,46 @@ def _compare(gb, x, y, tol=1e-13, **options):
 
 @pytest.mark.parametrize("bandwidth", [0.02, 0.3, 1.0, 30.0])
 @pytest.mark.parametrize(("n", "d", "m"), [(300, 4, 3), (129, 1, 1), (40, 6, 7)])
-def test_every_value_matches_jaxgsa(gb, n, d, m, bandwidth):
+def test_every_value_matches_jaxgsa(rust, n, d, m, bandwidth):
     x, y = _data(n, d, m)
     # jaxgsa lets rounding decide ties, so the output with repeated values is checked apart.
-    _compare(gb, x, y[:, [i for i in range(m) if i % 3 != 2]], bandwidth=bandwidth)
+    _compare(rust, x, y[:, [i for i in range(m) if i % 3 != 2]], bandwidth=bandwidth)
 
 
-def test_a_rich_kernel_next_to_smooth_ones(gb):
+def test_a_rich_kernel_next_to_smooth_ones(rust):
     """Heavy tails with a narrow width need more columns than the factor may have."""
     x, y = _data(400, 3, 2)
     x[:, 1] = np.argsort(np.argsort(x[:, 1])) ** 3 / 400**3
-    _compare(gb, x, y, bandwidth=0.05)
+    _compare(rust, x, y, bandwidth=0.05)
 
 
-def test_float32_data(gb):
-    _compare(gb, *_data(m=2), dtype=np.float32, tol=1e-6)
+def test_float32_data(rust):
+    _compare(rust, *_data(m=2), dtype=np.float32, tol=1e-6)
 
 
-def test_repeated_values_and_a_constant_input(gb):
+def test_repeated_values_and_a_constant_input(rust):
     x, y = _data(m=2)
     x[:, 1], x[:, 2] = x[:, 1] > 0.4, 0.5
-    want, got = _both(gb, x, y)
+    want, got = _both(rust, x, y)
     for i in (0, 1, 2, 4, 5):
         np.testing.assert_allclose(got[i], want[i], rtol=0, atol=1e-13)
     assert (got[1][2], got[2][0, 2], got[3][0, 2]) == (0, 0, 20)
 
 
 @pytest.mark.parametrize("n", [20, 60, 700])
-def test_ties_count_as_reached(gb, n):
+def test_ties_count_as_reached(rust, n):
     """On 0/1 data HSIC depends on the 2 x 2 table alone, so integers decide the ties."""
     rng = np.random.default_rng(n)
     x, y = rng.integers(0, 2, (n, 3)), rng.integers(0, 2, (n, 2))
     perms = _permutations(jax.random.split(jax.random.key(1), 2), n, 300)
-    counts = gb.hsic(x, y, perms)[3]
+    counts = rust.hsic(x, y, perms)[3]
     for t in range(2):
         for j in range(3):
             seen, drawn = (abs(n * (v @ x[:, j]) - v.sum(axis=-1) * x[:, j].sum()) for v in (y[:, t], y[perms[t], t]))
             assert counts[t, j] == (drawn >= seen).sum()
 
 
-def test_ties_count_as_reached_for_rare_events(gb):
+def test_ties_count_as_reached_for_rare_events(rust):
     """Few ones in few rows give the largest rounding spread between tied scores."""
     rng = np.random.default_rng(3)
     for n in (8, 20, 47, 60, 150):
@@ -97,53 +97,53 @@ def test_ties_count_as_reached_for_rare_events(gb):
             x[rng.permutation(n)[:a]], y[rng.permutation(n)[:b]] = 1, 1
             perms = np.array([rng.permutation(n) for _ in range(300)])
             drawn, seen = (abs(n * (v @ x[:, 0]) - v.sum(axis=-1) * a) for v in (y[perms, 0], y[:, 0]))
-            assert gb.hsic(x, y, perms[None])[3][0, 0] == (drawn >= seen).sum(), (
+            assert rust.hsic(x, y, perms[None])[3][0, 0] == (drawn >= seen).sum(), (
                 n,
                 a,
                 b,
             )
 
 
-def test_a_wide_kernel_tends_to_the_squared_correlation(gb):
+def test_a_wide_kernel_tends_to_the_squared_correlation(rust):
     """jaxgsa's own R2 is off by about 6e-4 at this width."""
     x, y = _data(200, 3, 1)
-    own_y, own_x, raw, *_ = gb.hsic(x, y, np.arange(200)[None, None], bandwidth=1e7)
+    own_y, own_x, raw, *_ = rust.hsic(x, y, np.arange(200)[None, None], bandwidth=1e7)
     want = [np.corrcoef(x[:, j], y[:, 0])[0, 1] ** 2 for j in range(3)]
     np.testing.assert_allclose(raw[0] / np.sqrt(own_x * own_y), want, rtol=0, atol=1e-10)
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf])
-def test_non_finite_values_stay_in_their_column(gb, bad):
+def test_non_finite_values_stay_in_their_column(rust, bad):
     x, y = _data(m=2)
     perms = np.stack([np.arange(300)] * 2)[:, None]
-    clean = gb.hsic(x, y, perms)
+    clean = rust.hsic(x, y, perms)
     y[5, 1] = bad
-    got = gb.hsic(x, y, perms)
+    got = rust.hsic(x, y, perms)
     for i in (0, 2, 4, 5):
         assert np.isnan(got[i][1]).all()
         np.testing.assert_allclose(got[i][0], clean[i][0], rtol=0, atol=1e-13)
     x[3, 2] = bad
-    own_y, own_x, raw = gb.hsic(x, y, perms)[:3]
+    own_y, own_x, raw = rust.hsic(x, y, perms)[:3]
     assert np.isfinite(own_y[0]) and np.isnan(own_x[2]) and np.isnan(raw[0, 2]) and np.isfinite(raw[0, [0, 1, 3]]).all()
 
 
-def test_width_below_the_smallest_normal_number(gb):
+def test_width_below_the_smallest_normal_number(rust):
     x = np.array([[0.0], [1.0], [2.0], [5.0]])
     perms = np.array([[[2, 0, 3, 1]]])
-    want = gb.hsic(x, x**2, perms)
-    got = gb.hsic(x * 2.0**-520, x**2, perms)
+    want = rust.hsic(x, x**2, perms)
+    got = rust.hsic(x * 2.0**-520, x**2, perms)
     for a, b in zip(got, want, strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-6)
 
 
-def test_wrong_shapes_are_refused(gb):
+def test_wrong_shapes_are_refused(rust):
     x, y = _data()
     with pytest.raises(ValueError, match="shapes do not fit"):
-        gb.hsic(x, y, np.zeros((1, 5, 300), np.int32))
+        rust.hsic(x, y, np.zeros((1, 5, 300), np.int32))
 
 
 @pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
-def test_near_ties_are_found_as_jaxgsa_finds_them(gb, scale):
+def test_near_ties_are_found_as_jaxgsa_finds_them(rust, scale):
     rng = np.random.default_rng(5)
     noise = 1e-6 * rng.normal(size=(301, 6))
     spikes = np.where(rng.random(301) < 0.2, 5.0, 0.0)
@@ -156,4 +156,4 @@ def test_near_ties_are_found_as_jaxgsa_finds_them(gb, scale):
     values[7, 4], values[8, 4] = np.nan, np.inf
     values[1:, 5] = np.nan
     values *= scale
-    assert np.flatnonzero(gb.near_ties(values, 1e-6)).tolist() == host._collapsed_median_labels(values) == [0, 4]
+    assert np.flatnonzero(rust.near_ties(values, 1e-6)).tolist() == host._collapsed_median_labels(values) == [0, 4]

@@ -42,10 +42,10 @@ def data(n=300, d=3, s=1, seed=0):
 
 @pytest.mark.parametrize("gamma", [3.0, 50.0])
 @pytest.mark.parametrize(("d", "s", "cap"), [(2, 1, 60), (3, 4, 130), (6, 2, 300)])
-def test_fit(gb, gamma, d, s, cap):
+def test_fit(rust, gamma, d, s, cap):
     X, Y = data(d=d, s=s)
     picks, V = greedy(X, Y, gamma, cap)
-    rows, coef = gb.vkoga_fit(X, Y, gamma, 1e-5, max_centers=cap)
+    rows, coef = rust.vkoga_fit(X, Y, gamma, 1e-5, max_centers=cap)
     # Where the power nears rounding level, rounding picks the centre.
     sure = np.append(1 - np.cumsum(V[picks] ** 2, axis=1).diagonal(-1), 0) > 1e-10 if len(picks) > 1 else [True]
     k = int(np.argmin(np.append(sure, False)))
@@ -54,14 +54,14 @@ def test_fit(gb, gamma, d, s, cap):
     T = np.random.default_rng(1).random((500, d))
     beta = np.linalg.solve(np.tril(V[picks]).T, solve(V, Y, 1e-5))
     want = kernel(T, X[picks], gamma) @ beta
-    got = gb.vkoga_eval(T, X[rows], coef, np.zeros(s), gamma)
+    got = rust.vkoga_eval(T, X[rows], coef, np.zeros(s), gamma)
     np.testing.assert_allclose(got, want, atol=1e-6 * np.abs(want).max())
 
 
-def test_scores(gb):
+def test_scores(rust):
     X, Y = data(n=200, s=2)
     fold = np.random.default_rng(3).permutation(200) % 4
-    got = gb.vkoga_cv(X, Y, fold, GAMMAS, RIDGES, n_folds=4, max_centers=50)
+    got = rust.vkoga_cv(X, Y, fold, GAMMAS, RIDGES, n_folds=4, max_centers=50)
     assert got.shape == (3, 4, 3, 2)
     for g, gamma in enumerate(GAMMAS):
         for f in range(4):
@@ -71,49 +71,49 @@ def test_scores(gb):
                 alpha = np.linalg.solve(np.tril(V[picks]).T, solve(V, Y[a], ridge))
                 want = ((Y[b] - kernel(X[b], X[a][picks], gamma) @ alpha) ** 2).sum(0)
                 np.testing.assert_allclose(got[g, f, r], want, rtol=1e-5)
-    few = gb.vkoga_cv(X, Y, fold, GAMMAS, RIDGES, n_folds=4, max_centers=50, workers=2)
+    few = rust.vkoga_cv(X, Y, fold, GAMMAS, RIDGES, n_folds=4, max_centers=50, workers=2)
     np.testing.assert_allclose(few, got, rtol=1e-12)
 
 
-def test_stops_at_the_residual(gb):
+def test_stops_at_the_residual(rust):
     X, _ = data()
     Y = np.stack([X[:, 0] ** 2, X[:, 1]], 1) - 0.4
     picks, _ = greedy(X, Y, 0.5, 300)
-    rows, _ = gb.vkoga_fit(X, Y, 0.5, 1e-10, max_centers=300)
+    rows, _ = rust.vkoga_fit(X, Y, 0.5, 1e-10, max_centers=300)
     assert 20 < len(picks) < 150
     np.testing.assert_array_equal(rows, picks)
 
 
-def test_copies_are_picked_once(gb):
+def test_copies_are_picked_once(rust):
     X, Y = data(n=60)
     X, Y = np.repeat(X, 3, axis=0), np.repeat(Y, 3, axis=0)
-    rows, coef = gb.vkoga_fit(X, Y, 50.0, 1e-8, max_centers=180)
+    rows, coef = rust.vkoga_fit(X, Y, 50.0, 1e-8, max_centers=180)
     assert len(np.unique(X[rows], axis=0)) == len(rows) <= 60
     assert np.isfinite(coef).all()
 
 
-def test_zero_output(gb):
+def test_zero_output(rust):
     X, Y = data()
-    rows, coef = gb.vkoga_fit(X, 0 * Y, 3.0, 1e-8, max_centers=20)
+    rows, coef = rust.vkoga_fit(X, 0 * Y, 3.0, 1e-8, max_centers=20)
     assert len(rows) == len(coef) == 0
     fold = np.arange(300) % 3
-    assert (gb.vkoga_cv(X, 0 * Y, fold, GAMMAS, RIDGES, n_folds=3, max_centers=20) == 0).all()
+    assert (rust.vkoga_cv(X, 0 * Y, fold, GAMMAS, RIDGES, n_folds=3, max_centers=20) == 0).all()
     mixed = np.column_stack([0 * Y[:, 0], Y[:, 0]])
-    rows, coef = gb.vkoga_fit(X, mixed, 3.0, 1e-8, max_centers=20)
+    rows, coef = rust.vkoga_fit(X, mixed, 3.0, 1e-8, max_centers=20)
     assert len(rows) == 20 and (coef[:, 0] == 0).all()
 
 
 @pytest.mark.parametrize("scale", [1e-150, 1e-6, 1e6, 1e150])
-def test_scale(gb, scale):
+def test_scale(rust, scale):
     X, Y = data()
-    rows, coef = gb.vkoga_fit(X, Y, 3.0, 1e-6, max_centers=80)
-    rows2, coef2 = gb.vkoga_fit(X, Y * scale, 3.0, 1e-6, max_centers=80)
+    rows, coef = rust.vkoga_fit(X, Y, 3.0, 1e-6, max_centers=80)
+    rows2, coef2 = rust.vkoga_fit(X, Y * scale, 3.0, 1e-6, max_centers=80)
     np.testing.assert_array_equal(rows2, rows)
     np.testing.assert_allclose(coef2 / scale, coef, rtol=1e-6, atol=1e-6 * np.abs(coef).max())
 
 
 @pytest.mark.parametrize("group", [1, 7, 128, 700])
-def test_group_means(gb, group):
+def test_group_means(rust, group):
     rng = np.random.default_rng(0)
     U, C, a, mean = (
         rng.random((44800, 4)),
@@ -122,19 +122,19 @@ def test_group_means(gb, group):
         rng.normal(size=3),
     )
     want = (kernel(U, C, 2.0) @ a + mean).reshape(-1, group, 3).mean(1)
-    np.testing.assert_allclose(gb.vkoga_eval(U, C, a, mean, 2.0, group=group), want, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(rust.vkoga_eval(U, C, a, mean, 2.0, group=group), want, rtol=0, atol=1e-12)
 
 
-def test_wrong_sizes(gb):
+def test_wrong_sizes(rust):
     X, _ = data()
     with pytest.raises(RuntimeError):
-        gb.vkoga_eval(X, X[:5], np.zeros((4, 1)), np.zeros(1), 1.0)
+        rust.vkoga_eval(X, X[:5], np.zeros((4, 1)), np.zeros(1), 1.0)
     with pytest.raises(RuntimeError):
-        gb.vkoga_eval(X, X[:5], np.zeros((5, 1)), np.zeros(1), 1.0, group=7)
+        rust.vkoga_eval(X, X[:5], np.zeros((5, 1)), np.zeros(1), 1.0, group=7)
 
 
 @pytest.mark.parametrize("bad", ["overflow", "nan"])
-def test_an_output_without_a_finite_norm_gets_no_centres(gb, bad):
+def test_an_output_without_a_finite_norm_gets_no_centres(rust, bad):
     rng = np.random.default_rng(0)
     X = rng.random((20, 2))
     Y = np.stack([np.sin(3 * X[:, 0]) + X[:, 1], rng.normal(size=20)], axis=1)
@@ -142,12 +142,12 @@ def test_an_output_without_a_finite_norm_gets_no_centres(gb, bad):
         Y[:, 0] *= 1e155
     else:
         Y[3, 0] = np.nan
-    rows, coef = gb.vkoga_fit(X, Y, 3.0, 1e-5, max_centers=12)
+    rows, coef = rust.vkoga_fit(X, Y, 3.0, 1e-5, max_centers=12)
     assert rows.size == 0 and coef.shape == (0, 2)
 
 
-def test_a_non_finite_query_point(gb):
+def test_a_non_finite_query_point(rust):
     U = np.array([[np.nan, 0.0], [np.inf, 0.0], [0.5, 0.0]])
-    out = gb.vkoga_eval(U, np.zeros((1, 2)), np.ones((1, 1)), np.zeros(1), 1.0)[:, 0]
+    out = rust.vkoga_eval(U, np.zeros((1, 2)), np.ones((1, 1)), np.zeros(1), 1.0)[:, 0]
     assert np.isnan(out[0])
     np.testing.assert_allclose(out[1:], [0.0, np.exp(-0.25)], atol=1e-12)

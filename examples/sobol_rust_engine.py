@@ -1,6 +1,6 @@
 """One Sobol workflow on two engines. Only the ``engine`` keyword changes.
 
-``engine="blood"`` comes with jaxgsa on macOS 15 or later (Apple silicon) and Linux only.
+``engine="rust"`` comes with the jaxgsa wheels for macOS (Apple silicon), Linux and Windows only.
 """
 
 import time
@@ -24,7 +24,7 @@ def concentration(X: np.ndarray) -> np.ndarray:
 design = jaxgsa.sobol.sample(problem, base_n=4096, seed=0, verbose=False)
 Y = jnp.asarray(concentration(np.asarray(design.samples)))
 
-for engine in ("jax", "blood"):
+for engine in ("jax", "rust"):
     for _ in range(2):  # the first call includes compilation and loading
         start = time.perf_counter()
         result = jaxgsa.sobol.analyze(
