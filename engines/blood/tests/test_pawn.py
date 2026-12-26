@@ -36,7 +36,7 @@ def data(n=150, s=2, d=3, n_classes=6):
 
 @pytest.mark.parametrize("statistic", STATISTICS)
 @pytest.mark.parametrize("digits", [None, 1, 0])
-@pytest.mark.parametrize("r", [1, 3, 12])
+@pytest.mark.parametrize("r", [1, 3, 9, 12])
 def test_resamples_with_and_without_ties(gb, statistic, digits, r):
     rng, Y, classes = data()
     Y = Y if digits is None else np.round(Y, digits)
@@ -46,6 +46,15 @@ def test_resamples_with_and_without_ties(gb, statistic, digits, r):
 def test_the_whole_sample_and_more_outputs_than_one_block(gb):
     _, Y, classes = data(n=60, s=70)
     compare(gb, Y, classes, np.arange(60)[None], 6, "median")
+
+
+def test_each_nan_comes_last_and_is_a_value_of_its_own(gb):
+    rng, Y, classes = data()
+    rows = rng.integers(0, 150, (3, 150))
+    bad = rng.random(Y.shape) < 0.2
+    last = np.where(bad, 100 + np.arange(150)[:, None], Y)
+    a, b = (gb.pawn(y, classes, rows, n_classes=6, statistic="mean") for y in (np.where(bad, np.nan, Y), last))
+    np.testing.assert_allclose(a, b, atol=1e-13)
 
 
 def test_a_constant_output_is_zero(gb):
