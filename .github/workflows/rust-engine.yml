@@ -1,22 +1,28 @@
-# Builds the Rust port of the compiled engine, engines/rust, and runs every engine test with it on
-# each platform. On macOS it also builds the Blood engine and tests both engines in one process.
-# Then it builds, checks and installs a wheel with the engine. It publishes and uploads nothing, and
-# the release does not use it. The job wasm builds and checks the module for the studio.
+# Builds and tests the files of a jaxgsa release: four wheels with the Rust engine of engines/rust,
+# the pure Python wheel and the source distribution. It publishes nothing. publish.yml calls it.
+#
+# By itself it runs on a push or a pull request that changes jaxgsa, the engine or the packaging,
+# and weekly. On macOS it then also builds the Blood engine and tests both engines in one process.
 name: Rust engine
 
 on:
   push:
     branches: [master, dev]
+    # The ordinary CI skips the engine tests, so any change in jaxgsa counts.
     paths:
+      - ".gitattributes"
+      - ".github/workflows/publish.yml"
       - ".github/workflows/rust-engine.yml"
+      - "engines/hatch_build.py"
       - "engines/rust/**"
       - "engines/blood/build.py"
-      - "engines/hatch_build.py"
       - "engines/blood/kernels/**"
       - "engines/blood/tests/**"
       - "engines/blood/pytest.ini"
       - "engines/blood/web/**"
       - "goldens/v1.1.0/**"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
       - "web/tsconfig.json"
       - "src/jaxgsa/**"
       - "tests/conftest.py"
@@ -32,15 +38,19 @@ on:
       - "uv.lock"
   pull_request:
     paths:
+      - ".gitattributes"
+      - ".github/workflows/publish.yml"
       - ".github/workflows/rust-engine.yml"
+      - "engines/hatch_build.py"
       - "engines/rust/**"
       - "engines/blood/build.py"
-      - "engines/hatch_build.py"
       - "engines/blood/kernels/**"
       - "engines/blood/tests/**"
       - "engines/blood/pytest.ini"
       - "engines/blood/web/**"
       - "goldens/v1.1.0/**"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
       - "web/tsconfig.json"
       - "src/jaxgsa/**"
       - "tests/conftest.py"
@@ -55,6 +65,16 @@ on:
       - "pyproject.toml"
       - "uv.lock"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        required: true
+        type: string
+  schedule:
+    # Mondays, 04:17 UTC. This finds a new runner or a new package that breaks the engine. A
+    # scheduled run starts on master, so the jobs check out dev, where changes arrive first.
+    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -65,19 +85,21 @@ env:
   BLOOD_SHA256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
 
 concurrency:
-  group: rust-engine-${{ github.ref }}
+  # A build that publish.yml calls has a group of its own, so no other run can cancel it.
+  group: rust-engine-${{ inputs.ref && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
+  # Builds the engine on each platform, runs every engine test and packs the wheel.
+  build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15, tag: macosx_15_0_arm64, engines: blood rust }
-          - { runner: ubuntu-latest, tag: manylinux_2_27_x86_64, engines: rust }
-          - { runner: ubuntu-24.04-arm, tag: manylinux_2_27_aarch64, engines: rust }
-          - { runner: windows-latest, tag: win_amd64, engines: rust }
+          - { runner: macos-15, tag: macosx_15_0_arm64 }
+          - { runner: ubuntu-latest, tag: manylinux_2_27_x86_64 }
+          - { runner: ubuntu-24.04-arm, tag: manylinux_2_27_aarch64 }
+          - { runner: windows-latest, tag: win_amd64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -85,12 +107,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Empty is the default: the commit that started the run.
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # rustup reads engines/rust/rust-toolchain.toml.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
       - name: Check the format
         run: cargo fmt --check
         working-directory: engines/rust
@@ -104,10 +130,20 @@ jobs:
         working-directory: engines/rust
       - name: Build the engine
         run: uv run --script engines/rust/build.py
-      - name: Show the size of each file of the engine
-        run: find src/jaxgsa/_engines/rust -type f -not -path '*/__pycache__/*' -exec wc -c {} +
+      # Before the Blood engine, because a wheel gets every engine that is built.
+      - name: Build the wheel
+        run: |
+          rm -rf dist
+          JAXGSA_ENGINE_TAG=${{ matrix.tag }} uv build --wheel --out-dir dist
+      - name: Check the files of the wheel and show their sizes
+        run: uv run --no-project python engines/rust/check_wheel.py dist ${{ matrix.tag }} rust
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.tag }}
+          path: dist/*.whl
+          if-no-files-found: error
       - name: Install Blood
-        if: matrix.runner == 'macos-15'
+        if: matrix.runner == 'macos-15' && inputs.ref == ''
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
           curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-macos-arm64.tar.gz"
@@ -116,7 +152,7 @@ jobs:
           tar xzf "$archive" -C "$RUNNER_TEMP/blood"
           dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood | head -1)" >> "$GITHUB_PATH"
       - name: Build the Blood engine
-        if: matrix.runner == 'macos-15'
+        if: matrix.runner == 'macos-15' && inputs.ref == ''
         run: uv run --script engines/blood/build.py macos-arm64
       - name: Install jaxgsa and the test tools
         run: uv sync --locked --extra dev
@@ -124,61 +160,139 @@ jobs:
       - name: Load the engine
         run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('rust', 'ci'))"
       - name: Load the Blood engine
-        if: matrix.runner == 'macos-15'
+        if: matrix.runner == 'macos-15' && inputs.ref == ''
         run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('blood', 'ci'))"
       - name: Test how jaxgsa finds the engines
         run: uv run --no-sync pytest -q tests/test_engines.py tests/test_engine_wheel.py tests/test_result_schema.py
       - name: Test both engines in one process
-        if: matrix.runner == 'macos-15'
+        if: matrix.runner == 'macos-15' && inputs.ref == ''
         run: uv run --no-sync pytest -q tests/test_both_engines.py
       - name: Test the kernels
         run: uv run --no-sync pytest -q -n auto -c engines/blood/pytest.ini engines/blood/tests
       - name: Test the engine keyword of jaxgsa
         run: uv run --no-sync pytest -q -n auto tests/test_blood_draws.py tests/test_*_blood.py
 
-      # The wheel. Nothing uploads it.
-      - name: Build the wheel, and the pure one for comparison
-        run: |
-          rm -rf dist dist-pure
-          JAXGSA_ENGINE_TAG=${{ matrix.tag }} uv build --wheel --out-dir dist
-          uv build --wheel --out-dir dist-pure
-      - name: Check the files of the wheel and show their sizes
-        run: |
-          uv run --no-project python engines/rust/check_wheel.py dist ${{ matrix.tag }} ${{ matrix.engines }}
-          uv run --no-project python engines/rust/check_wheel.py dist-pure any
-      # A new environment, because the first one has jaxgsa from the checkout. All later steps use it.
-      - name: Install the wheel beside the test tools
-        run: |
-          echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/wheel-env" >> "$GITHUB_ENV"
-          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/wheel-env"
-          uv sync --locked --extra dev --no-install-project
-          uv pip install --python "$UV_PROJECT_ENVIRONMENT" --no-index --no-deps --find-links dist jaxgsa
-      - name: Run the engines of the wheel
-        run: uv run --no-sync python engines/rust/wheel_smoke.py ${{ matrix.engines }}
-      # The tests of both engines skip where Blood is not built.
-      - name: Test the wheel
-        run: uv run --no-sync pytest -q tests/test_engines.py tests/test_both_engines.py
-      # The image has glibc 2.28, the oldest that is maintained.
-      - name: Use the wheel on an old Linux
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
-            /opt/python/cp312-cp312/bin/pip install -q /repo/$(ls dist/*.whl) &&
-            /opt/python/cp312-cp312/bin/python /repo/engines/rust/wheel_smoke.py rust"
-
-  # The WebAssembly module for the studio. Nothing uploads it.
-  wasm:
+  # The source distribution, the pure wheel that uv builds from it, and a check of all six files.
+  # The artifact `dist` holds exactly what a release uploads.
+  dist:
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
+      # check_dist.py asks cargo which licences a wheel must have.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
+      - run: uv build
+      - uses: actions/download-artifact@v8
         with:
-          targets: wasm32-unknown-unknown
-          components: clippy
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/
+      - name: Check the six files
+        run: |
+          uv run --no-project python scripts/check_dist.py dist
+          uvx twine check --strict dist/*.whl dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  # Installs the wheels as a user does.
+  installed:
+    needs: dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { wheel: engine, runner: macos-15 } # the oldest macOS that gets the engine
+          - { wheel: engine, runner: ubuntu-latest }
+          - { wheel: engine, runner: ubuntu-24.04-arm }
+          - { wheel: engine, runner: windows-latest }
+          - { wheel: pure, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      # Every runner here fits a wheel with the engine, so leave only the pure one to install.
+      - name: Keep only the pure wheel
+        if: matrix.wheel == 'pure'
+        run: find dist -type f -not -name '*-none-any.whl' -delete
+      # uv chooses the wheel from the lock file, as for a user, but takes jaxgsa from dist only.
+      - name: Install jaxgsa in a fresh project and check the public workflows
+        run: |
+          mkdir smoke && cp scripts/release_smoke.py smoke && cd smoke
+          cat > pyproject.toml <<'END'
+          [project]
+          name = "smoke"
+          version = "0"
+          requires-python = ">=3.12"
+          dependencies = ["jaxgsa"]
+          [tool.uv.sources]
+          jaxgsa = { index = "dist" }
+          [[tool.uv.index]]
+          name = "dist"
+          url = "../dist"
+          format = "flat"
+          explicit = true
+          END
+          uv lock
+          test "$(grep -c 'jaxgsa-.*\.whl"' uv.lock)" -eq ${{ matrix.wheel == 'pure' && 1 || 5 }}
+          JAX_ENABLE_X64=0 uv run --locked release_smoke.py ${{ matrix.wheel }}
+          JAX_ENABLE_X64=1 uv run --locked release_smoke.py ${{ matrix.wheel }}
+      - name: Install the same wheel beside the test tools
+        run: |
+          uv sync --locked --extra dev --no-install-project
+          uv pip install --no-index --no-deps --find-links dist jaxgsa
+      - name: Run the engines of the wheel
+        run: uv run --no-sync python engines/rust/wheel_smoke.py ${{ matrix.wheel == 'engine' && 'rust' || '' }}
+      - name: Test how jaxgsa finds the engines
+        run: uv run --no-sync pytest -q tests/test_engines.py
+      # auditwheel checks the tag, glibc 2.27. The image has 2.28, the oldest that is maintained.
+      - name: Check the platform tag and use the wheel on an old Linux
+        if: runner.os == 'Linux' && matrix.wheel == 'engine'
+        run: |
+          wheel="$(ls dist/*manylinux*_"$(uname -m)".whl)"
+          uvx auditwheel show "$wheel"
+          docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
+            /opt/python/cp312-cp312/bin/pip install -q /repo/$wheel &&
+            /opt/python/cp312-cp312/bin/python /repo/engines/rust/wheel_smoke.py rust"
+
+  # The WebAssembly module for the studio. It is not a part of the Python package, so a release skips it.
+  wasm:
+    if: inputs.ref == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      # rustup reads engines/rust/rust-toolchain.toml.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
       - uses: actions/setup-node@v7
         with:
           node-version: 24  # reads TypeScript without a build step
@@ -189,7 +303,7 @@ jobs:
         run: npx --yes --package typescript@5.9.3 tsc --noEmit -p engines/rust/web/tsconfig.json
       - name: Check the module in the repository
         run: node engines/rust/web/test/check.mjs
-      # Another release of Rust can give another file, so a difference is not an error.
+      # Another system can give another file, so a difference is not an error.
       - name: Build the module
         run: |
           uv run --script engines/rust/web/build.py

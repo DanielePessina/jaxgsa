@@ -155,9 +155,10 @@ def test_the_windows_loader_checks_the_processor(engine_name, monkeypatch, bits,
 def test_a_fork_after_a_kernel_gets_an_error(compiled_engine):
     """The threads of the engine do not exist in a fork, which would wait for them forever."""
     _python(f"""
-import os
+import os, warnings
 from jaxgsa._core.engines import load_engine
 
+warnings.simplefilter("ignore")  # Python and JAX can warn about the fork
 engine = load_engine("{compiled_engine}", "test")
 engine.draw_rows(0, 2, 10)
 child = os.fork()
