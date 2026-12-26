@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [lib]
-name = "jaxgsa_blood"
+name = "jaxgsa_rust"
 crate-type = ["cdylib"]
 
 [profile.release]

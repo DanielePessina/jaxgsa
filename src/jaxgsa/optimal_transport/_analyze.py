@@ -66,6 +66,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, split_key
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
@@ -1475,7 +1476,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
 ) -> OTResult | IrregularResult:
     """Compute optimal-transport sensitivity indices from given data.
 
@@ -1645,17 +1646,18 @@ def analyze(
             on to recompute an interval at another level without re-running
             the analysis, which for this method means without re-solving
             every transport problem.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs
-            the JAX code. ``"blood"`` runs compiled CPU code, in float64 for
-            float32 data too, and compiles nothing in JAX. In the
-            ``"univariate"`` mode both compute the same closed form, so the
-            indices agree to rounding. In the point-cloud modes the Blood
-            solver also takes scaling updates and then Newton steps, but not
-            the same ones, so the two need different numbers of iterations.
-            Converged indices agree to about ``tol``. Each engine has its own
-            random numbers, so the same ``key`` gives other resamples and
-            another ``dummy`` parameter. The intervals and ``ot_dummy`` then
-            differ by sampling noise.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"blood"`` and ``"rust"`` run compiled CPU code, in
+            float64 for float32 data too, and compile nothing in JAX. In the
+            ``"univariate"`` mode all engines compute the same closed form, so
+            the indices agree to rounding. In the point-cloud modes the
+            compiled solver also takes scaling updates and then Newton steps,
+            but not the same ones as JAX, so it needs another number of
+            iterations. Converged indices agree to about ``tol``. The compiled
+            engines share their random numbers and JAX has others, so the same
+            ``key`` gives JAX other resamples and another ``dummy`` parameter.
+            Its intervals and ``ot_dummy`` then differ from theirs by sampling
+            noise.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1671,8 +1673,8 @@ def analyze(
         against 0.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, Y is not 1-D/2-D/3-D, X and Y have differing row
             counts, ``mode`` is unknown, ``mode="trajectory"`` is
@@ -1721,7 +1723,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             require(mode in _MODES, f"mode must be one of {_MODES}, got {mode!r}"),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             # Written as a positive comparison so NaN is rejected too:
             # ``epsilon > 0`` is False for NaN, while ``not epsilon <= 0``
             # was True for NaN and let it flow into log_K, where the
@@ -2092,6 +2094,7 @@ def analyze(
         problem=problem,
         invalid=invalid,
         ci=ci_info,
+        engine=engine,
     )
 
     if verbose:
@@ -2111,7 +2114,12 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
-            notes=[f"mode: {mode}", f"epsilon: {epsilon}", chunking],
+            notes=[
+                *([f"engine: {engine}"] if engine != "jax" else []),
+                f"mode: {mode}",
+                f"epsilon: {epsilon}",
+                chunking,
+            ],
             index_name="ot",
             values=result.ot,
             conf=result.ot_conf,

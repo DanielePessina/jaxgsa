@@ -166,6 +166,7 @@ class HDMRResult(SchemaResult, SurrogateResult):
             endpoint rule, the resample count, and the draws themselves when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     Sa: Array
@@ -189,6 +190,7 @@ class HDMRResult(SchemaResult, SurrogateResult):
     S_conf: Array | None = None
     ST_conf: Array | None = None
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     # Sa/Sb/S are indexed by expansion term, not by parameter, so they cannot
     # share the "param" axis that ST uses. "select" carries the term axis
@@ -207,7 +209,7 @@ class HDMRResult(SchemaResult, SurrogateResult):
             FieldSpec("cv_rmse", "slice"),
             FieldSpec("explained_variance", "slice"),
         ),
-        meta=("order", "streamed"),
+        meta=("order", "streamed", "engine"),
     )
 
     def _extra_coords(self) -> dict[str, Any]:
@@ -310,6 +312,7 @@ class HDMRResult(SchemaResult, SurrogateResult):
             order=fit["order"],
             include_correlative=include_correlative,
             invalid=self.invalid,
+            engine=self.engine,
         )
 
     @property

@@ -1,4 +1,4 @@
-"""Adapter: the eFAST indices in Blood, a systems language."""
+"""Adapter: the eFAST indices in a compiled engine."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def indices_from_outputs(
         curve and output, ``(D, T * K)``.
     """
     Y, D = ctx.Y, ctx.problem.n_params
-    values = kernel_outputs(Y, ctx.method)
+    values = kernel_outputs(Y, ctx.method, ctx.engine)
     S1, ST, flat = ctx.blood.efast(values, D, omega=omega, harmonics=harmonics, low=low)
     slice_zero = ctx.scan().zero_variance()
     dtype = index_dtype(Y, np.int64, np.uint64)

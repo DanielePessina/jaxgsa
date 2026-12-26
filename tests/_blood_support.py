@@ -1,18 +1,19 @@
-"""What the tests of the compiled engine share.
+"""What the tests of the compiled engines share.
 
-``needs_blood`` skips a test without the engine, and ``recorded_warnings`` records
-the warnings of a call.
+``ENGINE_PARAMS`` gives a test one parameter for each compiled engine and skips an
+engine that does not load here. ``recorded_warnings`` records the warnings of a call.
 
-The two engines draw different resamples for one key. To compare their intervals
-draw by draw, a test runs the compiled engine inside :func:`jax_draws`, which
-replaces its two random functions by the ones that the JAX engine uses. The real
-draws have their own tests, in ``test_blood_draws.py``.
+A compiled engine and JAX draw different resamples for one key. To compare their
+intervals draw by draw, a test runs the compiled engine inside :func:`jax_draws`,
+which replaces its two random functions by the ones that the JAX engine uses. The
+real draws have their own tests, in ``test_blood_draws.py``.
 """
 
 import contextlib
 import importlib
 import warnings
 from collections.abc import Iterator
+from types import ModuleType
 from typing import Any
 
 import jax
@@ -21,13 +22,33 @@ import numpy as np
 import pytest
 
 from jaxgsa._core.bootstrap import chain_keys, draw_row_matrix, draw_rows
+from jaxgsa._core.engines import COMPILED_ENGINES
 
-try:
-    importlib.import_module("jaxgsa._engines.blood")
-    MISSING = False
-except (ImportError, OSError):
-    MISSING = True
-needs_blood = pytest.mark.skipif(MISSING, reason="the compiled engine is not installed")
+
+def _load(name: str) -> ModuleType | str:
+    """Return the module of an engine, or the reason why it does not load."""
+    try:
+        return importlib.import_module(f"jaxgsa._engines.{name}")
+    except (ImportError, OSError) as err:
+        return str(err)
+
+
+_LOADED = {name: _load(name) for name in COMPILED_ENGINES}
+
+AVAILABLE = {name: found for name, found in _LOADED.items() if isinstance(found, ModuleType)}
+"""The module of each compiled engine that loads here."""
+
+ENGINE_PARAMS = [
+    pytest.param(
+        name,
+        marks=pytest.mark.skipif(
+            name not in AVAILABLE,
+            reason=f"the compiled engine {name!r} does not load here: {found}",
+        ),
+    )
+    for name, found in _LOADED.items()
+]
+"""A parameter for each compiled engine, skipped without its library."""
 
 
 @contextlib.contextmanager
@@ -68,7 +89,7 @@ _METHODS: dict[str, dict[str, Any]] = {
 
 @contextlib.contextmanager
 def jax_draws(method: str):
-    """Run ``engine="blood"`` with the resamples that ``method`` draws with JAX."""
+    """Run every compiled engine with the resamples that ``method`` draws with JAX."""
     scheme = _METHODS[method]
 
     def draw_rows(seed, count, n, *, first=0, keep=None, shuffled=False):
@@ -84,8 +105,8 @@ def jax_draws(method: str):
     def split_seed(seed, count):
         return list(scheme.get("split", jax.random.split)(_key(seed), count))
 
-    blood = importlib.import_module("jaxgsa._engines.blood")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(blood, "draw_rows", draw_rows)
-        patch.setattr(blood, "split_seed", split_seed)
+        for module in AVAILABLE.values():
+            patch.setattr(module, "draw_rows", draw_rows)
+            patch.setattr(module, "split_seed", split_seed)
         yield

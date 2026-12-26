@@ -1,7 +1,8 @@
-"""The ``engine="blood"`` of ``shapley.analyze`` against JAX.
+"""The compiled engines of ``shapley.analyze`` against JAX.
 
-The compiled engine gets the bootstrap draws of the JAX engine, so every draw must
-agree. The comparison tests need the compiled engine and are skipped without it.
+A compiled engine gets the bootstrap draws of the JAX engine, so every draw must
+agree. The comparison tests run once for each compiled engine, and skip a
+missing one.
 """
 
 import sys
@@ -12,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, needs_blood
+from _blood_support import jax_draws
 
 import jaxgsa
 from jaxgsa import shapley
@@ -31,12 +32,14 @@ def _data(shape: tuple[int, ...] = (), dtype: str = "float64", n: int = 400, d: 
     return jnp.asarray(X, dtype), jnp.asarray(Y.reshape(n, *shape), dtype)
 
 
-def _compare(X, Y, tol: float = 1e-9, problem=None, **kwargs: Any) -> tuple[Any, list[str]]:
+def _compare(
+    compiled_engine, X, Y, tol: float = 1e-9, problem=None, **kwargs: Any
+) -> tuple[Any, list[str]]:
     """Assert equal results, draws and warnings; return the result and the warnings."""
     kwargs = {"n_bootstrap": 12, "key": 0, "keep_replicates": True, "verbose": False} | kwargs
     problem = problem or jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
     results, messages = [], []
-    for engine in ("jax", "blood"):
+    for engine in ("jax", compiled_engine):
         with jax_draws("shapley"), warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("ignore")
             warnings.simplefilter("always", jaxgsa.JaxgsaWarning)
@@ -53,19 +56,17 @@ def _compare(X, Y, tol: float = 1e-9, problem=None, **kwargs: Any) -> tuple[Any,
     return got, messages[0]
 
 
-@needs_blood
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2)])
-def test_same_result(backend, dtype, shape):
+def test_same_result(compiled_engine, backend, dtype, shape):
     with jax.enable_x64(dtype == "float64"):
         tol = 1e-9 if dtype == "float64" else 1e-4
-        got, _ = _compare(*_data(shape, dtype), tol=tol, backend=backend)
+        got, _ = _compare(compiled_engine, *_data(shape, dtype), tol=tol, backend=backend)
     draws = np.asarray(got.ci.replicates["Sh"])
     np.testing.assert_allclose(draws.sum(axis=-1), 1, atol=1e-5)
 
 
-@needs_blood
 @pytest.mark.parametrize(
     "options",
     [
@@ -83,18 +84,17 @@ def test_same_result(backend, dtype, shape):
     ],
     ids=str,
 )
-def test_same_result_with_options(options):
+def test_same_result_with_options(compiled_engine, options):
     with jax.enable_x64(True):
-        _compare(*_data((2,), n=700), **options)
+        _compare(compiled_engine, *_data((2,), n=700), **options)
 
 
-@needs_blood
 @pytest.mark.parametrize("options", [PCE, HDMR, HDMR | {"order": 1}], ids=str)
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize(
     "case", ["integers", "uint8", "constant", "rare", "nan", "sizes", "repeats"]
 )
-def test_difficult_outputs_agree(options, dtype, case):
+def test_difficult_outputs_agree(compiled_engine, options, dtype, case):
     with jax.enable_x64(dtype == "float64"):
         X, Y = _data((4,), dtype)
         y = np.array(Y)
@@ -112,12 +112,11 @@ def test_difficult_outputs_agree(options, dtype, case):
         else:
             X, y[200:] = X.at[200:].set(X[:200]), y[:200]
         tol = 1e-8 if dtype == "float64" else 5e-4
-        _compare(X, jnp.asarray(y), tol=tol, on_invalid="propagate", **options)
+        _compare(compiled_engine, X, jnp.asarray(y), tol=tol, on_invalid="propagate", **options)
 
 
-@needs_blood
 @pytest.mark.parametrize("order", [1, 2])
-def test_an_infinite_value_of_an_unbounded_input_is_valid(order):
+def test_an_infinite_value_of_an_unbounded_input_is_valid(compiled_engine, order):
     spec = GaussianSpec(mean=0.0, variance=1.0)
     problem = jaxgsa.Problem.from_dict({"a": spec, "b": spec})
     with jax.enable_x64(True):
@@ -125,42 +124,42 @@ def test_an_infinite_value_of_an_unbounded_input_is_valid(order):
         Y = X[:, 0] + X[:, 0] * X[:, 1]
         X[3, 1] = np.inf
         options = HDMR | {"order": order, "on_invalid": "propagate"}
-        got, _ = _compare(X, Y, tol=1e-7, problem=problem, **options)
+        got, _ = _compare(compiled_engine, X, Y, tol=1e-7, problem=problem, **options)
     assert np.isfinite(got.Sh_conf).all()
 
 
-@needs_blood
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
-def test_dropped_rows_and_one_input(backend):
+def test_dropped_rows_and_one_input(compiled_engine, backend):
     with jax.enable_x64(True):
         X, Y = _data((2,))
-        _compare(X, Y.at[3, 0].set(jnp.nan), backend=backend, on_invalid="drop")
-        _compare(X[:, :1], Y, backend=backend)
+        _compare(compiled_engine, X, Y.at[3, 0].set(jnp.nan), backend=backend, on_invalid="drop")
+        _compare(compiled_engine, X[:, :1], Y, backend=backend)
 
 
-@needs_blood
-def test_a_resample_that_needs_a_qr_agrees():
+def test_a_resample_that_needs_a_qr_agrees(compiled_engine):
     """Few distinct rows: the kernel refuses some resamples, and JAX fits them."""
     with jax.enable_x64(True):
         X, Y = _data((2,), n=30)
-        _compare(X, Y, tol=1e-6, fit_ratio=1.0, n_bootstrap=20)
+        _compare(compiled_engine, X, Y, tol=1e-6, fit_ratio=1.0, n_bootstrap=20)
 
 
-@needs_blood
 @pytest.mark.parametrize("options", [PCE, HDMR], ids=str)
 @pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
-def test_one_very_large_value_leaves_the_other_resamples_alone(options, dtype, outlier):
+def test_one_very_large_value_leaves_the_other_resamples_alone(
+    compiled_engine, options, dtype, outlier
+):
     """A resample without that value must not take its scale: its squares would underflow."""
     with jax.enable_x64(dtype == "float64"):
         X, Y = _data((2,), dtype)
         Y = Y.at[7, 0].set(outlier)
-        got, _ = _compare(X, Y, tol=1e-9 if dtype == "float64" else 1e-4, **options)
+        got, _ = _compare(
+            compiled_engine, X, Y, tol=1e-9 if dtype == "float64" else 1e-4, **options
+        )
         assert np.isfinite(got.ci.replicates["Sh"]).all()
 
 
-@needs_blood
 @pytest.mark.parametrize("ridge", [None, 1e-3])
-def test_a_large_offset_in_float32_keeps_its_digits(ridge):
+def test_a_large_offset_in_float32_keeps_its_digits(compiled_engine, ridge):
     with jax.enable_x64(True):
         X, Y = _data((2,), "float32")
         with jax_draws("shapley"):
@@ -176,15 +175,14 @@ def test_a_large_offset_in_float32_keeps_its_digits(ridge):
                     keep_replicates=True,
                     verbose=False,
                 )
-                for engine, dtype in (("blood", "float32"), ("jax", "float64"))
+                for engine, dtype in ((compiled_engine, "float32"), ("jax", "float64"))
             )
         for name in FIELDS:
             draws, want = (r.ci.replicates[name] for r in (got, exact))
             np.testing.assert_allclose(draws, want, atol=1e-5, rtol=0)
 
 
-@needs_blood
-def test_a_correlated_problem_agrees():
+def test_a_correlated_problem_agrees(compiled_engine):
     with jax.enable_x64(True):
         X, Y = _data((2,))
         X = X.at[:, 1].set(0.6 * X[:, 0] + 0.4 * X[:, 1])
@@ -192,13 +190,12 @@ def test_a_correlated_problem_agrees():
             {f"x{i}": (0.0, 1.0) for i in range(3)},
             correlation=[[1.0, 0.8, 0.0], [0.8, 1.0, 0.0], [0.0, 0.0, 1.0]],
         )
-        _compare(X, Y, problem=problem, backend="hdmr", include_correlative=True)
+        _compare(compiled_engine, X, Y, problem=problem, backend="hdmr", include_correlative=True)
 
 
-@needs_blood
 @pytest.mark.verbose_output
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
-def test_the_summary_names_the_engine(backend, capsys):
+def test_the_summary_names_the_engine(compiled_engine, backend, capsys):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     shapley.analyze(
         problem,
@@ -207,51 +204,65 @@ def test_the_summary_names_the_engine(backend, capsys):
         order=1,
         n_bootstrap=3,
         key=0,
-        engine="blood",
+        engine=compiled_engine,
     )
-    assert "engine: blood" in capsys.readouterr().out
+    assert f"engine: {compiled_engine}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
     ("options", "match"),
     [
-        ({"engine": "rust"}, "engine"),
-        ({"engine": "blood", "n_bootstrap": 3, "key": 0, "batch_size": 50}, "batch_size"),
+        ({"n_bootstrap": 3, "key": 0, "batch_size": 50}, "batch_size"),
         (
-            HDMR | {"engine": "blood", "n_bootstrap": 3, "key": 0, "slice_chunk_size": 1},
+            HDMR | {"n_bootstrap": 3, "key": 0, "slice_chunk_size": 1},
             "slice_chunk_size",
         ),
     ],
     ids=str,
 )
-def test_unsupported_calls_are_refused(options, match):
+def test_unsupported_calls_are_refused(engine_name, options, match):
     X, Y = _data(dtype="float32")
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ValueError, match=match):
-        shapley.analyze(problem, X, Y, verbose=False, **options)
+        shapley.analyze(problem, X, Y, engine=engine_name, verbose=False, **options)
 
 
-@needs_blood
+def test_an_unknown_engine_is_refused():
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    options: dict[str, Any] = {"engine": "cuda"}
+    with pytest.raises(ValueError, match="engine must be one of"):
+        shapley.analyze(problem, *_data(dtype="float32"), verbose=False, **options)
+
+
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
-def test_a_fit_that_needs_batches_is_refused(backend):
+def test_a_fit_that_needs_batches_is_refused(compiled_engine, backend):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     X, Y = _data(dtype="float32")
     before = jaxgsa._core.batching.get_memory_budget()
     try:
         jaxgsa.config.set_memory_budget(100_000, unit="b")
-        with pytest.raises(ValueError, match="shapley.analyze: engine='blood' does not support"):
+        with pytest.raises(
+            ValueError, match=f"shapley.analyze: engine={compiled_engine!r} does not support"
+        ):
             shapley.analyze(
-                problem, X, Y, backend=backend, n_bootstrap=3, key=0, engine="blood", verbose=False
+                problem,
+                X,
+                Y,
+                backend=backend,
+                n_bootstrap=3,
+                key=0,
+                engine=compiled_engine,
+                verbose=False,
             )
     finally:
         jaxgsa.config.set_memory_budget(before, unit="b")
 
 
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+def test_a_missing_module_is_reported(engine_name, monkeypatch):
+    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ImportError):
-        shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="blood")
+        shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine=engine_name)
 
 
 def _tiny_variance_data(n: int = 400, d: int = 3):
@@ -270,15 +281,14 @@ def _tiny_variance_data(n: int = 400, d: int = 3):
     return problem, jnp.asarray(X), jnp.asarray(Y)
 
 
-@needs_blood
-def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance():
+def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance(compiled_engine):
     problem, X, Y = _tiny_variance_data()
     result = shapley.analyze(
         problem,
         X,
         Y,
         backend="hdmr",
-        engine="blood",
+        engine=compiled_engine,
         order=2,
         n_bootstrap=4,
         key=0,
@@ -292,17 +302,18 @@ def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance():
     assert np.isfinite(np.asarray(result.ci.replicates["Sh"])).all()
 
 
-@needs_blood
-def test_verbose_blood_does_not_build_chunk_notes(monkeypatch):
+def test_a_verbose_call_does_not_build_chunk_notes(compiled_engine, monkeypatch):
     import jaxgsa.shapley._analyze as shapley_module
 
     def fail(*args, **kwargs):
-        raise AssertionError("chunk notes built JAX arrays for the Blood engine")
+        raise AssertionError("chunk notes built JAX arrays for a compiled engine")
 
     monkeypatch.setattr(shapley_module, "_chunk_notes", fail)
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     X, Y = _data(dtype="float32")
     with jax.enable_x64(False):
-        result = shapley.analyze(problem, X, Y, backend="pce", engine="blood", verbose=True)
+        result = shapley.analyze(
+            problem, X, Y, backend="pce", engine=compiled_engine, verbose=True
+        )
     assert isinstance(result, shapley.ShapleyResult)
     assert np.asarray(result.Sh).shape == (3,)

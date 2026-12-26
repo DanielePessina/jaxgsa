@@ -103,6 +103,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             endpoint rule, the resample count, and the draws themselves when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     S1: Array
@@ -122,6 +123,7 @@ class PCEResult(SchemaResult, SurrogateResult):
     S2_conf: Array | None = None
     ci: CIInfo | None = None
     _aggregated: bool = field(default=False, repr=False, compare=False)
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="S1",
@@ -133,7 +135,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             FieldSpec("cv_rmse", "slice"),
             FieldSpec("explained_variance", "slice"),
         ),
-        meta=("order", "streamed"),
+        meta=("order", "streamed", "engine"),
     )
 
     def _require_surrogate(self, method: str) -> None:
@@ -201,6 +203,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             backend="pce",
             order=self.order,
             invalid=self.invalid,
+            engine=self.engine,
         )
 
     def aggregate(self, *, weights: Literal["variance", "equal"] = "variance") -> Self:

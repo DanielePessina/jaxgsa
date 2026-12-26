@@ -29,7 +29,7 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
-from jaxgsa._core.engines import load_engine
+from jaxgsa._core.engines import ENGINE_NAMES, load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
@@ -631,7 +631,7 @@ def _blood_draws(
         "ridge": 1e-6,
     } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
-    fit_dtype = _fit_dtype(X, Y_3d, order, engine="blood")
+    fit_dtype = _fit_dtype(X, Y_3d, order, engine=blood.ENGINE)
     zero_var = _blood_zero_variance(blood, Y_3d, fit_dtype)
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
     fields = hdmr_blood.bootstrap_indices(
@@ -667,7 +667,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "blood", "rust"] = "jax",
     **backend_kwargs: Any,
 ) -> ShapleyResult | IrregularResult:
     """Fit a surrogate and return its Shapley effects (convenience wrapper).
@@ -742,11 +742,12 @@ def analyze(
             one summary.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            code. ``"blood"`` runs the fit and the bootstrap in compiled CPU
-            kernels, through the same keyword of the backend's ``analyze``.
-            See there for the fits that it serves and for its random draws.
-            It does not take ``batch_size`` or ``slice_chunk_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"blood"`` and ``"rust"`` run the fit and the bootstrap
+            in compiled CPU kernels, through the same keyword of the backend's
+            ``analyze``. See there for the fits that they serve and for their
+            random draws. They do not take ``batch_size`` or
+            ``slice_chunk_size``.
         **backend_kwargs: Passed through unchanged to the selected backend's
             ``analyze`` (e.g. ``order``/``ridge``/``fit_ratio`` for PCE,
             ``order``/``n_intervals``/``ridge`` for HDMR). The two chunking
@@ -760,8 +761,8 @@ def analyze(
         method, plus the confidence intervals when ``n_bootstrap > 0``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
+            installation does not have that engine, or it does not load.
         ValueError: If ``backend`` is unknown, ``include_correlative`` is
             requested with the PCE backend, ``problem.correlation`` declares
             a dependence structure with the PCE backend (use
@@ -772,7 +773,7 @@ def analyze(
             parameter with the HDMR backend (the open tail biases the HDMR
             fit; the PCE backend accepts them), ``batch_size`` or
             ``slice_chunk_size`` is not an integer of at least 1,
-            ``slice_chunk_size`` is set with the PCE backend, ``engine="blood"``
+            ``slice_chunk_size`` is set with the PCE backend, a compiled engine
             does not serve the call, or the underlying ``analyze`` rejects its
             inputs.
         TypeError: If ``backend_kwargs`` contains a keyword the selected
@@ -826,10 +827,10 @@ def analyze(
         (
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("backend", backend, ("pce", "hdmr")),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or batch_size is slice_chunk_size is None,
-                "engine='blood' does not support batch_size or slice_chunk_size; it fits all "
+                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
                 "rows and outputs at once",
             ),
         ),
@@ -928,8 +929,8 @@ def analyze(
             f"backend: {backend}",
             f"order: {result.order}",
         ]
-        if engine == "blood":
-            notes.append("engine: blood")
+        if engine != "jax":
+            notes.append(f"engine: {engine}")
         else:
             notes.extend(
                 _chunk_notes(

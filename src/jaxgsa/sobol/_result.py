@@ -73,6 +73,7 @@ class SobolResult(SchemaResult):
             Saltelli layout, which is the number the estimator divides by
             when it standardizes the outputs. :meth:`aggregate` uses it as
             the weight of each output.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     S1: Array  # (D,), (K, D), or (T, K, D)
@@ -86,6 +87,7 @@ class SobolResult(SchemaResult):
     ci: CIInfo | None = None
     estimator: str = "saltelli-jansen"
     variance: Array | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="S1",
@@ -95,7 +97,7 @@ class SobolResult(SchemaResult):
             FieldSpec("S2", "pair", interval=True),
             FieldSpec("variance", "slice"),
         ),
-        meta=("estimator",),
+        meta=("estimator", "engine"),
     )
 
     def aggregate(self, *, weights: Literal["variance", "equal"] = "variance") -> Self:

@@ -55,6 +55,7 @@ class MorrisResult(SchemaResult):
             a bootstrap. :meth:`to_physical_units` rescales any kept draws
             along with the measures. See
             :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     mu: Array
@@ -67,6 +68,7 @@ class MorrisResult(SchemaResult):
     sigma_conf: Array | None = None
     space: Literal["unit", "physical"] = "unit"
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="mu",
@@ -75,7 +77,7 @@ class MorrisResult(SchemaResult):
             FieldSpec("mu_star", "param", interval=True),
             FieldSpec("sigma", "param", interval=True),
         ),
-        meta=("space",),
+        meta=("space", "engine"),
     )
 
     def to_physical_units(self) -> MorrisResult:

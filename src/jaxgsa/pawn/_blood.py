@@ -1,6 +1,6 @@
-"""Adapter: the PAWN statistics in Blood, a systems language.
+"""Adapter: the PAWN statistics in a compiled engine.
 
-For ``engine="blood"`` this gives the classes, the KS statistics and their
+For a compiled engine this gives the classes, the KS statistics and their
 reduction over the classes, on the sample and on its resamples.
 """
 
@@ -43,7 +43,7 @@ def kernel(
     ``_pawn_bootstrap``.
     """
     Y, invalid = ctx.Y3, ctx.invalid
-    values = kernel_outputs(Y, ctx.method).reshape(len(Y), -1)
+    values = kernel_outputs(Y, ctx.method, ctx.engine).reshape(len(Y), -1)
     bad = np.zeros(values.shape[1], bool)
     # Only "propagate" lets a reported bad output through. "skip" reports none.
     if "Y" in invalid.sources and invalid.policy == "propagate":

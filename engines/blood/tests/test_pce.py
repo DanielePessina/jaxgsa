@@ -1,10 +1,9 @@
-"""Compare the Blood refits with jaxgsa's QR path, resample by resample, on the same rows."""
+"""Compare the compiled refits with jaxgsa's QR path, resample by resample, on the same rows."""
 
 import jax.numpy as jnp
 import jaxgsa
 import numpy as np
 import pytest
-from jaxgsa._engines import blood
 from jaxgsa.pce import _analyze as host
 from jaxgsa.pce import _engine as engine
 
@@ -33,7 +32,7 @@ def _case(n, m, order, r, dtype, *, d=D, low=0.0, high=1.0, seed=0):
 
 
 def _by_qr(phi, y, rows, index, ridge):
-    """Refit each resample by jaxgsa's QR and return the draws as ``blood.pce`` does."""
+    """Refit each resample by jaxgsa's QR and return the draws as ``gb.pce`` does."""
     draws = []
     for r in rows:
         yr = jnp.asarray(y[r])
@@ -45,14 +44,14 @@ def _by_qr(phi, y, rows, index, ridge):
     return [np.stack(v) for v in zip(*draws)]
 
 
-def _blood(phi, y, rows, index, ridge):
+def _refit(gb, phi, y, rows, index, ridge):
     q, r0 = jnp.linalg.qr(jnp.asarray(phi))
-    return blood.pce(q, r0, y, rows, index > 0, ridge=ridge)
+    return gb.pce(q, r0, y, rows, index > 0, ridge=ridge)
 
 
-def _compare(phi, y, rows, index, *, ridge=None, tol=None):
+def _compare(gb, phi, y, rows, index, *, ridge=None, tol=None):
     want = _by_qr(phi, y, rows, index, ridge)
-    got = _blood(phi, y, rows, index, ridge)
+    got = _refit(gb, phi, y, rows, index, ridge)
     tol = tol or TOL[y.dtype.type]
     assert got["S1"].dtype == y.dtype
     assert (got["margin"] > LEAST[y.dtype.type]).all()
@@ -67,13 +66,13 @@ def _compare(phi, y, rows, index, *, ridge=None, tol=None):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("ridge", [None, 0.0, 1e-3, 30.0])
 @pytest.mark.parametrize(("n", "m", "order"), [(300, 1, 3), (700, 7, 3), (256, 3, 1), (257, 40, 2)])
-def test_every_refit_matches_qr(dtype, ridge, n, m, order):
-    _compare(*_case(n, m, order, 5, dtype), ridge=ridge)
+def test_every_refit_matches_qr(gb, dtype, ridge, n, m, order):
+    _compare(gb, *_case(n, m, order, 5, dtype), ridge=ridge)
 
 
-def test_shapley_effects_split_each_term_equally_between_its_inputs():
+def test_shapley_effects_split_each_term_equally_between_its_inputs(gb):
     phi, y, rows, index = _case(400, 3, 4, 3, np.float64, d=4)
-    got = _blood(phi, y, rows, index, 0.0)["Sh"]
+    got = _refit(gb, phi, y, rows, index, 0.0)["Sh"]
     held = index[1:] > 0
     for r, sh in zip(rows, got):
         variance = np.linalg.lstsq(phi[r], y[r], rcond=None)[0][1:] ** 2
@@ -83,20 +82,20 @@ def test_shapley_effects_split_each_term_equally_between_its_inputs():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_leaving_out_the_pairs_changes_nothing_else(dtype):
+def test_leaving_out_the_pairs_changes_nothing_else(gb, dtype):
     phi, y, rows, index = _case(300, 3, 3, 4, dtype)
     q, r0 = jnp.linalg.qr(jnp.asarray(phi))
-    full = blood.pce(q, r0, y, rows, index > 0)
-    less = blood.pce(q, r0, y, rows, index > 0, second=False)
+    full = gb.pce(q, r0, y, rows, index > 0)
+    less = gb.pce(q, r0, y, rows, index > 0, second=False)
     assert less["S2"] is None
     for i in ("S1", "ST", "Sh", "share", "ratio", "margin"):
         np.testing.assert_allclose(less[i], full[i], rtol=1e-6)
 
 
-def test_margin_is_a_lower_bound_on_the_smallest_eigenvalue():
+def test_margin_is_a_lower_bound_on_the_smallest_eigenvalue(gb):
     phi, y, rows, index = _case(500, 1, 6, 6, np.float64, d=3)
     q = np.asarray(jnp.linalg.qr(jnp.asarray(phi))[0])
-    got = _blood(phi, y, rows, index, None)["margin"]
+    got = _refit(gb, phi, y, rows, index, None)["margin"]
     for r, margin in zip(rows, got):
         smallest = np.linalg.eigvalsh(q[r].T @ q[r])[0]
         inverse = np.abs(np.linalg.inv(np.linalg.cholesky(q[r].T @ q[r])))
@@ -105,59 +104,59 @@ def test_margin_is_a_lower_bound_on_the_smallest_eigenvalue():
 
 
 @pytest.mark.parametrize(("dtype", "tol"), [(np.float32, 5e-5), (np.float64, 1e-10)])
-def test_resamples_that_nearly_lose_a_direction_match_qr(dtype, tol):
+def test_resamples_that_nearly_lose_a_direction_match_qr(gb, dtype, tol):
     """455 terms on 1600 rows. Without its refinement step, float32 is off by 1e-3 here."""
     phi, y, rows, index = _case(1600, 2, 12, 6, dtype, d=3)
     want = _by_qr(phi.astype(float), y.astype(float), rows, index, None)
-    got = _blood(phi, y, rows, index, None)
+    got = _refit(gb, phi, y, rows, index, None)
     assert (got["margin"][1:] < 1e-2).all() and (got["margin"][1:] > LEAST[dtype]).any()
     np.testing.assert_allclose(got["ST"], want[1], rtol=0, atol=tol)
 
 
-def test_a_very_large_ridge_matches_qr():
-    _compare(*_case(300, 2, 3, 5, np.float64), ridge=1e5)
+def test_a_very_large_ridge_matches_qr(gb):
+    _compare(gb, *_case(300, 2, 3, 5, np.float64), ridge=1e5)
 
 
-def test_a_ridge_that_decides_directions_of_the_fit_asks_for_qr():
+def test_a_ridge_that_decides_directions_of_the_fit_asks_for_qr(gb):
     phi, y, rows, index = _case(1500, 2, 4, 3, np.float64, high=0.1)
-    assert np.isnan(_blood(phi, y, rows, index, 1.0)["margin"]).all()
+    assert np.isnan(_refit(gb, phi, y, rows, index, 1.0)["margin"]).all()
 
 
-def test_one_input_and_only_a_constant_term():
-    _compare(*_case(100, 2, 3, 4, np.float64, d=3))
+def test_one_input_and_only_a_constant_term(gb):
+    _compare(gb, *_case(100, 2, 3, 4, np.float64, d=3))
     phi, y, rows, index = _case(100, 2, 1, 4, np.float64, d=3)
-    got = _blood(phi[:, :1], y, rows, index[:1], None)
+    got = _refit(gb, phi[:, :1], y, rows, index[:1], None)
     assert np.isnan(got["S1"]).all() and np.isnan(got["ST"]).all() and np.isfinite(got["margin"]).all()
 
 
 @pytest.mark.parametrize(("low", "high", "order"), [(0.0, 0.3, 4), (0.4, 0.6, 3), (0.495, 0.505, 2)])
-def test_inputs_that_do_not_fill_their_bounds_match_qr(low, high, order):
+def test_inputs_that_do_not_fill_their_bounds_match_qr(gb, low, high, order):
     """The design is ill-conditioned here, and the default ridge rule has to see it."""
     phi, y, rows, index = _case(1500, 2, order, 4, np.float64, low=low, high=high)
     assert np.linalg.cond(phi) > 100
-    _compare(phi, y, rows, index, tol=1e-7)
+    _compare(gb, phi, y, rows, index, tol=1e-7)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_constant_outputs_are_nan_and_do_not_touch_the_ratio(dtype):
+def test_constant_outputs_are_nan_and_do_not_touch_the_ratio(gb, dtype):
     phi, y, rows, index = _case(300, 4, 2, 4, dtype)
     y[:, 1] = 0.3
     y[:, 2] = 0.1
     y[7, 2] = 0.3
     rows[2] = np.where(rows[2] == 7, 8, rows[2])
-    got = _compare(phi, y, rows, index)
+    got = _compare(gb, phi, y, rows, index)
     assert np.isnan(got["S1"][:, 1]).all() and np.isnan(got["ST"][2, 2]).all() and np.isfinite(got["ST"][0, 2]).all()
 
 
-def test_non_finite_output_affects_only_its_column_and_the_resamples_that_draw_it():
+def test_non_finite_output_affects_only_its_column_and_the_resamples_that_draw_it(gb):
     phi, y, rows, index = _case(300, 3, 2, 6, np.float64)
-    clean = _blood(phi, y, rows, index, None)
+    clean = _refit(gb, phi, y, rows, index, None)
     rows[3] = np.where(rows[3] == 7, 8, rows[3])
-    clean = _blood(phi, y, rows, index, None)
+    clean = _refit(gb, phi, y, rows, index, None)
     for bad in (np.nan, np.inf):
         dirty = y.copy()
         dirty[7, 1] = bad
-        got = _blood(phi, dirty, rows, index, None)
+        got = _refit(gb, phi, dirty, rows, index, None)
         drawn = (rows == 7).any(axis=1)
         assert np.isnan(got["ST"][drawn, 1]).all() and not drawn[3]
         np.testing.assert_allclose(got["ST"][~drawn], clean["ST"][~drawn], rtol=1e-12)
@@ -166,34 +165,34 @@ def test_non_finite_output_affects_only_its_column_and_the_resamples_that_draw_i
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_a_singular_resample_asks_for_qr_and_leaves_the_others_alone(dtype):
+def test_a_singular_resample_asks_for_qr_and_leaves_the_others_alone(gb, dtype):
     """Fewer distinct rows than terms: the margin is NaN or tiny, never large."""
     phi, y, rows, index = _case(300, 2, 3, 5, dtype)
-    clean = _blood(phi, y, rows, index, None)
+    clean = _refit(gb, phi, y, rows, index, None)
     rows[2] = rows[2] % 20
-    got = _blood(phi, y, rows, index, None)
+    got = _refit(gb, phi, y, rows, index, None)
     assert not got["margin"][2] > LEAST[dtype]
     keep = [0, 1, 3, 4]
     np.testing.assert_allclose(got["ST"][keep], clean["ST"][keep], rtol=1e-6)
 
 
-def test_wrong_sizes_and_rows_are_refused():
+def test_wrong_sizes_and_rows_are_refused(gb):
     phi, y, rows, index = _case(100, 2, 2, 3, np.float64)
     q, r0 = (np.asarray(a) for a in jnp.linalg.qr(jnp.asarray(phi)))
     with pytest.raises(ValueError):
-        blood.pce(q[:-1], r0, y, rows, index > 0)
+        gb.pce(q[:-1], r0, y, rows, index > 0)
     rows[1, 5] = 100
     with pytest.raises(RuntimeError):
-        blood.pce(q, r0, y, rows, index > 0)
+        gb.pce(q, r0, y, rows, index > 0)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("ridge", [None, 0.0, 1e-3])
 @pytest.mark.parametrize(("n", "order"), [(300, 3), (45, 3), (36, 3)])
-def test_the_fit_matches_jaxgsa(dtype, ridge, n, order):
+def test_the_fit_matches_jaxgsa(gb, dtype, ridge, n, order):
     phi, y, _, index = _case(n, 3, order, 1, dtype)
     y[:, 2] = 0.1
-    got = blood.pce_fit(phi, y, index > 0, ridge=ridge)
+    got = gb.pce_fit(phi, y, index > 0, ridge=ridge)
     (c, share, ratio, s1, st, s2) = _point_by_jax(phi, y, index, ridge)
     tol = 2e-3 if dtype == np.float32 else 1e-8
     np.testing.assert_allclose(got["coefficients"], c, atol=tol)
@@ -211,9 +210,9 @@ def _point_by_jax(phi, y, index, ridge):
     return c.T, share, ratio, *engine.sobol_from_coefficients(c.T, index, jnp.asarray(constant))
 
 
-def test_the_leave_one_out_error_is_that_of_refits():
+def test_the_leave_one_out_error_is_that_of_refits(gb):
     phi, y, _, index = _case(60, 2, 2, 1, np.float64)
-    got = blood.pce_fit(phi, y, index > 0, ridge=0.0)
+    got = gb.pce_fit(phi, y, index > 0, ridge=0.0)
     left = np.empty_like(y)
     for i in range(len(y)):
         keep = np.arange(len(y)) != i

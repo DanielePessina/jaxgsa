@@ -103,6 +103,7 @@ class OTResult(SchemaResult):
             endpoint rule, the resample count, and the bootstrap draws when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     ot: Array
@@ -119,6 +120,7 @@ class OTResult(SchemaResult):
     problem: Problem
     invalid: InvalidReport
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="ot",
@@ -130,7 +132,7 @@ class OTResult(SchemaResult):
             FieldSpec("above_dummy", "param"),
             FieldSpec("ot_dummy", "param"),
         ),
-        meta=("mode",),
+        meta=("mode", "engine"),
     )
     # scipy's netCDF writer keeps its own ``mode`` on the file object, so a
     # global attribute of that name breaks ``to_netcdf(engine="scipy")``.

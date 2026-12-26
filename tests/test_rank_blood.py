@@ -1,6 +1,6 @@
-"""The ``engine="blood"`` of ``rank.analyze`` against JAX.
+"""The compiled engines of ``rank.analyze`` against JAX.
 
-The compiled engine gets the subsamples of the JAX engine. The comparison tests need
+A compiled engine gets the subsamples of the JAX engine. The comparison tests need
 the compiled engine and are skipped without it.
 """
 
@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from _blood_support import jax_draws, needs_blood, recorded_warnings
+from _blood_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import rank
@@ -41,10 +41,10 @@ def _run(X, Y, engine: Any, **kwargs: Any) -> tuple[Any, list[str]]:
     return result, [str(w.message) for w in caught]
 
 
-def _agree(X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
-    """Compare both engines, their draws and their warnings. Return the Blood result."""
+def _agree(compiled_engine, X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
+    """Compare both engines, their draws and their warnings. Return the compiled result."""
     with jax_draws("rank"):
-        (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+        (a, wa), (b, wb) = (_run(X, Y, e, **kwargs) for e in ("jax", compiled_engine))
     assert a.S1.dtype == b.S1.dtype
     np.testing.assert_allclose(a.S1, b.S1, atol=atol)
     if kwargs:
@@ -54,87 +54,87 @@ def _agree(X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
     return b
 
 
-@needs_blood
 @pytest.mark.parametrize("shape", [(), (2,), (4, 2)])
 @pytest.mark.parametrize("kwargs", [{}, _BOOT, _BOOT | {"ci_method": "gaussian"}])
-def test_the_engines_agree(shape, kwargs):
-    _agree(*_data(shape), **kwargs)
+def test_the_engines_agree(compiled_engine, shape, kwargs):
+    _agree(compiled_engine, *_data(shape), **kwargs)
 
 
-@needs_blood
-def test_integer_outputs_agree():
+def test_integer_outputs_agree(compiled_engine):
     X, Y = _data((2,))
-    _agree(X, jnp.round(10 * Y).astype("int32"), atol=1e-6, **_BOOT)
+    _agree(compiled_engine, X, jnp.round(10 * Y).astype("int32"), atol=1e-6, **_BOOT)
 
 
-@needs_blood
-def test_tied_inputs_agree():
+def test_tied_inputs_agree(compiled_engine):
     X, Y = _data((2,))
     X = X.at[:, 0].set(jnp.round(X[:, 0], 1)).at[:, 1].set(jnp.round(X[:, 1]))
-    _agree(X, Y, **_BOOT)
+    _agree(compiled_engine, X, Y, **_BOOT)
 
 
-@needs_blood
-def test_a_constant_output_and_a_rare_event_agree():
+def test_a_constant_output_and_a_rare_event_agree(compiled_engine):
     X, Y = _data((3,), n=40)
     # In the rare-event output some subsamples miss both ones and are constant.
     Y = Y.at[:, 0].set(0.1).at[:, 1].set(jnp.zeros(40).at[jnp.asarray([3, 17])].set(1.0))
-    b = _agree(X, Y, **_BOOT)
+    b = _agree(compiled_engine, X, Y, **_BOOT)
     assert np.isnan(b.S1[0]).all() and np.isfinite(b.S1[1:]).all()
     assert np.isnan(b.ci.replicates["S1"][:, 1]).any()
 
 
-@needs_blood
 @pytest.mark.parametrize("where", ["X", "Y"])
-def test_non_finite_values_agree(where):
+def test_non_finite_values_agree(compiled_engine, where):
     X, Y = _data((2,))
     if where == "X":
         X = X.at[jnp.asarray([5, 9]), 1].set(jnp.nan)
     else:
         Y = Y.at[5, 0].set(jnp.nan)
-    b = _agree(X, Y, on_invalid="propagate", **_BOOT)
+    b = _agree(compiled_engine, X, Y, on_invalid="propagate", **_BOOT)
     assert np.isfinite(b.S1[1]).all()
 
 
-@needs_blood
-def test_single_precision_keeps_its_dtype():
-    _agree(*_data((2,), "float32"), atol=1e-5, **_BOOT)
+def test_single_precision_keeps_its_dtype(compiled_engine):
+    _agree(compiled_engine, *_data((2,), "float32"), atol=1e-5, **_BOOT)
 
 
-@needs_blood
-def test_the_memory_budget_does_not_change_the_result():
+def test_the_memory_budget_does_not_change_the_result(compiled_engine):
     X, Y = _data((2,))
-    whole, _ = _run(X, Y, "blood", **_BOOT)
+    whole, _ = _run(X, Y, compiled_engine, **_BOOT)
     before = get_memory_budget()
     try:
         jaxgsa.config.set_memory_budget(20000, unit="b")
-        split, _ = _run(X, Y, "blood", **_BOOT)
+        split, _ = _run(X, Y, compiled_engine, **_BOOT)
     finally:
         jaxgsa.config.set_memory_budget(before, unit="b")
     np.testing.assert_allclose(whole.S1_conf, split.S1_conf, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "kwargs", [{"engine": "rust"}, {"engine": "blood", "slice_chunk_size": 2}]
-)
-def test_a_wrong_setting_is_refused(kwargs):
+def test_an_unknown_engine_is_refused():
     X, Y = _data()
-    with pytest.raises(ValueError, match="engine"):
-        _run(X, Y, **kwargs)
+    with pytest.raises(ValueError, match="engine must be one of"):
+        _run(X, Y, "cuda")
 
 
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.blood", None)
+def test_a_wrong_setting_is_refused(engine_name):
+    X, Y = _data()
+    with pytest.raises(ValueError, match=f"engine={engine_name!r}"):
+        _run(X, Y, engine_name, slice_chunk_size=2)
+
+
+def test_a_missing_module_is_reported(engine_name, monkeypatch):
+    monkeypatch.setitem(sys.modules, f"jaxgsa._engines.{engine_name}", None)
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, "blood")
+        _run(X, Y, engine_name)
 
 
-@needs_blood
-def test_a_variance_below_single_precision_agrees():
+def test_a_variance_below_single_precision_agrees(compiled_engine):
     """Both engines report NaN, as the shared warning says."""
     X, Y = _data(dtype="float32")
     result = _agree(
-        X, Y / jnp.abs(Y).max() * jnp.float32(1e-19), n_bootstrap=10, key=3, keep_replicates=True
+        compiled_engine,
+        X,
+        Y / jnp.abs(Y).max() * jnp.float32(1e-19),
+        n_bootstrap=10,
+        key=3,
+        keep_replicates=True,
     )
     assert np.isnan(result.S1).all()

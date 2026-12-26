@@ -7,7 +7,8 @@ Usage: uv run --script engines/rust/build.py [target]
 
 Without a target it builds for this computer. The targets for Linux and Windows are the keys of
 OPENBLAS_WHEELS. They also fetch the SciPy OpenBLAS wheel and copy its shared library next to the
-engine, which loads it from there. `uv` must be on PATH for that step.
+engine, which loads it from there. `uv` must be on PATH for that step. The licences go to the
+`licenses` folder next to the library.
 """
 
 import os
@@ -20,7 +21,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-LIB_DIR = ROOT / "src/jaxgsa/_engines/blood"
+LIB_DIR = ROOT / "src/jaxgsa/_engines/rust"
+# Every name that the engine library can have. The OpenBLAS copy next to it has another one.
+LIBRARIES = {
+    "macos": "libjaxgsa_rust.dylib",
+    "linux": "libjaxgsa_rust.so",
+    "windows": "jaxgsa_rust.dll",
+}
+# Must stay the same version as the OpenBLAS of engines/blood/build.py: on Linux both engines load
+# a library called libscipy_openblas.so, so the loader can share one copy between them.
 OPENBLAS = "scipy-openblas32==0.3.34.481.7"
 # Cargo target -> (uv platform, SHA-256 of the scipy-openblas32 wheel).
 OPENBLAS_WHEELS = {
@@ -90,6 +99,16 @@ def add_openblas(target: str, system: str) -> Path:
     return link_dir
 
 
+def copy_licences(system: str) -> None:
+    """Copy the licences of the engine and of its OpenBLAS, if it has one, next to the library."""
+    folder = LIB_DIR / "licenses"
+    shutil.rmtree(folder, ignore_errors=True)  # a build for another system can have left more
+    folder.mkdir()
+    shutil.copy2(HERE / "LICENSE", folder / "Rust-engine-LICENSE.txt")
+    if system != "macos":
+        shutil.copy2(HERE / "licenses/OpenBLAS-LICENSE.txt", folder)
+
+
 def host_target() -> str:
     """Return the cargo target of this computer, for Linux and Windows."""
     machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(
@@ -124,8 +143,7 @@ def main() -> None:
         sys.exit("cargo is missing; install Rust with rustup")
     target = sys.argv[1] if len(sys.argv) > 1 else None
     system = target_os(target)
-    suffix = {"macos": ".dylib", "linux": ".so", "windows": ".dll"}[system]
-    name = f"jaxgsa_blood{suffix}" if system == "windows" else f"libjaxgsa_blood{suffix}"
+    name = LIBRARIES[system]
     LIB_DIR.mkdir(parents=True, exist_ok=True)
 
     # Fetch OpenBLAS before cargo builds, because build.rs links against it.
@@ -142,13 +160,10 @@ def main() -> None:
     base = HERE / "target" / (f"{target}/" if target else "")
     built = base / "release" / name
     # Remove only the engine library, never the OpenBLAS copy next to it.
-    for old in (
-        LIB_DIR / "libjaxgsa_blood.dylib",
-        LIB_DIR / "libjaxgsa_blood.so",
-        LIB_DIR / "jaxgsa_blood.dll",
-    ):
-        old.unlink(missing_ok=True)
+    for old in LIBRARIES.values():
+        (LIB_DIR / old).unlink(missing_ok=True)
     shutil.copy2(built, LIB_DIR / name)
+    copy_licences(system)
 
 
 if __name__ == "__main__":

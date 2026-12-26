@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from jaxgsa._engines import blood as gb
 
 
 def lse(a, axis):
@@ -51,17 +50,17 @@ def data(n=120, e=3, seed=0):
     return x[:, 0], Z
 
 
-def solve(Z, members, counts, rows=None, **kwargs):
+def solve(gb, Z, members, counts, rows=None, **kwargs):
     rows = np.arange(len(Z))[None] if rows is None else rows
     return gb.ot(Z, rows, members, counts, **({"epsilon": 0.03, "max_iter": 2000, "tol": 1e-9} | kwargs))
 
 
 @pytest.mark.parametrize("e", [1, 3, 30])
 @pytest.mark.parametrize("m", [2, 7])
-def test_converged_costs(e, m):
+def test_converged_costs(gb, e, m):
     x, Z = data(e=e)
     members, counts = split(x, m)
-    cost, apart, error, scale = solve(Z, members, counts)
+    cost, apart, error, scale = solve(gb, Z, members, counts)
     assert scale[0] == pytest.approx(2 * Z.var(axis=0, ddof=1).sum())
     assert error.max() <= 1e-9
     for i in range(m):
@@ -70,21 +69,21 @@ def test_converged_costs(e, m):
 
 
 @pytest.mark.parametrize("max_iter", [1, 5, 10, 20])
-def test_the_first_iterations_are_those_of_jaxgsa(max_iter):
+def test_the_first_iterations_are_those_of_jaxgsa(gb, max_iter):
     x, Z = data()
     members, counts = split(x, 4)
-    cost, _, error, _ = solve(Z, members, counts, max_iter=max_iter, tol=1e-15)
+    cost, _, error, _ = solve(gb, Z, members, counts, max_iter=max_iter, tol=1e-15)
     for i in range(4):
         want = reference(Z, members[0, 0, i, : counts[0, 0, i]], 0.03, max_iter, 1e-15)
         np.testing.assert_allclose((cost[0, 0, i], error[0, 0, i]), (want[0], want[2]), rtol=1e-8)
 
 
-def test_uneven_empty_and_single_member_classes():
+def test_uneven_empty_and_single_member_classes(gb):
     x, Z = data()
     order = np.argsort(x)
     parts = [order[:80], order[80:80], order[80:81], order[81:]]
     members, counts = pad(parts)
-    cost, apart, error, _ = solve(Z, members, counts)
+    cost, apart, error, _ = solve(gb, Z, members, counts)
     assert cost[0, 0, 1] == apart[0, 0, 1] == error[0, 0, 1] == 0
     # One member takes all the mass, whatever the regularisation.
     assert cost[0, 0, 2] == pytest.approx(((Z - Z[order[80]]) ** 2).sum(1).mean())
@@ -93,11 +92,11 @@ def test_uneven_empty_and_single_member_classes():
         np.testing.assert_allclose(cost[0, 0, i], want[0], rtol=1e-6)
 
 
-def test_a_class_too_wide_for_newton_steps():
+def test_a_class_too_wide_for_newton_steps(gb):
     x, Z = data(n=1500, e=2)
     order = np.argsort(x)
     members, counts = pad([order[:1100], order[1100:]])
-    cost, _, error, _ = solve(Z, members, counts, epsilon=0.1, tol=1e-7, max_iter=3000)
+    cost, _, error, _ = solve(gb, Z, members, counts, epsilon=0.1, tol=1e-7, max_iter=3000)
     assert error.max() <= 1e-7
     want = reference(Z, order[:1100], 0.1, 3000, 1e-7)
     assert cost[0, 0, 0] == pytest.approx(want[0], rel=1e-5)
@@ -105,95 +104,95 @@ def test_a_class_too_wide_for_newton_steps():
 
 @pytest.mark.parametrize("workers", [1, 3, None])
 @pytest.mark.parametrize("e", [3, 30])
-def test_replicates_are_the_solves_of_the_resampled_clouds(workers, e):
+def test_replicates_are_the_solves_of_the_resampled_clouds(gb, workers, e):
     x, Z = data(e=e)
     rows = np.random.default_rng(1).integers(0, len(Z), (3, len(Z)))
     parts = [split(x[r], 5) for r in rows]
     members = np.concatenate([row[p[0]] for row, p in zip(rows, parts)])
     counts = np.concatenate([p[1] for p in parts])
-    together = solve(Z, members, counts, rows, workers=workers)
+    together = solve(gb, Z, members, counts, rows, workers=workers)
     for r, row in enumerate(rows):
-        alone = solve(Z[row], *parts[r])
+        alone = solve(gb, Z[row], *parts[r])
         for a, b in zip(together, alone):
             np.testing.assert_allclose(a[r], b[0], rtol=1e-6, atol=1e-8)
 
 
 @pytest.mark.parametrize("scale", [1e-140, 1e140])
-def test_extreme_scales(scale):
+def test_extreme_scales(gb, scale):
     x, Z = data()
     members, counts = split(x, 4)
-    plain, scaled = solve(Z, members, counts), solve(Z * scale, members, counts)
+    plain, scaled = solve(gb, Z, members, counts), solve(gb, Z * scale, members, counts)
     np.testing.assert_allclose(scaled[0] / scale**2, plain[0], rtol=1e-6)
 
 
-def test_a_far_offset():
+def test_a_far_offset(gb):
     x, Z = data()
     members, counts = split(x, 4)
-    np.testing.assert_allclose(solve(Z + 1e8, members, counts)[0], solve(Z, members, counts)[0], rtol=1e-6)
+    np.testing.assert_allclose(solve(gb, Z + 1e8, members, counts)[0], solve(gb, Z, members, counts)[0], rtol=1e-6)
 
 
-def test_constant_and_non_finite_clouds():
+def test_constant_and_non_finite_clouds(gb):
     x, Z = data()
     members, counts = split(x, 4)
-    cost, _, error, scale = solve(np.full_like(Z, 0.1), members, counts)
+    cost, _, error, scale = solve(gb, np.full_like(Z, 0.1), members, counts)
     assert not cost.any() and not error.any() and scale[0] == 0
     for bad in (np.nan, np.inf):
         broken = Z.copy()
         broken[3, 1] = bad
-        cost, _, _, scale = solve(broken, members, counts)
+        cost, _, _, scale = solve(gb, broken, members, counts)
         assert np.isnan(cost).all() and np.isnan(scale).all()
 
 
 @pytest.mark.parametrize("epsilon", [0.03, 1e-3])
-def test_an_outlier_and_a_spike_converge(epsilon):
+def test_an_outlier_and_a_spike_converge(gb, epsilon):
     x, Z = data()
     Z[5] += 1000
     members, counts = split(x, 4)
-    assert solve(Z, members, counts, epsilon=epsilon)[2].max() <= 1e-9
+    assert solve(gb, Z, members, counts, epsilon=epsilon)[2].max() <= 1e-9
     Z[5] -= 1000
     Z[np.argsort(x)[:70]] = 0.0
-    assert solve(Z, members, counts, epsilon=epsilon)[2].max() <= 1e-9
+    assert solve(gb, Z, members, counts, epsilon=epsilon)[2].max() <= 1e-9
 
 
 @pytest.mark.parametrize("scale", [1e-158, 1e-153, 6e152])
-def test_scales_whose_squares_leave_the_range(scale):
+def test_scales_whose_squares_leave_the_range(gb, scale):
     """The cost over epsilon stays finite, and the solver stops."""
     x, Z = data(40, 2)
     members, counts = split(x, 4)
     plain, scaled = (
-        solve(Z, members, counts, epsilon=1e-3),
-        solve(1e-150 * (scale < 1) + scale * Z, members, counts, epsilon=1e-3),
+        solve(gb, Z, members, counts, epsilon=1e-3),
+        solve(gb, 1e-150 * (scale < 1) + scale * Z, members, counts, epsilon=1e-3),
     )
     # 1e-158 squared keeps few digits, and an offset of 1e-150 takes some as well.
     np.testing.assert_allclose(scaled[0] / scaled[3], plain[0] / plain[3], rtol=1e-5)
     assert scaled[2].max() <= 1e-9
 
 
-def test_twice_the_variance_may_be_near_the_largest_number():
+def test_twice_the_variance_may_be_near_the_largest_number(gb):
     Z = 6e153 * np.array([[-1.0], [1.0], [-0.5], [0.5]])
     members, counts = pad([np.array([0, 2]), np.array([1, 3])])
-    cost, _, _, scale = solve(Z, members, counts)
-    small = solve(Z / 6e153, members, counts)
+    cost, _, _, scale = solve(gb, Z, members, counts)
+    small = solve(gb, Z / 6e153, members, counts)
     np.testing.assert_allclose(cost / scale, small[0] / small[3], rtol=1e-9)
     np.testing.assert_allclose(scale / 6e153 / 6e153, small[3], rtol=1e-9)
 
 
-def test_an_epsilon_too_small_to_divide_by_stops():
+def test_an_epsilon_too_small_to_divide_by_stops(gb):
     x, Z = data(20, 1)
-    *_, error, _ = solve(Z, *split(x, 2), epsilon=1e-320, max_iter=100)
+    *_, error, _ = solve(gb, Z, *split(x, 2), epsilon=1e-320, max_iter=100)
     assert not (error <= 1e-9).any()
 
 
 @pytest.mark.parametrize("max_iter", [61, 62, 65, 70, 80])
-def test_a_late_new_start_does_not_lose_the_better_plan(max_iter):
+def test_a_late_new_start_does_not_lose_the_better_plan(gb, max_iter):
     """After 60 iterations the solver starts again from a larger epsilon."""
     rng = np.random.default_rng(0)
     x, X = rng.random(120), rng.random((120, 2))
     Z = np.sin(4 * X[:, :1]) * np.arange(1, 4) + 0.3 * rng.normal(size=(120, 3)) + X[:, 1:]
     members, counts = split(x, 4)
-    before = solve(Z, members, counts, epsilon=1e-3, max_iter=60)
-    cost, _, error, _ = solve(Z, members, counts, epsilon=1e-3, max_iter=max_iter)
-    best = solve(Z, members, counts, epsilon=1e-3)[0]
+    before = solve(gb, Z, members, counts, epsilon=1e-3, max_iter=60)
+    cost, _, error, _ = solve(gb, Z, members, counts, epsilon=1e-3, max_iter=max_iter)
+    best = solve(gb, Z, members, counts, epsilon=1e-3)[0]
     assert (error <= 1.01 * before[2] + 1e-9).all()
     near = before[2] < 1e-5
     assert near.any()
@@ -201,44 +200,44 @@ def test_a_late_new_start_does_not_lose_the_better_plan(max_iter):
 
 
 @pytest.mark.parametrize("max_iter", [100, 1000])
-def test_a_cloud_of_three_points_does_not_alternate_between_two_bad_plans(max_iter):
+def test_a_cloud_of_three_points_does_not_alternate_between_two_bad_plans(gb, max_iter):
     """Newton steps that lower the error but also the dual once repeated here for ever."""
     points = np.array([[-0.23, -0.39], [-0.23, 2.57], [4.36, 2.57]])
     Z = np.repeat(points, [141, 12, 7], axis=0)
     members, counts = pad([np.array([0, 1, 141, 142, 143, 144, 145])])
-    cost, _, error, *_ = solve(Z, members, counts, max_iter=max_iter)
+    cost, _, error, *_ = solve(gb, Z, members, counts, max_iter=max_iter)
     exact, _, _ = reference(Z, members[0, 0, 0], 0.03, 20000, 1e-12)
     assert error[0, 0, 0] <= 1e-9
     np.testing.assert_allclose(cost[0, 0, 0], exact, rtol=1e-6)
 
 
 @pytest.mark.parametrize("e", [3, 30])
-def test_the_kernel_scales_the_coordinates(e):
+def test_the_kernel_scales_the_coordinates(gb, e):
     x, Z = data(e=e)
     members, counts = split(x, 4)
     factors = 2.0 ** (np.arange(e) % 5 - 2)
-    want = solve(Z * factors, members, counts)
-    for a, b in zip(solve(Z, members, counts, factors=factors), want):
+    want = solve(gb, Z * factors, members, counts)
+    for a, b in zip(solve(gb, Z, members, counts, factors=factors), want):
         np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
-    want = solve(Z / Z.std(axis=0), members, counts)
-    for a, b in zip(solve(Z, members, counts, factors=factors, standardize=True), want):
+    want = solve(gb, Z / Z.std(axis=0), members, counts)
+    for a, b in zip(solve(gb, Z, members, counts, factors=factors, standardize=True), want):
         np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
 
 
-def test_a_factor_of_zero_leaves_a_coordinate_out():
+def test_a_factor_of_zero_leaves_a_coordinate_out(gb):
     x, Z = data()
     members, counts = split(x, 4)
     wide = np.column_stack([np.full(len(Z), 0.1), Z])
-    got = solve(wide, members, counts, factors=np.r_[0, 1, 1, 1], standardize=True)
-    for a, b in zip(got, solve(Z, members, counts, standardize=True)):
+    got = solve(gb, wide, members, counts, factors=np.r_[0, 1, 1, 1], standardize=True)
+    for a, b in zip(got, solve(gb, Z, members, counts, standardize=True)):
         np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
 
 
-def test_a_small_variance_and_a_resample_of_equal_points_count_as_zero():
+def test_a_small_variance_and_a_resample_of_equal_points_count_as_zero(gb):
     x, Z = data()
     members, counts = split(x, 4)
     for got in (
-        solve(1e-20 * Z, members, counts, least=1e-38),
-        solve(Z, np.full_like(members, 7), counts, np.full((1, len(Z)), 7)),
+        solve(gb, 1e-20 * Z, members, counts, least=1e-38),
+        solve(gb, Z, np.full_like(members, 7), counts, np.full((1, len(Z)), 7)),
     ):
         assert not any(a.any() for a in got)

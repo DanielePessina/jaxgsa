@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from jaxgsa._engines import blood as gb
 
 
 def reference(Y, d, omega, harmonics, low):
@@ -28,37 +27,37 @@ def curves(n, d, s, seed=0):
 
 @pytest.mark.parametrize("n", [65, 97, 128, 200, 257, 1000, 1009, 1024, 4096])
 @pytest.mark.parametrize(("d", "s"), [(1, 1), (3, 1), (2, 7), (9, 1)])
-def test_curves_of_any_length(n, d, s):
+def test_curves_of_any_length(gb, n, d, s):
     Y = curves(n, d, s)
     S1, ST, flat = gb.efast(Y, d, **plan(n))
     np.testing.assert_allclose((S1, ST), reference(Y, d, **plan(n)), atol=1e-12)
     assert not flat.any()
 
 
-def test_many_outputs():
+def test_many_outputs(gb):
     Y = curves(130, 3, 500)
     np.testing.assert_allclose(gb.efast(Y, 3, **plan(130))[:2], reference(Y, 3, **plan(130)), atol=1e-12)
 
 
 @pytest.mark.parametrize("harmonics", [1, 2, 6])
-def test_other_numbers_of_harmonics(harmonics):
+def test_other_numbers_of_harmonics(gb, harmonics):
     Y, own = curves(300, 2, 2), plan(300, harmonics)
     np.testing.assert_allclose(gb.efast(Y, 2, **own)[:2], reference(Y, 2, **own), atol=1e-12)
 
 
 @pytest.mark.parametrize("scale", [1e-300, 1e-150, 1e150, 3e307])
-def test_extreme_scales(scale):
+def test_extreme_scales(gb, scale):
     Y = curves(200, 2, 2) - 5
     got, want = gb.efast(Y * scale, 2, **plan(200)), gb.efast(Y, 2, **plan(200))
     np.testing.assert_allclose(got[:2], want[:2], atol=1e-11)
 
 
-def test_a_far_offset():
+def test_a_far_offset(gb):
     Y = curves(200, 2, 2)
     np.testing.assert_allclose(gb.efast(Y + 1e8, 2, **plan(200))[:2], gb.efast(Y, 2, **plan(200))[:2], atol=1e-6)
 
 
-def test_flat_and_bad_curves_touch_no_other():
+def test_flat_and_bad_curves_touch_no_other(gb):
     Y = curves(200, 3, 3)
     want = np.array(gb.efast(Y, 3, **plan(200))[:2])
     Y[:200, 0], Y[210, 1], Y[410, 2] = 0.1, np.nan, np.inf
@@ -68,7 +67,7 @@ def test_flat_and_bad_curves_touch_no_other():
     assert flat[0, 0] and flat.sum() == 1
 
 
-def test_a_spread_below_the_type_of_the_outputs_is_no_variance():
+def test_a_spread_below_the_type_of_the_outputs_is_no_variance(gb):
     Y = (curves(200, 2, 1) - 5) * 1e-40
     assert gb.efast(Y.astype(np.float32), 2, **plan(200))[2].all()
     assert not gb.efast(Y, 2, **plan(200))[2].any()

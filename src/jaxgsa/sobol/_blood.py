@@ -1,10 +1,10 @@
-"""Adapter: the Sobol kernels of ``analyze`` in Blood, a systems language.
+"""Adapter: the Sobol kernels of ``analyze`` in a compiled engine.
 
 :func:`analyze_no_bootstrap` and :func:`analyze_bootstrap` replace
-``_analyze_no_bootstrap`` and ``_analyze_bootstrap`` for ``engine="blood"``.
+``_analyze_no_bootstrap`` and ``_analyze_bootstrap`` for a compiled engine.
 They take the same arguments, return the same ``SobolResult`` and give the
 same warnings. :func:`output_variance` gives the variance of the result. The
-input checks run in Blood too (see :mod:`jaxgsa._core.host`), so a call compiles
+input checks run in the engine too (see :mod:`jaxgsa._core.host`), so a call compiles
 nothing in JAX.
 """
 
@@ -36,7 +36,7 @@ def unsupported_reason(
     keep_replicates: bool,
     slice_chunk_size: int | None,
 ) -> str | None:
-    """Return the setting the Blood kernels cannot honour, or ``None``."""
+    """Return the setting the compiled kernels cannot honour, or ``None``."""
     if estimator != "saltelli-jansen":
         return f"estimator={estimator!r}; it has 'saltelli-jansen' only"
     if n_bootstrap > 0 and ci_method != "quantile":
@@ -68,7 +68,7 @@ def output_variance(blood: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
     variance = columns.variance
     if np.isinf(variance).any():
         scale = columns.overflow_scale()
-        scaled = kernel_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
+        scaled = kernel_outputs(Y, _METHOD, blood.ENGINE).reshape(Y.shape[0], -1) * scale
         with np.errstate(over="ignore"):
             variance = Columns.of(blood, scaled).variance / scale / scale
     # ``jnp.var`` gives float32 for the integers of up to 32 bits.
@@ -87,12 +87,18 @@ def analyze_no_bootstrap(
     columns: Columns,
     expand_map: Array | None = None,
 ) -> SobolResult:
-    """Do the work of ``_analyze_no_bootstrap`` with the Blood kernels."""
+    """Do the work of ``_analyze_no_bootstrap`` with the compiled kernels."""
     del slice_chunk_size  # rejected by unsupported_reason
     del expand_map  # the preamble expands a NumPy array itself
-    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
+    values = scaled_outputs(Y, columns, _METHOD, blood.ENGINE, only_down=True)
     fields = _point_fields(blood, values, samples.n_params, samples.calc_second_order)
-    return SobolResult(**fields, problem=samples.problem, invalid=invalid, estimator=estimator)
+    return SobolResult(
+        **fields,
+        problem=samples.problem,
+        invalid=invalid,
+        estimator=estimator,
+        engine=blood.ENGINE,
+    )
 
 
 def analyze_bootstrap(
@@ -111,7 +117,7 @@ def analyze_bootstrap(
     blood: ModuleType,
     columns: Columns,
 ) -> tuple[SobolResult, str | None]:
-    """Do the work of ``_analyze_bootstrap`` with the Blood kernels.
+    """Do the work of ``_analyze_bootstrap`` with the compiled kernels.
 
     The kernels have their own random generator, seeded from ``key``. The same
     key gives the same draws on every call, but not the draws of the JAX
@@ -119,7 +125,7 @@ def analyze_bootstrap(
     """
     del slice_chunk_size, keep_replicates  # rejected by unsupported_reason
     D, second = samples.n_params, samples.calc_second_order
-    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
+    values = scaled_outputs(Y, columns, _METHOD, blood.ENGINE, only_down=True)
     check_exact_count(Y.shape[0] // host._saltelli_step(D, second), values.dtype)
     fields = _point_fields(blood, values, D, second)
     ends, (dropped, hit, near) = blood.bootstrap(
@@ -158,5 +164,6 @@ def analyze_bootstrap(
         problem=samples.problem,
         invalid=invalid,
         estimator=estimator,
+        engine=blood.ENGINE,
     )
     return result, large_draws

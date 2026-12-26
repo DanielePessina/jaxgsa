@@ -380,6 +380,11 @@ class Context:
         """The array module of this call: ``numpy`` with a compiled engine, else ``jax.numpy``."""
         return jnp if self.blood is None else np
 
+    @property
+    def engine(self) -> str:
+        """The name of the engine of this call, as in ``engine=``."""
+        return "jax" if self.blood is None else self.blood.ENGINE
+
     def scan(self) -> Columns:
         """Return the engine's scan of ``Y``. The preamble makes none under ``"skip"``."""
         return Columns.of(self.blood, self.Y) if self.columns is None else self.columns
@@ -540,7 +545,7 @@ def prepare(
             with it itself.
         zero_variance_outcome: Which consequence the warning reports; see
             :data:`jaxgsa._core.validation._ZERO_VARIANCE_OUTCOMES`.
-        engine: With ``"blood"``, the same steps run on NumPy arrays and
+        engine: With a compiled engine, the same steps run on NumPy arrays and
             compile nothing, and ``expand`` gets a NumPy array.
 
     Returns:
@@ -733,7 +738,7 @@ def _prepare_on_host(
     warn_zero_variance: bool,
     zero_variance_outcome: str,
 ) -> Context:
-    """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in Blood.
+    """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in the engine.
 
     The arguments are those of :func:`prepare`, after its first two steps.
 

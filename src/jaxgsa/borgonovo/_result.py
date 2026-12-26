@@ -46,6 +46,7 @@ class BorgonovoResult(SchemaResult):
             endpoint rule, the resample count, and the bootstrap draws when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
     """
 
     delta: Array
@@ -55,6 +56,7 @@ class BorgonovoResult(SchemaResult):
     problem: Problem
     invalid: InvalidReport
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="delta",
@@ -62,4 +64,5 @@ class BorgonovoResult(SchemaResult):
             FieldSpec("delta", "param", interval=True),
             FieldSpec("S1", "param", interval=True),
         ),
+        meta=("engine",),
     )

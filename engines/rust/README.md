@@ -1,8 +1,12 @@
 # The compiled engine of jaxgsa, in Rust
 
-This folder is a port of the Blood kernels of `engine="blood"` to Rust. It exports the same C ABI
-(`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so the Python and TypeScript glue stays the
-same.
+This folder is a port of the Blood kernels to Rust, for `engine="rust"`. It exports the same C ABI
+as Blood (`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so both engines share their Python
+code: `src/jaxgsa/_engines/_loader.py` loads a library and `src/jaxgsa/_engines/_adapters.py` calls
+its kernels. Each engine has its own folder and library, and one process can use both.
+
+`engine="rust"` is experimental. No wheel on PyPI has it, so build it from a checkout. One `key`
+gives the same random draws in both compiled engines.
 
 Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
 
@@ -24,9 +28,8 @@ Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
 Needs Rust (rustup) and the Python environment of jaxgsa.
 
 ```sh
-uv run --script engines/rust/build.py                 # library into src/jaxgsa/_engines/blood
-uv run pytest tests/test_sobol_blood.py tests/test_blood_draws.py -k "sobol or shared"
-uv run pytest engines/blood/tests/test_shared.py engines/blood/tests/test_against_jaxgsa.py
+uv run --script engines/rust/build.py                 # library into src/jaxgsa/_engines/rust
+uv run python -c "from jaxgsa._core.engines import load_engine; print(load_engine('rust', 'test'))"
 ```
 
 ## Platforms
@@ -39,8 +42,13 @@ uv run pytest engines/blood/tests/test_shared.py engines/blood/tests/test_agains
 | `x86_64-pc-windows-msvc` | `scipy_openblas.dll` | Haswell or Zen, as on Linux |
 
 On Windows, `build.py` expects the MSVC Rust toolchain (`x86_64-pc-windows-msvc`). On Linux and
-Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by its hash. It copies the shared library next to the engine, which needs it there at run time, and the
-licence to `licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
+Windows, `build.py` gets OpenBLAS from the `scipy-openblas32` wheel, pinned by its hash. It copies
+the shared library next to the engine, which needs it there at run time, and its licence to
+`licenses/`. On Windows, the import library for the linker goes to `target/openblas`.
+
+On every system, `src/jaxgsa/_engines/rust/licenses` gets the licence of the engine and of the
+OpenBLAS copy, if there is one. Git ignores the build output.
+
 To run `cargo build` directly, set `JAXGSA_OPENBLAS_DIR` to the folder of the file to link.
 
 An older processor gets an `ImportError` that names the missing features. On Linux the loader

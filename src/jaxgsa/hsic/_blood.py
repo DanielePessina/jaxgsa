@@ -1,7 +1,7 @@
-"""Adapter: the HSIC values of ``analyze`` in Blood, a systems language.
+"""Adapter: the HSIC values of ``analyze`` in a compiled engine.
 
 :func:`hsic_values` replaces the median, first-order and total passes for
-``engine="blood"``. It scales the outputs and draws the permutations too.
+a compiled engine. It scales the outputs and draws the permutations too.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ _BUDGET_SHARE = 8
 
 
 def hsic_values(ctx: Context, seed: int, *, n_perms: int, bandwidth: float) -> tuple[Any, ...]:
-    """Compute the HSIC values behind the indices with the Blood kernel.
+    """Compute the HSIC values behind the indices with the compiled kernel.
 
     Every output has its own stream of permutations. So its values do not
     depend on the number of outputs in one kernel call.
@@ -42,7 +42,7 @@ def hsic_values(ctx: Context, seed: int, *, n_perms: int, bandwidth: float) -> t
     if not jnp.issubdtype(Y.dtype, jnp.floating):  # counts and yes/no outputs
         Y = Y.astype(X.dtype)
     columns = ctx.scan()
-    Y = scaled_outputs(Y, columns, ctx.method)
+    Y = scaled_outputs(Y, columns, ctx.method, ctx.engine)
 
     n, total = Y.shape
     seeds = blood.split_seed(seed, total)
