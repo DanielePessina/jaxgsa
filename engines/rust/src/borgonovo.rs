@@ -191,14 +191,15 @@ fn load_column<T: Density>(y: &[T], cols: usize, c: usize, out: &mut [T]) {
     }
     let n = T::usz(x.len());
     let mean = sum_of(x) / n;
-    let state = if !finite {
+    let spread = high - low;
+    let state = if !finite || !spread.is_finite() {
         NON_FINITE
     } else if low == high || sum_squares(x, mean) / n == T::ZERO {
         CONSTANT
     } else {
         0.0
     };
-    about.copy_from_slice(&[T::f(state), low - mean, high - low]);
+    about.copy_from_slice(&[T::f(state), low - mean, spread]);
     for v in x {
         *v = *v - mean;
     }
