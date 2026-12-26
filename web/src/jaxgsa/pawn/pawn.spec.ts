@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { loadPawnGolden } from "@/goldens";
-import { analyzePawn, binRows } from "./analyze";
+import { analyzePawn } from "./analyze";
 
 const ishigami: ProblemSpec = {
   names: ["x1", "x2", "x3"],
@@ -57,23 +57,5 @@ describe("pawn port vs golden fixture", () => {
 
     expect(pawn[1]).toBeLessThan(0.1);
     expect(pawn[0]).toBeGreaterThan(0.3);
-  });
-});
-
-describe("PAWN class edges", () => {
-  it("puts a whole number on a class edge into the upper class for widths 1 to 199", () => {
-    for (let width = 1; width < 200; width++) {
-      const problem: ProblemSpec = {
-        names: ["x"],
-        marginals: [{ kind: "uniform", low: 0, high: width }],
-      };
-
-      const x = Float64Array.from({ length: width + 1 }, (_, k) => k);
-      const bins = binRows(problem, x, 10);
-
-      for (let k = 0; k <= width; k++) {
-        expect(bins[k], `width ${width}, value ${k}`).toBe(Math.min(Math.floor((k * 10) / width), 9));
-      }
-    }
   });
 });

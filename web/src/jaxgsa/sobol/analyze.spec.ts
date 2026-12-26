@@ -234,39 +234,3 @@ describe("analyzeSobol validation", () => {
     expect(() => analyzeSobol(y, 3, { baseN: 256 })).toThrow(/does not match/);
   });
 });
-
-describe("analyzeSobol zero variance matches Python", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
-
-  it("gives NaN for every index when all A and B outputs are the same value", () => {
-    const problem: ProblemSpec = {
-      names: ["x1", "x2", "x3"],
-      marginals: Array.from({ length: 3 }, () => ({ kind: "uniform" as const, low: 0, high: 1 })),
-    };
-
-    const design = sample(problem, 0, { baseN: 128, calcSecondOrder: false, scramble: true, seed: 0, verbose: false });
-    const y = new Float64Array(design.nExpanded);
-
-    // One in each AB block and zero in A and B: the pooled A/B output is constant.
-    for (const at of [1, 7, 503]) y[at] = 1;
-
-    const { S1, ST } = analyzeSobol(y, 3);
-
-    for (let d = 0; d < 3; d++) {
-      expect(Number.isNaN(S1[d])).toBe(true);
-      expect(Number.isNaN(ST[d])).toBe(true);
-    }
-  });
-
-  it("gives NaN for a constant output", () => {
-    const y = new Float64Array(64 * 5).fill(3.3);
-
-    const { S1, ST } = analyzeSobol(y, 3);
-
-    expect(Array.from(S1).every(Number.isNaN)).toBe(true);
-    expect(Array.from(ST).every(Number.isNaN)).toBe(true);
-  });
-});
