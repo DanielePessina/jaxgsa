@@ -89,6 +89,7 @@ jobs:
         if: matrix.platform == 'macos-arm64' && inputs.ref == ''
         run: |
           uv run --script engines/blood/web/build.py
+          git add -N engines/blood/web/wasm
           git diff --stat --exit-code -- engines/blood/web/wasm
       - name: Keep the new browser module if it differs, so that it can be committed
         if: failure() && matrix.platform == 'macos-arm64'
