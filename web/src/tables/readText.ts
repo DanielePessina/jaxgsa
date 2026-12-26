@@ -150,6 +150,26 @@ export function readText(text: string, source: string, notes: string[] = []): Ra
 
   const delimiter = detectDelimiter(body);
   const records = splitRecords(body, delimiter);
+
+  if (delimiter === "," && records.length >= 2 && records.every((r) => r.length === 1)) {
+    const lines = body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+
+    const split = lines.map((line) => line.split(/\s+/));
+    const width = split[0]?.length ?? 0;
+    const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+    if (
+      width >= 2 &&
+      split.every((row) => row.length === width) &&
+      split.slice(1).some((row) => row.filter((cell) => numeric.test(cell)).length > width / 2)
+    ) {
+      throw new Error(`${source} has columns separated by spaces. Use commas or tabs between the columns, or save the table as .csv or .tsv.`);
+    }
+  }
+
   const { width } = usualWidth(records);
 
   let widest = 0;

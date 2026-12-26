@@ -194,3 +194,12 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
     await context.close();
   });
 }
+
+test("sampling design: the form warns for an odd number of Morris levels", async ({ studio, page }) => {
+  await studio.button("Generate a sampling design").click();
+  await page.getByRole("radio", { name: /^Morris/ }).check();
+  await page.getByLabel("Levels per input").fill("3");
+  await expect(page.getByText(/Levels per input is odd \(3\)/)).toBeVisible();
+  await page.getByLabel("Levels per input").fill("4");
+  await expect(page.getByText(/Levels per input is odd/)).toHaveCount(0);
+});

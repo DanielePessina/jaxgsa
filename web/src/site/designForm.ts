@@ -99,6 +99,18 @@ export function designFormErrors(
   return errors;
 }
 
+/** Python's warning for an odd number of Morris levels, or null. */
+export function morrisLevelsWarning(text: string): string | null {
+  const trimmed = text.trim();
+
+  if (!/^[+-]?\d+$/.test(trimmed)) return null;
+  const levels = Number(trimmed);
+
+  if (levels < 2 || levels % 2 === 0) return null;
+
+  return `Levels per input is odd (${levels}). Grid levels are not equally probable and steps land off-grid; an even value is recommended.`;
+}
+
 /** The `generateDesign` config for `method`. Call only when the form has no errors. */
 export function designConfig(method: DesignMethod, form: DesignForm, D: number): DesignConfig {
   const seed = Number(form.seed);

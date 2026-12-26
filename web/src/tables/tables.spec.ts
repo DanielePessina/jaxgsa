@@ -187,6 +187,11 @@ describe("text tables", () => {
     expect(t.notes.join()).toContain("Windows-1252");
   });
 
+  it("names the cause of a space-separated table", () => {
+    expect(() => readText("x1 x2 y\n1 2 3\n4 5 6\n", "space.txt")).toThrow("columns separated by spaces");
+    expect(() => readText("x1 x2\none two\n", "words.txt")).not.toThrow();
+  });
+
   it("picks the delimiter from the body, not the title", () => {
     expect(detectDelimiter("Runs; exported, today, by, me\na\tb\n1\t2\n3\t4\n5\t6\n")).toBe("\t");
   });

@@ -238,3 +238,27 @@ describe("PCE through analyzeCloud", () => {
     expect(result.slices[0].columns[0].values[0]).toBeCloseTo(1 / 14, 2);
   });
 });
+
+describe("zero-variance warnings", () => {
+  it("says why PCE and Shapley have no value for an output near 1e-200", () => {
+    const demo = demoById("linear");
+    const design = generateDesign("sobol", demo.problem, { baseN: 64, calcSecondOrder: false, seed: 0 });
+    const values = Float64Array.from(demo.evaluate(design), (v) => v * 1e-200);
+    const y = single(values);
+
+    for (const method of ["pce", "shapley"] as const) {
+      const res = analyzeCloud(jaxKernels, method, demo.problem, design.samples, y, 3);
+      expect(res.slices[0].columns.every((c) => Array.from(c.values).every(Number.isNaN))).toBe(true);
+      expect(res.warnings?.some((w) => /variance of y is too small/.test(w))).toBe(true);
+    }
+  });
+
+  it("warns for a constant output in a Sobol design", async () => {
+    const demo = demoById("linear");
+    const gen = generateDesign("sobol", demo.problem, { baseN: 64, calcSecondOrder: false, seed: 0 });
+    const y: YData = { columns: [{ output: "y", time: 0, values: new Float64Array(gen.nRuns).fill(2) }], rowCount: gen.nRuns, label: "constant" };
+    const res = await analyzeGenerated(jaxKernels, gen, y);
+
+    expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
+  });
+});
