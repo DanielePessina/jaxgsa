@@ -280,7 +280,7 @@ fn weighted_rows(
 
 /// With `B1` the splines and `W` the counts of the rows, fills `w.g1` with `B1' W B1`, `w.z` with
 /// `B1' W (y - mean)`, `w.colsum` with the column sums of `W B1`, and `w.v` with the sum of squares
-/// of each output. Corrects `w.mean`.
+/// of each output, and `w.shift` with the rounding error of `w.mean`, times `n`.
 fn first_moments(x: &Bases, y: &[f64], g: &Hdmr, w: &mut Fitter) {
     let (p, m, n) = (g.p, g.m, g.n as f64);
     let width = p + m + 1;
@@ -326,7 +326,6 @@ fn first_moments(x: &Bases, y: &[f64], g: &Hdmr, w: &mut Fitter) {
         take(&w.shift, w.colsum[i] / n, &mut w.z[i * m..(i + 1) * m]);
     }
     for j in 0..m {
-        w.mean[j] += w.shift[j] / n;
         w.v[j] -= w.shift[j] * w.shift[j] / n;
         // jaxgsa also drops an output whose variance is no normal number in its own units.
         let own = w.v[j] / n / w.scale[j] / w.scale[j];
@@ -398,6 +397,12 @@ fn pair_moments(x: &Bases, y: &[f64], g: &Hdmr, w: &mut Fitter) {
         o.g21[i * p..(i + 1) * p].copy_from_slice(&row[..p]);
         o.z[i * m..(i + 1) * m].copy_from_slice(&row[p..p + m]);
         o.colsum[i] = row[p + m];
+        // The same mean as in the first order, not rounded once more.
+        take(
+            &w.shift,
+            o.colsum[i] / g.n as f64,
+            &mut o.z[i * m..(i + 1) * m],
+        );
     }
     // The mean diagonal of each pair over its `m1 * m1` products of splines. Those with the constant
     // are not in `g22` if `r < m1`. The traces of the inputs give their part.
@@ -856,6 +861,9 @@ fn fit_sample(
         if !solve_pairs(&g, w) {
             return None;
         }
+    }
+    for (mean, shift) in w.mean.iter_mut().zip(&w.shift) {
+        *mean += shift / g.n as f64;
     }
     write_ancova(&g, w, out);
     Some(g)

@@ -142,6 +142,22 @@ def test_order_one_agrees_in_float32_for_every_output_shape(compiled_engine, sha
         _compare(compiled_engine, X, Y, tol=1e-4, order=1)
 
 
+def test_a_large_offset_changes_nothing(compiled_engine):
+    """The pair terms used a mean with one rounding more. `S_conf` was wrong by 8e-5 here."""
+    with jax.enable_x64(True):
+        X, Y = _data((2,), n=150)
+        problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(X.shape[1])})
+        far = Y + 1e7
+        a, b = (
+            hdmr.analyze(
+                problem, X, y, engine=compiled_engine, n_bootstrap=20, key=0, verbose=False
+            )
+            for y in (far - 1e7, far)
+        )
+    for name in ("S", "ST", "S_conf"):
+        np.testing.assert_allclose(getattr(b, name), getattr(a, name), rtol=0, atol=1e-8)
+
+
 def test_one_input_makes_order_two_an_order_one_fit(compiled_engine):
     with jax.enable_x64(True):
         X, Y = _data((2,))
