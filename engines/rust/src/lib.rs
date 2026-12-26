@@ -1,8 +1,7 @@
 //! The compiled engine of jaxgsa, ported to Rust. The kernels export the C ABI of the Blood
 //! kernels (`gsa_*` and `gsa32_*`), so the Python and TypeScript glue stay unchanged.
 
-#![allow(dead_code, non_snake_case)]
-
+mod alloc;
 mod blas;
 mod boot;
 mod borgonovo;
@@ -28,8 +27,8 @@ mod rng;
 mod rows;
 mod scan;
 mod series;
-mod vkoga;
 mod vector;
+mod vkoga;
 
 use std::cell::Cell;
 
@@ -613,7 +612,6 @@ pub extern "C" fn gsa_hsic(
     })
 }
 
-
 /// Which variables hold mostly near-equal values.
 #[no_mangle]
 pub extern "C" fn gsa_near_ties(
@@ -633,7 +631,6 @@ pub extern "C" fn gsa_near_ties(
         )
     })
 }
-
 
 /// The held-out squared errors of the VKOGA grid.
 #[no_mangle]
@@ -677,7 +674,6 @@ pub extern "C" fn gsa_vkoga_cv(
     })
 }
 
-
 /// The VKOGA surrogate at the rows of `u`, or its means over groups of rows.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -709,7 +705,6 @@ pub extern "C" fn gsa_vkoga_eval(
         )
     })
 }
-
 
 /// Fits the VKOGA surrogate: its centres and their coefficients.
 #[no_mangle]
@@ -746,7 +741,6 @@ pub extern "C" fn gsa_vkoga_fit(
         )
     })
 }
-
 
 macro_rules! basis_export {
     ($name:ident, $t:ty) => {

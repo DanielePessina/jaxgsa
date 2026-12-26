@@ -43,7 +43,6 @@ pub trait Real:
     fn sin_cos(self) -> (Self, Self);
     fn ln(self) -> Self;
     fn exp(self) -> Self;
-    fn log2(self) -> Self;
     fn powf(self, e: f64) -> Self;
     fn mul_add(self, a: Self, b: Self) -> Self;
     fn is_nan(self) -> bool;
@@ -277,11 +276,6 @@ macro_rules! impl_real {
             #[inline]
             fn exp(self) -> Self {
                 <$t>::exp(self)
-            }
-
-            #[inline]
-            fn log2(self) -> Self {
-                <$t>::log2(self)
             }
 
             #[inline]

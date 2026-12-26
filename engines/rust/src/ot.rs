@@ -89,8 +89,8 @@ fn absorb(w: &mut State) {
 /// One iteration on the potentials: first the class side, then the cloud side.
 fn log_step(t: &Transport, w: &mut State) {
     let n = t.n;
-    let mut part = vec![0.0; n];
-    let mut most = vec![f64::NEG_INFINITY; n];
+    let mut part = crate::alloc::filled(n, 0.0);
+    let mut most = crate::alloc::filled(n, f64::NEG_INFINITY);
     for (row, g) in t.s.chunks_exact(n).zip(&mut w.g) {
         let sums = row.iter().zip(&w.f).map(|(s, f)| s + f);
         let top = sums.fold(f64::NEG_INFINITY, f64::max);
@@ -103,7 +103,7 @@ fn log_step(t: &Transport, w: &mut State) {
     for (f, most) in w.f.iter_mut().zip(&most) {
         *f = -most;
     }
-    let mut sums = vec![0.0; n];
+    let mut sums = crate::alloc::filled(n, 0.0);
     for (row, &g) in t.s.chunks_exact(n).zip(&w.g) {
         exp_sum(row, &w.f, g, &mut part);
         for (sum, v) in sums.iter_mut().zip(&part) {
@@ -176,14 +176,14 @@ impl Newton {
     fn new(n: usize, q: usize) -> Self {
         Self {
             damping: 0.0,
-            part: vec![0.0; n * q],
-            h: vec![0.0; q * q],
-            l: vec![0.0; q * q],
-            slope: vec![0.0; q],
-            step: vec![0.0; q],
-            u: vec![0.0; n],
-            v: vec![0.0; q],
-            y: vec![0.0; q],
+            part: crate::alloc::filled(n * q, 0.0),
+            h: crate::alloc::filled(q * q, 0.0),
+            l: crate::alloc::filled(q * q, 0.0),
+            slope: crate::alloc::filled(q, 0.0),
+            step: crate::alloc::filled(q, 0.0),
+            u: crate::alloc::filled(n, 0.0),
+            v: crate::alloc::filled(q, 0.0),
+            y: crate::alloc::filled(q, 0.0),
         }
     }
 
@@ -349,7 +349,7 @@ fn shrink(t: &Transport, w: &mut State, first: usize, last: usize, tol: f64) -> 
     let mut easy = Transport {
         n: t.n,
         q: t.q,
-        s: vec![0.0; t.s.len()],
+        s: crate::alloc::filled(t.s.len(), 0.0),
     };
     let left = -(t.n as f64).ln();
     let right = -(t.q as f64).ln();
@@ -387,12 +387,12 @@ fn shrink(t: &Transport, w: &mut State, first: usize, last: usize, tol: f64) -> 
 fn sinkhorn(t: &Transport, max_iter: usize, tol: f64) -> (f64, f64) {
     let (n, q) = (t.n, t.q);
     let mut w = State {
-        f: vec![0.0; n],
-        g: vec![0.0; q],
-        plan: vec![0.0; n * q],
-        u: vec![1.0; n],
-        v: vec![1.0; q],
-        y: vec![0.0; q],
+        f: crate::alloc::filled(n, 0.0),
+        g: crate::alloc::filled(q, 0.0),
+        plan: crate::alloc::filled(n * q, 0.0),
+        u: crate::alloc::filled(n, 1.0),
+        v: crate::alloc::filled(q, 1.0),
+        y: crate::alloc::filled(q, 0.0),
     };
     // The raw kernel can vanish in a whole column, so the first iteration works on logarithms.
     log_step(t, &mut w);
@@ -422,7 +422,7 @@ fn sinkhorn(t: &Transport, max_iter: usize, tol: f64) -> (f64, f64) {
         }
     }
     let mut cost = 0.0;
-    let mut part = vec![0.0; n];
+    let mut part = crate::alloc::filled(n, 0.0);
     let rows = w.plan.chunks_exact(n).zip(t.s.chunks_exact(n));
     for ((plan, s), v) in rows.zip(&w.v) {
         for (((part, u), p), s) in part.iter_mut().zip(&w.u).zip(plan).zip(s) {
@@ -481,7 +481,7 @@ fn cloud_of(sample: &[f64], rows: &[i32]) -> Cloud {
     }
     // With values around 1, no square and no cost over epsilon leaves the range of the numbers.
     let (unit, back) = unit_of(z.iter().fold(0.0_f64, |most, v| most.max(v.abs())));
-    let mut norms = vec![0.0; n];
+    let mut norms = crate::alloc::filled(n, 0.0);
     let mut scale = 0.0;
     for row in z.chunks_exact_mut(n) {
         for (v, norm) in row.iter_mut().zip(&mut norms) {
@@ -527,7 +527,7 @@ fn class_cost(sample: &[f64], cloud: &Cloud, members: &[i32], rule: Rule) -> [f6
         let shift = sum_of(&points[from..]) / q as f64 - sum_of(z) / n as f64;
         apart += shift * shift;
     }
-    let mut s = vec![0.0; n * q];
+    let mut s = crate::alloc::filled(n * q, 0.0);
     if e > DIRECT {
         multiply(
             TRANS, NO_TRANS, q, n, e, -2.0, &points, q, &cloud.z, n, 0.0, &mut s, n,
@@ -609,7 +609,7 @@ pub fn ot(
     if !(0..total).all(|k| members_of(k).iter().all(inside)) {
         return 1;
     }
-    let mut sample = vec![0.0; z.len()];
+    let mut sample = crate::alloc::filled(z.len(), 0.0);
     par::for_each_chunk(&mut sample, n, |c, own| {
         centred_coordinate(&z[c * n..(c + 1) * n], factors[c], standardize, own);
     });

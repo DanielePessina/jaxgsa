@@ -224,12 +224,12 @@ fn draw_slices<T: Real>(
     let w = hi - lo;
     let n = g.n;
     let width = g.features() * w;
-    let mut feats = vec![T::ZERO; n * width];
+    let mut feats = crate::alloc::filled(n * width, T::ZERO);
     let row_step = (32768 / width).max(1);
     par::for_each_chunk(&mut feats, row_step * width, |t, part| {
         features(y, g, t * row_step, lo, hi, mean, part);
     });
-    let mut m = vec![T::ZERO; rb * width];
+    let mut m = crate::alloc::filled(rb * width, T::ZERO);
     let seed = match source {
         Source::Seed(seed) => Some(seed),
         Source::Given => None,
@@ -291,7 +291,7 @@ fn draw_slices<T: Real>(
 fn means<T: Real>(y: &[T], g: Design) -> Vec<T> {
     let c = centres(y, g);
     let acc = sums(y, g, &c);
-    let mut m = vec![T::ZERO; g.st];
+    let mut m = crate::alloc::filled(g.st, T::ZERO);
     for s in 0..g.st {
         m[s] = c[s] + mean_of(&acc, g, s);
     }
@@ -333,13 +333,13 @@ pub fn bootstrap<T: Real>(
     let rb = (MATRIX / n).clamp(1, r);
     let sb = (MATRIX / (n.max(r) * g.features())).clamp(1, st);
     stats.fill(T::ZERO);
-    let mut counts = vec![T::ZERO; rb * n];
+    let mut counts = crate::alloc::filled(rb * n, T::ZERO);
     let mean = means(y, g);
     let mut lo = 0usize;
     while lo < st {
         let w = sb.min(st - lo);
-        let mut draws = vec![T::ZERO; q * w * r];
-        let mut inv = vec![T::ZERO; w * r];
+        let mut draws = crate::alloc::filled(q * w * r, T::ZERO);
+        let mut inv = crate::alloc::filled(w * r, T::ZERO);
         draw_slices(
             y,
             g,
@@ -354,7 +354,7 @@ pub fn bootstrap<T: Real>(
             &mut draws,
         );
         // Each task keeps its draws and its results side by side.
-        let mut ends = vec![T::ZERO; q * w * 4];
+        let mut ends = crate::alloc::filled(q * w * 4, T::ZERO);
         let draws_ro: &[T] = &draws;
         par::for_each_chunk(&mut ends, 4, |t, part| {
             let mut mine = draws_ro[t * r..(t + 1) * r].to_vec();
@@ -406,7 +406,7 @@ pub fn draws_of<T: Real>(
         return 1;
     }
     let mut own = counts.to_vec();
-    let mut inv = vec![T::ZERO; st * r];
+    let mut inv = crate::alloc::filled(st * r, T::ZERO);
     let mean = means(y, g);
     draw_slices(
         y,

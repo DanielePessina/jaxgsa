@@ -63,7 +63,7 @@ const TILE: usize = 256;
 
 /// A provisional centre for each slice: the mean of up to 64 evenly spaced A outputs.
 pub fn centres<T: Real>(y: &[T], g: Design) -> Vec<T> {
-    let mut c = vec![T::ZERO; g.st];
+    let mut c = crate::alloc::filled(g.st, T::ZERO);
     let take = g.n.min(64);
     let take_t = T::usz(take);
     for i in 0..take {
@@ -79,9 +79,9 @@ pub fn centres<T: Real>(y: &[T], g: Design) -> Vec<T> {
 fn sum_one<T: Real>(y: &[T], g: Design, g0: usize, g1: usize, c: T, acc: &mut [T]) {
     let d = g.d;
     let step = g.step();
-    let mut sum = vec![T::ZERO; d];
-    let mut cross = vec![T::ZERO; d];
-    let mut square = vec![T::ZERO; d];
+    let mut sum = crate::alloc::filled(d, T::ZERO);
+    let mut cross = crate::alloc::filled(d, T::ZERO);
+    let mut square = crate::alloc::filled(d, T::ZERO);
     let mut sa = T::ZERO;
     let mut sb = T::ZERO;
     let mut sq = T::ZERO;
@@ -211,7 +211,7 @@ fn sum_groups<T: Real>(y: &[T], g: Design, g0: usize, g1: usize, c: &[T], acc: &
 pub fn sums<T: Real>(y: &[T], g: Design, c: &[T]) -> Vec<T> {
     let len = g.sums() * g.st;
     let tasks = g.n.min((y.len() / GRAIN).clamp(1, MAX_TASKS));
-    let mut acc = vec![T::ZERO; tasks * len];
+    let mut acc = crate::alloc::filled(tasks * len, T::ZERO);
     if tasks == 1 {
         sum_groups(y, g, 0, g.n, c, &mut acc);
         return acc;
@@ -219,7 +219,7 @@ pub fn sums<T: Real>(y: &[T], g: Design, c: &[T]) -> Vec<T> {
     par::for_each_chunk(&mut acc, len, |t, part| {
         sum_groups(y, g, g.n * t / tasks, g.n * (t + 1) / tasks, c, part);
     });
-    let mut total = vec![T::ZERO; len];
+    let mut total = crate::alloc::filled(len, T::ZERO);
     for t in 0..tasks {
         for i in 0..len {
             total[i] = total[i] + acc[t * len + i];

@@ -21,14 +21,14 @@ struct Extent<T> {
 
 fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
     let mut e = Extent {
-        low: vec![T::INF; m],
-        high: vec![T::NEG_INF; m],
-        most: vec![T::ZERO; m],
-        nans: vec![T::ZERO; m],
-        sum: vec![T::ZERO; m],
+        low: crate::alloc::filled(m, T::INF),
+        high: crate::alloc::filled(m, T::NEG_INF),
+        most: crate::alloc::filled(m, T::ZERO),
+        nans: crate::alloc::filled(m, T::ZERO),
+        sum: crate::alloc::filled(m, T::ZERO),
         bad: Vec::new(),
     };
-    let mut run = vec![T::ZERO; m];
+    let mut run = crate::alloc::filled(m, T::ZERO);
     let rows = y.len() / m;
     for i in 0..rows {
         let x = &y[i * m..(i + 1) * m];
@@ -67,8 +67,8 @@ fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
 
 /// Per column, the sum of `y - mean` and then, from place `m` on, the sum of its square.
 fn spread_of<T: Real>(y: &[T], m: usize, mean: &[T]) -> Vec<T> {
-    let mut sum = vec![T::ZERO; 2 * m];
-    let mut run = vec![T::ZERO; 2 * m];
+    let mut sum = crate::alloc::filled(2 * m, T::ZERO);
+    let mut run = crate::alloc::filled(2 * m, T::ZERO);
     let rows = y.len() / m;
     for i in 0..rows {
         let x = &y[i * m..(i + 1) * m];
@@ -109,7 +109,7 @@ pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
         let end = (a + per).min(n);
         extent_of(&y[a * m..end * m], m, a)
     });
-    let mut mean = vec![T::ZERO; m];
+    let mut mean = crate::alloc::filled(m, T::ZERO);
     for s in 0..m {
         let mut low = T::INF;
         let mut high = T::NEG_INF;

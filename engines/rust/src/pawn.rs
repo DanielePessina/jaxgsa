@@ -58,11 +58,11 @@ struct Draw {
 
 fn draw_of(rows: &[i32], class: &[i32], d: usize, wide: usize) -> Draw {
     let n = rows.len();
-    let mut counts = vec![0; n];
+    let mut counts = crate::alloc::filled(n, 0);
     for &i in rows {
         counts[i as usize] += 1;
     }
-    let mut sizes = vec![0; d * wide];
+    let mut sizes = crate::alloc::filled(d * wide, 0);
     for (own, by_input) in sizes.chunks_exact_mut(wide).zip(class.chunks_exact(n)) {
         for (&c, &count) in by_input.iter().zip(&counts) {
             own[c as usize] += count;
@@ -143,8 +143,8 @@ fn summary(x: &mut [f64], statistic: u64) -> f64 {
 fn pawn_indices(ladder: &Ladder, draw: &Draw, wide: usize, statistic: u64, out: &mut [f64]) {
     let n = ladder.rows.len();
     let counts: Vec<i64> = ladder.rows.iter().map(|&i| draw.counts[i]).collect();
-    let mut below = vec![0; wide];
-    let mut most = vec![0; wide];
+    let mut below = crate::alloc::filled(wide, 0);
+    let mut most = crate::alloc::filled(wide, 0);
     let mut valid = Vec::new();
     let inputs = ladder
         .class

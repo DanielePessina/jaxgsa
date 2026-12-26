@@ -6,7 +6,7 @@ use crate::par;
 /// The place of each value of column `k` among its different values. NaN is the last.
 fn dense_ranks(x: &[f64], n: usize, d: usize, k: usize) -> Vec<u32> {
     let sorted = sorted_places((0..n).map(|i| x[i * d + k]));
-    let mut ranks = vec![0; n];
+    let mut ranks = crate::alloc::filled(n, 0);
     let mut rank = 0u32;
     let mut before = sorted[0].0;
     for (v, i) in sorted {
@@ -62,8 +62,8 @@ pub fn classes(x: &[f64], n: usize, rows: &[i32], m: usize, width: usize, out: &
     let inputs: Vec<usize> = (0..d).collect();
     let ranks = par::map(&inputs, |&k| dense_ranks(x, n, d, k));
     par::for_each_chunk(out, span, |t, part| {
-        let mut start = vec![0; n + 1];
-        let mut order = vec![0; n];
+        let mut start = crate::alloc::filled(n + 1, 0);
+        let mut order = crate::alloc::filled(n, 0);
         let own = &rows[t * n..(t + 1) * n];
         for (ranks, by_input) in ranks.iter().zip(part.chunks_exact_mut(m * width)) {
             order_rows(own, ranks, &mut start, &mut order);

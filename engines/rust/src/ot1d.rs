@@ -61,18 +61,18 @@ struct Resample {
 /// `members`, `(d, m, wide)`, holds the rows of each class and `counts`, `(d, m)`, how many there
 /// are. None when the classes of an input do not hold each drawn row as often as it was drawn.
 fn resample_of(rows: &[i32], members: &[i32], counts: &[i32], g: Split) -> Option<Resample> {
-    let mut start = vec![0; g.n + 1];
+    let mut start = crate::alloc::filled(g.n + 1, 0);
     for &i in rows {
         start[i as usize + 1] += 1;
     }
     for i in 0..g.n {
         start[i + 1] += start[i];
     }
-    let mut class = vec![0; g.d * g.n];
+    let mut class = crate::alloc::filled(g.d * g.n, 0);
     let size: Vec<usize> = counts.iter().map(|&c| c as usize).collect();
     let mut sizes = Vec::new();
-    let mut kind = vec![0; size.len()];
-    let mut next = vec![0; g.n];
+    let mut kind = crate::alloc::filled(size.len(), 0);
+    let mut next = crate::alloc::filled(g.n, 0);
     for j in 0..g.d {
         next.copy_from_slice(&start[..g.n]);
         for c in 0..g.m {
@@ -124,13 +124,13 @@ struct Room {
 impl Room {
     fn new(g: Split) -> Self {
         Self {
-            value: vec![0.0; g.n],
-            place: vec![0; g.n],
+            value: crate::alloc::filled(g.n, 0.0),
+            place: crate::alloc::filled(g.n, 0),
             centre: Vec::new(),
             first: Vec::new(),
             spread: Vec::new(),
-            member: vec![0.0; g.d * g.n],
-            next: vec![0; g.d * g.m],
+            member: crate::alloc::filled(g.d * g.n, 0.0),
+            next: crate::alloc::filled(g.d * g.m, 0),
         }
     }
 }

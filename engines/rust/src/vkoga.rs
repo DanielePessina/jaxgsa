@@ -149,7 +149,7 @@ fn pick_block(
 ) -> (usize, bool) {
     let (n, m, q) = (g.n, basis.m, list.len());
     // The shortlist's part of the basis, with room for the new functions.
-    let mut u = vec![0.0; (m + room) * q];
+    let mut u = crate::alloc::filled((m + room) * q, 0.0);
     for (to, row) in u.chunks_exact_mut(q).zip(basis.v.chunks_exact(n)).take(m) {
         for (to, &i) in to.iter_mut().zip(list) {
             *to = row[i];
@@ -161,8 +161,8 @@ fn pick_block(
             .collect();
     let mut left: Vec<f64> = list.iter().map(|&i| points.power[i]).collect();
     let mut sums: Vec<f64> = list.iter().map(|&i| points.used[i]).collect();
-    let mut live = vec![true; q];
-    let mut column = vec![0.0; q];
+    let mut live = crate::alloc::filled(q, true);
+    let mut column = crate::alloc::filled(q, 0.0);
     for (b, lower) in lower.chunks_exact_mut(m + room).enumerate() {
         let mut best = None;
         for j in 0..q {
@@ -245,7 +245,7 @@ fn extend(
             NO_TRANS, NO_TRANS, b, n, m, -1.0, lower, wide, v, n, 1.0, fresh, n,
         );
     }
-    let mut l = vec![0.0; b * b];
+    let mut l = crate::alloc::filled(b * b, 0.0);
     for j in 0..b {
         l[j * b..j * b + j + 1].copy_from_slice(&lower[j * wide + m..j * wide + m + j + 1]);
     }
@@ -290,24 +290,30 @@ fn greedy(g: &Data, rule: Rule) -> Basis {
         return basis;
     }
     // Only an output of zeros has a relative residual of 0 before the first centre.
-    let Some(mut w) = norms.iter().position(|&v| v > 0.0) else {
-        return basis;
+    let mut w = norms.iter().position(|&v| v > 0.0).unwrap_or(0);
+    let worst = if norms.iter().any(|&v| v > 0.0) {
+        1.0
+    } else {
+        0.0
     };
-    if rule.tol_residual.is_nan() || rule.tol_residual >= 1.0 {
+    if !matches!(
+        worst.partial_cmp(&rule.tol_residual),
+        Some(std::cmp::Ordering::Greater)
+    ) {
         return basis;
     }
     let scale: Vec<f64> = norms
         .iter()
         .map(|&v| if v > 0.0 { v } else { 1.0 })
         .collect();
-    basis.v = vec![0.0; cap * n];
-    basis.c = vec![0.0; cap * s];
+    basis.v = crate::alloc::filled(cap * n, 0.0);
+    basis.c = crate::alloc::filled(cap * s, 0.0);
     // The residual of the slice `w`.
     let mut r = g.y[w * n..w * n + nt].to_vec();
     let mut points = Points {
-        used: vec![0.0; nt],
-        power: vec![1.0; nt],
-        open: vec![true; nt],
+        used: crate::alloc::filled(nt, 0.0),
+        power: crate::alloc::filled(nt, 1.0),
+        open: crate::alloc::filled(nt, true),
     };
     while basis.m < cap {
         let m = basis.m;
@@ -317,7 +323,7 @@ fn greedy(g: &Data, rule: Rule) -> Basis {
         }
         let room = PICKS.min(cap - m);
         let wide = m + room;
-        let mut lower = vec![0.0; room * wide];
+        let mut lower = crate::alloc::filled(room * wide, 0.0);
         let (b, last) = pick_block(
             g,
             rule,
@@ -365,8 +371,8 @@ fn greedy(g: &Data, rule: Rule) -> Basis {
 /// `V V'` over the training points, lower triangle, and `V Y'`, `(m, s)`.
 fn normal_matrices(g: &Data, basis: &Basis) -> (Vec<f64>, Vec<f64>) {
     let (m, n, s) = (basis.m, g.n, g.s);
-    let mut a = vec![0.0; m * m];
-    let mut rhs = vec![0.0; m * s];
+    let mut a = crate::alloc::filled(m * m, 0.0);
+    let mut rhs = crate::alloc::filled(m * s, 0.0);
     gram(NO_TRANS, m, g.train, 1.0, &basis.v, n, 0.0, &mut a, m);
     multiply(
         NO_TRANS, TRANS, m, s, g.train, 1.0, &basis.v, n, g.y, n, 0.0, &mut rhs, s,
@@ -412,9 +418,9 @@ fn fold_errors(g: &Data, rule: Rule, ridges: &[f64], out: &mut [f64]) {
         return;
     }
     let (a, rhs) = normal_matrices(g, &basis);
-    let mut l = vec![0.0; m * m];
-    let mut beta = vec![0.0; m * s];
-    let mut error = vec![0.0; held * s];
+    let mut l = crate::alloc::filled(m * m, 0.0);
+    let mut beta = crate::alloc::filled(m * s, 0.0);
+    let mut error = crate::alloc::filled(held * s, 0.0);
     for (&ridge, out) in ridges.iter().zip(out.chunks_exact_mut(s)) {
         if !ridge_solve((&a, &rhs), (m, s), ridge, &mut l, &mut beta) {
             out.fill(f64::NAN);
@@ -555,7 +561,7 @@ pub fn vkoga_fit(
         *to = i as i32;
     }
     let (a, rhs) = normal_matrices(&g, &basis);
-    let mut l = vec![0.0; m * m];
+    let mut l = crate::alloc::filled(m * m, 0.0);
     let own = &mut coef[..m * s];
     if !ridge_solve((&a, &rhs), (m, s), ridge, &mut l, own) {
         coef.fill(f64::NAN);
@@ -607,8 +613,8 @@ pub fn vkoga_eval(
     let blocks = (EVAL_ROWS / group).max(1);
     let evaluate = |t: usize, part: &mut [f64]| {
         let have = part.len() / s;
-        let mut k = vec![0.0; have * m];
-        let mut one = vec![0.0; m];
+        let mut k = crate::alloc::filled(have * m, 0.0);
+        let mut one = crate::alloc::filled(m, 0.0);
         let points = u[t * blocks * group * d..].chunks_exact(d);
         for (i, point) in points.take(have * group).enumerate() {
             let sums = &mut k[i / group * m..(i / group + 1) * m];

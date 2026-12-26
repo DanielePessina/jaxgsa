@@ -22,7 +22,7 @@ struct Order {
 fn order_of(x: &[f64]) -> Order {
     let sorted = sorted_places(x.iter().copied());
     let mut rows = Vec::with_capacity(x.len());
-    let mut group = vec![0; x.len()];
+    let mut group = crate::alloc::filled(x.len(), 0);
     let mut last = 0;
     let mut before = sorted[0].0;
     for (v, i) in sorted {
@@ -83,12 +83,12 @@ fn suborder(
 /// The orders of all inputs in the rows `drawn`, `(d, m + 1)`; the last column means nothing.
 fn suborders(orders: &[Order], drawn: &[i32], n: usize) -> Vec<usize> {
     let wide = drawn.len() + 1;
-    let mut kept = vec![0; n];
+    let mut kept = crate::alloc::filled(n, 0);
     for &i in drawn {
         kept[i as usize] = 1;
     }
     let mut next = Vec::new();
-    let mut all = vec![0; orders.len() * wide];
+    let mut all = crate::alloc::filled(orders.len() * wide, 0);
     for (order, out) in orders.iter().zip(all.chunks_exact_mut(wide)) {
         suborder(order, drawn, &kept, &mut next, out);
     }
@@ -122,8 +122,8 @@ struct Room {
 impl Room {
     fn new(n: usize, m: usize) -> Self {
         Self {
-            centred: vec![0.0; n],
-            row: vec![0.0; m],
+            centred: crate::alloc::filled(n, 0.0),
+            row: crate::alloc::filled(m, 0.0),
         }
     }
 }

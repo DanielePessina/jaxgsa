@@ -2,18 +2,6 @@
 
 use crate::real::Real;
 
-/// `to = value`.
-#[inline]
-pub fn fill<T: Real>(to: &mut [T], value: T) {
-    to.fill(value);
-}
-
-/// `to = from` for the common length.
-#[inline]
-pub fn copy<T: Real>(from: &[T], to: &mut [T]) {
-    to.copy_from_slice(from);
-}
-
 /// `acc += x - c`.
 #[inline]
 pub fn add_centred<T: Real>(acc: &mut [T], x: &[T], c: &[T]) {

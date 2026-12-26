@@ -473,7 +473,7 @@ pub fn eigen<T: Real>(a: &mut [T], p: usize, w: &mut [T], work: &mut [T]) -> boo
 
 /// Replaces the `p` columns of length `n` in the rows of `a`, `(p, n)`, by their QR factorization.
 pub fn householder<T: Real>(a: &mut [T], p: usize, n: usize, tau: &mut [T]) -> bool {
-    let mut work = vec![T::ZERO; p * QR_BLOCK];
+    let mut work = crate::alloc::filled(p * QR_BLOCK, T::ZERO);
     let rows = [n as i32];
     let cols = [p as i32];
     let len = [work.len() as i32];
@@ -505,7 +505,7 @@ pub fn apply_householder<T: Real>(
 ) -> bool {
     let side = [76u8];
     let trans = [84u8];
-    let mut work = vec![T::ZERO; m * QR_BLOCK + 65 * QR_BLOCK];
+    let mut work = crate::alloc::filled(m * QR_BLOCK + 65 * QR_BLOCK, T::ZERO);
     let rows = [n as i32];
     let cols = [m as i32];
     let k = [p as i32];
@@ -533,7 +533,7 @@ pub fn apply_householder<T: Real>(
 
 /// Replaces the result of [`householder`] by the first `p` columns of `Q`, in the rows of `a`.
 pub fn form_householder<T: Real>(a: &mut [T], p: usize, n: usize, tau: &[T]) -> bool {
-    let mut work = vec![T::ZERO; p * QR_BLOCK];
+    let mut work = crate::alloc::filled(p * QR_BLOCK, T::ZERO);
     let rows = [n as i32];
     let cols = [p as i32];
     let len = [work.len() as i32];

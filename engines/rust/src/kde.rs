@@ -125,11 +125,11 @@ impl<T: Density> Scratch<T> {
     pub fn new(samples: usize, points: usize) -> Self {
         let n = samples.next_multiple_of(TOGETHER * T::LANES);
         Scratch {
-            z: vec![T::ZERO; n],
-            power: vec![T::ZERO; n],
-            ratio: vec![T::ZERO; n],
-            lanes: vec![T::ZERO; points * T::LANES],
-            table: vec![T::ZERO; points],
+            z: crate::alloc::filled(n, T::ZERO),
+            power: crate::alloc::filled(n, T::ZERO),
+            ratio: crate::alloc::filled(n, T::ZERO),
+            lanes: crate::alloc::filled(points * T::LANES, T::ZERO),
+            table: crate::alloc::filled(points, T::ZERO),
         }
     }
 }

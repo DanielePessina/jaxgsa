@@ -64,44 +64,42 @@ struct Fitter {
     rhs: Vec<f64>,
     total: Vec<f64>,
     ht: Vec<f64>,
-    bx: Vec<f64>,
 }
 
 fn fitter(g: &Hdmr) -> Fitter {
     Fitter {
-        count: vec![0.0; g.n],
-        a: vec![0.0; HDMR_ROWS * g.q],
-        b: vec![0.0; HDMR_ROWS * g.m],
-        colsum: vec![0.0; g.q],
-        low: vec![0.0; g.m],
-        high: vec![0.0; g.m],
-        scale: vec![0.0; g.m],
-        mean: vec![0.0; g.m],
-        shift: vec![0.0; g.m],
-        v: vec![0.0; g.m],
-        h: vec![0.0; g.q * g.q],
-        z: vec![0.0; g.q * g.m],
-        g1: vec![0.0; g.p * g.p],
-        factor: vec![0.0; g.d * g.m1 * g.m1],
-        c1: vec![0.0; g.p * g.m],
-        r1: vec![0.0; g.p * g.m],
-        c: vec![0.0; g.p],
-        r: vec![0.0; g.p],
-        step: vec![0.0; g.m1],
-        energy: vec![0.0; g.d],
-        vectors: vec![0.0; g.p * g.p],
-        values: vec![0.0; g.p],
-        work: vec![0.0; 34 * g.p],
-        e: vec![0.0; g.k * g.p],
-        at: vec![0.0; g.k * g.p],
-        gt: vec![0.0; g.k * g.k],
-        blocks: vec![0.0; g.k * g.m2],
-        lam: vec![0.0; g.pairs],
-        x: vec![0.0; g.k * g.m],
-        rhs: vec![0.0; g.k * g.m],
-        total: vec![0.0; g.q * g.m],
-        ht: vec![0.0; g.q * g.m],
-        bx: vec![0.0; g.m2 * g.m],
+        count: crate::alloc::filled(g.n, 0.0),
+        a: crate::alloc::filled(HDMR_ROWS * g.q, 0.0),
+        b: crate::alloc::filled(HDMR_ROWS * g.m, 0.0),
+        colsum: crate::alloc::filled(g.q, 0.0),
+        low: crate::alloc::filled(g.m, 0.0),
+        high: crate::alloc::filled(g.m, 0.0),
+        scale: crate::alloc::filled(g.m, 0.0),
+        mean: crate::alloc::filled(g.m, 0.0),
+        shift: crate::alloc::filled(g.m, 0.0),
+        v: crate::alloc::filled(g.m, 0.0),
+        h: crate::alloc::filled(g.q * g.q, 0.0),
+        z: crate::alloc::filled(g.q * g.m, 0.0),
+        g1: crate::alloc::filled(g.p * g.p, 0.0),
+        factor: crate::alloc::filled(g.d * g.m1 * g.m1, 0.0),
+        c1: crate::alloc::filled(g.p * g.m, 0.0),
+        r1: crate::alloc::filled(g.p * g.m, 0.0),
+        c: crate::alloc::filled(g.p, 0.0),
+        r: crate::alloc::filled(g.p, 0.0),
+        step: crate::alloc::filled(g.m1, 0.0),
+        energy: crate::alloc::filled(g.d, 0.0),
+        vectors: crate::alloc::filled(g.p * g.p, 0.0),
+        values: crate::alloc::filled(g.p, 0.0),
+        work: crate::alloc::filled(34 * g.p, 0.0),
+        e: crate::alloc::filled(g.k * g.p, 0.0),
+        at: crate::alloc::filled(g.k * g.p, 0.0),
+        gt: crate::alloc::filled(g.k * g.k, 0.0),
+        blocks: crate::alloc::filled(g.k * g.m2, 0.0),
+        lam: crate::alloc::filled(g.pairs, 0.0),
+        x: crate::alloc::filled(g.k * g.m, 0.0),
+        rhs: crate::alloc::filled(g.k * g.m, 0.0),
+        total: crate::alloc::filled(g.q * g.m, 0.0),
+        ht: crate::alloc::filled(g.q * g.m, 0.0),
     }
 }
 
@@ -395,7 +393,7 @@ fn solve_pairs(g: &Hdmr, w: &mut Fitter) -> bool {
     let (p, k, m, m2) = (g.p, g.k, g.m, g.m2);
     let ridge = g.ridge.max_num(ROOT_EPS);
     let mut most = 0.0f64;
-    let mut own = vec![0.0f64; g.pairs];
+    let mut own = crate::alloc::filled(g.pairs, 0.0f64);
     for j in 0..g.pairs {
         let at = j * m2;
         let mut raw = 0.0f64;
@@ -514,7 +512,7 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     }
     // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
     symmetric_product(&w.h, g.q, &w.total, m, &mut w.ht);
-    let mut mean = vec![0.0f64; m];
+    let mut mean = crate::alloc::filled(m, 0.0f64);
     for i in 0..g.q {
         take(&w.total[i * m..(i + 1) * m], -w.colsum[i] / n, &mut mean);
     }
@@ -523,8 +521,8 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     }
     // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column
     // sums.
-    let mut pair_h = vec![0.0f64; k * m];
-    let mut sums = vec![0.0f64; k];
+    let mut pair_h = crate::alloc::filled(k * m, 0.0f64);
+    let mut sums = crate::alloc::filled(k, 0.0f64);
     if k > 0 {
         pair_h.copy_from_slice(&w.ht[pm..pm + k * m]);
         multiply(
@@ -548,9 +546,9 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
         );
     }
 
-    let mut own = vec![0.0f64; m];
-    let mut all = vec![0.0f64; m];
-    let mut bx = vec![0.0f64; m2 * m];
+    let mut own = crate::alloc::filled(m, 0.0f64);
+    let mut all = crate::alloc::filled(m, 0.0f64);
+    let mut bx = crate::alloc::filled(m2 * m, 0.0f64);
     for t in 0..terms {
         own.fill(0.0);
         all.fill(0.0);
@@ -777,8 +775,8 @@ fn ridge_loss(
 ) -> bool {
     let m = out.len();
     let mut vectors = block.to_vec();
-    let mut values = vec![0.0f64; q];
-    let mut work = vec![0.0f64; 34 * q];
+    let mut values = crate::alloc::filled(q, 0.0f64);
+    let mut work = crate::alloc::filled(34 * q, 0.0f64);
     let mut scale = 0.0f64;
     for i in 0..q {
         scale += block[i * (q + 1)] / q as f64;
@@ -788,7 +786,7 @@ fn ridge_loss(
     }
     let mut first = 0.0f64;
     let mut second = 0.0f64;
-    let mut along = vec![0.0f64; m];
+    let mut along = crate::alloc::filled(m, 0.0f64);
     for i in 0..q {
         if !matches!(
             values[i].partial_cmp(&floor),
@@ -835,9 +833,9 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
         *value = value.max_num(0.0) / free.max_num(1.0);
     }
     for t in 0..terms {
-        let mut lost = vec![0.0f64; m];
+        let mut lost = crate::alloc::filled(m, 0.0f64);
         if t < g.d {
-            let mut block = vec![0.0f64; m1 * m1];
+            let mut block = crate::alloc::filled(m1 * m1, 0.0f64);
             let mut trace = 0.0f64;
             for f in 0..m1 {
                 let from = (t * m1 + f) * p + t * m1;
@@ -888,9 +886,9 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
 fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     let (p, m, m1, m2) = (g.p, g.m, g.m1, g.m2);
     let terms = g.d + g.pairs;
-    let mut cross = vec![0.0f64; m];
-    let mut own = vec![0.0f64; m];
-    let mut bx = vec![0.0f64; m2 * m];
+    let mut cross = crate::alloc::filled(m, 0.0f64);
+    let mut own = crate::alloc::filled(m, 0.0f64);
+    let mut bx = crate::alloc::filled(m2 * m, 0.0f64);
     for t in 0..terms {
         cross.fill(0.0);
         own.fill(0.0);
@@ -961,9 +959,9 @@ fn by_function(c: &[f64], g: &Hdmr, to: &mut [f64]) {
 /// what the first-order terms leave and of what all terms leave.
 fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, sums: &mut [f64]) {
     let (n, m, p, q) = (g.n, g.m, g.p, g.q);
-    let mut c1 = vec![0.0f64; p * m];
+    let mut c1 = crate::alloc::filled(p * m, 0.0f64);
     by_function(&w.c1, g, &mut c1);
-    let mut left = vec![0.0f64; HDMR_ROWS * m];
+    let mut left = crate::alloc::filled(HDMR_ROWS * m, 0.0f64);
     sums.fill(0.0);
     let mut i = 0usize;
     while i < n {

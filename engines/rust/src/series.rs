@@ -70,7 +70,7 @@ pub struct Held<T> {
 /// Makes `v` at least `len` long, and returns that part. Its old numbers may be lost.
 fn make_room<T: Density>(v: &mut Vec<T>, len: usize) -> &mut [T] {
     if v.len() < len {
-        *v = vec![T::ZERO; len];
+        *v = crate::alloc::filled(len, T::ZERO);
     }
     &mut v[..len]
 }
@@ -80,13 +80,13 @@ impl<T: Density> Held<T> {
         Held {
             at: Vec::new(),
             weight: Vec::new(),
-            seen: vec![0; n],
-            x: vec![T::ZERO; n],
+            seen: crate::alloc::filled(n, 0),
+            x: crate::alloc::filled(n, T::ZERO),
             powers: Vec::new(),
             table: Vec::new(),
             sum: Vec::new(),
             panel: Vec::new(),
-            factor: vec![T::ZERO; TERMS],
+            factor: crate::alloc::filled(TERMS, T::ZERO),
             direct: Scratch::new(n, points),
         }
     }
@@ -140,7 +140,7 @@ impl<T: Density> Held<T> {
     /// `columns`: two numbers per column for each resample. They are 0 when nothing is shared.
     pub fn power_sums(&mut self, columns: &[&[T]], reps: usize) -> Vec<T> {
         let wide = 2 * columns.len();
-        let mut out = vec![T::ZERO; wide * reps];
+        let mut out = crate::alloc::filled(wide * reps, T::ZERO);
         let p = self.at.len();
         if p == 0 {
             return out;

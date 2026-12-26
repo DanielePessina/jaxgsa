@@ -145,10 +145,10 @@ impl Room {
     fn new(t: &Spectrum) -> Self {
         let sums = (t.split / 2 + 1) * (t.n / t.split);
         Self {
-            y: vec![ZERO; t.n],
-            column: vec![ZERO; t.split],
-            re: vec![ZERO; sums],
-            im: vec![ZERO; sums],
+            y: crate::alloc::filled(t.n, ZERO),
+            column: crate::alloc::filled(t.split, ZERO),
+            re: crate::alloc::filled(sums, ZERO),
+            im: crate::alloc::filled(sums, ZERO),
         }
     }
 }

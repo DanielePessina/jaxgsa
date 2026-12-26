@@ -4,7 +4,7 @@ This folder is a port of the Blood kernels of `engine="blood"` to Rust. It expor
 (`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so the Python and TypeScript glue stays the
 same.
 
-Status: work in progress, branch `feat/rust-engine`. Ported:
+Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
 
 - Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
 - PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
@@ -18,7 +18,6 @@ Status: work in progress, branch `feat/rust-engine`. Ported:
 - VKOGA: `vkoga_cv`, `vkoga_fit` and `vkoga_eval`.
 - Optimal transport: `ot` and `ot1d`.
 - Shared: `classes` and `bins`.
-
 
 ## Build and test
 
@@ -39,6 +38,7 @@ wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its fo
 |---|---|
 | `src/real.rs` | The scalar trait (`f32`/`f64`), with the constants each precision uses |
 | `src/blas.rs` | The BLAS and LAPACK calls: Accelerate on macOS, OpenBLAS on Linux |
+| `src/alloc.rs` | Fallible allocations for user-sized buffers |
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
 | `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
 | `src/rows.rs` | Row loops, sums and squared sums |

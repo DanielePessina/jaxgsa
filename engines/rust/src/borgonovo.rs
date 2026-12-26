@@ -232,10 +232,10 @@ struct Room<T> {
 impl<T: Density> Room<T> {
     fn new(g: &Delta<T>, reps: usize) -> Self {
         Room {
-            h: vec![T::ZERO; reps],
-            mean: vec![T::ZERO; reps],
-            var: vec![T::ZERO; reps],
-            curves: vec![T::ZERO; reps * g.points],
+            h: crate::alloc::filled(reps, T::ZERO),
+            mean: crate::alloc::filled(reps, T::ZERO),
+            var: crate::alloc::filled(reps, T::ZERO),
+            curves: crate::alloc::filled(reps * g.points, T::ZERO),
             held: Held::new(g.n, g.points),
         }
     }
@@ -448,7 +448,7 @@ impl<T: Density> Job<'_, T> {
             rows: self.rows,
             stride: g.n,
             first: low * g.n,
-            sizes: &vec![g.n; now],
+            sizes: &crate::alloc::filled(now, g.n),
         };
         let mut room = Room::new(g, now);
         room.held.hold(members);
@@ -475,7 +475,7 @@ impl<T: Density> Job<'_, T> {
         let now = plan.reps.min(g.reps - low);
         let mut room = Room::new(g, now);
         let x = values(&columns);
-        let mut sizes = vec![0; now];
+        let mut sizes = crate::alloc::filled(now, 0);
         for k in 0..input.classes {
             for (r, size) in sizes.iter_mut().enumerate() {
                 *size = self.counts[input.counts + (low + r) * input.counts_stride + k] as usize;
@@ -575,15 +575,15 @@ pub fn borgonovo<T: Density>(
     };
     out.fill(T::ZERO);
     let span = COLUMN + g.n;
-    let mut columns = vec![T::ZERO; g.cols * span];
+    let mut columns = crate::alloc::filled(g.cols * span, T::ZERO);
     let few = (LOAD / g.n).max(1);
     par::for_each_chunk(&mut columns, few * span, |t, part| {
         for (i, column) in part.chunks_exact_mut(span).enumerate() {
             load_column(y, g.cols, t * few + i, column);
         }
     });
-    let mut whole = vec![T::ZERO; whole_len];
-    let mut parts = vec![T::ZERO; parts_len];
+    let mut whole = crate::alloc::filled(whole_len, T::ZERO);
+    let mut parts = crate::alloc::filled(parts_len, T::ZERO);
     let job = Job {
         g,
         plan,

@@ -91,7 +91,7 @@ fn measures_of(x: &mut [f64], least: f64) -> (f64, f64, f64) {
 /// For the matrix product: per column of effects its distance from the mean, its size and the
 /// square of the distance, one row of `r` each. Writes the means.
 fn effect_features(e: &[f64], r: usize, centre: &mut [f64]) -> Vec<f64> {
-    let mut f = vec![0.0f64; 3 * e.len()];
+    let mut f = crate::alloc::filled(3 * e.len(), 0.0f64);
     for c in 0..centre.len() {
         let x = &e[c * r..(c + 1) * r];
         centre[c] = sum_of(x) / r as f64;
@@ -153,7 +153,7 @@ pub fn morris(
         let len = block.min(b - first);
         let drawn = &rows[first * r..(first + len) * r];
         let product = len >= PRODUCT;
-        let mut counts = vec![0.0f64; if product { len * r } else { 0 }];
+        let mut counts = crate::alloc::filled(if product { len * r } else { 0 }, 0.0f64);
         if product {
             par::for_each_chunk(&mut counts, r, |a, row| {
                 for &idx in &drawn[a * r..(a + 1) * r] {
@@ -163,14 +163,14 @@ pub fn morris(
         }
         par::for_each_chunk(out, wide * 3 * b, |task, part| {
             let w = part.len() / (3 * b);
-            let mut e = vec![0.0f64; w * r];
+            let mut e = crate::alloc::filled(w * r, 0.0f64);
             load_effects(y, after, before, delta, factor, d, task * wide, &mut e);
-            let mut back = vec![1.0f64; w];
+            let mut back = crate::alloc::filled(w, 1.0f64);
             for c in 0..w {
                 back[c] = shrink_effects(&mut e[c * r..(c + 1) * r]);
             }
-            let mut centre = vec![f64::NAN; w];
-            let mut sums = vec![0.0f64; if product { len * 3 * w } else { 0 }];
+            let mut centre = crate::alloc::filled(w, f64::NAN);
+            let mut sums = crate::alloc::filled(if product { len * 3 * w } else { 0 }, 0.0f64);
             if product {
                 let f = effect_features(&e, r, &mut centre);
                 multiply(
@@ -189,7 +189,7 @@ pub fn morris(
                     3 * w,
                 );
             }
-            let mut own = vec![0.0f64; r];
+            let mut own = crate::alloc::filled(r, 0.0f64);
             for c in 0..w {
                 let effects = &e[c * r..(c + 1) * r];
                 for a in 0..len {

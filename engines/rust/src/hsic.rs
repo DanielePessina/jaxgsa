@@ -106,7 +106,7 @@ fn median_distance(x: &[f64]) -> f64 {
 /// Subtracts the mean of each column of `u`, whose rows have length `r`.
 fn centre_columns(u: &mut [f64], r: usize) {
     let n = (u.len() / r) as f64;
-    let mut mean = vec![0.0; r];
+    let mut mean = crate::alloc::filled(r, 0.0);
     // The second pass removes the rounding error of the first mean.
     for _ in 0..2 {
         mean.fill(0.0);
@@ -154,7 +154,7 @@ impl Kernel {
         column.sort_unstable_by(f64::total_cmp);
         // Two roots, because the product under one can be too small for a number.
         let c = 1.0 / ((2.0 * scale).sqrt() * median_distance(&column).sqrt());
-        let mut from = vec![0.0; n];
+        let mut from = crate::alloc::filled(n, 0.0);
         gaussians_less_one(x[0], x, c, &mut from);
         let mut left: Vec<f64> = from.iter().map(|&v| -2.0 * v).collect();
         let mut columns: Vec<f64> = Vec::with_capacity(cap * n);
@@ -203,7 +203,7 @@ impl Kernel {
         for v in &mut means {
             *v += base;
         }
-        let mut factor = vec![0.0; n * rank];
+        let mut factor = crate::alloc::filled(n * rank, 0.0);
         for (k, column) in columns.chunks_exact(n).enumerate() {
             let mean = sum_of(column) / n as f64;
             for (to, &v) in means.iter_mut().zip(column) {
@@ -251,7 +251,7 @@ impl Kernel {
     /// `n^2` times the HSIC of the kernel, that of `x`, with itself.
     fn own_score(&self, x: &[f64]) -> f64 {
         if self.dense {
-            let mut row = vec![0.0; x.len()];
+            let mut row = crate::alloc::filled(x.len(), 0.0);
             let mut total = 0.0;
             for (i, &v) in x.iter().enumerate() {
                 let shift = self.grand - self.means[i];
@@ -265,7 +265,7 @@ impl Kernel {
             return 0.0;
         }
         let u = &self.factor;
-        let mut g = vec![0.0; r * r];
+        let mut g = crate::alloc::filled(r * r, 0.0);
         multiply(
             TRANS,
             NO_TRANS,
@@ -310,7 +310,7 @@ impl Hsic<'_> {
                 let at = row(i) * r;
                 v.extend_from_slice(&own.factor[at..at + r]);
             }
-            let mut c = vec![0.0; rank * r];
+            let mut c = crate::alloc::filled(rank * r, 0.0);
             multiply(
                 TRANS, NO_TRANS, rank, r, self.n, 1.0, &self.all, rank, &v, r, 0.0, &mut c, r,
             );
@@ -331,8 +331,8 @@ impl Hsic<'_> {
     /// Adds the scores of the pairs of kernels without two factors, pair by pair. `y` and `means`
     /// are the values and the row means of the output's kernel `own`, in the order of the rows.
     fn add_dense(&self, y: &[f64], means: &[f64], own: &Kernel, out: &mut [f64]) {
-        let mut a = vec![0.0; self.n];
-        let mut b = vec![0.0; self.n];
+        let mut a = crate::alloc::filled(self.n, 0.0);
+        let mut b = crate::alloc::filled(self.n, 0.0);
         for i in 0..self.n {
             let (a, b) = (&mut a[..=i], &mut b[..=i]);
             centred_row(y, means, y[i], own.c, own.grand - means[i], a);
@@ -414,7 +414,7 @@ impl Hsic<'_> {
         let len = (d + 1) * m;
         let blocks = self.n.div_ceil(TILE);
         let tasks = (blocks * (blocks + 1) / 2).min(TASKS);
-        let mut parts = vec![0.0; tasks * len];
+        let mut parts = crate::alloc::filled(tasks * len, 0.0);
         par::for_each_chunk(&mut parts, len, |task, part| {
             let mut w = Tile::new(self.n.min(TILE), d, m);
             let tiles = (0..blocks).flat_map(|i| (0..=i).map(move |j| (i, j)));
@@ -422,7 +422,7 @@ impl Hsic<'_> {
                 self.add_tile(i * TILE, j * TILE, &mut w, part);
             }
         });
-        let mut out = vec![0.0; len];
+        let mut out = crate::alloc::filled(len, 0.0);
         for part in parts.chunks_exact(len) {
             for (to, &v) in out.iter_mut().zip(part) {
                 *to += v;
@@ -445,10 +445,10 @@ impl Tile {
     fn new(side: usize, d: usize, m: usize) -> Self {
         let size = side * side;
         Tile {
-            a: vec![0.0; d * size],
-            p: vec![0.0; (d + 1) * size],
-            q: vec![0.0; m * size],
-            back: vec![0.0; size],
+            a: crate::alloc::filled(d * size, 0.0),
+            p: crate::alloc::filled((d + 1) * size, 0.0),
+            q: crate::alloc::filled(m * size, 0.0),
+            back: crate::alloc::filled(size, 0.0),
         }
     }
 }
@@ -526,7 +526,7 @@ pub fn hsic(
         rank,
     };
     // Score 0 of an output is the observed one.
-    let mut scores = vec![0.0; scores_len];
+    let mut scores = crate::alloc::filled(scores_len, 0.0);
     par::for_each_chunk(&mut scores, d, |s, part| {
         let (t, k) = (s / (b + 1), s % (b + 1));
         if k == 0 {

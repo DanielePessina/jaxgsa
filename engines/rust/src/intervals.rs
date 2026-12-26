@@ -46,7 +46,7 @@ pub fn intervals<T: Real>(draws: &[T], r: usize, tail: T, normal: bool, out: &mu
     let per = (16384 / r).max(1);
     par::for_each_chunk(out, 4 * per, |t, part| {
         let w = part.len() / 4;
-        let mut own = vec![T::ZERO; r];
+        let mut own = crate::alloc::filled(r, T::ZERO);
         for j in 0..w {
             let col = t * per + j;
             let mut kept = 0usize;

@@ -59,7 +59,7 @@ fn ridge_of<T: Real>(ridge: T, r: &[T], p: usize) -> (T, T) {
 
 /// The smallest `R[j, j]^2` over the squared norm of column `j`. A zero column counts as `empty`.
 fn pivot_share<T: Real>(r: &[T], p: usize, empty: T) -> T {
-    let mut norm = vec![T::ZERO; p];
+    let mut norm = crate::alloc::filled(p, T::ZERO);
     for i in 0..p {
         for j in i..p {
             let v = r[i * p + j];
@@ -109,22 +109,22 @@ fn bench<T: Real>(g: &Fit<T>) -> Bench<T> {
     let pm = g.p * g.m;
     let dm = g.d * g.m;
     Bench {
-        count: vec![T::ZERO; g.n],
-        a: vec![T::ZERO; ROWS * g.p],
-        b: vec![T::ZERO; ROWS * g.m],
-        l: vec![T::ZERO; pp],
-        r: vec![T::ZERO; pp],
-        s: vec![T::ZERO; pp],
-        x: vec![T::ZERO; pp],
-        z: vec![T::ZERO; pm],
-        c: vec![T::ZERO; pm],
-        c2: vec![T::ZERO; pm],
-        total: vec![T::ZERO; g.m],
-        st: vec![T::ZERO; dm],
-        st2: vec![T::ZERO; dm],
-        same: vec![T::ZERO; g.m],
-        mean: vec![T::ZERO; g.m],
-        scale: vec![T::ZERO; g.m],
+        count: crate::alloc::filled(g.n, T::ZERO),
+        a: crate::alloc::filled(ROWS * g.p, T::ZERO),
+        b: crate::alloc::filled(ROWS * g.m, T::ZERO),
+        l: crate::alloc::filled(pp, T::ZERO),
+        r: crate::alloc::filled(pp, T::ZERO),
+        s: crate::alloc::filled(pp, T::ZERO),
+        x: crate::alloc::filled(pp, T::ZERO),
+        z: crate::alloc::filled(pm, T::ZERO),
+        c: crate::alloc::filled(pm, T::ZERO),
+        c2: crate::alloc::filled(pm, T::ZERO),
+        total: crate::alloc::filled(g.m, T::ZERO),
+        st: crate::alloc::filled(dm, T::ZERO),
+        st2: crate::alloc::filled(dm, T::ZERO),
+        same: crate::alloc::filled(g.m, T::ZERO),
+        mean: crate::alloc::filled(g.m, T::ZERO),
+        scale: crate::alloc::filled(g.m, T::ZERO),
     }
 }
 
@@ -133,22 +133,6 @@ fn bench<T: Real>(g: &Fit<T>) -> Bench<T> {
 fn copy_scaled<T: Real>(from: &[T], scale: T, to: &mut [T]) {
     for i in 0..to.len() {
         to[i] = scale * from[i];
-    }
-}
-
-/// `to -= by * from`.
-#[inline]
-fn take<T: Real>(from: &[T], by: T, to: &mut [T]) {
-    for i in 0..to.len() {
-        to[i] = to[i] - by * from[i];
-    }
-}
-
-/// `to += from`.
-#[inline]
-fn add_row<T: Real>(from: &[T], to: &mut [T]) {
-    for i in 0..to.len() {
-        to[i] = to[i] + from[i];
     }
 }
 
@@ -312,7 +296,7 @@ fn refine<T: Real>(q: &[T], y: &[T], g: &Fit<T>, w: &mut Bench<T>) {
 fn margin<T: Real>(p: usize, w: &mut Bench<T>) -> T {
     identity(p, &mut w.x);
     solve(LOWER, NO_TRANS, &w.l, p, &mut w.x, p);
-    let mut columns = vec![T::ZERO; p];
+    let mut columns = crate::alloc::filled(p, T::ZERO);
     let mut widest = T::ZERO;
     for i in 0..p {
         let mut across = T::ZERO;
@@ -614,7 +598,7 @@ pub fn basis<T: Real>(
     }
     let step = (16384 / p).max(1);
     par::for_each_chunk(phi, step * p, |t, part| {
-        let mut table = vec![T::ONE; d * q];
+        let mut table = crate::alloc::filled(d * q, T::ONE);
         for i in 0..part.len() / p {
             let row = t * step + i;
             for j in 0..d {
@@ -686,20 +670,20 @@ fn factor<T: Real>(
 
 /// Adds the ridge `lam` to the normal equations of `r c = z`, both replaced.
 fn fold_ridge<T: Real>(lam: T, p: usize, m: usize, r: &mut [T], z: &mut [T]) -> bool {
-    let mut a = vec![T::ZERO; p * 2 * p];
-    let mut b = vec![T::ZERO; m * 2 * p];
+    let mut a = crate::alloc::filled(p * 2 * p, T::ZERO);
+    let mut b = crate::alloc::filled(m * 2 * p, T::ZERO);
     transpose(r, p, p, 2 * p, &mut a);
     transpose(z, p, m, 2 * p, &mut b);
     for i in 0..p {
         a[i * 2 * p + p + i] = lam.sqrt();
     }
-    let mut tau = vec![T::ZERO; p];
+    let mut tau = crate::alloc::filled(p, T::ZERO);
     factor(&mut a, p, 2 * p, &mut b, m, r, z, &mut tau)
 }
 
 /// `z = r c` for an upper triangular `r`, `(p, p)`, and `c`, `(p, m)`.
 fn image<T: Real>(r: &[T], c: &[T], p: usize, m: usize) -> Vec<T> {
-    let mut z = vec![T::ZERO; p * m];
+    let mut z = crate::alloc::filled(p * m, T::ZERO);
     multiply(
         NO_TRANS,
         NO_TRANS,
@@ -722,7 +706,7 @@ fn image<T: Real>(r: &[T], c: &[T], p: usize, m: usize) -> Vec<T> {
 fn leverage_margins<T: Real>(columns: &[T], r: &[T], p: usize, n: usize) -> Vec<T> {
     let mut x = columns.to_vec();
     solve(UPPER, TRANS, r, p, &mut x, n);
-    let mut out = vec![T::ZERO; n];
+    let mut out = crate::alloc::filled(n, T::ZERO);
     for k in 0..p {
         for i in 0..n {
             out[i] = out[i] + x[k * n + i] * x[k * n + i];
@@ -886,10 +870,10 @@ pub fn pce_fit<T: Real>(
     {
         return 1;
     }
-    let mut columns = vec![T::ZERO; p * n];
+    let mut columns = crate::alloc::filled(p * n, T::ZERO);
     transpose(phi, n, p, n, &mut columns);
     let mut a = columns.clone();
-    let mut mean = vec![T::ZERO; m];
+    let mut mean = crate::alloc::filled(m, T::ZERO);
     let mut w = bench(&g);
     w.same.fill(T::ONE);
     for i in 0..n {
@@ -900,16 +884,16 @@ pub fn pce_fit<T: Real>(
             }
         }
     }
-    let mut b = vec![T::ZERO; m * n];
+    let mut b = crate::alloc::filled(m * n, T::ZERO);
     transpose(y, n, m, n, &mut b);
     for j in 0..m {
         for i in 0..n {
             b[j * n + i] = b[j * n + i] - mean[j];
         }
     }
-    let mut r = vec![T::ZERO; p * p];
-    let mut z = vec![T::ZERO; p * m];
-    let mut tau = vec![T::ZERO; p];
+    let mut r = crate::alloc::filled(p * p, T::ZERO);
+    let mut z = crate::alloc::filled(p * m, T::ZERO);
+    let mut tau = crate::alloc::filled(p, T::ZERO);
     if !factor(&mut a, p, n, &mut b, m, &mut r, &mut z, &mut tau) {
         return 2;
     }
