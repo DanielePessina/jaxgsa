@@ -127,6 +127,7 @@ def bootstrap_indices(
     n_bootstrap: int,
     fit: Fit,
     fields: tuple[str, ...] = ("S1", "ST", "S2", "share", "ratio"),
+    values: np.ndarray | None = None,
 ) -> tuple[np.ndarray, ...]:
     """Refit the expansion on every row resample.
 
@@ -137,13 +138,19 @@ def bootstrap_indices(
         fit: The fit on the full sample.
         fields: What to return: ``"S1"``, ``"ST"``, ``"S2"``, ``"Sh"`` (the Shapley
             effects), ``"share"`` (the pivot share) or ``"ratio"`` (the ridge sensitivity).
+        values: The resampled outputs, if not ``fit.Y``. The full-sample fit may
+            use scaled outputs for the point estimate; the resamples need the
+            caller's own values so each can pick its own scale.
 
     Returns:
         The draws of each field, ``n_bootstrap`` first. An index has the
         shape ``(T, K, D)`` after that, and ``S2`` has ``(T, K, D, D)``.
     """
     N, *slices = fit.Y.shape
-    values, active, second = fit.Y.reshape(N, -1), fit.multi_index > 0, "S2" in fields
+    if values is None:
+        values = fit.Y
+    values = np.asarray(values, dtype=fit.Y.dtype).reshape(N, -1)
+    active, second = fit.multi_index > 0, "S2" in fields
     limit = WHITENED_MARGIN_MIN[0 if values.dtype == np.float64 else 1]
 
     def refit(rows: np.ndarray) -> tuple[np.ndarray, ...]:

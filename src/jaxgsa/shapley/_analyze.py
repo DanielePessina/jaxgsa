@@ -39,7 +39,7 @@ from jaxgsa._core.entry import (
     positive_int,
     require,
 )
-from jaxgsa._core.host import Columns, host_array, promote, resolve_key
+from jaxgsa._core.host import host_array, promote, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -48,7 +48,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.moments import overflow_scale
+from jaxgsa._core.moments import overflow_scale, shrink_scale
 from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
@@ -161,10 +161,12 @@ def _pce_allocation(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(T, K, D)``.
     """
-    # One scale for the outputs and their coefficients keeps the squares of very
-    # large values finite, and cancels in every share.
-    scale = overflow_scale(Y_3d)
-    partial = (coefficients[..., 1:] * scale[..., None]) ** 2
+    # Scale the non-constant coefficients and the outputs by one power of two.
+    # The scale cancels in every share, keeps the squares of very large values
+    # finite and keeps the reverse pass out of underflow.
+    rest = coefficients[..., 1:]
+    scale = shrink_scale(rest, axis=-1)
+    partial = (rest * scale[..., None]) ** 2
     total = partial.sum(axis=-1)
     total_var = jnp.var(Y_3d * scale, axis=0)
     # A constant slice's sample variance is almost never bit-exact zero
@@ -288,6 +290,11 @@ def _indices_3d(
         # coefficient extraction never touches. See _fit_pce_core's
         # diagnostics docstring; the coefficients are bit-identical either
         # way (verified on the benchmark shape).
+        # Fit on a scaled copy: the squares of very large outputs overflow in
+        # the fit, and the allocation below does not depend on the scale.
+        scale = overflow_scale(Y_3d)
+        if not (isinstance(scale, np.ndarray) and bool((scale == 1).all())):
+            Y_3d = Y_3d * scale
         fit = _fit_pce_core(problem, X, Y_3d, diagnostics=False, **backend_kwargs)
         # Orthonormality makes each squared non-constant coefficient a
         # partial variance; multi_index[1:] > 0 IS the membership matrix.
@@ -438,6 +445,7 @@ def _shapley_replicate(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: tuple[tuple[str, Any], ...],
+    scale_resamples: bool = True,
 ) -> tuple[Array, Array, Array]:
     """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``.
 
@@ -450,7 +458,15 @@ def _shapley_replicate(
         from jaxgsa.pce._engine import build_multi_index
 
         kwargs = dict(backend_kwargs)
-        coefficients = _resampled_fit(rows, X, Y_3d, *factors, problem=problem, **kwargs)[0]
+        coefficients = _resampled_fit(
+            rows,
+            X,
+            Y_3d,
+            *factors,
+            problem=problem,
+            scale_resamples=scale_resamples,
+            **kwargs,
+        )[0]
         N, D = X.shape
         order = _auto_order(D, N, kwargs.get("order", 3), kwargs.get("fit_ratio", 0.5))
         membership = np.asarray(build_multi_index(D, order)[1:] > 0)
@@ -533,9 +549,11 @@ def _bootstrap_indices(
             return in_float64(draws_f64, X, Y_3d)
     run = bootstrap_draws
     operands: tuple[Array, ...] = (X, Y_3d)
+    scale_resamples = False
     if backend == "pce":
-        from jaxgsa.pce._analyze import _bootstrap_operands
+        from jaxgsa.pce._analyze import _bootstrap_operands, _needs_resample_scale
 
+        scale_resamples = _needs_resample_scale(Y_3d)
         fit_kwargs = {k: v for k, v in backend_kwargs.items() if k != "ridge"}
         operands = _bootstrap_operands(problem, X, Y_3d, **fit_kwargs)
     else:
@@ -570,6 +588,7 @@ def _bootstrap_indices(
             ("backend", backend),
             ("include_correlative", include_correlative),
             ("backend_kwargs", tuple(sorted(backend_kwargs.items()))),
+            ("scale_resamples", scale_resamples),
         ),
     )
     return dict(zip(_INDEX_FIELDS, draws, strict=True))
@@ -592,7 +611,6 @@ def _blood_draws(
     The arguments are those of that function, as NumPy arrays and with a seed. The
     point estimate has already checked that the engine serves the fit.
     """
-    columns = Columns.of(blood, Y_3d)
     if backend == "pce":
         from jaxgsa.pce import _blood as pce_blood
 
@@ -603,7 +621,7 @@ def _blood_draws(
         return dict(zip(_INDEX_FIELDS, draws, strict=True))
 
     from jaxgsa.hdmr import _blood as hdmr_blood
-    from jaxgsa.hdmr._analyze import _get_hdmr_static_data
+    from jaxgsa.hdmr._analyze import _blood_zero_variance, _fit_dtype, _get_hdmr_static_data
 
     # The defaults are those of hdmr.analyze.
     options: dict[str, Any] = {
@@ -613,6 +631,8 @@ def _blood_draws(
         "ridge": 1e-6,
     } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
+    fit_dtype = _fit_dtype(X, Y_3d, order, engine="blood")
+    zero_var = _blood_zero_variance(blood, Y_3d, fit_dtype)
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
     fields = hdmr_blood.bootstrap_indices(
         blood,
@@ -622,7 +642,7 @@ def _blood_draws(
         X,
         Y_3d,
         hdmr_blood.bases(blood, problem, X, order=order, n_intervals=n_intervals),
-        zero_var=columns.zero_variance(centred=True),
+        zero_var=zero_var,
         **options,
     )
     D = X.shape[1]
@@ -904,18 +924,27 @@ def analyze(
             T, K = 1, int(sh_shape[0])
         else:
             T, K = 1, 1
-        chunk_notes = _chunk_notes(
-            backend,
-            problem,
-            X,
-            Y,
-            n_runs=n_runs,
-            n_slices=T * K,
-            order=result.order,
-            backend_kwargs=backend_kwargs,
-            batch_size=batch_size,
-            slice_chunk_size=slice_chunk_size,
-        )
+        notes = [
+            f"backend: {backend}",
+            f"order: {result.order}",
+        ]
+        if engine == "blood":
+            notes.append("engine: blood")
+        else:
+            notes.extend(
+                _chunk_notes(
+                    backend,
+                    problem,
+                    X,
+                    Y,
+                    n_runs=n_runs,
+                    n_slices=T * K,
+                    order=result.order,
+                    backend_kwargs=backend_kwargs,
+                    batch_size=batch_size,
+                    slice_chunk_size=slice_chunk_size,
+                )
+            )
         _verbose.analysis_summary(
             method="jaxgsa.shapley.analyze",
             problem=problem,
@@ -924,11 +953,7 @@ def analyze(
             K=K,
             invalid=result.invalid,
             timings=[("backend fit + Shapley (includes compile on the first call)", elapsed)],
-            notes=[
-                f"backend: {backend}",
-                f"order: {result.order}",
-                *(["engine: blood"] if engine == "blood" else chunk_notes),
-            ],
+            notes=notes,
             index_name="Sh",
             values=result.Sh,
             conf=result.Sh_conf,

@@ -483,7 +483,7 @@ def _get_gram_higher_solver(m_basis: int, ridge: float):
     Each term is solved independently,
     ``C_j = (G_j + ridge * mean(diag G_j) * I)^{-1} m_j``, from its Gram block
     ``G_j`` and moment ``m_j``. The caller passes blocks that are already
-    orthogonal to every lower-order term (see :func:`_project_pairs`), so
+    orthogonal to every lower-order term (see :func:`_project_on_first_order`), so
     same-order terms do not compete for the same leftover.
 
     Returns:
@@ -1747,7 +1747,7 @@ def _get_finalize(n: int, n1: int, n2: int, m1: int, m2: int, m3: int, N: int):
         ``(V_Y, zero_var, acc, f_crits) -> (Sa, Sb, S, select, rmse,
         explained)`` over every lane at once. ``V_Y`` is the variance of each
         lane in the scaled units of the accumulators (see
-        :func:`_lane_scale_and_variance`); ``zero_var`` is the zero-variance
+        :func:`_lane_setup`); ``zero_var`` is the zero-variance
         mask per lane. ``rmse`` is in the scaled units. It is elementwise in
         the lane axis, so it does not need chunking.
     """
@@ -2321,6 +2321,8 @@ def _fit_hdmr(
             BtB, raw_scale, rhs = _projected_pair_system(
                 G1_flat, G12, A, BtB, BtY, b1res_chunks, C1_chunks
             )
+            # Below sqrt(eps) the float32 pair solve always uses that floor, so
+            # a lower ridge cannot help and the pair losses are not reported.
             if check_ridge and ridge >= term_ridge:
                 losses = _append_pair_loss(losses, BtB, rhs, ridge, raw_scale, noise)
             C2_stack: Array | None = None

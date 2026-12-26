@@ -1194,6 +1194,18 @@ def _bootstrap_operands(
     return X, Y_3d, *_design_factors(problem, X, order=_auto_order(D, N, order, fit_ratio))
 
 
+def _needs_resample_scale(Y_3d: Array) -> bool:
+    """Say whether resamples of ``Y_3d`` need their own output scale.
+
+    A resample only holds rows of the sample, so its largest absolute value is
+    at most the sample's. When :func:`overflow_scale` leaves the whole sample
+    alone, it leaves every resample alone too. Concrete values are checked on
+    the host; a traced value conservatively returns ``True``.
+    """
+    scale = _moments.overflow_scale(Y_3d)
+    return not (isinstance(scale, np.ndarray) and bool((scale == 1).all()))
+
+
 def _resampled_fit(
     rows: Array,
     X: Array,
@@ -1206,6 +1218,7 @@ def _resampled_fit(
     ridge: float | None = None,
     fit_ratio: float = 0.5,
     batch_size: int | None = None,
+    scale_resamples: bool = True,
 ) -> tuple[Array, Array, Array, Array]:
     """Fit the expansion on the rows ``rows`` of the full sample.
 
@@ -1213,10 +1226,29 @@ def _resampled_fit(
     is :func:`jaxgsa.pce._engine.whitened_refit`, and a resample it cannot
     serve is fitted by QR. Without them every resample is fitted by QR.
 
+    Args:
+        rows: Drawn row indices, shape ``(N,)``.
+        X: Input samples of the full sample.
+        Y_3d: Outputs of the full sample, in canonical layout.
+        Q: Orthonormal factor of the full design, or ``None``.
+        R: Triangular factor of the full design, or ``None``.
+        problem: Parameter names and distributions.
+        order: Requested maximum polynomial degree.
+        ridge: Tikhonov parameter, or ``None`` for the dtype default.
+        fit_ratio: Terms-to-samples cap.
+        batch_size: Rows per fit batch, or ``None``.
+        scale_resamples: Give each resample its own output scale. Off when
+            the whole sample needs no scale, which no resample of it can.
+
     Returns:
         ``(coefficients, R, lam, pivot_share)`` of the fit, with coefficients
         of shape ``(T, K, n_terms)``.
     """
+    # Fit the resample at its own scale when the sample's scale is not 1: a
+    # large value in a row it did not draw must not underflow the outputs it
+    # did draw. If the whole sample needs no scale, no subset of its rows can.
+    if scale_resamples:
+        Y_3d = Y_3d * _moments.overflow_scale(Y_3d[rows])
 
     def by_qr() -> tuple[Array, Array, Array, Array]:
         fit = _fit_pce_core(
@@ -1258,6 +1290,11 @@ def _indices_3d(
     rank share, which :func:`indices` cannot act on: it traces, so it cannot
     raise.
     """
+    # The squares of very large outputs overflow in the fit. Indices do not
+    # depend on the scale of the output, so fit on a scaled copy.
+    scale = _moments.overflow_scale(Y_3d)
+    if not (isinstance(scale, np.ndarray) and bool((scale == 1).all())):
+        Y_3d = Y_3d * scale
     fit = _fit_pce_core(
         problem,
         X,
@@ -1291,6 +1328,7 @@ def _pce_replicate(
     ridge: float | None,
     fit_ratio: float,
     batch_size: int | None,
+    scale_resamples: bool = True,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Refit the expansion on the rows ``rows`` and read its indices.
 
@@ -1312,6 +1350,7 @@ def _pce_replicate(
         ridge=ridge,
         fit_ratio=fit_ratio,
         batch_size=batch_size,
+        scale_resamples=scale_resamples,
     )
     multi_index = build_multi_index(
         problem.n_params, _auto_order(problem.n_params, X.shape[0], order, fit_ratio)
@@ -1376,6 +1415,7 @@ def _bootstrap_indices(
         ("ridge", ridge),
         ("fit_ratio", fit_ratio),
         ("batch_size", batch_size),
+        ("scale_resamples", _needs_resample_scale(Y_3d)),
     )
     return bootstrap_draws(key, n_bootstrap, _pce_replicate, operands, static=static)
 
@@ -1875,7 +1915,7 @@ def analyze(
             draws = _bootstrap_indices(
                 problem,
                 X,
-                Y3,
+                ctx.Y3,
                 key,
                 n_bootstrap=n_bootstrap,
                 order=order,
@@ -1884,7 +1924,7 @@ def analyze(
                 batch_size=batch_size,
             )
         else:
-            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit)
+            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit, values=ctx.Y3)
         S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = draws
         # Every resample is its own fit, and its rank is not the point
         # estimate's. Resampling repeats rows, which can only lose rank.
