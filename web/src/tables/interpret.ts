@@ -57,6 +57,8 @@ export interface Interpretation {
   /** 0-based sheet rows that hold data. Fully blank rows are not in here. */
   dataRows: number[];
   notes: string[];
+  /** A fault that stops the table from being used, or null. */
+  error: string | null;
 }
 
 const POINT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -201,8 +203,13 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   // Blank rows after the last data row are not worth a note.
   const inner = blankRows - (rows.length - 1 - lastFilled);
+  let error: string | null = null;
 
   if (headerRow === null) notes.push("No row with column names was found, so row 1 is read as data.");
+
+  if (headerRow !== null && dataRows.length > 0 && dataRows.every((r) => rows[r].length >= rows[headerRow].length + 2)) {
+    error = "Every data row has at least two cells more than the header row. Values may be in the wrong columns. Check the separators and the decimal mark in your file.";
+  }
 
   if (inner > 0) notes.push(`${inner} blank row${inner === 1 ? " was" : "s were"} skipped.`);
 
@@ -361,6 +368,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     columns,
     dataRows,
     notes,
+    error,
   };
 }
 
@@ -388,11 +396,111 @@ const words = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").repl
 
 const soundsLikeOutput = (name: string) => OUTPUT_RE.test(name) || OUTPUT_RE.test(words(name));
 
-function isCounter(column: TableColumn, value: (row: number) => number | string, rows: number[]): boolean {
-  if (column.bad.length > 0 || rows.length < 3) return false;
+const PERCENT_RE = /^[+-]?[\d.,]+\s*%$/;
+
+const FORTRAN_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)[dD][+-]?\d+$/;
+
+const THOUSANDS_COMMA_RE = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
+
+const THOUSANDS_POINT_RE = /^[+-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/;
+
+const THOUSANDS_SPACE_RE = /^[+-]?\d{1,3}(?:[\u00A0\u202F ]\d{3})+(?:[.,]\d+)?$/;
+
+const THOUSANDS_QUOTE_RE = /^[+-]?\d{1,3}(?:['’]\d{3})+(?:[.,]\d+)?$/;
+
+const UNIT_NUMBER_RE = /^[+-]?(?:\d+[.,]?\d*|[.,]\d+)(?:[eE][+-]?\d+)?\s*(?:°[A-Za-z]?|[A-Za-zµμΩ][A-Za-z0-9µμΩ°/^·*-]*)$/;
+
+interface TextColumnReason {
+  reason: "percent" | "units" | "thousands" | "fortran" | "formula";
+  example: string;
+}
+
+/** Why a text column looks like numbers that were not read, or null. */
+function textNumberReason(sheet: RawSheet, column: TableColumn, rows: number[]): TextColumnReason | null {
+  const cells = rows.flatMap((r) => {
+    const cell = sheet.rows[r][column.index];
+
+    return isBlank(cell) ? [] : [cell];
+  });
+
+  const texts = cells.map((cell) => cellText(cell).trim());
+  const formulas = cells.filter((cell) => isNote(cell) && cell.note === "formula").length;
+
+  if (formulas * 2 > cells.length) return { reason: "formula", example: "" };
+
+  const categories: [TextColumnReason["reason"], RegExp][] = [
+    ["percent", PERCENT_RE],
+    ["fortran", FORTRAN_RE],
+    ["units", UNIT_NUMBER_RE],
+    ["thousands", THOUSANDS_COMMA_RE],
+    ["thousands", THOUSANDS_POINT_RE],
+    ["thousands", THOUSANDS_SPACE_RE],
+    ["thousands", THOUSANDS_QUOTE_RE],
+  ];
+
+  const found = new Map<TextColumnReason["reason"], { count: number; example: string }>();
+
+  for (const [reason, pattern] of categories) {
+    const matches = texts.filter((text) => pattern.test(text));
+
+    if (matches.length * 2 > cells.length) found.set(reason, { count: matches.length, example: matches[0] });
+  }
+
+  const best = [...found.entries()].sort((a, b) => b[1].count - a[1].count)[0];
+
+  return best ? { reason: best[0], example: best[1].example } : null;
+}
+
+interface IgnoredText {
+  reason: string;
+  doubt: string;
+}
+
+function ignoredTextNote(name: string, reason: TextColumnReason["reason"], example: string): IgnoredText {
+  switch (reason) {
+    case "percent":
+      return {
+        reason: "numbers with a % sign",
+        doubt: `"${name}" is ignored, because its cells hold numbers with a % sign. Remove the % sign to use the column.`,
+      };
+    case "units":
+      return {
+        reason: "numbers with units",
+        doubt: `"${name}" is ignored, because its cells hold numbers with units, such as "${example}". Remove the units to use the column.`,
+      };
+    case "thousands":
+      return {
+        reason: "numbers with thousands marks",
+        doubt: `"${name}" is ignored, because its cells hold numbers with thousands marks, such as "${example}". Remove the thousands marks to use the column.`,
+      };
+    case "fortran":
+      return {
+        reason: "numbers with a D exponent",
+        doubt: `"${name}" is ignored, because its cells hold numbers with a D exponent, such as "${example}". Use E for the exponent to use the column.`,
+      };
+    case "formula":
+      return {
+        reason: "formulas without a saved result",
+        doubt: `"${name}" is ignored, because its cells hold formulas without a saved result. Open the file in Excel and save it to use the column.`,
+      };
+  }
+}
+
+function isCounter(value: (row: number) => number | string, rows: number[]): boolean {
+  if (rows.length < 3) return false;
   const start = value(rows[0]);
 
   return isNumber(start) && (start === 0 || start === 1) && rows.every((r, i) => value(r) === start + i);
+}
+
+function isConstant(value: (row: number) => number | string, rows: number[]): boolean {
+  const numbers = rows.flatMap((r) => {
+    const number = value(r);
+
+    return isNumber(number) ? [number] : [];
+  });
+
+  return numbers.length > 0 && numbers.every((v) => v === numbers[0]);
 }
 
 /**
@@ -404,6 +512,7 @@ export function guessRoles(
   sheet: RawSheet,
   table: Interpretation,
   known?: { inputs: string[]; outputs?: string[] },
+  rows: number[] = table.dataRows,
 ): Map<number, RoleGuess> {
   const roles = new Map<number, RoleGuess>();
   const open: TableColumn[] = [];
@@ -411,6 +520,7 @@ export function guessRoles(
   const knownInputs = new Set(known?.inputs.map(indexOf));
   const knownOutputs = new Set(known?.outputs?.map(indexOf));
   const counters = new Set<number>();
+  let resultLikeIgnored = false;
 
   for (const c of table.columns) {
     const ignore = (reason: string) => roles.set(c.index, { role: "ignore", reason });
@@ -425,20 +535,34 @@ export function guessRoles(
     else if (c.kind === "date") ignore("dates");
     else if (c.kind === "text") {
       ignore("text, not numbers");
-      const grouped = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim()).filter((t) => GROUPED_RE.test(t));
 
-      if (grouped.length > table.dataRows.length / 4) {
+      const grouped = rows.flatMap((r) => {
+        const text = cellText(sheet.rows[r][c.index]).trim();
+
+        return GROUPED_RE.test(text) ? [text] : [];
+      });
+
+      const reason = textNumberReason(sheet, c, rows);
+
+      if (grouped.length > rows.length / 4) {
         roles.set(c.index, {
           role: "ignore",
           reason: "numbers with a comma that can mean two things",
           doubt: `"${c.name}" is ignored, because "${grouped[0]}" can mean two different numbers. Remove the thousands commas in your file, or set Decimals to 1,5.`,
         });
+
+        if (soundsLikeOutput(c.name)) resultLikeIgnored = true;
+      } else if (reason) {
+        const note = ignoredTextNote(c.name, reason.reason, reason.example);
+        roles.set(c.index, { role: "ignore", reason: note.reason, doubt: note.doubt });
+
+        if (soundsLikeOutput(c.name)) resultLikeIgnored = true;
       }
     }
     else if (ID_RE.test(c.name)) ignore("looks like a row number or ID");
-    else if (c.constant) ignore("the same value in every row");
+    else if (isConstant(cellAt, rows)) ignore("the same value in every row");
     else {
-      const counts = isCounter(c, cellAt, table.dataRows);
+      const counts = isCounter(cellAt, rows);
 
       // A real input can also go 0, 1, 2, so only a column without a name is dropped.
       if (counts && c.name === `Column ${c.letter}`) ignore("counts the rows");
@@ -478,7 +602,7 @@ export function guessRoles(
         doubt: `"${c.name}" is used as an output only because it comes after "${open[firstNamed].name}". Set it to Input if you chose its values.`,
       };
     }
-    else if (firstNamed < 0 && i === open.length - 1 && i > 0) {
+    else if (firstNamed < 0 && !resultLikeIgnored && i === open.length - 1 && i > 0) {
       guess = {
         role: "output",
         reason: "the last number column",

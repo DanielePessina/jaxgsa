@@ -733,6 +733,46 @@ describe("tables that are easy to misread", () => {
     expect(read("s,0,5,10\nA,1,2,3\nB,2,4,3\nC,4,4,5\n").table.notes[0]).toContain("No row with column names");
   });
 
+  it("names a percent column and does not use another column as output", () => {
+    const r = rolesOf(readText("T,c,Yield\n87,2.42,43.2%\n68,1.06,17.4%\n73,0.81,20.8%\n", "x.csv"));
+    expect(r.outputs).toEqual([]);
+    expect(r.guess.get(2)?.doubt).toBe('"Yield" is ignored, because its cells hold numbers with a % sign. Remove the % sign to use the column.');
+    expect(findColumnProblems(r.table, r.roles)).toContain("Choose at least one output column.");
+  });
+
+  it.each([
+    ["thousands commas", 'P,c,yield\n"106,256.95",1.591,37.84\n"106,710.43",0.959,47.54\n"108,403.82",0.874,82.25\n', "P", "thousands marks"],
+    ["thousands points", "P;c;yield\n106.256,95;1,591;37,84\n106.710,43;0,959;47,54\n108.403,82;0,874;82,25\n", "P", "thousands marks"],
+    ["units", "T,c,Yield\n87 °C,2.42,43.2\n68 °C,1.06,17.4\n73 °C,0.81,20.8\n", "T", "units"],
+    ["apostrophe thousands", "P;c;Yield\n8'127;2,42;43,18\n1'195;1,06;17,38\n4'917;0,81;20,76\n", "P", "thousands marks"],
+    ["narrow space thousands", "P;c;Rendement\n8\u202f127;2,42;43,18\n1\u202f195;1,06;17,38\n4\u202f917;0,81;20,76\n", "P", "thousands marks"],
+    ["D exponent", "T,c,Yield\n87,2.4159D+00,43.18\n68,1.0639D+00,17.38\n73,8.0856D-01,20.76\n", "c", "D exponent"],
+  ])("names a %s column and its reason", (_name, text, column, reason) => {
+    const r = rolesOf(readText(text, "x.csv"));
+    const doubt = [...r.guess.values()].find((g) => g.doubt?.startsWith(`"${column}"`))?.doubt;
+    expect(doubt).toContain(`"${column}"`);
+    expect(doubt).toContain(reason);
+  });
+
+  it("names formula cells without saved results and does not use another column as output", async () => {
+    const bytes = await writeXlsx({
+      sheets: [{
+        name: "Sheet1",
+        rows: [
+          ["Durchlauf", "T", "c", "Yield"],
+          ["", "°C", "g/L", "%"],
+          [1, 87, 2.4, { formula: "B3*2" }],
+          [2, 68, 1.1, { formula: "B4*2" }],
+          [3, 73, 0.8, { formula: "B5*2" }],
+        ],
+      }],
+    });
+
+    const r = rolesOf(await openTable(new Uint8Array(bytes).buffer, "formula.xlsx"));
+    expect(r.outputs).toEqual([]);
+    expect(r.guess.get(3)?.doubt).toContain('"Yield" is ignored, because its cells hold formulas without a saved result.');
+  });
+
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
     const known = { inputs: ["Temperature (°C)", "Catalyst (g/L)"], outputs: ["Yield (%)", "Purity"] };
     const t = read("run_id,Temperature...C.,Catalyst..g.L.,Yield....,elapsed\n0,60,1,4,9\n1,70,2,5,7\n2,80,3,7,8\n", known);
