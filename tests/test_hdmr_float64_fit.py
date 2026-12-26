@@ -235,3 +235,14 @@ def test_a_constant_output_still_gives_nan_and_a_warning():
     with pytest.warns(JaxgsaWarning, match="zero variance"):
         result = hdmr.analyze(PROBLEM, X, Y, order=2, verbose=False)
     assert np.isfinite(result.ST[0]).all() and np.isnan(result.ST[1]).all()
+
+
+def test_blood_fit_dtype_ignores_the_jax_default_device(monkeypatch):
+    rng = np.random.default_rng(0)
+    X = rng.uniform(0.0, 1.0, size=(400, 3)).astype(np.float32)
+    Y = (np.sin(3.0 * X[:, 0]) + X[:, 1] * X[:, 2]).astype(np.float32)
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+
+    assert hdmr_impl._fit_dtype(X, Y, 2, engine="jax") == np.dtype(np.float32)
+    assert hdmr_impl._fit_dtype(X, Y, 2, engine="blood") == np.dtype(np.float64)
+    hdmr_impl.check_blood_fit("test", X, Y, order=2, n_intervals=2)

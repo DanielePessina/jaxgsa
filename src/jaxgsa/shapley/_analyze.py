@@ -617,7 +617,7 @@ def _blood_draws(
         "ridge": 1e-6,
     } | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
-    fit_dtype = _fit_dtype(X, Y_3d, order)
+    fit_dtype = _fit_dtype(X, Y_3d, order, engine="blood")
     zero_var = _blood_zero_variance(blood, Y_3d, fit_dtype)
     X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
     fields = hdmr_blood.bootstrap_indices(

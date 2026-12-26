@@ -321,7 +321,7 @@ def _get_hdmr_static_data(D: int, order: int, n_intervals: int) -> _HDMRStaticDa
     )
 
 
-def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
+def _fit_dtype(X: Any, Y: Any, order: int, *, engine: Literal["jax", "blood"] = "jax") -> np.dtype:
     """Return the dtype a fit of this data runs in.
 
     An order-2 fit of float32 data runs in float64 on the CPU. The pair system
@@ -334,20 +334,26 @@ def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
     times as long and ten outputs take less time than in float32. Other
     backends keep float32: nobody has measured them, and many GPUs are slow in
     float64. A fit inside a JAX transform keeps float32 too, unless the caller
-    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`.
+    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`. Blood always
+    runs on the CPU with host arrays, whatever the JAX default device is, so
+    it follows the CPU rule.
 
     Args:
         X: Input samples, shape ``(N, D)``.
         Y: Model outputs.
         order: Requested expansion order. It is clamped to ``D`` here.
+        engine: ``"jax"`` or ``"blood"``.
 
     Returns:
         ``float64`` for the case above, else the promoted dtype of the data.
     """
     dtype = np.dtype(jnp.result_type(X, Y))
-    if dtype != np.float32 or min(order, X.shape[1]) < 2 or not runs_on_cpu(X, Y):
+    on_cpu = engine == "blood" or runs_on_cpu(X, Y)
+    if dtype != np.float32 or min(order, X.shape[1]) < 2 or not on_cpu:
         return dtype
-    return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
+    if engine == "jax" and is_traced(X, Y) and not x64_enabled():
+        return dtype
+    return np.dtype(np.float64)
 
 
 def _blood_zero_variance(
@@ -378,10 +384,12 @@ def _blood_zero_variance(
 def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
     """Warn when the order-2 terms of a fit are solved in float32.
 
-    The public entry points call this, not the fit, so a bootstrap gives one
-    warning and not one per draw. Irregular outputs give one per output,
-    because each has its own fit. Under a JAX transform it runs once per
-    trace. It reads dtypes and shapes only, so tracers are fine.
+    The public entry points call this for the JAX engine only, after
+    :func:`check_blood_fit` has refused a float32 order-2 Blood fit. It is not
+    the fit's own call, so a bootstrap gives one warning and not one per draw.
+    Irregular outputs give one per output, because each has its own fit. Under
+    a JAX transform it runs once per trace. It reads dtypes and shapes only,
+    so tracers are fine.
 
     Args:
         method: Dotted public name of the caller, used in the message.
@@ -432,7 +440,7 @@ def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals:
         math.prod(Y.shape[1:]),
         order=order,
         n_intervals=n_intervals,
-        dtype=_fit_dtype(X, Y, order),
+        dtype=_fit_dtype(X, Y, order, engine="blood"),
     ):
         raise ValueError(
             f"{method}: engine='blood' does not support this fit. With order=2 it "
@@ -810,7 +818,11 @@ def analyze(
     # dtype of the fit: a variance that underflows in float32 does not in float64.
     zero_stats = None
     assert ctx.X is not None
-    fit_dtype = _fit_dtype(ctx.X, ctx.Y, order)
+    X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    if ctx.blood is not None:
+        # The results have one dtype. The JAX fit promotes to the same one.
+        X, Y = (a.astype(jnp.result_type(X, Y, float), copy=False) for a in (X, Y))
+    fit_dtype = _fit_dtype(X, Y, order, engine=engine)
     if ctx.blood is not None:
         zero_mask = _blood_zero_variance(ctx.blood, ctx.Y, fit_dtype, ctx.columns)
         zero_stats = zero_mask, zero_mask.sum()
@@ -830,15 +842,13 @@ def analyze(
             method=ctx.method,
             zero_stats=zero_stats,
         )
-    X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     if ctx.blood is None:
         finite_inputs = all_finite(X)
     else:
-        # The results have one dtype. The JAX fit promotes to the same one.
-        X, Y = (a.astype(jnp.result_type(X, Y, float), copy=False) for a in (X, Y))
         check_blood_fit(ctx.method, X, Y, order=order, n_intervals=n_intervals)
         finite_inputs = bool(Columns.of(ctx.blood, X).ok.all())
-    warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
+    if ctx.blood is None:
+        warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
@@ -861,7 +871,7 @@ def analyze(
         static = _get_hdmr_static_data(problem.n_params, 2, n_intervals)
         _warn_large_order2(
             X.shape[0],
-            _fit_dtype(X, Y, order).itemsize,
+            fit_dtype.itemsize,
             n1=static.n1,
             n2=static.n2,
             m1=static.m1,
@@ -915,7 +925,7 @@ def analyze(
                 problem,
                 int(X.shape[0]),
                 T * K,
-                _fit_dtype(X, Y, order),
+                fit_dtype,
                 order=order,
                 n_intervals=n_intervals,
                 batch_size=batch_size,
