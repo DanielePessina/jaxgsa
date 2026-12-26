@@ -36,8 +36,8 @@ type Block = Float64Array | Int32Array | BigInt64Array | BigUint64Array;
 
 interface Exports {
   memory: WebAssembly.Memory;
-  blood_alloc(bytes: number, align: number): number;
-  blood_free(at: number, bytes: number): void;
+  jaxgsa_alloc(bytes: number, align: number): number;
+  jaxgsa_free(at: number, bytes: number): void;
   __wasm_call_ctors?(): void;
   [kernel: `gsa_${string}`]: (...args: (number | bigint)[]) => number;
 }
@@ -117,7 +117,7 @@ function call(name: `gsa_${string}`, args: (Block | number | bigint)[], out: Flo
   try {
     const flat = [...args, out].flatMap((a) => {
       if (typeof a !== "object") return [a];
-      const at = k.blood_alloc(Math.max(a.byteLength, 1), 16) >>> 0;
+      const at = k.jaxgsa_alloc(Math.max(a.byteLength, 1), 16) >>> 0;
 
       if (at === 0) throw new Error(`rust: ${name} is out of memory`);
       blocks.push([at, a]);
@@ -144,7 +144,7 @@ function call(name: `gsa_${string}`, args: (Block | number | bigint)[], out: Flo
 
     throw error;
   } finally {
-    for (const [at, a] of blocks) k.blood_free(at, Math.max(a.byteLength, 1));
+    for (const [at, a] of blocks) k.jaxgsa_free(at, Math.max(a.byteLength, 1));
   }
 }
 

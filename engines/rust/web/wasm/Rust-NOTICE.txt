@@ -1,6 +1,6 @@
 The Rust engine of jaxgsa holds compiled code of the projects below.
 
-jaxgsa: Rust-engine-LICENSE.txt
+jaxgsa, BSD-3-Clause: Rust-engine-LICENSE.txt
 
 The Rust standard library, from rustc 1.101.0 (4fe83d837 2026-12-22)
 https://github.com/rust-lang/rust, copyright The Rust Project Developers

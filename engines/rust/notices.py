@@ -176,7 +176,7 @@ def notice_text(rust: str, crates: list[Crate]) -> str:
     lines = [
         "The Rust engine of jaxgsa holds compiled code of the projects below.",
         "",
-        f"jaxgsa: {ENGINE_LICENCE}",
+        f"jaxgsa, BSD-3-Clause: {ENGINE_LICENCE}",
         "",
         f"The Rust standard library, from {rust}",
         "https://github.com/rust-lang/rust, copyright The Rust Project Developers",
@@ -210,7 +210,7 @@ def write_notices(folder: Path, target: str) -> list[Crate]:
     shutil.rmtree(folder / CRATES, ignore_errors=True)
     for old in folder.glob("Rust-*"):
         old.unlink()
-    shutil.copyfile(HERE / "LICENSE", folder / ENGINE_LICENCE)
+    shutil.copyfile(HERE.parents[1] / "LICENSE", folder / ENGINE_LICENCE)
     for name, source in STD_TEXTS.items():
         if not (texts / source).is_file():
             raise FileNotFoundError(f"the Rust toolchain has no {texts / source}")

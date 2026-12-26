@@ -1,5 +1,4 @@
-//! The exports that only the studio calls, through `web/src/index.ts`. They have the names and the
-//! arguments of the Blood module for the studio.
+//! The exports that only the studio calls, through `web/src/index.ts`.
 //!
 //! WebAssembly cannot catch a panic. It stops the call with a trap, and the TypeScript code then
 //! starts a new instance of the module.
@@ -16,7 +15,7 @@ const ALIGN: usize = 16;
 
 /// Returns the address of `bytes` new bytes, or 0 when there is no memory or `align` is above 16.
 #[no_mangle]
-pub extern "C" fn blood_alloc(bytes: usize, align: usize) -> *mut u8 {
+pub extern "C" fn jaxgsa_alloc(bytes: usize, align: usize) -> *mut u8 {
     match Layout::from_size_align(bytes.max(1), ALIGN) {
         // SAFETY: the size is not zero.
         Ok(layout) if align <= ALIGN => unsafe { alloc(layout) },
@@ -24,14 +23,14 @@ pub extern "C" fn blood_alloc(bytes: usize, align: usize) -> *mut u8 {
     }
 }
 
-/// Gives back memory of `blood_alloc`. `bytes` is the size that was asked for.
+/// Gives back memory of `jaxgsa_alloc`. `bytes` is the size that was asked for.
 #[no_mangle]
-pub unsafe extern "C" fn blood_free(at: *mut u8, bytes: usize) {
+pub unsafe extern "C" fn jaxgsa_free(at: *mut u8, bytes: usize) {
     if at.is_null() {
         return;
     }
     if let Ok(layout) = Layout::from_size_align(bytes.max(1), ALIGN) {
-        // SAFETY: the caller states that blood_alloc returned `at` for this size.
+        // SAFETY: the caller states that jaxgsa_alloc returned `at` for this size.
         unsafe { dealloc(at, layout) }
     }
 }
