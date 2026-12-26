@@ -670,10 +670,17 @@ def _make_cloud(
         Z = Y_3d.reshape(N, T * K)
     else:
         Z = jax.lax.dynamic_index_in_dim(Y_3d, k, axis=2, keepdims=False)
+    # A constant coordinate adds nothing to any distance, so zero it out
+    # before scaling: a huge constant slice must not set the cloud's scale.
+    # A coordinate that varies on a huge scale still sets it below.
+    high, low = jnp.max(Z, axis=0), jnp.min(Z, axis=0)
+    constant = (high == low) & jnp.isfinite(high)
+    Z = jnp.where(constant, jnp.zeros_like(Z), Z)
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
-    # One factor for the whole cloud cancels in the indices.
-    Z = Z * _moments.overflow_scale(Z.reshape(-1))
+    else:
+        # One factor for the whole cloud cancels in the indices.
+        Z = Z * _moments.overflow_scale(Z.reshape(-1))
     Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
     # See the matching comment in _ot_1d_kernel: the cost and the advective
     # mean shift are both differences of Z values, so centering each output

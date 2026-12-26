@@ -313,3 +313,24 @@ def test_a_missing_module_is_reported(monkeypatch):
     X, Y = _data()
     with pytest.raises(ImportError, match="no compiled engine"):
         _run(X, Y, "blood")
+
+
+@needs_blood
+@pytest.mark.parametrize("standardize", [False, True])
+@pytest.mark.parametrize(("dtype", "big"), [("float32", 1e15), ("float64", 1e300)])
+def test_a_huge_constant_slice_does_not_set_the_scale(dtype, big, standardize):
+    """Both engines ignore a constant slice, whatever its scale."""
+    X, Y = _data((1, 2), dtype=dtype, n=80)
+    Y = Y.at[:, :, 0].set(jnp.full(Y.shape[0], big, dtype))
+    kwargs = {
+        "mode": "multivariate",
+        "standardize_outputs": standardize,
+        "n_bootstrap": 3,
+        "key": 1,
+    }
+    (a, _), (b, _) = (_run(X, Y, e, **kwargs) for e in ("jax", "blood"))
+    atol = 1e-4 if dtype == "float32" else 1e-8
+    _agree(a, b, atol=atol)
+    for name in ("ot_conf", "advective_conf", "diffusive_conf", "S1_conf"):
+        np.testing.assert_allclose(getattr(a, name), getattr(b, name), atol=atol, err_msg=name)
+    assert float(np.asarray(b.ot).max()) > 0.1
