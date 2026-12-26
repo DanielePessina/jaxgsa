@@ -13,10 +13,11 @@ Status: work in progress, branch `feat/rust-engine`. Ported:
 - Borgonovo: `borgonovo`.
 - PAWN: `pawn`.
 - Rank: `rank`.
+- eFAST: `efast`.
 - Optimal transport: `ot` and `ot1d`.
 - Shared: `classes` and `bins`.
 
-Not ported yet (stubs that return code 1): eFAST, HSIC and VKOGA.
+Not ported yet (stubs that return code 1): HSIC and VKOGA.
 
 ## Build and test
 
@@ -54,6 +55,7 @@ wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its fo
 | `src/rank.rs` | The rank estimates: lag-one autocovariance along each input |
 | `src/ot.rs` | Entropic optimal transport of a point cloud onto each class |
 | `src/ot1d.rs` | Optimal transport of one output by joining equal quantiles |
+| `src/efast.rs` | The eFAST indices: power of the search curves at a few frequencies |
 | `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |
 | `src/series.rs` | Densities of many resamples as Fourier series |
 | `src/vector.rs` | Short vectors for SIMD loops |

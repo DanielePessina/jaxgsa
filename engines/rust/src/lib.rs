@@ -8,6 +8,7 @@ mod boot;
 mod borgonovo;
 mod classes;
 mod design;
+mod efast;
 mod hdmr;
 mod intervals;
 mod kde;
@@ -544,6 +545,35 @@ pub extern "C" fn gsa_ot1d(
             n as usize,
             d as usize,
             m as usize,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// The eFAST indices of every search curve.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_efast(
+    y: *const f64,
+    y_len: usize,
+    n: u64,
+    d: u64,
+    omega: u64,
+    harmonics: u64,
+    low: u64,
+    least: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        efast::efast(
+            as_slice(y, y_len),
+            n as usize,
+            d as usize,
+            omega as usize,
+            harmonics as usize,
+            low as usize,
+            least,
             as_slice_mut(out, out_len),
         )
     })

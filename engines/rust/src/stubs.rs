@@ -10,23 +10,6 @@ type Pm<T> = *mut T;
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_efast(
-    y: P<F>,
-    y_len: usize,
-    n: u64,
-    d: u64,
-    omega: u64,
-    harmonics: u64,
-    low: u64,
-    least: F,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_hsic(
     y: P<F>,
     y_len: usize,
