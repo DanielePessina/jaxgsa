@@ -5,63 +5,8 @@
 use crate::guard;
 
 type F = f64;
-type F32 = f32;
 type P<T> = *const T;
 type Pm<T> = *mut T;
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_borgonovo(
-    y: P<F>,
-    y_len: usize,
-    n: u64,
-    cols: u64,
-    reps: u64,
-    d: u64,
-    rows: P<i32>,
-    rows_len: usize,
-    layout: P<u64>,
-    layout_len: usize,
-    members: P<i32>,
-    members_len: usize,
-    sizes: P<i64>,
-    sizes_len: usize,
-    grid_size: u64,
-    bw_factor: F,
-    degenerate_tol: F,
-    degenerate_bw: F,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa32_borgonovo(
-    y: P<F32>,
-    y_len: usize,
-    n: u64,
-    cols: u64,
-    reps: u64,
-    d: u64,
-    rows: P<i32>,
-    rows_len: usize,
-    layout: P<u64>,
-    layout_len: usize,
-    members: P<i32>,
-    members_len: usize,
-    sizes: P<i64>,
-    sizes_len: usize,
-    grid_size: u64,
-    bw_factor: F32,
-    degenerate_tol: F32,
-    degenerate_bw: F32,
-    out: Pm<F32>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]

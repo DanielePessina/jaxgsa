@@ -5,10 +5,12 @@
 
 mod blas;
 mod boot;
+mod borgonovo;
 mod classes;
 mod design;
 mod hdmr;
 mod intervals;
+mod kde;
 mod morris;
 mod order;
 mod par;
@@ -19,7 +21,9 @@ mod real;
 mod rng;
 mod rows;
 mod scan;
+mod series;
 mod stubs;
+mod vector;
 
 use std::cell::Cell;
 
@@ -313,6 +317,59 @@ pub extern "C" fn gsa_bins(
         )
     })
 }
+
+macro_rules! borgonovo_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            n: u64,
+            cols: u64,
+            reps: u64,
+            d: u64,
+            rows: *const i32,
+            rows_len: usize,
+            layout: *const u64,
+            layout_len: usize,
+            members: *const i32,
+            members_len: usize,
+            counts: *const i64,
+            counts_len: usize,
+            points: u64,
+            factor: $t,
+            tol: $t,
+            floor: $t,
+            out: *mut $t,
+            out_len: usize,
+        ) -> i32 {
+            guard(|| {
+                borgonovo::borgonovo(
+                    as_slice(y, y_len),
+                    borgonovo::Delta {
+                        n: n as usize,
+                        cols: cols as usize,
+                        reps: reps as usize,
+                        d: d as usize,
+                        points: points as usize,
+                        factor,
+                        tol,
+                        floor,
+                    },
+                    as_slice(rows, rows_len),
+                    as_slice(layout, layout_len),
+                    as_slice(members, members_len),
+                    as_slice(counts, counts_len),
+                    as_slice_mut(out, out_len),
+                )
+            })
+        }
+    };
+}
+
+borgonovo_export!(gsa_borgonovo, f64);
+borgonovo_export!(gsa32_borgonovo, f32);
 
 /// The Morris measures on resamples of the trajectories.
 #[no_mangle]

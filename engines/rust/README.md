@@ -10,10 +10,11 @@ Status: work in progress, branch `feat/rust-engine`. Ported:
 - PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
 - HDMR: `hdmr_basis`, `hdmr`, `hdmr_fit` (which also brings Shapley through HDMR).
 - Morris: `morris`.
+- Borgonovo: `borgonovo`.
 - Shared: `classes` and `bins`.
 
-Not ported yet (stubs that return code 1): Borgonovo, eFAST, HSIC, PAWN, rank,
-optimal transport and VKOGA.
+Not ported yet (stubs that return code 1): eFAST, HSIC, PAWN, rank, optimal
+transport and VKOGA.
 
 ## Build and test
 
@@ -46,6 +47,10 @@ wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its fo
 | `src/pce.rs` | Polynomial chaos fits, refits and basis |
 | `src/hdmr.rs` | HDMR fits, refits and B-spline basis |
 | `src/morris.rs` | Morris elementary effects and their measures |
+| `src/borgonovo.rs` | Borgonovo's delta and the given-data S1 |
+| `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |
+| `src/series.rs` | Densities of many resamples as Fourier series |
+| `src/vector.rs` | Short vectors for SIMD loops |
 | `src/order.rs` | Sorts by value with NaN last and ties in place order |
 | `src/classes.rs` | Classes by input rank, and bins by edges |
 | `src/lib.rs` | C ABI exports and the panic guard |

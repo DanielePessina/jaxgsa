@@ -39,6 +39,8 @@ pub trait Real:
     fn abs(self) -> Self;
     fn sqrt(self) -> Self;
     fn floor(self) -> Self;
+    /// The sine and the cosine.
+    fn sin_cos(self) -> (Self, Self);
     fn ln(self) -> Self;
     fn exp(self) -> Self;
     fn log2(self) -> Self;
@@ -260,6 +262,11 @@ macro_rules! impl_real {
             #[inline]
             fn floor(self) -> Self {
                 <$t>::floor(self)
+            }
+
+            #[inline]
+            fn sin_cos(self) -> (Self, Self) {
+                <$t>::sin_cos(self)
             }
 
             #[inline]
