@@ -1,11 +1,12 @@
 /**
  * Checks the Rust module for the studio with Node, without a browser: its exports, and the analyze
- * functions of `../src/index.ts` against the pinned Python results and, while the repository has it,
- * the Blood module. `web/src/site/sharedProblems.spec.ts` has more Python results.
+ * functions of `../src/index.ts` against the pinned Python results and against its own earlier
+ * results in `pinned.json`. `web/src/site/sharedProblems.spec.ts` has more Python results.
  *
  * Usage: `node engines/rust/web/test/check.mjs`. Node 24 or newer reads the TypeScript files itself.
+ * After a change that must give other results, add `--pin` to write `pinned.json` again.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import * as rust from "../src/index.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url));
@@ -129,18 +130,18 @@ function theModule() {
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
   const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "surrogate", "surrogate_draws"];
-  const wanted = ["memory", "blood_alloc", "blood_free", ...kernels.map((name) => `gsa_${name}`)];
+  const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
   const sizes = [1, 8, 24, 100000];
-  const places = sizes.map((bytes) => exports.blood_alloc(bytes, 16));
+  const places = sizes.map((bytes) => exports.jaxgsa_alloc(bytes, 16));
   check("memory starts at a multiple of 16", places.every((at) => at > 0 && at % 16 === 0), places.join(" "));
-  places.forEach((at, i) => exports.blood_free(at, sizes[i]));
+  places.forEach((at, i) => exports.jaxgsa_free(at, sizes[i]));
   // -1 is 4 GiB here, which a module can never have.
-  check("too much memory gives 0", exports.blood_alloc(-1, 16) === 0 && exports.blood_alloc(8, 32) === 0);
+  check("too much memory gives 0", exports.jaxgsa_alloc(-1, 16) === 0 && exports.jaxgsa_alloc(8, 32) === 0);
   const before = exports.memory.buffer.byteLength;
 
-  for (let i = 0; i < 2000; i++) exports.blood_free(exports.blood_alloc(100000, 16), 100000);
+  for (let i = 0; i < 2000; i++) exports.jaxgsa_free(exports.jaxgsa_alloc(100000, 16), 100000);
   check("freed memory is used again", exports.memory.buffer.byteLength === before);
   check("a wrong size gives code 1", exports.gsa_kucherenko(16, 0, 2n, 16, 0) === 1);
 
@@ -284,10 +285,12 @@ function behaviour() {
 }
 
 // ---------------------------------------------------------------------------
-// The comparison with Blood. Delete this part and the call of `asBlood` with engines/blood.
+// The comparison with earlier results, for options and sizes that the Python results leave out.
+// An independent implementation of the kernels gave the same results within the same limits.
 // ---------------------------------------------------------------------------
 
-let blood;
+const writePins = process.argv.includes("--pin");
+const pins = writePins ? {} : json("pinned.json");
 
 /** The values, interval ends and fit quality of a result, as arrays. */
 function flat({ conf = {}, diagnostics, droppedDraws, weakDraws, order, ...values }) {
@@ -321,34 +324,32 @@ function median(run) {
   return spent.slice(1).sort((a, b) => a - b)[(spent.length - 1) >> 1];
 }
 
-/** Runs the same analysis in both modules. */
+/** Compares an analysis with its earlier result. JSON has no NaN, so the file has null there. */
 function compare(name, run, limit, timed = false) {
-  agree(`${name}: as Blood`, flat(run(rust)), flat(run(blood)), limit);
+  const got = flat(run());
 
-  if (timed) {
-    const [ours, theirs] = [median(() => run(rust)), median(() => run(blood))];
-    times.push({ case: name, "Rust ms": +ours.toFixed(2), "Blood ms": +theirs.toFixed(2) });
+  if (writePins) {
+    pins[name] = Object.fromEntries(Object.entries(got).map(([key, values]) => [key, [...values]]));
+  } else {
+    const want = Object.entries(pins[name] ?? {}).map(([key, values]) => [key, values.map((v) => v ?? NaN)]);
+    agree(`${name}: as before`, got, Object.fromEntries(want), limit);
   }
+
+  if (timed) times.push({ case: name, "Rust ms": +median(run).toFixed(2) });
 }
 
-async function asBlood() {
-  blood = await import("../../../blood/web/src/index.ts");
-  throws("Blood keeps a state of its own", () => blood.analyzeSobol(new Float64Array(8), 2), "initBlood");
-  await blood.initBlood(new Uint8Array(read("../../../blood/web/wasm/jaxgsa_blood.wasm")));
-  const same = Object.keys(blood).map((name) => (name === "initBlood" ? "initRust" : name)).sort();
-  check("both modules have the same functions", same.join() === Object.keys(rust).sort().join(), Object.keys(rust).join());
-
+function asBefore() {
   for (const [r, d] of [[16, 6], [1024, 6]]) {
     const design = trajectories(r, d);
     const y = Float64Array.from({ length: design.runs }, stream(r));
-    compare(`morris r=${r} D=${d}`, (e) => e.analyzeMorris(design, y), 1e-11, true);
-    compare(`morris r=${r} D=${d}, intervals`, (e) => e.analyzeMorris(design, y, { bootstrap: lasting }), 1e-11);
+    compare(`morris r=${r} D=${d}`, () => rust.analyzeMorris(design, y), 1e-11, true);
+    compare(`morris r=${r} D=${d}, intervals`, () => rust.analyzeMorris(design, y, { bootstrap: lasting }), 1e-11);
   }
 
   for (const n of [256, 8192]) {
     const y = Float64Array.from({ length: 13 * n }, stream(n)).map((v) => v + 1000);
-    compare(`kucherenko N=${n} D=6`, (e) => e.analyzeKucherenko(y, 6), 1e-10, true);
-    compare(`kucherenko N=${n} D=6, intervals`, (e) => e.analyzeKucherenko(y, 6, { bootstrap: lasting }), 1e-9);
+    compare(`kucherenko N=${n} D=6`, () => rust.analyzeKucherenko(y, 6), 1e-10, true);
+    compare(`kucherenko N=${n} D=6, intervals`, () => rust.analyzeKucherenko(y, 6, { bootstrap: lasting }), 1e-9);
   }
 
   for (const nPerCurve of [1025, 8192]) {
@@ -356,40 +357,40 @@ async function asBlood() {
     const y = Float64Array.from({ length: 6 * nPerCurve }, (_, i) => 5 + Math.sin(i / 9) + next());
     y.fill(0.1, 0, nPerCurve);
     const design = { nParams: 6, nPerCurve, M: 4 };
-    compare(`efast N=${nPerCurve} D=6`, (e) => e.analyzeEfast(design, y), 1e-10, true);
+    compare(`efast N=${nPerCurve} D=6`, () => rust.analyzeEfast(design, y), 1e-10, true);
     check("a constant curve has no eFAST indices", Number.isNaN(rust.analyzeEfast(design, y).ST[0]));
   }
 
   for (const n of [1024, 16384]) {
     const design = Float64Array.from({ length: n * 8 }, stream(n));
     const expandedToUnique = Int32Array.from(design, (_, i) => (i * 7) % design.length);
-    compare(`sobol N=${n} D=6`, (e) => e.analyzeSobol(design, 6, { expandedToUnique }), 1e-10, true);
+    compare(`sobol N=${n} D=6`, () => rust.analyzeSobol(design, 6, { expandedToUnique }), 1e-10, true);
     const options = { expandedToUnique, bootstrap: lasting };
-    compare(`sobol N=${n} D=6, intervals`, (e) => e.analyzeSobol(design, 6, options), 1e-9, n < 2000);
+    compare(`sobol N=${n} D=6, intervals`, () => rust.analyzeSobol(design, 6, options), 1e-9, n < 2000);
   }
 
   for (const n of [1024, 8192]) {
     const { x, y } = cloud(n, 6);
     const p = uniform(6);
-    compare(`borgonovo N=${n} D=6`, (e) => e.analyzeBorgonovo(p, x, y), 1e-9, true);
-    compare(`pawn N=${n} D=6`, (e) => e.analyzePawn(p, x, y), 1e-11, true);
+    compare(`borgonovo N=${n} D=6`, () => rust.analyzeBorgonovo(p, x, y), 1e-9, true);
+    compare(`pawn N=${n} D=6`, () => rust.analyzePawn(p, x, y), 1e-11, true);
     if (n > 2000) continue;
-    compare(`borgonovo N=${n} D=6, intervals`, (e) => e.analyzeBorgonovo(p, x, y, { bootstrap: lasting }), 1e-9, true);
-    compare(`pawn N=${n} D=6, intervals`, (e) => e.analyzePawn(p, x, y, { bootstrap: lasting }), 1e-11, true);
+    compare(`borgonovo N=${n} D=6, intervals`, () => rust.analyzeBorgonovo(p, x, y, { bootstrap: lasting }), 1e-9, true);
+    compare(`pawn N=${n} D=6, intervals`, () => rust.analyzePawn(p, x, y, { bootstrap: lasting }), 1e-11, true);
   }
 
   for (const [n, d, order] of [[512, 6, 3], [2048, 10, 3], [1024, 6, 4]]) {
     const { x, y } = cloud(n, d);
     const options = { order, diagnostics: true };
-    compare(`shapley N=${n} D=${d} order=${order}`, (e) => e.analyzeShapleyPce(uniform(d), x, y, options), 1e-7, true);
+    compare(`shapley N=${n} D=${d} order=${order}`, () => rust.analyzeShapleyPce(uniform(d), x, y, options), 1e-7, true);
   }
 
   // 136 terms, so the refits need two batches, and two outputs that share a fit.
   const { x, y } = cloud(300, 15);
   const ys = [y.map((v) => v * v), y];
   const options = { diagnostics: true, bootstrap: lasting };
-  const both = (e) => {
-    const [a, b] = e.analyzePceOutputs(uniform(15), x, ys, options).map(flat);
+  const both = () => {
+    const [a, b] = rust.analyzePceOutputs(uniform(15), x, ys, options).map(flat);
 
     return { a: Object.values(a).flatMap((v) => [...v]), b: Object.values(b).flatMap((v) => [...v]) };
   };
@@ -399,25 +400,25 @@ async function asBlood() {
   const part = cloud(300, 3);
   const third = part.x.map((v) => 0.3 * v);
   const refits = { order: 5, bootstrap: lasting };
-  compare("pce, inputs on a third of their range, intervals", (e) => e.analyzePce(uniform(3), third, part.y, refits), 1e-5, true);
+  compare("pce, inputs on a third of their range, intervals", () => rust.analyzePce(uniform(3), third, part.y, refits), 1e-5, true);
   // 20 terms on 24 rows: many resamples have fewer rows than terms.
   const scarce = { fitRatio: 1, bootstrap: lasting };
-  compare("pce, fewer rows than terms, intervals", (e) => e.analyzePce(uniform(3), part.x.slice(0, 72), part.y.slice(0, 24), scarce), 1e-3);
+  compare("pce, fewer rows than terms, intervals", () => rust.analyzePce(uniform(3), part.x.slice(0, 72), part.y.slice(0, 24), scarce), 1e-3);
   const given = { ridge: 1e-3, diagnostics: true, bootstrap: lasting };
-  compare("pce, a given ridge, intervals", (e) => e.analyzePce(uniform(3), part.x, part.y, given), 1e-7);
+  compare("pce, a given ridge, intervals", () => rust.analyzePce(uniform(3), part.x, part.y, given), 1e-7);
 
   const mixed = uniform(3);
   mixed.marginals[1] = { kind: "gaussian", mean: 0.5, variance: 0.1 };
   mixed.marginals[2] = { kind: "gaussian", mean: 0.4, variance: 0.2 };
-  compare("pce, gaussian inputs", (e) => e.analyzePce(mixed, part.x, part.y, { diagnostics: true }), 1e-7);
+  compare("pce, gaussian inputs", () => rust.analyzePce(mixed, part.x, part.y, { diagnostics: true }), 1e-7);
   const rounded = part.y.map((v) => Math.round(4 * v));
 
   for (const statistic of ["max", "mean", "median"]) {
     const options = { statistic, nClasses: 7, bootstrap: lasting };
-    compare(`pawn ${statistic}, gaussian inputs, tied outputs`, (e) => e.analyzePawn(mixed, part.x, rounded, options), 1e-11);
+    compare(`pawn ${statistic}, gaussian inputs, tied outputs`, () => rust.analyzePawn(mixed, part.x, rounded, options), 1e-11);
   }
   const coarse = part.x.map((v) => Math.floor(4 * v) / 3);
-  compare("borgonovo, tied inputs, intervals", (e) => e.analyzeBorgonovo(uniform(3), coarse, part.y, { bootstrap: lasting }), 1e-9);
+  compare("borgonovo, tied inputs, intervals", () => rust.analyzeBorgonovo(uniform(3), coarse, part.y, { bootstrap: lasting }), 1e-9);
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +440,12 @@ check("Rust adds nothing global", Object.getOwnPropertyNames(globalThis).length 
 pinned();
 hardFits();
 behaviour();
-await asBlood();
+asBefore();
+
+if (writePins) {
+  const lines = Object.entries(pins).map(([name, values]) => `${JSON.stringify(name)}: ${JSON.stringify(values)}`);
+  writeFileSync(new URL("pinned.json", import.meta.url), `{\n${lines.join(",\n")}\n}\n`);
+}
 
 console.table(times);
 console.log(`${wasm.length} bytes, ${imported} imports, ${exported.length} exports: ${exported.join(" ")}`);
