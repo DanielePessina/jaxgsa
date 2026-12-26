@@ -265,7 +265,7 @@ cv_rmse: 0.703  std(Y): 0.725
 ```
 
 True `S1` here is about `[0.96, 0.04, 0.00]`: `u1` carries almost everything.
-VKOGA reports `u2` as the leader. The ranking is inverted, not merely
+VKOGA reports `u2` as the top-ranked input. The ranking is inverted, not merely
 imprecise. The 12-cycle sine is beyond the kernel, so the fit keeps the one
 part it can represent, the ramp in `u2`, and calls that the model. A step
 function at the same training size is fine, because a step is not

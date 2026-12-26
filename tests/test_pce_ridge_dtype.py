@@ -1,9 +1,9 @@
-"""Regression tests for the 1.3.1 PCE, Shapley and DGSM audit.
+"""Regression tests for PCE, Shapley and DGSM.
 
 - The float64 default ridge is relative to the Gram matrix, so inputs that do
-  not fill their declared bounds give exact indices (audit finding 1).
-- float32 data under x64 computes and returns float32 (finding 4).
-- Public paths that no test ran before (finding 7).
+  not fill their declared bounds give exact indices.
+- float32 data under x64 computes and returns float32.
+- Public paths that no test ran before.
 """
 
 import warnings
@@ -47,7 +47,7 @@ def _narrow(lo, width, n=4096):
     return lo + rng.uniform(0, 1, (n, D)) * width
 
 
-# --- finding 1: the float64 default ridge -----------------------------------
+# --- the float64 default ridge ---------------------------------------------
 
 
 @pytest.mark.parametrize(("lo", "width", "order"), [(0.0, 0.3, 6), (0.495, 0.01, 3)])
@@ -128,7 +128,7 @@ def test_f64_rank_warning_through_analyze():
     assert r.S1.dtype == jnp.float64
 
 
-# --- finding 4: dtype --------------------------------------------------------
+# --- dtype ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("problem", [UNIT, GAUSS, TRUNC], ids=["uniform", "gaussian", "trunc"])
@@ -162,7 +162,7 @@ def test_legendre_numpy_path_stays_float64():
     assert out.dtype == np.float64
 
 
-# --- finding 7: paths no test ran -------------------------------------------
+# --- paths no test ran before -----------------------------------------------
 
 
 def _tol():
