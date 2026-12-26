@@ -1069,9 +1069,10 @@ def as_key(key: object, method: str) -> Array | None: ...
 def as_key(key: object, method: str) -> Array | None:
     """Coerce a user-supplied ``key`` to a JAX PRNG key.
 
-    An ``int`` becomes ``jax.random.key(int)``. A typed key, or a raw
-    ``uint32`` key array, passes through unchanged. ``None`` stays ``None``,
-    so the caller keeps deciding whether a key is required.
+    An ``int`` becomes ``jax.random.key(int)``. One typed key, or one raw
+    ``uint32`` key array of shape ``(2,)``, passes through unchanged. An array
+    that holds several keys is refused. ``None`` stays ``None``, so the caller
+    keeps deciding whether a key is required.
 
     Args:
         key: The value the user passed as ``key=``.
@@ -1081,8 +1082,9 @@ def as_key(key: object, method: str) -> Array | None:
         A JAX PRNG key, or ``None`` when ``key`` is ``None``.
 
     Raises:
-        TypeError: If ``key`` is not ``None``, an ``int``, or a JAX key
-            (a ``bool``, a float, a NumPy ``Generator`` and similar).
+        TypeError: If ``key`` is not ``None``, an ``int``, or one JAX key
+            (a ``bool``, a float, a NumPy ``Generator``, an array of keys and
+            similar).
     """
     if key is None:
         return None
@@ -1090,7 +1092,18 @@ def as_key(key: object, method: str) -> Array | None:
         return cpu.seed_key(int(key))
     dtype = getattr(key, "dtype", None)
     if isinstance(key, jax.Array | np.ndarray) and dtype is not None:
-        if jnp.issubdtype(dtype, jax.dtypes.prng_key) or dtype == np.uint32:
+        if jnp.issubdtype(dtype, jax.dtypes.prng_key):
+            if key.shape != ():
+                raise TypeError(
+                    f"jaxgsa.{method}: key must be one jax.random.key(...), "
+                    f"got an array of shape {key.shape}"
+                )
+            return key if isinstance(key, jax.Array) else jnp.asarray(key)
+        if dtype == np.uint32:
+            if key.shape != (2,):
+                raise TypeError(
+                    f"jaxgsa.{method}: a legacy uint32 key must have shape (2,), got {key.shape}"
+                )
             return key if isinstance(key, jax.Array) else jnp.asarray(key)
     raise TypeError(
         f"jaxgsa.{method}: key must be a jax.random.key(...) or an int, got {type(key).__name__}"
