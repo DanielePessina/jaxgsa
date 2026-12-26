@@ -25,10 +25,10 @@ pub fn row_seed(seed: u64, r: u64) -> u64 {
 
 /// Fills `row` with draws from `0..n` with replacement, two from each number of the stream.
 pub fn draw_row(seed: u64, n: u64, row: &mut [i32]) {
-    for i in 0..row.len() {
+    for (i, value) in row.iter_mut().enumerate() {
         let z = random_word(seed, (i / 2) as u64);
         let bits = if i % 2 == 0 { z >> 32 } else { z & 0xFFFF_FFFF };
-        row[i] = place(bits, n) as i32;
+        *value = place(bits, n) as i32;
     }
 }
 

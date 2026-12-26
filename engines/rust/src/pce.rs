@@ -5,8 +5,8 @@
 //! and its Cholesky factor `G = L L'` keeps the digits that a Cholesky of `Phi' Phi` would lose.
 
 use crate::blas::{
-    apply_householder, cholesky, form_householder, gram, householder, lift, multiply, solve,
-    LOWER, NO_TRANS, TRANS, UPPER,
+    apply_householder, cholesky, form_householder, gram, householder, lift, multiply, solve, LOWER,
+    NO_TRANS, TRANS, UPPER,
 };
 use crate::par;
 use crate::real::Real;
@@ -36,9 +36,7 @@ fn default_ridge<T: Real>(share: T) -> T {
     if t <= band_low {
         return T::f(1e-12).max_num(T::f(30.0) * t.sqrt());
     }
-    let low = T::f(1e-12)
-        .max_num(T::f(30.0) * band_low.sqrt())
-        .ln();
+    let low = T::f(1e-12).max_num(T::f(30.0) * band_low.sqrt()).ln();
     let at = ((t / band_low).ln() / (band_high / band_low).ln()).clamp(T::ZERO, T::ONE);
     (low + at * (T::EPSILON.ln() - low)).exp()
 }
@@ -163,9 +161,7 @@ fn identity<T: Real>(p: usize, x: &mut [T]) {
 
 /// Loads the next `ROWS` drawn rows from row `at` on into `w.a` and `w.b`, each scaled by the root
 /// of its count, the outputs without `w.mean`. Returns how many it found and where to go on.
-fn load_rows<T: Real>(
-    q: &[T], y: &[T], g: &Fit<T>, at: usize, w: &mut Bench<T>,
-) -> (usize, usize) {
+fn load_rows<T: Real>(q: &[T], y: &[T], g: &Fit<T>, at: usize, w: &mut Bench<T>) -> (usize, usize) {
     let mut k = 0usize;
     let mut i = at;
     while i < g.n && k < ROWS {
@@ -213,8 +209,8 @@ fn count_rows<T: Real>(y: &[T], rows: &[i32], g: &Fit<T>, w: &mut Bench<T>) {
             }
         }
     }
-    for j in 0..g.m {
-        w.scale[j] = if w.scale[j] > T::VERY_LARGE {
+    for scale in w.scale.iter_mut() {
+        *scale = if *scale > T::VERY_LARGE {
             T::SCALE_DOWN
         } else {
             T::ONE
@@ -245,7 +241,19 @@ fn cross_products<T: Real>(q: &[T], y: &[T], g: &Fit<T>, w: &mut Bench<T>) {
         }
         gram(TRANS, p, k, T::ONE, &w.a, p, T::ONE, &mut w.l, p);
         multiply(
-            TRANS, NO_TRANS, p, m, k, T::ONE, &w.a, p, &w.b, m, T::ONE, &mut w.z, m,
+            TRANS,
+            NO_TRANS,
+            p,
+            m,
+            k,
+            T::ONE,
+            &w.a,
+            p,
+            &w.b,
+            m,
+            T::ONE,
+            &mut w.z,
+            m,
         );
     }
 }
@@ -264,10 +272,34 @@ fn refine<T: Real>(q: &[T], y: &[T], g: &Fit<T>, w: &mut Bench<T>) {
             continue;
         }
         multiply(
-            NO_TRANS, NO_TRANS, k, m, p, -T::ONE, &w.a, p, &w.c, m, T::ONE, &mut w.b, m,
+            NO_TRANS,
+            NO_TRANS,
+            k,
+            m,
+            p,
+            -T::ONE,
+            &w.a,
+            p,
+            &w.c,
+            m,
+            T::ONE,
+            &mut w.b,
+            m,
         );
         multiply(
-            TRANS, NO_TRANS, p, m, k, T::ONE, &w.a, p, &w.b, m, T::ONE, &mut w.c2, m,
+            TRANS,
+            NO_TRANS,
+            p,
+            m,
+            k,
+            T::ONE,
+            &w.a,
+            p,
+            &w.b,
+            m,
+            T::ONE,
+            &mut w.c2,
+            m,
         );
     }
     solve(LOWER, NO_TRANS, &w.l, p, &mut w.c2, m);
@@ -387,30 +419,22 @@ fn write_indices<T: Real>(active: &[u8], g: &Fit<T>, w: &Bench<T>, out: &mut [T]
         if held == 2 && g.pairs {
             for i in 0..g.m {
                 let v = w.c2[k * g.m + i];
-                out[s2 + (i * g.d + low) * g.d + high] =
-                    out[s2 + (i * g.d + low) * g.d + high] + v;
-                out[s2 + (i * g.d + high) * g.d + low] =
-                    out[s2 + (i * g.d + high) * g.d + low] + v;
+                out[s2 + (i * g.d + low) * g.d + high] = out[s2 + (i * g.d + low) * g.d + high] + v;
+                out[s2 + (i * g.d + high) * g.d + low] = out[s2 + (i * g.d + high) * g.d + low] + v;
             }
         }
     }
     for i in 0..g.m {
         // A total that is infinite, or below the normal numbers, has lost its digits.
-        let usable =
-            w.same[i] != T::ONE && w.total[i] >= T::MIN_POSITIVE && w.total[i] < T::INF;
-        let inv = if usable {
-            T::ONE / w.total[i]
-        } else {
-            T::NAN
-        };
+        let usable = w.same[i] != T::ONE && w.total[i] >= T::MIN_POSITIVE && w.total[i] < T::INF;
+        let inv = if usable { T::ONE / w.total[i] } else { T::NAN };
         for j in 0..g.d {
             out[i * g.d + j] = out[i * g.d + j] * inv;
             out[md + i * g.d + j] = out[md + i * g.d + j] * inv;
             out[sh + i * g.d + j] = out[sh + i * g.d + j] * inv;
             if g.pairs {
                 for k in 0..g.d {
-                    out[s2 + (i * g.d + j) * g.d + k] =
-                        out[s2 + (i * g.d + j) * g.d + k] * inv;
+                    out[s2 + (i * g.d + j) * g.d + k] = out[s2 + (i * g.d + j) * g.d + k] * inv;
                 }
                 out[s2 + (i * g.d + j) * g.d + j] = T::NAN;
             }
@@ -420,8 +444,15 @@ fn write_indices<T: Real>(active: &[u8], g: &Fit<T>, w: &Bench<T>, out: &mut [T]
 
 /// One resample. `out` gets the indices of [`write_indices`], the pivot share, the ridge ratio and
 /// the margin. Returns early, with `out` still NaN, when this form of the fit cannot be trusted.
+#[allow(clippy::too_many_arguments)]
 fn refit<T: Real>(
-    q: &[T], r0: &[T], y: &[T], rows: &[i32], active: &[u8], g: &Fit<T>, w: &mut Bench<T>,
+    q: &[T],
+    r0: &[T],
+    y: &[T],
+    rows: &[i32],
+    active: &[u8],
+    g: &Fit<T>,
+    w: &mut Bench<T>,
     out: &mut [T],
 ) {
     let p = g.p;
@@ -457,7 +488,7 @@ fn refit<T: Real>(
     // The eigenvalues of S lie between 1 / |R|^2 and its trace.
     let largest = T::ONE + T::f(2.0) * lam * trace;
     let smallest = T::ONE + T::f(2.0) * lam / sum_squares(&w.r, T::ZERO);
-    if !(largest <= T::RIDGE_LIMIT * smallest) {
+    if largest.is_nan() || smallest.is_nan() || largest > T::RIDGE_LIMIT * smallest {
         return;
     }
     // The doubled ridge first, so that the buffers end with the fit itself.
@@ -486,8 +517,18 @@ fn refit<T: Real>(
 /// Refits every resample. Returns 0, or 1 when a size does not match.
 #[allow(clippy::too_many_arguments)]
 pub fn pce<T: Real>(
-    y: &[T], q: &[T], r0: &[T], rows: &[i32], active: &[u8], n: usize, p: usize, m: usize,
-    d: usize, pairs: bool, ridge: T, out: &mut [T],
+    y: &[T],
+    q: &[T],
+    r0: &[T],
+    rows: &[i32],
+    active: &[u8],
+    n: usize,
+    p: usize,
+    m: usize,
+    d: usize,
+    pairs: bool,
+    ridge: T,
+    out: &mut [T],
 ) -> i32 {
     let g = Fit {
         n,
@@ -498,7 +539,7 @@ pub fn pce<T: Real>(
         pairs,
     };
     let len = m * (if g.pairs { 3 * d + d * d } else { 3 * d }) + 3;
-    if n == 0 || p == 0 || m == 0 || d == 0 || rows.is_empty() || rows.len() % n != 0 {
+    if n == 0 || p == 0 || m == 0 || d == 0 || rows.is_empty() || !rows.len().is_multiple_of(n) {
         return 1;
     }
     if q.len() != n * p
@@ -532,16 +573,21 @@ pub fn pce<T: Real>(
 
 /// Fills `phi`, `(n, p)`, with the products of orthonormal polynomials of `x`, `(n, d)`.
 pub fn basis<T: Real>(
-    x: &[T], centre: &[T], width: &[T], alpha: &[T], beta: &[T], degrees: &[i32],
+    x: &[T],
+    centre: &[T],
+    width: &[T],
+    alpha: &[T],
+    beta: &[T],
+    degrees: &[i32],
     phi: &mut [T],
 ) -> i32 {
     let d = centre.len();
     if d == 0
         || width.len() != d
-        || alpha.len() % d != 0
+        || !alpha.len().is_multiple_of(d)
         || beta.len() != alpha.len()
-        || x.len() % d != 0
-        || degrees.len() % d != 0
+        || !x.len().is_multiple_of(d)
+        || !degrees.len().is_multiple_of(d)
     {
         return 1;
     }
@@ -609,8 +655,15 @@ fn transpose<T: Real>(from: &[T], n: usize, m: usize, step: usize, to: &mut [T])
 
 /// Replaces the columns of a matrix, given as the rows of `a`, `(p, n)`, by their Householder
 /// vectors, and the columns `b`, `(m, n)`, by `Q' b`.
+#[allow(clippy::too_many_arguments)]
 fn factor<T: Real>(
-    a: &mut [T], p: usize, n: usize, b: &mut [T], m: usize, r: &mut [T], z: &mut [T],
+    a: &mut [T],
+    p: usize,
+    n: usize,
+    b: &mut [T],
+    m: usize,
+    r: &mut [T],
+    z: &mut [T],
     tau: &mut [T],
 ) -> bool {
     if !householder(a, p, n, tau) {
@@ -648,7 +701,19 @@ fn fold_ridge<T: Real>(lam: T, p: usize, m: usize, r: &mut [T], z: &mut [T]) -> 
 fn image<T: Real>(r: &[T], c: &[T], p: usize, m: usize) -> Vec<T> {
     let mut z = vec![T::ZERO; p * m];
     multiply(
-        NO_TRANS, NO_TRANS, p, m, p, T::ONE, r, p, c, m, T::ZERO, &mut z, m,
+        NO_TRANS,
+        NO_TRANS,
+        p,
+        m,
+        p,
+        T::ONE,
+        r,
+        p,
+        c,
+        m,
+        T::ZERO,
+        &mut z,
+        m,
     );
     z
 }
@@ -663,8 +728,8 @@ fn leverage_margins<T: Real>(columns: &[T], r: &[T], p: usize, n: usize) -> Vec<
             out[i] = out[i] + x[k * n + i] * x[k * n + i];
         }
     }
-    for i in 0..n {
-        out[i] = T::ONE - out[i];
+    for value in out.iter_mut() {
+        *value = T::ONE - *value;
     }
     out
 }
@@ -678,11 +743,21 @@ fn misfit<T: Real>(phi: &[T], y: &[T], c: &[T], n: usize, p: usize, m: usize) ->
         }
     }
     let mut rest = c.to_vec();
-    for j in 0..m {
-        rest[j] = T::ZERO;
-    }
+    rest[..m].fill(T::ZERO);
     multiply(
-        NO_TRANS, NO_TRANS, n, m, p, -T::ONE, phi, p, &rest, m, T::ONE, &mut out, m,
+        NO_TRANS,
+        NO_TRANS,
+        n,
+        m,
+        p,
+        -T::ONE,
+        phi,
+        p,
+        &rest,
+        m,
+        T::ONE,
+        &mut out,
+        m,
     );
     out
 }
@@ -700,7 +775,14 @@ fn divisor<T: Real>(margin: T) -> T {
 /// residuals.
 #[allow(clippy::too_many_arguments)]
 fn fit_errors<T: Real>(
-    phi: &[T], columns: &[T], y: &[T], c: &[T], r: &[T], lam: T, floor: bool, g: &Fit<T>,
+    phi: &[T],
+    columns: &[T],
+    y: &[T],
+    c: &[T],
+    r: &[T],
+    lam: T,
+    floor: bool,
+    g: &Fit<T>,
     errors: &mut [T],
 ) -> bool {
     let (n, p, m) = (g.n, g.p, g.m);
@@ -740,8 +822,7 @@ fn fit_errors<T: Real>(
         let doubled_margins = leverage_margins(columns, &doubled, p, n);
         for i in 0..n {
             // The ridge made this margin: it is rounding, or it grows with the ridge.
-            if margins[i] < T::f(1000.0) * T::EPSILON
-                || margins[i] < doubled_margins[i] / T::f(1.5)
+            if margins[i] < T::f(1000.0) * T::EPSILON || margins[i] < doubled_margins[i] / T::f(1.5)
             {
                 for j in 0..m {
                     left[i * m + j] = floored[i * m + j] / divisor(floored_margins[i]);
@@ -756,8 +837,8 @@ fn fit_errors<T: Real>(
             errors[m + j] = errors[m + j] + residual[i * m + j] * residual[i * m + j];
         }
     }
-    for j in 0..2 * m {
-        errors[j] = (errors[j] / T::usz(n)).sqrt();
+    for value in errors.iter_mut().take(2 * m) {
+        *value = (*value / T::usz(n)).sqrt();
     }
     true
 }
@@ -765,8 +846,19 @@ fn fit_errors<T: Real>(
 /// Fits the expansion with the design `phi`, `(n, p)`, to the outputs `y`, `(n, m)`.
 #[allow(clippy::too_many_arguments)]
 pub fn pce_fit<T: Real>(
-    y: &[T], phi: &[T], active: &[u8], n: usize, p: usize, m: usize, d: usize, pairs: bool,
-    ridge: T, c: &mut [T], out: &mut [T], q: &mut [T], r0: &mut [T],
+    y: &[T],
+    phi: &[T],
+    active: &[u8],
+    n: usize,
+    p: usize,
+    m: usize,
+    d: usize,
+    pairs: bool,
+    ridge: T,
+    c: &mut [T],
+    out: &mut [T],
+    q: &mut [T],
+    r0: &mut [T],
 ) -> i32 {
     let g = Fit {
         n,
@@ -777,7 +869,12 @@ pub fn pce_fit<T: Real>(
         pairs,
     };
     let indices = m * (if g.pairs { 3 * d + d * d } else { 3 * d });
-    if p == 0 || n < p || m == 0 || d == 0 || y.len() != n * m || phi.len() != n * p
+    if p == 0
+        || n < p
+        || m == 0
+        || d == 0
+        || y.len() != n * m
+        || phi.len() != n * p
         || active.len() != p * d
     {
         return 1;
@@ -828,7 +925,7 @@ pub fn pce_fit<T: Real>(
         z[j] = z[j] + mean[j] * r[0];
     }
     let (lam, mut share) = ridge_of(ridge, &r, p);
-    let floor = ridge.is_nan() && !(T::FIXED_RIDGE > T::ZERO);
+    let floor = ridge.is_nan() && T::FIXED_RIDGE <= T::ZERO;
     if !fold_ridge(lam, p, m, &mut r, &mut z) {
         return 2;
     }

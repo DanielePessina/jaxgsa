@@ -36,7 +36,13 @@ fn count_row<T: Real>(seed: u64, n: usize, row: &mut [T]) {
 /// Fills the feature rows of the groups from `g0`, for the slices `lo..hi`.
 #[allow(clippy::too_many_arguments)]
 fn features<T: Real>(
-    y: &[T], g: Design, g0: usize, lo: usize, hi: usize, mean: &[T], out: &mut [T],
+    y: &[T],
+    g: Design,
+    g0: usize,
+    lo: usize,
+    hi: usize,
+    mean: &[T],
+    out: &mut [T],
 ) {
     let w = hi - lo;
     let d = g.d;
@@ -73,8 +79,8 @@ fn features<T: Real>(
                     let abk = r + (k + 1) * st + lo;
                     for s in 0..w {
                         let p = (y[abj + d * st + s] - c[s]) * (y[abk + s] - c[s]);
-                        out[f + s] = T::f(0.5)
-                            * (p + (y[abk + d * st + s] - c[s]) * (y[abj + s] - c[s]));
+                        out[f + s] =
+                            T::f(0.5) * (p + (y[abk + d * st + s] - c[s]) * (y[abj + s] - c[s]));
                     }
                     f += w;
                     k += 1;
@@ -87,8 +93,8 @@ fn features<T: Real>(
 /// Whether the groups a resample drew are constant in slice `s`.
 fn is_constant_draw<T: Real>(y: &[T], g: Design, s: usize, count: &[T]) -> bool {
     let mut first: Option<T> = None;
-    for i in 0..g.n {
-        if count[i] > T::ZERO {
+    for (i, &c) in count.iter().enumerate().take(g.n) {
+        if c > T::ZERO {
             let r = i * g.step() * g.st + s;
             let v = first.unwrap_or(y[r]);
             first = Some(v);
@@ -104,7 +110,14 @@ fn is_constant_draw<T: Real>(y: &[T], g: Design, s: usize, count: &[T]) -> bool 
 /// below the normal numbers.
 #[allow(clippy::too_many_arguments)]
 fn inverse_variance<T: Real>(
-    y: &[T], g: Design, slice: usize, s: usize, w: usize, m: &[T], counts: &[T], out: &mut [T],
+    y: &[T],
+    g: Design,
+    slice: usize,
+    s: usize,
+    w: usize,
+    m: &[T],
+    counts: &[T],
+    out: &mut [T],
 ) {
     let width = g.features() * w;
     let n_t = T::usz(g.n);
@@ -126,17 +139,19 @@ fn inverse_variance<T: Real>(
 /// One index of one slice, for each resample in `m`.
 #[allow(clippy::too_many_arguments)]
 fn index_draws<T: Real>(
-    g: Design, q: usize, s: usize, w: usize, m: &[T], inv: &[T], out: &mut [T],
+    g: Design,
+    q: usize,
+    s: usize,
+    w: usize,
+    m: &[T],
+    inv: &[T],
+    out: &mut [T],
 ) {
     let d = g.d;
     let width = g.features() * w;
     let n_t = T::usz(g.n);
     if q < 2 * d {
-        let scale = if q < d {
-            T::ONE / n_t
-        } else {
-            T::f(0.5) / n_t
-        };
+        let scale = if q < d { T::ONE / n_t } else { T::f(0.5) / n_t };
         for i in 0..out.len() {
             out[i] = m[i * width + (2 + q) * w + s] * scale * inv[i];
         }
@@ -151,10 +166,8 @@ fn index_draws<T: Real>(
     let k = j + 1 + p;
     for i in 0..out.len() {
         let r = i * width + s;
-        let t = m[r + (3 + q) * w]
-            - m[r + (2 + 2 * d) * w]
-            - m[r + (2 + j) * w]
-            - m[r + (2 + k) * w];
+        let t =
+            m[r + (3 + q) * w] - m[r + (2 + 2 * d) * w] - m[r + (2 + j) * w] - m[r + (2 + k) * w];
         out[i] = t / n_t * inv[i];
     }
 }
@@ -196,8 +209,17 @@ enum Source {
 /// go through the matrix product together. `counts` holds one block, or all of them when given.
 #[allow(clippy::too_many_arguments)]
 fn draw_slices<T: Real>(
-    y: &[T], g: Design, lo: usize, hi: usize, mean: &[T], r: usize, rb: usize, source: Source,
-    counts: &mut [T], inv: &mut [T], draws: &mut [T],
+    y: &[T],
+    g: Design,
+    lo: usize,
+    hi: usize,
+    mean: &[T],
+    r: usize,
+    rb: usize,
+    source: Source,
+    counts: &mut [T],
+    inv: &mut [T],
+    draws: &mut [T],
 ) {
     let w = hi - lo;
     let n = g.n;
@@ -291,11 +313,20 @@ fn slice_variance<T: Real>(y: &[T], g: Design, s: usize, mean: T) -> T {
 /// ST and then the pairs `j < k` of S2. `stats` is `3 + 2 r` long.
 #[allow(clippy::too_many_arguments)]
 pub fn bootstrap<T: Real>(
-    y: &[T], n: usize, d: usize, st: usize, second: bool, r: usize, seed: u64, level: T,
-    out: &mut [T], stats: &mut [T],
+    y: &[T],
+    n: usize,
+    d: usize,
+    st: usize,
+    second: bool,
+    r: usize,
+    seed: u64,
+    level: T,
+    out: &mut [T],
+    stats: &mut [T],
 ) -> i32 {
     let g = Design { n, d, st, second };
-    if !g.valid(y.len()) || r == 0 || out.len() != g.indices() * st * 2 || stats.len() != 3 + 2 * r {
+    if !g.valid(y.len()) || r == 0 || out.len() != g.indices() * st * 2 || stats.len() != 3 + 2 * r
+    {
         return 1;
     }
     let q = g.indices();
@@ -310,7 +341,17 @@ pub fn bootstrap<T: Real>(
         let mut draws = vec![T::ZERO; q * w * r];
         let mut inv = vec![T::ZERO; w * r];
         draw_slices(
-            y, g, lo, lo + w, &mean, r, rb, Source::Seed(seed), &mut counts, &mut inv, &mut draws,
+            y,
+            g,
+            lo,
+            lo + w,
+            &mean,
+            r,
+            rb,
+            Source::Seed(seed),
+            &mut counts,
+            &mut inv,
+            &mut draws,
         );
         // Each task keeps its draws and its results side by side.
         let mut ends = vec![T::ZERO; q * w * 4];
@@ -337,9 +378,7 @@ pub fn bootstrap<T: Real>(
                 let s = t % w;
                 let limit = T::f(NEAR_CONSTANT) * slice_variance(y, g, lo + s, mean[lo + s]);
                 for i in 0..r {
-                    if mine[i].abs() > T::f(LARGE_INDEX)
-                        && T::ONE / inv[s * r + i] < limit
-                    {
+                    if mine[i].abs() > T::f(LARGE_INDEX) && T::ONE / inv[s * r + i] < limit {
                         stats[3 + r + i] = stats[3 + r + i] + T::ONE;
                     }
                 }
@@ -353,7 +392,13 @@ pub fn bootstrap<T: Real>(
 /// The draws themselves, `(indices, st, r)`, for counts given as `(r, n)`.
 #[allow(clippy::too_many_arguments)]
 pub fn draws_of<T: Real>(
-    y: &[T], n: usize, d: usize, st: usize, second: bool, counts: &[T], out: &mut [T],
+    y: &[T],
+    n: usize,
+    d: usize,
+    st: usize,
+    second: bool,
+    counts: &[T],
+    out: &mut [T],
 ) -> i32 {
     let g = Design { n, d, st, second };
     let r = counts.len() / n.max(1);
@@ -363,6 +408,18 @@ pub fn draws_of<T: Real>(
     let mut own = counts.to_vec();
     let mut inv = vec![T::ZERO; st * r];
     let mean = means(y, g);
-    draw_slices(y, g, 0, st, &mean, r, r, Source::Given, &mut own, &mut inv, out);
+    draw_slices(
+        y,
+        g,
+        0,
+        st,
+        &mean,
+        r,
+        r,
+        Source::Given,
+        &mut own,
+        &mut inv,
+        out,
+    );
     0
 }

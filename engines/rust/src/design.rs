@@ -40,7 +40,12 @@ impl Design {
     }
 
     fn sums(self) -> usize {
-        4 + 3 * self.d + if self.second { self.d + self.pairs() } else { 0 }
+        4 + 3 * self.d
+            + if self.second {
+                self.d + self.pairs()
+            } else {
+                0
+            }
     }
 
     pub fn valid(self, len: usize) -> bool {
@@ -128,7 +133,14 @@ fn sum_one<T: Real>(y: &[T], g: Design, g0: usize, g1: usize, c: T, acc: &mut [T
 /// Adds the groups `g0..g1`, for the slices `lo..hi`, to the accumulator rows in `acc`.
 #[allow(clippy::too_many_arguments)]
 fn sum_tile<T: Real>(
-    y: &[T], g: Design, g0: usize, g1: usize, lo: usize, hi: usize, centre: &[T], acc: &mut [T],
+    y: &[T],
+    g: Design,
+    g0: usize,
+    g1: usize,
+    lo: usize,
+    hi: usize,
+    centre: &[T],
+    acc: &mut [T],
 ) {
     let d = g.d;
     let st = g.st;

@@ -281,7 +281,10 @@ fn backfit(g: &Hdmr, w: &mut Fitter) -> bool {
             w.c[i] = w.r[i];
         }
         for j in 0..g.d {
-            solve_small(&w.factor[j * mm..(j + 1) * mm], &mut w.c[j * m1..(j + 1) * m1]);
+            solve_small(
+                &w.factor[j * mm..(j + 1) * mm],
+                &mut w.c[j * m1..(j + 1) * m1],
+            );
         }
         for i in 0..p {
             take(&w.g1[i * p..(i + 1) * p], w.c[i], &mut w.r);
@@ -315,7 +318,10 @@ fn backfit(g: &Hdmr, w: &mut Fitter) -> bool {
                 largest = largest.max_nan(own);
                 w.energy[j] = own;
             }
-            if !(moved > 1e-3 * largest) {
+            if !matches!(
+                moved.partial_cmp(&(1e-3 * largest)),
+                Some(std::cmp::Ordering::Greater)
+            ) {
                 break;
             }
         }
@@ -348,8 +354,19 @@ fn project(g: &Hdmr, w: &mut Fitter) -> bool {
     }
     // E = G21 V' with the scaled vectors, so that G21 G1^+ G12 = E E'.
     multiply(
-        NO_TRANS, TRANS, k, p, p, 1.0, &w.h[p * g.q..], g.q, &w.vectors, p, 0.0,
-        &mut w.e, p,
+        NO_TRANS,
+        TRANS,
+        k,
+        p,
+        p,
+        1.0,
+        &w.h[p * g.q..],
+        g.q,
+        &w.vectors,
+        p,
+        0.0,
+        &mut w.e,
+        p,
     );
     multiply(
         NO_TRANS, NO_TRANS, k, p, p, 1.0, &w.e, p, &w.vectors, p, 0.0, &mut w.at, p,
@@ -368,8 +385,7 @@ fn take_first_order(g: &Hdmr, w: &mut Fitter) {
     let pm = g.p * g.m;
     w.r1[..pm].copy_from_slice(&w.z[..pm]);
     multiply(
-        NO_TRANS, NO_TRANS, g.p, g.m, g.p, -1.0, &w.g1, g.p, &w.c1, g.m, 1.0, &mut w.r1,
-        g.m,
+        NO_TRANS, NO_TRANS, g.p, g.m, g.p, -1.0, &w.g1, g.p, &w.c1, g.m, 1.0, &mut w.r1, g.m,
     );
 }
 
@@ -400,7 +416,18 @@ fn solve_pairs(g: &Hdmr, w: &mut Fitter) -> bool {
     let km = k * m;
     w.x.copy_from_slice(&w.z[p * m..p * m + km]);
     multiply(
-        NO_TRANS, NO_TRANS, k, m, p, -1.0, &w.h[p * g.q..], g.q, &w.c1, m, 1.0, &mut w.x,
+        NO_TRANS,
+        NO_TRANS,
+        k,
+        m,
+        p,
+        -1.0,
+        &w.h[p * g.q..],
+        g.q,
+        &w.c1,
+        m,
+        1.0,
+        &mut w.x,
         m,
     );
     multiply(
@@ -470,7 +497,19 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     w.total[pm..pm + k * m].copy_from_slice(&w.x);
     if k > 0 {
         multiply(
-            TRANS, NO_TRANS, p, m, k, -1.0, &w.at, p, &w.x, m, 1.0, &mut w.total, m,
+            TRANS,
+            NO_TRANS,
+            p,
+            m,
+            k,
+            -1.0,
+            &w.at,
+            p,
+            &w.x,
+            m,
+            1.0,
+            &mut w.total,
+            m,
         );
     }
     // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
@@ -489,7 +528,19 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     if k > 0 {
         pair_h.copy_from_slice(&w.ht[pm..pm + k * m]);
         multiply(
-            NO_TRANS, NO_TRANS, k, m, p, -1.0, &w.at, p, &w.ht, m, 1.0, &mut pair_h, m,
+            NO_TRANS,
+            NO_TRANS,
+            k,
+            m,
+            p,
+            -1.0,
+            &w.at,
+            p,
+            &w.ht,
+            m,
+            1.0,
+            &mut pair_h,
+            m,
         );
         sums.copy_from_slice(&w.colsum[p..p + k]);
         multiply(
@@ -506,8 +557,19 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
         if t < g.d {
             let c = &w.c1[t * m1 * m..(t + 1) * m1 * m];
             multiply(
-                NO_TRANS, NO_TRANS, m1, m, m1, 1.0, &w.g1[t * m1 * (p + 1)..], p, c, m, 0.0,
-                &mut bx, m,
+                NO_TRANS,
+                NO_TRANS,
+                m1,
+                m,
+                m1,
+                1.0,
+                &w.g1[t * m1 * (p + 1)..],
+                p,
+                c,
+                m,
+                0.0,
+                &mut bx,
+                m,
             );
             add_dots(c, &bx, &mut own);
             add_dots(c, &w.ht[t * m1 * m..(t + 1) * m1 * m], &mut all);
@@ -516,8 +578,19 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             let j = t - g.d;
             let c = &w.x[j * m2 * m..(j + 1) * m2 * m];
             multiply(
-                NO_TRANS, NO_TRANS, m2, m, m2, 1.0, &w.blocks[j * m2 * m2..(j + 1) * m2 * m2],
-                m2, c, m, 0.0, &mut bx, m,
+                NO_TRANS,
+                NO_TRANS,
+                m2,
+                m,
+                m2,
+                1.0,
+                &w.blocks[j * m2 * m2..(j + 1) * m2 * m2],
+                m2,
+                c,
+                m,
+                0.0,
+                &mut bx,
+                m,
             );
             add_dots(c, &bx, &mut own);
             add_dots(c, &pair_h[j * m2 * m..(j + 1) * m2 * m], &mut all);
@@ -531,7 +604,15 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
 }
 
 /// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
-fn hdmr_sizes(len: usize, n: usize, m: usize, d: usize, m1: usize, sweeps: usize, ridge: f64) -> Hdmr {
+fn hdmr_sizes(
+    len: usize,
+    n: usize,
+    m: usize,
+    d: usize,
+    m1: usize,
+    sweeps: usize,
+    ridge: f64,
+) -> Hdmr {
     let (p, m2) = (d * m1, m1 * m1);
     let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 };
     let k = pairs * m2;
@@ -552,7 +633,12 @@ fn hdmr_sizes(len: usize, n: usize, m: usize, d: usize, m1: usize, sweeps: usize
 
 /// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`.
 fn fit_sample(
-    b: &[f64], y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter, out: &mut [f64],
+    b: &[f64],
+    y: &[f64],
+    rows: &[i32],
+    g: &Hdmr,
+    w: &mut Fitter,
+    out: &mut [f64],
 ) -> bool {
     output_moments(y, rows, g, w);
     weighted_gram(b, y, g, w);
@@ -568,9 +654,7 @@ fn fit_sample(
 }
 
 /// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
-fn refit_hdmr(
-    b: &[f64], y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter, out: &mut [f64],
-) {
+fn refit_hdmr(b: &[f64], y: &[f64], rows: &[i32], g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     let last = out.len() - 1;
     out.fill(f64::NAN);
     out[last] = if fit_sample(b, y, rows, g, w, &mut out[..last]) {
@@ -583,10 +667,18 @@ fn refit_hdmr(
 /// Refits every resample. Returns 0, or 1 when a size does not match.
 #[allow(clippy::too_many_arguments)]
 pub fn hdmr(
-    y: &[f64], b: &[f64], rows: &[i32], n: usize, m: usize, d: usize, m1: usize, sweeps: usize,
-    ridge: f64, out: &mut [f64],
+    y: &[f64],
+    b: &[f64],
+    rows: &[i32],
+    n: usize,
+    m: usize,
+    d: usize,
+    m1: usize,
+    sweeps: usize,
+    ridge: f64,
+    out: &mut [f64],
 ) -> i32 {
-    if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.is_empty() || rows.len() % n != 0 {
+    if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.is_empty() || !rows.len().is_multiple_of(n) {
         return 1;
     }
     let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
@@ -632,7 +724,7 @@ fn cubic(u: f64) -> f64 {
 pub fn hdmr_basis(x: &[f64], n: usize, d: usize, intervals: usize, b: &mut [f64]) -> i32 {
     let m1 = intervals + 3;
     let (p, m2) = (m1 * d, m1 * m1);
-    if n == 0 || d == 0 || intervals == 0 || x.len() != n * d || b.len() % n != 0 {
+    if n == 0 || d == 0 || intervals == 0 || x.len() != n * d || !b.len().is_multiple_of(n) {
         return 1;
     }
     let q = b.len() / n;
@@ -648,8 +740,9 @@ pub fn hdmr_basis(x: &[f64], n: usize, d: usize, intervals: usize, b: &mut [f64]
                 let v = x[row * d + j];
                 for f in 0..m1 {
                     let s = cubic(v * m - f as f64 + 3.0) * (m * m * m);
-                    // `v - v` keeps a non-finite input visible.
-                    part[i * q + f * d + j] = (if s > 0.0 { s } else { 0.0 }) + (v - v);
+                    // A non-finite input must give NaN, not an empty support.
+                    let kept = if s > 0.0 { s } else { 0.0 };
+                    part[i * q + f * d + j] = if v.is_finite() { kept } else { f64::NAN };
                 }
             }
             if q > p {
@@ -674,7 +767,12 @@ pub fn hdmr_basis(x: &[f64], n: usize, d: usize, intervals: usize, b: &mut [f64]
 /// Adds to `out` the variance that the ridge takes from the fit of one term, for each output.
 #[allow(clippy::too_many_arguments)]
 fn ridge_loss(
-    block: &[f64], moments: &[f64], q: usize, ridge: f64, floor: f64, noise: &[f64],
+    block: &[f64],
+    moments: &[f64],
+    q: usize,
+    ridge: f64,
+    floor: f64,
+    noise: &[f64],
     out: &mut [f64],
 ) -> bool {
     let m = out.len();
@@ -692,7 +790,10 @@ fn ridge_loss(
     let mut second = 0.0f64;
     let mut along = vec![0.0f64; m];
     for i in 0..q {
-        if !(values[i] > floor) {
+        if !matches!(
+            values[i].partial_cmp(&floor),
+            Some(std::cmp::Ordering::Greater)
+        ) {
             continue;
         }
         let kept = values[i] / (values[i] + ridge * scale);
@@ -701,7 +802,11 @@ fn ridge_loss(
         second += share * share;
         along.fill(0.0);
         for j in 0..q {
-            take(&moments[j * m..(j + 1) * m], -vectors[i * q + j], &mut along);
+            take(
+                &moments[j * m..(j + 1) * m],
+                -vectors[i * q + j],
+                &mut along,
+            );
         }
         for o in 0..m {
             out[o] += along[o] * along[o] / values[i] * share;
@@ -721,13 +826,13 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
     // What the first-order fit leaves: |y|^2 - 2 c' z + c' G c = |y|^2 - c' (z + r).
     let mut noise = w.v.clone();
     for i in 0..p {
-        for o in 0..m {
-            noise[o] -= w.c1[i * m + o] * (w.z[i * m + o] + w.r1[i * m + o]);
+        for (o, value) in noise.iter_mut().enumerate() {
+            *value -= w.c1[i * m + o] * (w.z[i * m + o] + w.r1[i * m + o]);
         }
     }
     let free = g.n as f64 - (g.d * (m1 - 1)) as f64;
-    for o in 0..m {
-        noise[o] = noise[o].max_num(0.0) / free.max_num(1.0);
+    for value in noise.iter_mut() {
+        *value = value.max_num(0.0) / free.max_num(1.0);
     }
     for t in 0..terms {
         let mut lost = vec![0.0f64; m];
@@ -741,8 +846,19 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
             }
             let mut own = w.r1[t * m1 * m..(t + 1) * m1 * m].to_vec();
             multiply(
-                NO_TRANS, NO_TRANS, m1, m, m1, 1.0, &block, m1,
-                &w.c1[t * m1 * m..(t + 1) * m1 * m], m, 1.0, &mut own, m,
+                NO_TRANS,
+                NO_TRANS,
+                m1,
+                m,
+                m1,
+                1.0,
+                &block,
+                m1,
+                &w.c1[t * m1 * m..(t + 1) * m1 * m],
+                m,
+                1.0,
+                &mut own,
+                m,
             );
             let floor = 100.0 * f64::EPSILON * trace / m1 as f64;
             if !ridge_loss(&block, &own, m1, g.ridge, floor, &noise, &mut lost) {
@@ -785,8 +901,19 @@ fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             let c = &w.c1[at * m..(at + size) * m];
             let z = &w.z[at * m..(at + size) * m];
             multiply(
-                NO_TRANS, NO_TRANS, size, m, size, 1.0, &w.g1[at * (p + 1)..], p, c, m, 0.0,
-                &mut bx, m,
+                NO_TRANS,
+                NO_TRANS,
+                size,
+                m,
+                size,
+                1.0,
+                &w.g1[at * (p + 1)..],
+                p,
+                c,
+                m,
+                0.0,
+                &mut bx,
+                m,
             );
             add_dots(c, z, &mut cross);
             add_dots(c, &bx, &mut own);
@@ -794,8 +921,19 @@ fn term_gains(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             let c = &w.x[at * m..(at + size) * m];
             let z = &w.rhs[at * m..(at + size) * m];
             multiply(
-                NO_TRANS, NO_TRANS, size, m, size, 1.0, &w.blocks[at * size..], size, c, m, 0.0,
-                &mut bx, m,
+                NO_TRANS,
+                NO_TRANS,
+                size,
+                m,
+                size,
+                1.0,
+                &w.blocks[at * size..],
+                size,
+                c,
+                m,
+                0.0,
+                &mut bx,
+                m,
             );
             add_dots(c, z, &mut cross);
             add_dots(c, &bx, &mut own);
@@ -821,9 +959,7 @@ fn by_function(c: &[f64], g: &Hdmr, to: &mut [f64]) {
 
 /// Fills `sums`, `(3, m)`, with the sums of squares of the scaled outputs about their means, of
 /// what the first-order terms leave and of what all terms leave.
-fn sums_of_squares(
-    b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, sums: &mut [f64],
-) {
+fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, sums: &mut [f64]) {
     let (n, m, p, q) = (g.n, g.m, g.p, g.q);
     let mut c1 = vec![0.0f64; p * m];
     by_function(&w.c1, g, &mut c1);
@@ -839,16 +975,38 @@ fn sums_of_squares(
         }
         left[..rows * m].copy_from_slice(&w.b[..rows * m]);
         multiply(
-            NO_TRANS, NO_TRANS, rows, m, p, -1.0, &b[i * q..], q, &c1, m, 1.0,
-            &mut left[..rows * m], m,
+            NO_TRANS,
+            NO_TRANS,
+            rows,
+            m,
+            p,
+            -1.0,
+            &b[i * q..],
+            q,
+            &c1,
+            m,
+            1.0,
+            &mut left[..rows * m],
+            m,
         );
         for k in 0..rows * m {
             sums[k % m] += w.b[k] * w.b[k];
             sums[m + k % m] += left[k] * left[k];
         }
         multiply(
-            NO_TRANS, NO_TRANS, rows, m, q, -1.0, &b[i * q..], q, c, m, 1.0,
-            &mut w.b[..rows * m], m,
+            NO_TRANS,
+            NO_TRANS,
+            rows,
+            m,
+            q,
+            -1.0,
+            &b[i * q..],
+            q,
+            c,
+            m,
+            1.0,
+            &mut w.b[..rows * m],
+            m,
         );
         for k in 0..rows * m {
             sums[2 * m + k % m] += w.b[k] * w.b[k];
@@ -860,15 +1018,27 @@ fn sums_of_squares(
 /// Fits the expansion with the bases `b`, `(n, q)`, to the outputs `y`, `(n, m)`.
 #[allow(clippy::too_many_arguments)]
 pub fn hdmr_fit(
-    y: &[f64], b: &[f64], n: usize, m: usize, d: usize, m1: usize, sweeps: usize, ridge: f64,
-    losses: bool, c: &mut [f64], out: &mut [f64],
+    y: &[f64],
+    b: &[f64],
+    n: usize,
+    m: usize,
+    d: usize,
+    m1: usize,
+    sweeps: usize,
+    ridge: f64,
+    losses: bool,
+    c: &mut [f64],
+    out: &mut [f64],
 ) -> i32 {
-    if n == 0 || m == 0 || d == 0 || m1 == 0 || b.len() % n != 0 {
+    if n == 0 || m == 0 || d == 0 || m1 == 0 || !b.len().is_multiple_of(n) {
         return 1;
     }
     let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
     let (p, terms) = (g.p, d + g.pairs);
-    if b.len() != n * g.q || y.len() != n * m || c.len() != g.q * m || out.len() != 4 * m * terms + 5 * m
+    if b.len() != n * g.q
+        || y.len() != n * m
+        || c.len() != g.q * m
+        || out.len() != 4 * m * terms + 5 * m
     {
         return 1;
     }
@@ -881,9 +1051,7 @@ pub fn hdmr_fit(
     by_function(&w.total, &g, &mut c[..pm]);
     c[pm..].copy_from_slice(&w.total[pm..]);
     term_gains(&g, &mut w, &mut out[2 * m * terms..3 * m * terms]);
-    for i in 3 * m * terms..4 * m * terms {
-        out[i] = 0.0;
-    }
+    out[3 * m * terms..4 * m * terms].fill(0.0);
     if losses && !ridge_losses(&g, &w, &mut out[3 * m * terms..4 * m * terms]) {
         return 2;
     }

@@ -36,9 +36,7 @@ pub fn add_centred<T: Real>(acc: &mut [T], x: &[T], c: &[T]) {
 /// `acc += (x - c) * (y - c) + (p - c) * (q - c)`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub fn add_products<T: Real>(
-    acc: &mut [T], x: &[T], y: &[T], p: &[T], q: &[T], c: &[T],
-) {
+pub fn add_products<T: Real>(acc: &mut [T], x: &[T], y: &[T], p: &[T], q: &[T], c: &[T]) {
     let w = acc.len();
     let v = w / 4 * 4;
     let mut s = 0;
@@ -62,7 +60,13 @@ pub fn add_products<T: Real>(
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn add_difference<T: Real>(
-    acc: &mut [T], at: usize, gap: usize, a: &[T], b: &[T], ab: &[T], c: &[T],
+    acc: &mut [T],
+    at: usize,
+    gap: usize,
+    a: &[T],
+    b: &[T],
+    ab: &[T],
+    c: &[T],
 ) {
     let w = a.len();
     let v = w / 4 * 4;
@@ -108,7 +112,12 @@ pub fn set_square<T: Real>(out: &mut [T], a: &[T], ab: &[T]) {
 /// The difference loop of `add_difference` for one output, where the vector runs over the inputs.
 #[inline]
 pub fn add_difference_one<T: Real>(
-    sum: &mut [T], cross: &mut [T], square: &mut [T], a: T, bc: T, ab: &[T],
+    sum: &mut [T],
+    cross: &mut [T],
+    square: &mut [T],
+    a: T,
+    bc: T,
+    ab: &[T],
 ) {
     let d = ab.len();
     let v = d / 4 * 4;

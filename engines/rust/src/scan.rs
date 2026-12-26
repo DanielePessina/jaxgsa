@@ -46,12 +46,8 @@ fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
             }
             run[s] = run[s] + v;
         }
-        // The sum of `v - v` is 0 for finite values only.
-        let mut zero = T::ZERO;
-        for v in x {
-            zero = zero + (*v - *v);
-        }
-        if zero != T::ZERO {
+        // A row with a NaN or an infinite value is not finite.
+        if !x.iter().all(|v| v.is_finite()) {
             e.bad.push(first + i);
             for s in 0..m {
                 if x[s].is_nan() {
@@ -93,7 +89,7 @@ fn spread_of<T: Real>(y: &[T], m: usize, mean: &[T]) -> Vec<T> {
 
 /// Marks the finite rows of `y`, `(n, m)`, in `ok` and describes each column in `out`, `(m, 6)`.
 pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
-    if n == 0 || y.is_empty() || y.len() % n != 0 || ok.len() != n {
+    if n == 0 || y.is_empty() || !y.len().is_multiple_of(n) || ok.len() != n {
         return 1;
     }
     let m = y.len() / n;

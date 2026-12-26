@@ -59,9 +59,9 @@ pub fn quantile<T: Real>(xs: &mut [T], p: T) -> T {
         return low;
     }
     let mut next = xs[k + 1];
-    for i in k + 2..xs.len() {
-        if xs[i] < next {
-            next = xs[i];
+    for &v in &xs[k + 2..] {
+        if v < next {
+            next = v;
         }
     }
     let part = at - T::usz(k);

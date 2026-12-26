@@ -235,7 +235,7 @@ pub extern "C" fn gsa_rows(
         if n == 0
             || n > 0x7FFF_FFFF
             || keep == 0
-            || out_len % keep as usize != 0
+            || !out_len.is_multiple_of(keep as usize)
             || (shuffled == 1 && keep > n)
         {
             return 1;
@@ -530,4 +530,3 @@ pub extern "C" fn gsa_hdmr_fit(
         )
     })
 }
-

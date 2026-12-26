@@ -35,10 +35,8 @@ fn mean_and_deviation<T: Real>(x: &[T]) -> (T, T) {
 /// Summarizes the draws of each index without their NaNs. `draws` is `(r, q)`. `out`, `(q, 4)`,
 /// receives the quantiles `tail` and `1 - tail`, or with `normal` the standard deviation of the
 /// draws in both places, then their mean and the number of NaNs, which is 0 when every draw is NaN.
-pub fn intervals<T: Real>(
-    draws: &[T], r: usize, tail: T, normal: bool, out: &mut [T],
-) -> i32 {
-    if r == 0 || draws.len() % r != 0 {
+pub fn intervals<T: Real>(draws: &[T], r: usize, tail: T, normal: bool, out: &mut [T]) -> i32 {
+    if r == 0 || !draws.len().is_multiple_of(r) {
         return 1;
     }
     let q = draws.len() / r;

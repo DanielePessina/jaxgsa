@@ -21,8 +21,14 @@ const SCALE_DOWN: f64 = 2.191809349008403e-193;
 /// holds the effects of input `j` on output `k`, one per trajectory, times `factor[k]`.
 #[allow(clippy::too_many_arguments)]
 fn load_effects(
-    y: &[f64], after: &[i32], before: &[i32], delta: &[f64], factor: &[f64], d: usize,
-    first: usize, e: &mut [f64],
+    y: &[f64],
+    after: &[i32],
+    before: &[i32],
+    delta: &[f64],
+    factor: &[f64],
+    d: usize,
+    first: usize,
+    e: &mut [f64],
 ) {
     let r = delta.len() / d;
     let s = factor.len();
@@ -104,12 +110,19 @@ fn effect_features(e: &[f64], r: usize, centre: &mut [f64]) -> Vec<f64> {
 /// The Morris measures on resamples of the trajectories.
 #[allow(clippy::too_many_arguments)]
 pub fn morris(
-    y: &[f64], after: &[i32], before: &[i32], delta: &[f64], factor: &[f64], rows: &[i32],
-    d: usize, least: f64, out: &mut [f64],
+    y: &[f64],
+    after: &[i32],
+    before: &[i32],
+    delta: &[f64],
+    factor: &[f64],
+    rows: &[i32],
+    d: usize,
+    least: f64,
+    out: &mut [f64],
 ) -> i32 {
     if d == 0
         || delta.is_empty()
-        || delta.len() % d != 0
+        || !delta.len().is_multiple_of(d)
         || after.len() != delta.len()
         || before.len() != delta.len()
     {
@@ -117,7 +130,12 @@ pub fn morris(
     }
     let r = delta.len() / d;
     let s = factor.len();
-    if r < 2 || s == 0 || y.len() % s != 0 || rows.is_empty() || rows.len() % r != 0 {
+    if r < 2
+        || s == 0
+        || !y.len().is_multiple_of(s)
+        || rows.is_empty()
+        || !rows.len().is_multiple_of(r)
+    {
         return 1;
     }
     let b = rows.len() / r;

@@ -56,57 +56,153 @@ pub trait Real:
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_gemm(
-        order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: Self,
-        a: *const Self, lda: i32, b: *const Self, ldb: i32, beta: Self, c: *mut Self, ldc: i32,
+        order: i32,
+        ta: i32,
+        tb: i32,
+        m: i32,
+        n: i32,
+        k: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        b: *const Self,
+        ldb: i32,
+        beta: Self,
+        c: *mut Self,
+        ldc: i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_gemv(
-        order: i32, trans: i32, m: i32, n: i32, alpha: Self, a: *const Self, lda: i32,
-        x: *const Self, incx: i32, beta: Self, y: *mut Self, incy: i32,
+        order: i32,
+        trans: i32,
+        m: i32,
+        n: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        x: *const Self,
+        incx: i32,
+        beta: Self,
+        y: *mut Self,
+        incy: i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_syrk(
-        order: i32, uplo: i32, trans: i32, n: i32, k: i32, alpha: Self,
-        a: *const Self, lda: i32, beta: Self, c: *mut Self, ldc: i32,
+        order: i32,
+        uplo: i32,
+        trans: i32,
+        n: i32,
+        k: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        beta: Self,
+        c: *mut Self,
+        ldc: i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_trsm(
-        order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32,
-        alpha: Self, a: *const Self, lda: i32, b: *mut Self, ldb: i32,
+        order: i32,
+        side: i32,
+        uplo: i32,
+        trans: i32,
+        diag: i32,
+        m: i32,
+        n: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        b: *mut Self,
+        ldb: i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_trmm(
-        order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32,
-        alpha: Self, a: *const Self, lda: i32, b: *mut Self, ldb: i32,
+        order: i32,
+        side: i32,
+        uplo: i32,
+        trans: i32,
+        diag: i32,
+        m: i32,
+        n: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        b: *mut Self,
+        ldb: i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_symm(
-        order: i32, side: i32, uplo: i32, m: i32, n: i32, alpha: Self,
-        a: *const Self, lda: i32, b: *const Self, ldb: i32, beta: Self, c: *mut Self, ldc: i32,
+        order: i32,
+        side: i32,
+        uplo: i32,
+        m: i32,
+        n: i32,
+        alpha: Self,
+        a: *const Self,
+        lda: i32,
+        b: *const Self,
+        ldb: i32,
+        beta: Self,
+        c: *mut Self,
+        ldc: i32,
     );
     unsafe fn lapack_potrf(
-        uplo: *const u8, n: *const i32, a: *mut Self, lda: *const i32, info: *mut i32,
+        uplo: *const u8,
+        n: *const i32,
+        a: *mut Self,
+        lda: *const i32,
+        info: *mut i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_syev(
-        job: *const u8, uplo: *const u8, n: *const i32, a: *mut Self, lda: *const i32,
-        w: *mut Self, work: *mut Self, lwork: *const i32, info: *mut i32,
+        job: *const u8,
+        uplo: *const u8,
+        n: *const i32,
+        a: *mut Self,
+        lda: *const i32,
+        w: *mut Self,
+        work: *mut Self,
+        lwork: *const i32,
+        info: *mut i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_geqrf(
-        rows: *const i32, cols: *const i32, a: *mut Self, lda: *const i32, tau: *mut Self,
-        work: *mut Self, lwork: *const i32, info: *mut i32,
+        rows: *const i32,
+        cols: *const i32,
+        a: *mut Self,
+        lda: *const i32,
+        tau: *mut Self,
+        work: *mut Self,
+        lwork: *const i32,
+        info: *mut i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_ormqr(
-        side: *const u8, trans: *const u8, rows: *const i32, cols: *const i32, k: *const i32,
-        a: *const Self, lda: *const i32, tau: *const Self, c: *mut Self, ldc: *const i32,
-        work: *mut Self, lwork: *const i32, info: *mut i32,
+        side: *const u8,
+        trans: *const u8,
+        rows: *const i32,
+        cols: *const i32,
+        k: *const i32,
+        a: *const Self,
+        lda: *const i32,
+        tau: *const Self,
+        c: *mut Self,
+        ldc: *const i32,
+        work: *mut Self,
+        lwork: *const i32,
+        info: *mut i32,
     );
     #[allow(clippy::too_many_arguments)]
     unsafe fn lapack_orgqr(
-        rows: *const i32, cols: *const i32, k: *const i32, a: *mut Self, lda: *const i32,
-        tau: *const Self, work: *mut Self, lwork: *const i32, info: *mut i32,
+        rows: *const i32,
+        cols: *const i32,
+        k: *const i32,
+        a: *mut Self,
+        lda: *const i32,
+        tau: *const Self,
+        work: *mut Self,
+        lwork: *const i32,
+        info: *mut i32,
     );
 }
 
@@ -246,89 +342,197 @@ macro_rules! impl_real {
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_gemm(
-                order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: Self,
-                a: *const Self, lda: i32, b: *const Self, ldb: i32, beta: Self,
-                c: *mut Self, ldc: i32,
+                order: i32,
+                ta: i32,
+                tb: i32,
+                m: i32,
+                n: i32,
+                k: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                b: *const Self,
+                ldb: i32,
+                beta: Self,
+                c: *mut Self,
+                ldc: i32,
             ) {
-                unsafe { crate::blas::$gemm(order, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc) }
+                unsafe {
+                    crate::blas::$gemm(order, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc)
+                }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_gemv(
-                order: i32, trans: i32, m: i32, n: i32, alpha: Self, a: *const Self,
-                lda: i32, x: *const Self, incx: i32, beta: Self, y: *mut Self, incy: i32,
+                order: i32,
+                trans: i32,
+                m: i32,
+                n: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                x: *const Self,
+                incx: i32,
+                beta: Self,
+                y: *mut Self,
+                incy: i32,
             ) {
-                unsafe { crate::blas::$gemv(order, trans, m, n, alpha, a, lda, x, incx, beta, y, incy) }
+                unsafe {
+                    crate::blas::$gemv(order, trans, m, n, alpha, a, lda, x, incx, beta, y, incy)
+                }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_syrk(
-                order: i32, uplo: i32, trans: i32, n: i32, k: i32, alpha: Self,
-                a: *const Self, lda: i32, beta: Self, c: *mut Self, ldc: i32,
+                order: i32,
+                uplo: i32,
+                trans: i32,
+                n: i32,
+                k: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                beta: Self,
+                c: *mut Self,
+                ldc: i32,
             ) {
                 unsafe { crate::blas::$syrk(order, uplo, trans, n, k, alpha, a, lda, beta, c, ldc) }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_trsm(
-                order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32,
-                alpha: Self, a: *const Self, lda: i32, b: *mut Self, ldb: i32,
+                order: i32,
+                side: i32,
+                uplo: i32,
+                trans: i32,
+                diag: i32,
+                m: i32,
+                n: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                b: *mut Self,
+                ldb: i32,
             ) {
-                unsafe { crate::blas::$trsm(order, side, uplo, trans, diag, m, n, alpha, a, lda, b, ldb) }
+                unsafe {
+                    crate::blas::$trsm(order, side, uplo, trans, diag, m, n, alpha, a, lda, b, ldb)
+                }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_trmm(
-                order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32,
-                alpha: Self, a: *const Self, lda: i32, b: *mut Self, ldb: i32,
+                order: i32,
+                side: i32,
+                uplo: i32,
+                trans: i32,
+                diag: i32,
+                m: i32,
+                n: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                b: *mut Self,
+                ldb: i32,
             ) {
-                unsafe { crate::blas::$trmm(order, side, uplo, trans, diag, m, n, alpha, a, lda, b, ldb) }
+                unsafe {
+                    crate::blas::$trmm(order, side, uplo, trans, diag, m, n, alpha, a, lda, b, ldb)
+                }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_symm(
-                order: i32, side: i32, uplo: i32, m: i32, n: i32, alpha: Self,
-                a: *const Self, lda: i32, b: *const Self, ldb: i32, beta: Self,
-                c: *mut Self, ldc: i32,
+                order: i32,
+                side: i32,
+                uplo: i32,
+                m: i32,
+                n: i32,
+                alpha: Self,
+                a: *const Self,
+                lda: i32,
+                b: *const Self,
+                ldb: i32,
+                beta: Self,
+                c: *mut Self,
+                ldc: i32,
             ) {
-                unsafe { crate::blas::$symm(order, side, uplo, m, n, alpha, a, lda, b, ldb, beta, c, ldc) }
+                unsafe {
+                    crate::blas::$symm(order, side, uplo, m, n, alpha, a, lda, b, ldb, beta, c, ldc)
+                }
             }
 
             unsafe fn lapack_potrf(
-                uplo: *const u8, n: *const i32, a: *mut Self, lda: *const i32, info: *mut i32,
+                uplo: *const u8,
+                n: *const i32,
+                a: *mut Self,
+                lda: *const i32,
+                info: *mut i32,
             ) {
                 unsafe { crate::blas::$potrf(uplo, n, a, lda, info) }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_syev(
-                job: *const u8, uplo: *const u8, n: *const i32, a: *mut Self, lda: *const i32,
-                w: *mut Self, work: *mut Self, lwork: *const i32, info: *mut i32,
+                job: *const u8,
+                uplo: *const u8,
+                n: *const i32,
+                a: *mut Self,
+                lda: *const i32,
+                w: *mut Self,
+                work: *mut Self,
+                lwork: *const i32,
+                info: *mut i32,
             ) {
                 unsafe { crate::blas::$syev(job, uplo, n, a, lda, w, work, lwork, info) }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_geqrf(
-                rows: *const i32, cols: *const i32, a: *mut Self, lda: *const i32,
-                tau: *mut Self, work: *mut Self, lwork: *const i32, info: *mut i32,
+                rows: *const i32,
+                cols: *const i32,
+                a: *mut Self,
+                lda: *const i32,
+                tau: *mut Self,
+                work: *mut Self,
+                lwork: *const i32,
+                info: *mut i32,
             ) {
                 unsafe { crate::blas::$geqrf(rows, cols, a, lda, tau, work, lwork, info) }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_ormqr(
-                side: *const u8, trans: *const u8, rows: *const i32, cols: *const i32,
-                k: *const i32, a: *const Self, lda: *const i32, tau: *const Self,
-                c: *mut Self, ldc: *const i32, work: *mut Self, lwork: *const i32, info: *mut i32,
+                side: *const u8,
+                trans: *const u8,
+                rows: *const i32,
+                cols: *const i32,
+                k: *const i32,
+                a: *const Self,
+                lda: *const i32,
+                tau: *const Self,
+                c: *mut Self,
+                ldc: *const i32,
+                work: *mut Self,
+                lwork: *const i32,
+                info: *mut i32,
             ) {
-                unsafe { crate::blas::$ormqr(side, trans, rows, cols, k, a, lda, tau, c, ldc, work, lwork, info) }
+                unsafe {
+                    crate::blas::$ormqr(
+                        side, trans, rows, cols, k, a, lda, tau, c, ldc, work, lwork, info,
+                    )
+                }
             }
 
             #[allow(clippy::too_many_arguments)]
             unsafe fn lapack_orgqr(
-                rows: *const i32, cols: *const i32, k: *const i32, a: *mut Self,
-                lda: *const i32, tau: *const Self, work: *mut Self, lwork: *const i32, info: *mut i32,
+                rows: *const i32,
+                cols: *const i32,
+                k: *const i32,
+                a: *mut Self,
+                lda: *const i32,
+                tau: *const Self,
+                work: *mut Self,
+                lwork: *const i32,
+                info: *mut i32,
             ) {
                 unsafe { crate::blas::$orgqr(rows, cols, k, a, lda, tau, work, lwork, info) }
             }
@@ -379,7 +583,7 @@ impl_real!(
     1e-8f32,
     1e-2f32,
     281474976710656.0f32,
-    8.271806125530277e-25f32,
+    8.271_806e-25_f32,
     1e-2f32,
     0.0f32,
     1e-8f32,
