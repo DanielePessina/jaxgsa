@@ -703,6 +703,19 @@ def resolve_ridge(ridge: float | None, R: Array) -> tuple[Array, Array]:
     return default_ridge_rel(share) * mean_diag, share
 
 
+def _qr_side_by_side(A: Array, B: Array) -> tuple[Array, Array]:
+    """Return ``R`` and ``Q^T B`` of ``A = Q R`` from one QR of ``[A B]``.
+
+    LAPACK factors a block of columns at a time. A NaN in one column of ``B`` would
+    reach the columns of later blocks, so such a column is left out and is NaN in
+    the result.
+    """
+    p = A.shape[1]
+    bad = ~jnp.isfinite(B).all(axis=0)
+    full = jnp.linalg.qr(jnp.concatenate([A, jnp.where(bad, 0, B)], axis=1), mode="r")
+    return full[:p, :p], jnp.where(bad, jnp.nan, full[:p, p:])
+
+
 def fold_ridge(R: Array, z: Array, lam: Array) -> tuple[Array, Array]:
     """Add the ridge rows ``sqrt(lam) * I`` to a QR factorisation.
 
@@ -721,13 +734,10 @@ def fold_ridge(R: Array, z: Array, lam: Array) -> tuple[Array, Array]:
         ``(R_new, z_new)`` with ``R_new^T R_new = R^T R + lam * I``.
     """
     n_terms = R.shape[1]
-    lower = jnp.concatenate(
-        [jnp.sqrt(lam).astype(R.dtype) * jnp.eye(n_terms, dtype=R.dtype), jnp.zeros_like(z)],
-        axis=1,
+    ridge = jnp.sqrt(lam).astype(R.dtype) * jnp.eye(n_terms, dtype=R.dtype)
+    return _qr_side_by_side(
+        jnp.concatenate([R, ridge], axis=0), jnp.concatenate([z, jnp.zeros_like(z)], axis=0)
     )
-    top = jnp.concatenate([R, z], axis=1)
-    full = jnp.linalg.qr(jnp.concatenate([top, lower], axis=0), mode="r")
-    return full[:n_terms, :n_terms], full[:n_terms, n_terms:]
 
 
 def qr_with_rhs(A: Array, B: Array) -> tuple[Array, Array]:
@@ -750,8 +760,7 @@ def qr_with_rhs(A: Array, B: Array) -> tuple[Array, Array]:
     """
     p = A.shape[1]
     if 2 * B.shape[1] <= p:
-        full = jnp.linalg.qr(jnp.concatenate([A, B], axis=1), mode="r")
-        return full[:p, :p], full[:p, p:]
+        return _qr_side_by_side(A, B)
     Q, R = jnp.linalg.qr(A, mode="reduced")
     return R, Q.T @ B
 
