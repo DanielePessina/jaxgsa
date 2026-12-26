@@ -62,8 +62,8 @@ jobs:
       matrix:
         platform: [macos-arm64, linux-x86_64, linux-arm64]
     env:
-      BLOOD_VERSION: "0.0.19"
-      BLOOD_SHA256: 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+      BLOOD_VERSION: "0.0.23"
+      BLOOD_SHA256: f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
     steps:
       - uses: actions/checkout@v7
         with:
@@ -136,7 +136,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { wheel: engine, runner: macos-15 } # the oldest macOS that GitHub offers
+          - { wheel: engine, runner: macos-15 } # the oldest macOS that gets the engine
           - { wheel: engine, runner: ubuntu-latest }
           - { wheel: engine, runner: ubuntu-24.04-arm }
           - { wheel: pure, runner: windows-latest }

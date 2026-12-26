@@ -22,9 +22,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PACKAGE, NOTICES = ROOT / "src/jaxgsa/_engines/blood", HERE / "licenses"
 # Blood's target, the wheel's tag and, for OpenBLAS on Linux, uv's platform and the wheel's hash.
-# The macOS and glibc versions are those of jaxlib. Other systems get the pure Python wheel.
+# Blood 0.0.23 needs macOS 14.4, and pip has no tag for 14.4: a wheel for 14.0 would not load on 14.0
+# to 14.3. The glibc version is that of jaxlib. Other systems get the pure Python wheel.
 PLATFORMS = {
-    "macos-arm64": ("aarch64-apple-darwin", "macosx_11_0_arm64", None, None),
+    "macos-arm64": ("aarch64-apple-darwin", "macosx_15_0_arm64", None, None),
     "linux-x86_64": (
         "x86_64-unknown-linux-gnu",
         "manylinux_2_27_x86_64",
@@ -86,7 +87,7 @@ def stage_sources(stage: Path, linux: bool) -> None:
         stage: Empty folder to fill.
         linux: Whether to use the names of the OpenBLAS build, which start with ``scipy_``.
     """
-    # `blood test` leaves a cache folder there.
+    # Versions of Blood before 0.0.23 left a cache folder there.
     shutil.copytree(HERE / "kernels", stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".blood"))
     (stage / "single").mkdir()
     for name in SINGLE_MODULES:
@@ -138,9 +139,7 @@ def run(*command: str, folder: Path = HERE, **env: str) -> None:
         folder: Folder to run it in.
         **env: Variables to add to the environment.
     """
-    # Without this setting, Blood 0.0.19 may reuse results of older sources.
-    cold = {"BLOOD_QUERY_V2_COLD": "1"}
-    subprocess.run(command, check=True, cwd=folder, env=os.environ | cold | env)
+    subprocess.run(command, check=True, cwd=folder, env=os.environ | env)
 
 
 def main(name: str) -> None:
@@ -150,7 +149,7 @@ def main(name: str) -> None:
         name: A key of ``PLATFORMS``.
     """
     target, tag, uv_platform, digest = PLATFORMS[name]
-    os.environ["PATH"] = f"{Path.home() / '.blood/bin'}{os.pathsep}{os.environ['PATH']}"
+    os.environ["PATH"] = f"{os.environ['PATH']}{os.pathsep}{Path.home() / '.blood/bin'}"
     blood = shutil.which("blood")
     if blood is None:
         sys.exit("Blood is missing; see README.md")
@@ -163,7 +162,8 @@ def main(name: str) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         stage = Path(temporary) / "gsablood"
         stage_sources(stage, linux=uv_platform is not None)
-        env = {"MACOSX_DEPLOYMENT_TARGET": "11.0"}
+        # The version in the wheel's tag. Blood takes 15.0 without a warning if this is below 14.4.
+        env = {"MACOSX_DEPLOYMENT_TARGET": "15.0"}
         suffix = "dylib"
         if uv_platform and digest:
             library, licence = fetch_openblas(Path(temporary) / "openblas", uv_platform, digest)
@@ -188,6 +188,8 @@ def main(name: str) -> None:
             "-o",
             str(out),
             folder=stage,
+            # Else every build leaves a cache in the user's folder, because the stage is new each time.
+            BLOOD_CACHE_DIR=str(Path(temporary) / "cache"),
             **env,
         )
     run("uv", "build", "--wheel", "--out-dir", str(ROOT / "dist"), str(ROOT), JAXGSA_ENGINE_TAG=tag)
