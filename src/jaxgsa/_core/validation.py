@@ -132,6 +132,7 @@ def to_device(a: object, *, like: Any = None) -> Array:
     Returns:
         The array on the device, in the dtype ``jnp.asarray`` would give it.
     """
+    a = cpu.native(a)
     # Only a plain ndarray: subclasses such as masked arrays keep the
     # jnp.asarray path, which refuses them instead of dropping the mask.
     if type(a) is np.ndarray and a.dtype.kind in "fiub":
@@ -212,6 +213,10 @@ def _validate_output(
         raise ValueError(f"Y must be 1-D (N,), 2-D (N, K), or 3-D (N, T, K), got ndim={Y.ndim}")
     if Y.shape[0] == 0:
         raise ValueError("Y must have at least one row, got 0")
+    if jnp.issubdtype(Y.dtype, jnp.complexfloating):
+        raise ValueError(f"indices are defined for real outputs, got Y with dtype {Y.dtype}")
+    if Y.ndim > 1 and Y.size == 0:
+        raise ValueError("Y has no outputs")
     if n_expected is not None and Y.shape[0] != n_expected:
         raise ValueError(row_count_message(int(Y.shape[0]), n_expected, expected_from))
     if problem is not None and problem.output_names is not None:
@@ -1064,9 +1069,10 @@ def as_key(key: object, method: str) -> Array | None: ...
 def as_key(key: object, method: str) -> Array | None:
     """Coerce a user-supplied ``key`` to a JAX PRNG key.
 
-    An ``int`` becomes ``jax.random.key(int)``. A typed key, or a raw
-    ``uint32`` key array, passes through unchanged. ``None`` stays ``None``,
-    so the caller keeps deciding whether a key is required.
+    An ``int`` becomes ``jax.random.key(int)``. One typed key, or one raw
+    ``uint32`` key as from ``jax.random.PRNGKey``, passes through unchanged. An array
+    that holds several keys is refused. ``None`` stays ``None``, so the caller
+    keeps deciding whether a key is required.
 
     Args:
         key: The value the user passed as ``key=``.
@@ -1076,8 +1082,9 @@ def as_key(key: object, method: str) -> Array | None:
         A JAX PRNG key, or ``None`` when ``key`` is ``None``.
 
     Raises:
-        TypeError: If ``key`` is not ``None``, an ``int``, or a JAX key
-            (a ``bool``, a float, a NumPy ``Generator`` and similar).
+        TypeError: If ``key`` is not ``None``, an ``int``, or one JAX key
+            (a ``bool``, a float, a NumPy ``Generator``, an array of keys and
+            similar).
     """
     if key is None:
         return None
@@ -1085,7 +1092,20 @@ def as_key(key: object, method: str) -> Array | None:
         return cpu.seed_key(int(key))
     dtype = getattr(key, "dtype", None)
     if isinstance(key, jax.Array | np.ndarray) and dtype is not None:
-        if jnp.issubdtype(dtype, jax.dtypes.prng_key) or dtype == np.uint32:
+        if jnp.issubdtype(dtype, jax.dtypes.prng_key):
+            if key.shape != ():
+                raise TypeError(
+                    f"jaxgsa.{method}: key must be one jax.random.key(...), "
+                    f"got an array of shape {key.shape}"
+                )
+            return key if isinstance(key, jax.Array) else jnp.asarray(key)
+        if dtype == np.uint32:
+            # The number of words depends on the generator: 2 for threefry, 4 for rbg.
+            if key.ndim != 1:
+                raise TypeError(
+                    f"jaxgsa.{method}: a legacy uint32 key must be one jax.random.PRNGKey(...), "
+                    f"got an array of shape {key.shape}"
+                )
             return key if isinstance(key, jax.Array) else jnp.asarray(key)
     raise TypeError(
         f"jaxgsa.{method}: key must be a jax.random.key(...) or an int, got {type(key).__name__}"

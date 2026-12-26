@@ -43,9 +43,11 @@ from jaxgsa._core.irregular import _is_irregular_y
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.validation import (
     _prepare_Y,
+    _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_stats_of,
     as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.dgsm._core import (
@@ -393,9 +395,11 @@ def _check_dfdx(dfdx: Array, Y: Array, D: int) -> Array:
         The Jacobian as ``(N, T, K, D)``.
 
     Raises:
-        ValueError: If ``dfdx`` has the wrong rank, the wrong trailing width,
+        ValueError: If ``dfdx`` is complex, has the wrong rank, the wrong trailing width,
             or a leading shape that does not mirror ``Y``.
     """
+    if jnp.issubdtype(dfdx.dtype, jnp.complexfloating):
+        raise ValueError(f"indices are defined for real outputs, got dfdx with dtype {dfdx.dtype}")
     if dfdx.ndim != Y.ndim + 1:
         raise ValueError("dfdx ndim must equal Y.ndim + 1 and end with the derivative axis")
     if dfdx.shape[-1] != D:
@@ -540,11 +544,11 @@ def indices(
         n_rows = X.shape[0]
         mu = promote_moments(sum_jac / n_rows)
         nu = promote_moments(sum_jac2 / n_rows)
-        Y_3d, layout = _prepare_Y(jnp.asarray(Y_raw))
+        Y_3d, layout = _prepare_Y(_validate_output(Y_raw, None, None))
     else:
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
-        Y_arr = jnp.asarray(Y)
-        dfdx_arr = _check_dfdx(jnp.asarray(dfdx), Y_arr, D)
+        Y_arr = _validate_output(Y, None, None)
+        dfdx_arr = _check_dfdx(to_device(dfdx), Y_arr, D)
         jac_scale = _moments.overflow_scale(dfdx_arr)
         dfdx_arr = dfdx_arr * jac_scale
         mu = jnp.mean(dfdx_arr, axis=0)
@@ -883,7 +887,8 @@ def analyze(
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
         # outputs directly.
-        dfdx_arr = jnp.asarray(dfdx)
+        Y = _validate_output(Y, None, None)
+        dfdx_arr = to_device(dfdx)
         n_x, n_y, n_d = (int(np.shape(a)[0]) if np.ndim(a) else 0 for a in (X, Y, dfdx_arr))
         if not n_x == n_y == n_d:
             raise ValueError(

@@ -16,7 +16,7 @@ From a repository checkout with the examples dependencies installed, run:
 uv run --locked examples/inverse_sobol_bounds.py
 ```
 
-It saves a plot and a JSON report under `.scratch/inverse-sobol-bounds/`.
+It saves a plot and a JSON report under `inverse-sobol-bounds/`.
 The snippets below can also be run in order; plotting is only in the full script.
 
 ## Define the model and starting ranges

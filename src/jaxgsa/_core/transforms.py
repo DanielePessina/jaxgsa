@@ -193,6 +193,7 @@ def cdf_to_unit_interval(X: Array, problem: Problem) -> Array:
             reject categorical problems up front, so this is a second,
             layered guard.
     """
+    X = cpu.native(X)
     if problem.n_params < GROUPED_MIN_D:
         return _cdf_by_column(X, problem)
     return _cdf_by_group(X, problem)

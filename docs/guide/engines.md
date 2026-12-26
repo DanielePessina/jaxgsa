@@ -39,6 +39,17 @@ the engine does not load on this computer, `engine="blood"` raises an
 loads the engine if it can, which takes a few milliseconds. If it cannot, the
 import still works and gives no message.
 
+## Interrupts and threads
+
+A compiled kernel does not check for Ctrl-C while it runs. Ctrl-C takes effect
+when the running kernel ends, and one kernel can take up to the full run time.
+
+`BLOOD_THREADS` limits the number of threads the engine uses. Set it to a whole
+number from 1 to 4096 in the environment before you start Python, for example
+`BLOOD_THREADS=4 python script.py`. The engine reads the process's starting
+environment, so setting it in Python or after the process starts does not
+change the threads. Without it, the engine uses the available CPUs.
+
 ## What the engine runs
 
 Each method runs its checks, fits, estimates, random draws and intervals in the
@@ -71,10 +82,14 @@ use JAX.
 
 ## Differences in the numbers
 
-The estimates of both engines agree to rounding. There is one exception:
-`optimal_transport` in the modes `"multivariate"` and `"trajectory"`. Both
-solvers stop at `tol`, so converged indices agree to about `tol`. The engine can
-converge where the JAX solver reaches `max_iter`.
+With float64 data, the estimates of both engines agree to rounding, with two
+exceptions. `optimal_transport` in the modes `"multivariate"` and
+`"trajectory"` solves by iteration: both solvers stop at `tol`, so converged
+indices agree to about `tol`, and the engine can converge where the JAX solver
+reaches `max_iter`. `vkoga` indices differed by between 2e-5 and 1e-4 in the
+cases measured. With float32 data, `vkoga` can differ more, because the Blood
+engine fits in float64 and the JAX engine fits in float32: at `gamma=0.2` one
+index was 0.304 against 0.356.
 
 Each engine has its own random generator. For one `key`, the two engines draw
 different resamples and permutations. So confidence intervals, the p-values of

@@ -26,6 +26,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import ndtri
 
+from jaxgsa._core import cpu
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.moments import scale_down
 from jaxgsa._core.precision import x64_enabled
@@ -35,7 +36,7 @@ from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
 
 def host_array(a: Any) -> np.ndarray:
     """Return ``a`` as a NumPy array of the dtype that JAX would give it."""
-    a = np.asarray(a)
+    a = cpu.native(np.asarray(a))
     return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), copy=False)
 
 

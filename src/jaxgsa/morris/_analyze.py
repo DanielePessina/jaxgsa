@@ -801,7 +801,7 @@ def indices(
     check_scalars(
         (positive_int("slice_chunk_size", slice_chunk_size),), method="jaxgsa.morris.indices"
     )
-    _validate_output(Y, None, None)
+    Y = _validate_output(Y, None, None)
     Y3, layout = _prepare_Y(samples.expand_outputs(Y))
     # Design facts, not facts about Y: moving them to the device under trace
     # is a constant fold, never a host read of an array.

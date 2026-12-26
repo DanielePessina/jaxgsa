@@ -23,11 +23,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _blood_support import ENGINES
 
 from jaxgsa import JaxgsaWarning, hdmr, shapley
 from jaxgsa._core import moments
 from jaxgsa.hdmr import HDMRResult
 from jaxgsa.problem import Problem
+from jaxgsa.shapley import ShapleyResult
 
 D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
@@ -381,3 +383,93 @@ def test_unsigned_outputs_in_chunks_and_inside_jit(dtype, order, x64):
     atol = 1e-10 if x64 else 1e-4
     for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(ref), strict=True):
         np.testing.assert_allclose(a, b, rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("policy", ["propagate", "skip"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_non_finite_input_nan_s1_s2_pairs_and_indices(engine, policy, bad):
+    """Every index is NaN where S and ST are NaN, including S1 and the pair terms."""
+    rng = np.random.default_rng(0)
+    X = rng.random((80, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[7, 1] = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = hdmr.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            order=2,
+            max_iter=20,
+            engine=engine,
+            on_invalid=policy,
+            verbose=False,
+        )
+        ind = hdmr.indices(UNIT, jnp.asarray(X), jnp.asarray(Y), order=2, max_iter=20)
+    assert isinstance(result, HDMRResult)
+    for value in (result.S1, result.S2, result.Sa, result.Sb, result.S, result.ST):
+        assert np.isnan(np.asarray(value)).all()
+    for value in ind:
+        assert np.isnan(np.asarray(value)).all()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_non_finite_input_bootstrap_s1_follows_s(engine):
+    """In each bootstrap draw, S1 is NaN wherever S and ST are NaN."""
+    rng = np.random.default_rng(0)
+    X = rng.random((128, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[0, 1] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = hdmr.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            order=2,
+            max_iter=20,
+            n_bootstrap=8,
+            key=0,
+            keep_replicates=True,
+            engine=engine,
+            on_invalid="propagate",
+            verbose=False,
+        )
+    assert isinstance(result, HDMRResult)
+    assert np.isnan(np.asarray(result.S1)).all()
+    assert result.ci is not None and result.ci.replicates is not None
+    rep = result.ci.replicates
+    Sa = np.asarray(rep["Sa"])
+    S = np.asarray(rep["S"])
+    ST = np.asarray(rep["ST"])
+    missing = np.isnan(S[..., :D]) & np.isnan(ST)
+    assert missing.any()
+    assert np.isnan(Sa[..., :D][missing]).all()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_non_finite_input_nan_shapley_hdmr(engine):
+    """``shapley`` with the HDMR backend is NaN as well, for point and bootstrap draws."""
+    rng = np.random.default_rng(0)
+    X = rng.random((80, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[7, 1] = np.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = shapley.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            backend="hdmr",
+            order=2,
+            max_iter=20,
+            n_bootstrap=3,
+            key=0,
+            engine=engine,
+            on_invalid="propagate",
+            verbose=False,
+        )
+    assert isinstance(result, ShapleyResult)
+    for value in (result.Sh, result.S1, result.ST):
+        assert np.isnan(np.asarray(value)).all()

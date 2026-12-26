@@ -36,6 +36,9 @@ CLAUDE.md
 # Temporary files
 tmp/
 
+# Output of examples/inverse_sobol_bounds.py
+inverse-sobol-bounds/
+
 
 .Rproj.user
 
