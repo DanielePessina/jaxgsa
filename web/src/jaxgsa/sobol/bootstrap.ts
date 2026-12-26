@@ -70,21 +70,28 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
 
     for (let i = 0; i < n; i++) pooled += counts[i] * ((a[i] - center) ** 2 + (b[i] - center) ** 2);
 
-    // Equal outputs have no variance to share out. A tiny rounding error must not hide that.
-    let perPoint = pooled > 0 ? 2 / pooled : NaN;
+    // Equal outputs have no variance to share out. Compare the drawn values
+    // themselves; the first drawn row usually differs and ends the test at once.
+    let equal = true;
+    let firstRow = -1;
 
-    if (pooled > 0 && pooled <= 1e-20) {
-      let least = Infinity;
-      let most = -Infinity;
+    for (let i = 0; i < n; i++) {
+      if (counts[i] === 0) continue;
 
-      for (let i = 0; i < n; i++) {
-        if (counts[i] === 0) continue;
-        least = Math.min(least, a[i], b[i]);
-        most = Math.max(most, a[i], b[i]);
+      if (firstRow < 0) {
+        firstRow = i;
+
+        if (a[i] !== b[i]) {
+          equal = false;
+          break;
+        }
+      } else if (a[i] !== a[firstRow] || b[i] !== a[firstRow]) {
+        equal = false;
+        break;
       }
-
-      if (least === most) perPoint = NaN;
     }
+
+    const perPoint = equal || !(pooled > 0) ? NaN : 2 / pooled;
 
     for (let d = 0; d < D; d++) {
       S1[d] *= perPoint;

@@ -43,15 +43,13 @@ export interface TableColumn {
   constant: boolean;
   /** Up to four different values, to recognise a column by eye. */
   examples: string[];
-  /** Mixed short whole numbers and 3-digit point groups, while the file settles no decimal mark. */
+  /** Mixed a three-digit whole number and a point-grouped number, while the file settles no decimal mark. */
   decimalAmbiguous: { whole: string; point: string } | null;
 }
 
 export interface Interpretation {
   /** 0-based header row, or null when the table has no header. */
   headerRow: number | null;
-  /** Why the header row cannot be used with the data rows, or null. */
-  headerProblem: string | null;
   decimalMark: DecimalMark;
   /** True when the cells do not settle which decimal mark is meant. */
   decimalUnclear: boolean;
@@ -164,24 +162,10 @@ export function guessHeaderRow(rows: Cell[][]): number | null {
   for (let r = 0; r < Math.min(rows.length, 60); r++) {
     const n = filled(rows[r]);
 
-    if (n === 0) continue;
+    if (n < enough) continue;
     const numeric = rows[r].filter(looksNumeric).length;
 
-    if (n >= enough) return numeric <= n / 2 ? r : null;
-
-    // A header narrower than the rows, with data right below it.
-    if (numeric <= n / 2) {
-      let next = r + 1;
-
-      while (next < rows.length && filled(rows[next]) === 0) next++;
-
-      if (next < rows.length) {
-        const below = filled(rows[next]);
-        const belowNumeric = rows[next].filter(looksNumeric).length;
-
-        if (below > n && belowNumeric > below / 2) return r;
-      }
-    }
+    return numeric <= n / 2 ? r : null;
   }
 
   return 0;
@@ -215,55 +199,6 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     width = Math.max(width, rows[r].length);
   }
 
-  // A header one cell shorter than every data row is R's write.table layout
-  // only when the last column holds data and the first column is unique row
-  // names. Trailing empty cells are read as on dev.
-  const used = (row: Cell[]) => {
-    let end = row.length;
-
-    while (end > 0 && isBlank(row[end - 1])) end--;
-
-    return end;
-  };
-
-  let headerProblem: string | null = null;
-  let headerCells: Cell[] = [];
-
-  if (headerRow !== null) {
-    const headerRaw = rows[headerRow];
-    const headerContent = used(headerRaw);
-    const headerSpan = headerRaw.length;
-    const dataContent = dataRows.map((r) => used(rows[r]));
-    const dataRaw = dataRows.map((r) => rows[r].length);
-    const dataWidth = dataContent.length > 0 ? Math.max(...dataContent) : headerContent;
-    const uniformRows = dataContent.length > 0 && dataContent.every((w) => w === dataWidth);
-    const rawMatches = dataRaw.every((w) => w === dataWidth);
-    const firstNames = dataRows.map((r) => cellText(rows[r][0]).trim());
-    const uniqueFirst = firstNames.every((name) => name !== "") && new Set(firstNames).size === firstNames.length;
-    const lastHasData = dataRows.some((r) => !isBlank(rows[r][dataWidth - 1]));
-
-    const isR =
-      uniformRows && rawMatches && headerSpan === headerContent &&
-      headerSpan === dataWidth - 1 && dataWidth >= 2 && lastHasData && uniqueFirst;
-
-    if (isR) {
-      headerCells = [null, ...headerRaw.slice(0, headerContent)];
-      notes.push(
-        `The header row has one cell fewer than the rows. It is read as R's write.table layout: the first column has no name.`,
-      );
-    } else {
-      const mismatch = dataRows.length > 0 && dataRows.every((_, i) => dataContent[i] !== headerContent && dataRaw[i] !== headerSpan);
-
-      if (mismatch) {
-        headerProblem =
-          `The header row has ${headerContent} ${headerContent === 1 ? "cell" : "cells"} and the rows hold ${dataWidth} columns. ` +
-          `Put the names on a row with one cell per column, or choose another row under Reading options.`;
-      }
-
-      headerCells = headerRaw;
-    }
-  }
-
   // Blank rows after the last data row are not worth a note.
   const inner = blankRows - (rows.length - 1 - lastFilled);
 
@@ -276,24 +211,68 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   if (decimalMark === "comma") notes.push('Decimals use a comma, so "1,5" was read as 1.5.');
 
+  // R write.table with row names writes a header one raw cell shorter than the
+  // data rows. Use it only when the first column is row names and the last
+  // column holds numbers; otherwise read the header as dev does.
+  let headerCells: Cell[] | null = null;
+
+  if (headerRow !== null && sheet.delimiter !== undefined && dataRows.length > 0) {
+    const headerRaw = rows[headerRow];
+    const dataRaw = dataRows.map((r) => rows[r].length);
+    const dataWidth = dataRaw[0];
+    const rawOneLess = dataRaw.every((w) => w === dataWidth) && headerRaw.length === dataWidth - 1;
+
+    if (rawOneLess) {
+      const firstCells = dataRows.map((r) => rows[r][0]);
+      const firstTexts = firstCells.map((cell) => cellText(cell).trim());
+      const firstNumbers = firstCells.map((cell) => readNumber(cell, decimalMark));
+      const filledFirst = firstCells.every((cell) => !isBlank(cell));
+      const uniqueFirst = new Set(firstTexts).size === firstTexts.length;
+      const allText = firstNumbers.every((value) => !isNumber(value));
+      const sequence = firstNumbers.every((value, i) => isNumber(value) && value === i + 1);
+      const firstHeader = cellText(headerRaw[0]).trim();
+      const lastColumn = dataWidth - 1;
+      let lastFilled = 0;
+      let lastNumbers = 0;
+
+      for (const r of dataRows) {
+        const cell = rows[r][lastColumn];
+
+        if (!isBlank(cell)) {
+          lastFilled++;
+
+          if (isNumber(readNumber(cell, decimalMark))) lastNumbers++;
+        }
+      }
+
+      const lastMostlyNumbers = lastFilled > 0 && lastNumbers > lastFilled / 2;
+
+      if (filledFirst && uniqueFirst && (allText || sequence) && !ID_RE.test(firstHeader) && lastMostlyNumbers) {
+        headerCells = [null, ...headerRaw];
+        notes.push(
+          `The header row has one cell fewer than the rows. It is read as R's write.table layout: the first column has no name.`,
+        );
+      }
+    }
+  }
+
   // On a text table that can use a comma as decimal mark, a column that mixes
-  // short whole numbers with 3-digit point groups is ambiguous only when no
-  // ordinary decimal elsewhere in the file settles the mark.
+  // a three-digit whole number with a point-grouped number is ambiguous only
+  // when no cell of the file settles the mark.
   const dataCells = dataRows.flatMap((r) => rows[r]);
   const texts = dataCells.flatMap((cell) => (isText(cell) ? [cell.trim()] : []));
   const settledPoint = texts.some((text) => text.includes(".") && POINT_RE.test(text) && !POINT_GROUPED_RE.test(text));
   const settledComma = texts.some((text) => text.includes(",") && COMMA_RE.test(text) && !GROUPED_RE.test(text));
 
   const mayBePoint =
-    options.decimalMark === undefined && sheet.delimiter !== undefined && sheet.delimiter !== "," &&
-    !settledPoint && !settledComma;
+    options.decimalMark === undefined && sheet.delimiter !== "," && !settledPoint && !settledComma;
 
   const taken = new Set<string>();
   const columns: TableColumn[] = [];
   let ambiguousColumns = false;
 
   for (let c = 0; c < width; c++) {
-    const header = headerRow === null ? "" : cellText(headerCells[c]).replace(/\s+/g, " ").trim();
+    const header = headerRow === null ? "" : cellText(headerCells ? headerCells[c] : rows[headerRow][c]).replace(/\s+/g, " ").trim();
     let numbers = 0;
     let dates = 0;
     let filled = 0;
@@ -318,7 +297,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
       if (isText(cell)) {
         const text = cell.trim();
 
-        if (wholeExample === null && /^[+-]?\d{1,3}$/.test(text)) wholeExample = text;
+        if (wholeExample === null && /^[+-]?[1-9]\d{2}$/.test(text)) wholeExample = text;
         else if (pointExample === null && POINT_GROUPED_RE.test(text)) pointExample = text;
       }
 
@@ -377,7 +356,6 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   return {
     headerRow,
-    headerProblem,
     decimalMark,
     decimalUnclear: options.decimalMark === undefined && (guess.unclear || ambiguousColumns),
     columns,

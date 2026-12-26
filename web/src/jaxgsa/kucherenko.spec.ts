@@ -32,7 +32,7 @@ describe("kucherenko port vs golden fixture (Phase 0 spike)", () => {
 
     const x = np.array(golden.x, { dtype: np.float64 });
     const y = np.array(golden.y, { dtype: np.float64 });
-    const result = analyzeKucherenko(x, y);
+    const result = analyzeKucherenko(x, y, false);
     S1 = result.S1;
     ST = result.ST;
     variance = result.variance;

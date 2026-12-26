@@ -122,8 +122,6 @@ export function findColumnProblems(
   returned = false,
 ): string[] {
   const out: string[] = [];
-
-  if (table.headerProblem) out.push(table.headerProblem);
   const inputs = columnsWith(roles, table, "input");
   const outputs = columnsWith(roles, table, "output");
 

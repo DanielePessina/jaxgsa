@@ -83,7 +83,7 @@ export const jaxKernels: Kernels = {
     const { S1, ST } = analyzeKucherenko(
       np.array(samples as Float64Array<ArrayBuffer>, { dtype: np.float64 }).reshape([samples.length / nParams, nParams]),
       np.array(small(y) as Float64Array<ArrayBuffer>, { dtype: np.float64 }),
-      { constantJoint },
+      constantJoint,
     );
 
     return { S1, ST };

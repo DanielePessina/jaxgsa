@@ -8,33 +8,14 @@ export function estimateKucherenko(
   fJoint: np.Array,
   fFirst: np.Array,
   fTotal: np.Array,
-  constantJoint?: boolean,
+  constantJoint: boolean,
 ) {
   const variance = np.var_(fJoint.ref, 0); // (S,)
-  let safe: np.Array;
 
-  if (constantJoint === undefined) {
-    const head = fJoint.ref.slice(0);
-    const constant = np.all(np.equal(fJoint.ref, head), 0);
-
-    // A constant joint block has a rounded variance that is tiny and positive,
-    // so the exact test is needed, as in `_safe_variance`.
-    safe = np.logicalAnd(
-      np.logicalNot(constant),
-      np.greater(variance.ref, 0),
-    );
-  } else if (constantJoint) {
-    // The host already found every joint value equal; no device scan is needed.
-    safe = np.less(variance.ref, 0);
-  } else {
-    safe = np.greater(variance.ref, 0);
-  }
-
-  const safeVariance = np.where(
-    safe.ref,
-    variance.ref,
-    np.nan,
-  );
+  // The host test already knows whether every joint value is equal.
+  const safeVariance = constantJoint
+    ? np.multiply(variance.ref, np.nan)
+    : np.where(np.greater(variance.ref, 0), variance.ref, np.nan);
 
   // Shift both S1 factors by one shared constant (the joint-block mean)
   // before the product. The estimator is algebraically unchanged: for any
@@ -80,7 +61,7 @@ export function estimateKucherenko(
 export function analyzeKucherenko(
   x: np.Array,
   y: np.Array,
-  options: { constantJoint?: boolean } = {},
+  constantJoint: boolean,
 ) {
   const D = x.shape[1];
   const n = x.shape[0];
@@ -100,7 +81,7 @@ export function analyzeKucherenko(
   const fFirst = F.ref.slice([1, D + 1], [], []); // (D, N, 1) — z redrawn given x_i
   const fTotal = F.slice([D + 1, blocks], [], []); // (D, N, 1) — x_i redrawn given z
 
-  const { S1, ST, variance } = estimateKucherenko(fJoint, fFirst, fTotal, options.constantJoint);
+  const { S1, ST, variance } = estimateKucherenko(fJoint, fFirst, fTotal, constantJoint);
 
   // SAFETY: jax-js dataSync returns float64 host buffers after the explicit reshapes.
   const s1 = np.reshape(S1, [D]).dataSync() as Float64Array;

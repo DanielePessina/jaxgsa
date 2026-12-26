@@ -42,15 +42,3 @@ export function classEdges(nClasses: number): Float64Array {
 
   return edges;
 }
-
-/** The class of `u` in `[0, 1]`: the largest `k` whose lower edge is not above `u`. */
-export function classOf(edges: Float64Array, u: number, nClasses: number): number {
-  let k = Math.floor(u * nClasses);
-
-  if (k < 0) return 0;
-  if (k >= nClasses) return nClasses - 1;
-  // The lowered edge can put u one ulp below k / nClasses into class k.
-  if (u >= edges[k + 1]) k++;
-
-  return k;
-}

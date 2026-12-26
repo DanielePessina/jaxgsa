@@ -108,6 +108,13 @@ def _default_problem_specs() -> dict[str, dict[str, Any]]:
                 {"kind": "uniform", "low": 0.0, "high": 55.0},
             ],
         },
+        "truncated": {
+            "names": ["a", "b"],
+            "marginals": [
+                {"kind": "gaussian", "mean": 0.0, "variance": 1.0, "low": -1.0, "high": 1.0},
+                {"kind": "uniform", "low": 0.0, "high": 1.0},
+            ],
+        },
     }
 
 
@@ -292,6 +299,12 @@ def _design_sobol(problem: Problem, base_n: int, seed: int) -> dict[str, Any]:
         for row in (1, 7, 13):
             equal_ab[unique[row]] = 1.0
         ys["equal_ab"] = equal_ab
+        equal_some = np.zeros(samples.shape[0])
+        step = int(design.n_params) + 2
+        for base in (0, 5, 10):
+            equal_some[unique[base * step]] = 1.0
+            equal_some[unique[base * step + step - 1]] = 1.0
+        ys["equal_some"] = equal_some
     else:
         raise AssertionError("the ordinary Sobol design needs one unique row per expanded row")
     return {
@@ -485,6 +498,27 @@ def build() -> dict[str, Any]:
     ordinary_ys["noisy"] = ordinary_ys["base"] + 0.5 * noise
     add_given("given_ordinary", "uniform3", ordinary_x, ordinary_ys)
 
+    outside_x = ordinary_x.copy()
+    outside_x[0, 0] = -0.5
+    outside_x[1, 1] = 1.5
+    outside_x[2, 2] = 1.25
+    add_given("given_outside", "uniform3", outside_x, {"base": _model(outside_x)["base"]})
+
+    trunc_x = np.column_stack([
+        np.linspace(-0.9, 0.9, 40),
+        _uniform_rows(40, 1, seed=16)[:, 0],
+    ])
+    trunc_y = trunc_x[:, 0] + 2.0 * trunc_x[:, 1] ** 2
+    add_given("given_truncated", "truncated", trunc_x, {"base": trunc_y})
+
+    one_x = np.zeros((20, 2))
+    one_x[:, 0] = [0.05, 0.15, 0.16, 0.17] + [
+        (c + 0.3) / 10.0 for c in range(2, 10) for _ in range(2)
+    ]
+    one_x[:, 1] = [(c + 0.3) / 10.0 for c in range(10) for _ in range(2)]
+    one_y = np.array([100.0] + [0.1 * i for i in range(1, 20)])
+    add_given("given_one_row", "uniform2", one_x, {"base": one_y})
+
     repeated_x = np.tile(_uniform_rows(24, 3, seed=12), (5, 1))
     add_given("given_repeated", "uniform3", repeated_x, _model(repeated_x))
 
@@ -619,6 +653,13 @@ def build() -> dict[str, Any]:
                 "M": int(small_efast.M),
             },
         },
+        "efast",
+    )
+
+    add_design(
+        "efast_even",
+        "uniform3",
+        _design_efast(problems["uniform3"], n_per_curve=64, interference=2, seed=5),
         "efast",
     )
 
@@ -802,6 +843,9 @@ def build() -> dict[str, Any]:
     add_case("efast", "constant-curve", "efast_ordinary", ["constant_curve"])
     add_case("efast", "tiny-curve", "efast_ordinary", ["tiny_curve"])
     add_case("efast", "underflow-slice", "efast_ordinary", ["underflow_slice"])
+    add_case("efast", "even-curve", "efast_even", ["base"])
+    add_case("pawn", "outside-range", "given_outside", ["base"])
+    add_case("pawn", "truncated-normal", "given_truncated", ["base"])
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
@@ -830,6 +874,17 @@ def build() -> dict[str, Any]:
             "method": "sobol",
             "input": "sobol_ordinary",
             "ys": ["equal_ab"],
+            "keys": ["S1", "ST"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.3,
+            "reason": "every resample draws equal A and B outputs, so every draw is NaN",
+        },
+        {
+            "id": "sobol-some-equal-interval",
+            "method": "sobol",
+            "input": "sobol_ordinary",
+            "ys": ["equal_some"],
             "keys": ["S1", "ST"],
             "resamples": 1000,
             "seed": 0,
@@ -901,6 +956,28 @@ def build() -> dict[str, Any]:
             "seed": 0,
             "share": 0.12,
             "reason": "row bootstrap with 1000 draws and a KS maximum",
+        },
+        {
+            "id": "pawn-small-interval",
+            "method": "pawn",
+            "input": "given_small",
+            "ys": ["base"],
+            "keys": ["pawn"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.3,
+            "reason": "16 rows leave classes with one row; 1000 draws and a 30% share",
+        },
+        {
+            "id": "pawn-one-row-interval",
+            "method": "pawn",
+            "input": "given_one_row",
+            "ys": ["base"],
+            "keys": ["pawn"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "one class has a single row with a far output; 1000 draws and a 12% share",
         },
         {
             "id": "pce-interval",

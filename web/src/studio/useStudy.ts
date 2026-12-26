@@ -41,7 +41,7 @@ interface View {
   /** Counts the opened tables, so results never move from one to the next. */
   opened: number;
   raw: RawTable | null;
-  /** A design CSV without its study waits for the user to continue. */
+  /** A design CSV without its study, noted but not blocking. */
   designCsv: boolean;
   /** The example whose table this is. The studio itself made that table. */
   example: Example | null;
@@ -169,11 +169,11 @@ export function useStudy(engine: EngineKey) {
 
   /** Rows of an ordinary table that can be used. */
   const data = useMemo(() => {
-    if (!sheet || !table || recipe || view.designCsv || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
+    if (!sheet || !table || recipe || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
     const d = readData(sheet, table, roles, new Set(rowProblems.map((p) => p.row)));
 
     return d.rows.length > 0 ? d : null;
-  }, [sheet, table, roles, recipe, view.designCsv, columnProblems, rowProblems, view.leaveOut]);
+  }, [sheet, table, roles, recipe, columnProblems, rowProblems, view.leaveOut]);
 
   /** Every input column with its range: the user's, or the lowest and highest value seen. */
   const inputRanges = useMemo(
@@ -213,9 +213,10 @@ export function useStudy(engine: EngineKey) {
       }),
       ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
       ...(table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
+      ...(view.designCsv && !view.recipe ? ["This file may come from a sampling design."] : []),
       ...(match?.notes ?? []),
     ];
-  }, [table, guesses, view.roles, recipe, match, data, problem, linked]);
+  }, [table, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
 
   // ------------------------------------------------------------- calculation
 
@@ -399,7 +400,6 @@ export function useStudy(engine: EngineKey) {
     startStudy: (next: DesignRecipe) => show({ ...BLANK, recipe: next }),
     /** Read a returned table without its study. */
     leaveStudy: () => raw && show(open(raw, null)),
-    continueDesignCsv: () => patch({ designCsv: false }),
     /** Back to the empty design. */
     emptyRuns: () => recipe && show({ ...BLANK, recipe }),
     fillExample: () => {

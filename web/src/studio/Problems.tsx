@@ -57,17 +57,6 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
 
   if (study.error) return <Stop title={study.error} />;
 
-  if (view.designCsv && !view.recipe) {
-    return (
-      <Stop
-        title="This file may come from a sampling design."
-        action={<Button variant="outline" size="sm" onClick={study.continueDesignCsv}>Read it as an ordinary table</Button>}
-      >
-        The Excel file of the design brings the study back. Read this file as an ordinary table only if it is not a design.
-      </Stop>
-    );
-  }
-
   if (columnProblems.length > 0) {
     return (
       <Stop title={columnProblems[0]}>

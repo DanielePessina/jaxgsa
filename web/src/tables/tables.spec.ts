@@ -177,7 +177,6 @@ describe("text tables", () => {
 
     for (const text of cases) {
       const r = rolesOf(readText(text, "x.csv"));
-      expect(r.table.headerProblem).toBeNull();
       expect(r.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
       expect(r.inputs).toEqual(["x1", "x2"]);
       expect(r.outputs).toEqual(["y"]);
@@ -186,15 +185,98 @@ describe("text tables", () => {
     }
   });
 
+  it.each([
+    ["comma", "temp,flow,yield\n85.98,1.17,60.3,ok\n84.2,1.2,61.1,ok\n"],
+    ["tab", "temp\tflow\tyield\n85.98\t1.17\t60.3\tok\n84.2\t1.2\t61.1\tok\n"],
+  ])("reads a %s table with an unnamed note column as dev does", (_name, text) => {
+    const r = rolesOf(readText(text, "x.csv"));
+    expect(r.table.columns.map((c) => c.name)).toEqual(["temp", "flow", "yield", "Column D"]);
+    expect(r.inputs).toEqual(["temp", "flow"]);
+    expect(r.outputs).toEqual(["yield"]);
+    expect(r.ignored).toEqual(["Column D"]);
+    const data = readData(r.sheet, r.table, r.roles);
+    expect([...data.x]).toEqual([85.98, 1.17, 84.2, 1.2]);
+    expect([...data.outputs[0].values]).toEqual([60.3, 61.1]);
+  });
+
+  it("reads a header with two names and rows of three numbers as dev does", () => {
+    const r = rolesOf(readText("temp,flow\n85.98,1.17,60.3\n84.2,1.2,61.1\n", "x.csv"));
+    expect(r.table.columns.map((c) => c.name)).toEqual(["temp", "flow", "Column C"]);
+    expect(r.inputs).toEqual(["temp", "flow"]);
+    expect(r.outputs).toEqual(["Column C"]);
+    const data = readData(r.sheet, r.table, r.roles);
+    expect([...data.x]).toEqual([85.98, 1.17, 84.2, 1.2]);
+    expect([...data.outputs[0].values]).toEqual([60.3, 61.1]);
+  });
+
+  it("reads a tab CCD table with coded levels and whole-number responses without a question", () => {
+    const r = rolesOf(readText("a\tb\ty\n-1\t-1\t10\n0\t0\t20\n1\t1\t30\n-1.682\t1.682\t40\n", "x.tsv"));
+    expect(r.table.decimalUnclear).toBe(false);
+    expect(r.table.columns.every((c) => c.decimalAmbiguous === null)).toBe(true);
+    expect(r.inputs).toEqual(["a", "b"]);
+    expect(r.outputs).toEqual(["y"]);
+    expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([-1, -1, 0, 0, 1, 1, -1.682, 1.682]);
+  });
+
+  it("reads a semicolon CCD table with +-1.414 without a question", () => {
+    const r = rolesOf(readText("a;b;y\n-1;-1;10\n0;0;20\n1;1;30\n-1.414;1.414;40\n", "x.csv"));
+    expect(r.table.decimalUnclear).toBe(false);
+    expect(r.table.columns.every((c) => c.decimalAmbiguous === null)).toBe(true);
+    expect(r.inputs).toEqual(["a", "b"]);
+    expect(r.outputs).toEqual(["y"]);
+  });
+
+  it("reads a header longer than every row as dev does", () => {
+    const r = rolesOf(readText("temp,flow,yield,comment\n85.98,1.17,60.3\n84.2,1.2,61.1\n", "x.csv"));
+    expect(r.table.headerRow).toBe(0);
+    expect(r.table.columns.map((c) => c.name)).toEqual(["temp", "flow", "yield", "comment"]);
+    expect(r.inputs).toEqual(["temp", "flow"]);
+    expect(r.outputs).toEqual(["yield"]);
+    expect(r.ignored).toEqual(["comment"]);
+    expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([85.98, 1.17, 84.2, 1.2]);
+  });
+
+  it.each([
+    ["title", "Experiment 5\n1,2,3\n4,5,6\n"],
+    ["sep", "sep=;\n1;2;3\n4;5;6\n"],
+    ["comment", "# comment\n1,2,3\n4,5,6\n"],
+  ])("reads a %s line above rows of numbers as dev does", (_name, text) => {
+    const r = rolesOf(readText(text, "x.csv"));
+    expect(r.table.headerRow).toBeNull();
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "Column B", "Column C"]);
+    expect(r.inputs).toEqual(["Column A", "Column B"]);
+    expect(r.outputs).toEqual(["Column C"]);
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([0]);
+    const data = readData(r.sheet, r.table, r.roles, new Set([0]));
+    expect([...data.x]).toEqual([1, 2, 4, 5]);
+    expect([...data.outputs[0].values]).toEqual([3, 6]);
+  });
+
+  it("reads an Excel title above rows of numbers as dev does", async () => {
+    const bytes = await writeXlsx({ sheets: [{ name: "Sheet1", rows: [["Study"], [1, 2, 3], [4, 5, 6]] }] });
+    const t = await openTable(new Uint8Array(bytes).buffer, "title.xlsx");
+    const r = rolesOf(t);
+    expect(r.table.headerRow).toBeNull();
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "Column B", "Column C"]);
+    expect(r.inputs).toEqual(["Column A", "Column B"]);
+    expect(r.outputs).toEqual(["Column C"]);
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([0]);
+    const data = readData(r.sheet, r.table, r.roles, new Set([0]));
+    expect([...data.x]).toEqual([1, 2, 4, 5]);
+    expect([...data.outputs[0].values]).toEqual([3, 6]);
+  });
+
   it("reads a header with one cell fewer as R write.table, with an unnamed first column", () => {
     const r = rolesOf(readText("x1,x2,y\n1,0.5,1.2,2.3\n2,0.3,2.4,3.1\n3,0.7,3.1,4.2\n", "r.csv"));
     expect(r.table.headerRow).toBe(0);
-    expect(r.table.headerProblem).toBeNull();
     expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "x1", "x2", "y"]);
     expect(r.inputs).toEqual(["x1", "x2"]);
     expect(r.outputs).toEqual(["y"]);
     expect(r.table.notes.join(" ")).toContain("R's write.table layout");
     expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+    const data = readData(r.sheet, r.table, r.roles);
+    expect([...data.x]).toEqual([0.5, 1.2, 0.3, 2.4, 0.7, 3.1]);
+    expect([...data.outputs[0].values]).toEqual([2.3, 3.1, 4.2]);
   });
 
   it("reads an R table with text row names and one without row names", () => {
@@ -203,6 +285,7 @@ describe("text tables", () => {
     expect(named.table.notes.join(" ")).toContain("first column has no name");
     expect(named.inputs).toEqual(["x1", "x2"]);
     expect(named.outputs).toEqual(["y"]);
+    expect([...readData(named.sheet, named.table, named.roles).x]).toEqual([0.5, 1.2, 0.3, 2.4, 0.7, 3.1]);
 
     const plain = rolesOf(readText("x1,x2,y\n0.5,1.2,2.3\n0.3,2.4,3.1\n0.7,3.1,4.2\n", "r.csv"));
     expect(plain.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
@@ -210,29 +293,43 @@ describe("text tables", () => {
     expect(plain.outputs).toEqual(["y"]);
   });
 
-  it("reads a two-column R write.table table", () => {
+  it("reads an R table with a blank last output without shifting names", () => {
+    const r = rolesOf(readText("x1,x2,y\n1,0.5,1.2,2.3\n2,0.3,2.4,\n3,0.7,3.1,4.2\n", "r.csv"));
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "x1", "x2", "y"]);
+    expect(r.inputs).toEqual(["x1", "x2"]);
+    expect(r.outputs).toEqual(["y"]);
+    expect(r.table.notes.join(" ")).toContain("R's write.table layout");
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([2]);
+    const data = readData(r.sheet, r.table, r.roles, new Set([2]));
+    expect([...data.x]).toEqual([0.5, 1.2, 0.7, 3.1]);
+    expect([...data.outputs[0].values]).toEqual([2.3, 4.2]);
+  });
+
+  it("reads a two-column R write.table table as dev does", () => {
     const r = rolesOf(readText("value\n1,2.5\n2,3.5\n3,4.5\n", "r.csv"));
-    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "value"]);
-    expect(r.table.notes.join(" ")).toContain("first column has no name");
+    expect(r.table.headerRow).toBeNull();
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "Column B"]);
+    expect(r.inputs).toEqual(["Column A"]);
+    expect(r.outputs).toEqual(["Column B"]);
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([0]);
+    const data = readData(r.sheet, r.table, r.roles, new Set([0]));
+    expect([...data.x]).toEqual([1, 2, 3]);
+    expect([...data.outputs[0].values]).toEqual([2.5, 3.5, 4.5]);
   });
 
   it("does not treat a trailing comma file as R layout when the last column is empty", () => {
     const r = rolesOf(readText("x1,x2,y\n0.37,2.5,2.75,\n0.41,2.6,2.85,\n", "r.csv"));
     expect(r.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
-    expect(r.table.headerProblem).toBeNull();
   });
 
-  it("refuses a header shorter or longer than every data row, but not one ragged row", () => {
+  it("reads a header longer than every data row as dev does, and keeps one ragged row", () => {
     const long = rolesOf(readText("a,b,c,d\n1,2,3\n4,5,6\n", "x.csv"));
-    expect(long.table.headerProblem).toContain("header row has 4 cells and the rows hold 3 columns");
-    expect(findColumnProblems(long.table, long.roles)[0]).toContain("header row has 4 cells");
-
-    const short = rolesOf(readText("a,b\n1,2,3,4\n5,6,7,8\n", "x.csv"));
-    expect(short.table.headerProblem).toContain("header row has 2 cells and the rows hold 4 columns");
-    expect(findColumnProblems(short.table, short.roles)[0]).toContain("header row has 2 cells");
+    expect(long.table.columns.map((c) => c.name)).toEqual(["a", "b", "c", "d"]);
+    expect(long.inputs).toEqual(["a", "b"]);
+    expect(long.outputs).toEqual(["c"]);
+    expect(long.ignored).toEqual(["d"]);
 
     const ragged = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,4\n4,5,6\n", "x.csv"));
-    expect(ragged.table.headerProblem).toBeNull();
     expect(findColumnProblems(ragged.table, ragged.roles)).toEqual([]);
     expect(findRowProblems(ragged.sheet, ragged.table, ragged.roles)).toEqual([
       { row: 2, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
@@ -241,7 +338,6 @@ describe("text tables", () => {
 
   it("restores one ragged row with a note in an extra cell as on dev", () => {
     const r = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,note\n4,5,6\n", "x.csv"));
-    expect(r.table.headerProblem).toBeNull();
     expect(findColumnProblems(r.table, r.roles)).toEqual([]);
     expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([2]);
     const data = readData(r.sheet, r.table, r.roles, new Set([2]));
@@ -416,6 +512,9 @@ describe("a design CSV without its study", () => {
 
     const noId = readText("a,x1,y\n0,1,2\n1,3,4\n", "other.csv");
     expect(looksLikeDesignCsv(noId.sheets[0], interpretSheet(noId.sheets[0]))).toBe(false);
+
+    const repeated = readText("run_id,x1,y\n0,1,2\n0,3,4\n1,5,6\n", "other.csv");
+    expect(looksLikeDesignCsv(repeated.sheets[0], interpretSheet(repeated.sheets[0]))).toBe(false);
   });
 });
 
@@ -490,7 +589,6 @@ describe("the sampling design comes back", () => {
   it("keeps one returned row with an extra note cell as on dev", () => {
     const t = filled((rows) => rows.map((r, i) => (i === 3 ? [...r, "note"] : r)));
     const r = rolesOf(t, { inputs: problem.names });
-    expect(r.table.headerProblem).toBeNull();
     expect(findColumnProblems(r.table, r.roles)).toEqual([]);
     const m = matchRuns(r.sheet, r.table, r.roles, design);
     expect(m.errors).toContain("Row 5 has a different number of cells from the other rows, so values may be in the wrong column.");
