@@ -54,6 +54,7 @@ from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
     _is_constant_slice,
     _prepare_Y,
+    _validate_output,
     to_device,
 )
 from jaxgsa.shapley._engine import (
@@ -419,6 +420,7 @@ def indices(
     else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.indices")
     X = jnp.asarray(X)
+    Y = _validate_output(Y, None, None)
     Y_3d, layout = _prepare_Y(Y)
     Sh, S1, ST = _indices_3d(
         problem,

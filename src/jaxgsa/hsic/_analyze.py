@@ -86,6 +86,7 @@ from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import (
     _is_constant_slice,
     _prepare_Y,
+    _validate_output,
     _zero_variance_mask,
     as_key,
     to_device,
@@ -1783,6 +1784,7 @@ def indices(
     D = problem.n_params
     X_unit = cdf_to_unit_interval(X, problem)
 
+    Y = _validate_output(Y, None, None)
     Y_3d, layout = _prepare_Y(Y)
     _N, T, K = Y_3d.shape
 

@@ -212,6 +212,10 @@ def _validate_output(
         raise ValueError(f"Y must be 1-D (N,), 2-D (N, K), or 3-D (N, T, K), got ndim={Y.ndim}")
     if Y.shape[0] == 0:
         raise ValueError("Y must have at least one row, got 0")
+    if jnp.issubdtype(Y.dtype, jnp.complexfloating):
+        raise ValueError(f"indices are defined for real outputs, got Y with dtype {Y.dtype}")
+    if Y.ndim > 1 and Y.size == 0:
+        raise ValueError("Y has no outputs")
     if n_expected is not None and Y.shape[0] != n_expected:
         raise ValueError(row_count_message(int(Y.shape[0]), n_expected, expected_from))
     if problem is not None and problem.output_names is not None:

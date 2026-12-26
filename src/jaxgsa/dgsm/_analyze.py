@@ -43,6 +43,7 @@ from jaxgsa._core.irregular import _is_irregular_y
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.validation import (
     _prepare_Y,
+    _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_stats_of,
     as_key,
@@ -540,10 +541,10 @@ def indices(
         n_rows = X.shape[0]
         mu = promote_moments(sum_jac / n_rows)
         nu = promote_moments(sum_jac2 / n_rows)
-        Y_3d, layout = _prepare_Y(jnp.asarray(Y_raw))
+        Y_3d, layout = _prepare_Y(_validate_output(Y_raw, None, None))
     else:
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
-        Y_arr = jnp.asarray(Y)
+        Y_arr = _validate_output(Y, None, None)
         dfdx_arr = _check_dfdx(jnp.asarray(dfdx), Y_arr, D)
         jac_scale = _moments.overflow_scale(dfdx_arr)
         dfdx_arr = dfdx_arr * jac_scale
@@ -883,6 +884,7 @@ def analyze(
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
         # outputs directly.
+        Y = _validate_output(Y, None, None)
         dfdx_arr = jnp.asarray(dfdx)
         n_x, n_y, n_d = (int(np.shape(a)[0]) if np.ndim(a) else 0 for a in (X, Y, dfdx_arr))
         if not n_x == n_y == n_d:

@@ -54,6 +54,7 @@ from jaxgsa._core.validation import (
     YLayout,
     _centred_zero_variance_stats_of,
     _prepare_Y,
+    _validate_output,
     _warn_zero_variance_slices,
     to_device,
 )
@@ -1264,6 +1265,7 @@ def indices(
     # The same registry gates analyze applies in its preamble. problem is
     # static host-side metadata, so they run at trace time.
     gates(_SPEC, problem, method="jaxgsa.hdmr.indices")
+    Y = _validate_output(Y, None, None)
     core = _hdmr_core(
         problem,
         X,
