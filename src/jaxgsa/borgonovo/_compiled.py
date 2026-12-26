@@ -32,8 +32,8 @@ def run_delta_kernel(
     """
     del slice_chunk_size  # analyze() rejects it
     columns = ctx.scan()
-    values = scaled_outputs(Y_cols, columns, ctx.method, ctx.engine)
-    d, s1, degen, floored = ctx.blood.borgonovo(values, all_idx, groups, **settings)
+    values = scaled_outputs(Y_cols, columns, ctx.method)
+    d, s1, degen, floored = ctx.rust.borgonovo(values, all_idx, groups, **settings)
     # The columns that the zero-variance warning names get 0, as in the JAX kernel.
     named = columns.zero_variance()
     d, s1 = (x.astype(index_dtype(Y_cols), copy=False) for x in (d, s1))

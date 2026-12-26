@@ -34,16 +34,16 @@ class HostCustomDraws(CustomDraws):
 
 
 def resamples(
-    blood: ModuleType, seed: int, n_bootstrap: int, n_rows: int
+    rust: ModuleType, seed: int, n_bootstrap: int, n_rows: int
 ) -> Iterator[tuple[np.ndarray, int]]:
     """Yield the training rows ``(n_rows,)`` of each replicate and the entropy of its indices."""
-    row_seed, index_seed = blood.split_seed(seed, 2)
-    for replicate, entropy in enumerate(blood.split_seed(index_seed, n_bootstrap)):
-        yield blood.draw_rows(row_seed, 1, n_rows, first=replicate)[0], entropy
+    row_seed, index_seed = rust.split_seed(seed, 2)
+    for replicate, entropy in enumerate(rust.split_seed(index_seed, n_bootstrap)):
+        yield rust.draw_rows(row_seed, 1, n_rows, first=replicate)[0], entropy
 
 
 def cross_validate(
-    blood: ModuleType,
+    rust: ModuleType,
     U: np.ndarray,
     Y: np.ndarray,
     *,
@@ -56,7 +56,7 @@ def cross_validate(
     """Score the grid as :func:`jaxgsa.vkoga._engine._cross_validate` does.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         U: Training inputs, shape ``(n, D)``.
         Y: Centred training outputs, shape ``(n, S)``.
         gammas: Candidate kernel shapes, ``(G,)``.
@@ -68,11 +68,11 @@ def cross_validate(
     Returns:
         The held-out RMSE per slice, ``(G, R, S)``, and over all slices, ``(G, R)``.
     """
-    y = kernel_outputs(Y, _METHOD, blood.ENGINE)
+    y = kernel_outputs(Y, _METHOD)
     n, n_slices = y.shape
     n_folds = min(n_folds, n)
     n_tasks = len(gammas) * n_folds
-    sse = blood.vkoga_cv(
+    sse = rust.vkoga_cv(
         U,
         y,
         _fold_of(n, n_folds, seed),
@@ -88,7 +88,7 @@ def cross_validate(
 
 
 def fit(
-    blood: ModuleType,
+    rust: ModuleType,
     U: np.ndarray,
     Y: np.ndarray,
     y_mean: np.ndarray,
@@ -105,7 +105,7 @@ def fit(
     other fields have the dtype of ``U``.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         U: Training inputs, shape ``(n, D)``.
         Y: Centred training outputs, shape ``(n, S)``.
         y_mean: Training mean the evaluators add back, shape ``(S,)``.
@@ -118,8 +118,8 @@ def fit(
         to ``(rows, S)`` outputs; ``group_mean(points, g)`` returns the means
         over consecutive groups of ``g`` rows.
     """
-    x, y = np.asarray(U, dtype=np.float64), kernel_outputs(Y, _METHOD, blood.ENGINE)
-    picks, coef = blood.vkoga_fit(x, y, gamma, ridge, max_centers=max_centers)
+    x, y = np.asarray(U, dtype=np.float64), kernel_outputs(Y, _METHOD)
+    picks, coef = rust.vkoga_fit(x, y, gamma, ridge, max_centers=max_centers)
     centers = x[picks]
     if not len(picks):
         # An output of zeros selects no centre. One with coefficient 0 keeps
@@ -128,9 +128,9 @@ def fit(
     mean = np.asarray(y_mean, dtype=np.float64)
 
     def group_mean(points: np.ndarray, group: int) -> np.ndarray:
-        return blood.vkoga_eval(points, centers, coef, mean, gamma, group=group)
+        return rust.vkoga_eval(points, centers, coef, mean, gamma, group=group)
 
-    error = blood.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
+    error = rust.vkoga_eval(x, centers, coef, np.zeros_like(mean), gamma) - y
     fields: dict[str, Any] = dict(
         centers=centers.astype(U.dtype),
         coefficients=coef,
@@ -143,7 +143,7 @@ def fit(
 
 
 def exact_kernel(
-    engine: str, state: _VKOGAState, coefficients: np.ndarray, y_mean: Array, gamma: float
+    state: _VKOGAState, coefficients: np.ndarray, y_mean: Array, gamma: float
 ) -> Callable[[Array], Array]:
     """Return an evaluator that works in float64 and returns the dtype of the state.
 
@@ -151,7 +151,6 @@ def exact_kernel(
     at a small ``gamma``, and a sum with them in float32 loses most digits.
 
     Args:
-        engine: Name of the compiled engine that made the fit.
         state: Fitted surrogate in float32. The centres are exact.
         coefficients: The float64 coefficients, shape ``(m, S)``.
         y_mean: Training mean to add back, shape ``(S,)``.
@@ -162,15 +161,15 @@ def exact_kernel(
         needs concrete arrays.
 
     Raises:
-        ImportError: If this installation does not have that engine.
+        ImportError: If this installation does not have the compiled engine.
     """
-    blood = load_engine(engine, "jaxgsa.vkoga.VKOGAResult.predict")
+    rust = load_engine("jaxgsa.vkoga.VKOGAResult.predict")
     dtype = state.centers.dtype
     centers = np.asarray(state.centers, dtype=np.float64)
 
     def kernel(U: Array) -> Array:
         with np.errstate(over="ignore"):  # a value that does not fit is infinite
-            values = blood.vkoga_eval(np.asarray(U), centers, coefficients, y_mean, gamma)
+            values = rust.vkoga_eval(np.asarray(U), centers, coefficients, y_mean, gamma)
             return jnp.asarray(values.astype(dtype))
 
     return kernel

@@ -24,8 +24,8 @@ def indices_from_outputs(
         curve and output, ``(D, T * K)``.
     """
     Y, D = ctx.Y, ctx.problem.n_params
-    values = kernel_outputs(Y, ctx.method, ctx.engine)
-    S1, ST, flat = ctx.blood.efast(values, D, omega=omega, harmonics=harmonics, low=low)
+    values = kernel_outputs(Y, ctx.method)
+    S1, ST, flat = ctx.rust.efast(values, D, omega=omega, harmonics=harmonics, low=low)
     slice_zero = ctx.scan().zero_variance()
     dtype = index_dtype(Y, np.int64, np.uint64)
     S1, ST = (

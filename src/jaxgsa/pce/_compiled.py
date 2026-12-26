@@ -45,7 +45,7 @@ class Fit:
 
 
 def _design_matrix(
-    blood: ModuleType, problem: Problem, X: np.ndarray, multi_index: np.ndarray, order: int
+    rust: ModuleType, problem: Problem, X: np.ndarray, multi_index: np.ndarray, order: int
 ) -> np.ndarray:
     """Do the work of ``_map_to_reference`` and ``build_design_matrix``."""
     k = np.arange(order + 1)
@@ -73,11 +73,11 @@ def _design_matrix(
     if by_cdf:
         X = X.copy()
         X[:, by_cdf] = host_unit_interval(X[:, by_cdf], [problem.input_specs[d] for d in by_cdf])
-    return blood.basis(X, centre, width, alpha, beta, multi_index)
+    return rust.basis(X, centre, width, alpha, beta, multi_index)
 
 
 def fit(
-    blood: ModuleType,
+    rust: ModuleType,
     problem: Problem,
     X: np.ndarray,
     Y_3d: np.ndarray,
@@ -100,8 +100,8 @@ def fit(
     N, D = X.shape
     order = host._auto_order(D, N, order, fit_ratio)
     multi_index = build_multi_index(D, order)
-    Phi = _design_matrix(blood, problem, X, multi_index, order)
-    fields = blood.pce_fit(
+    Phi = _design_matrix(rust, problem, X, multi_index, order)
+    fields = rust.pce_fit(
         Phi,
         Y_3d.reshape(N, -1),
         multi_index > 0,
@@ -122,7 +122,7 @@ def _with_slices(fields: dict[str, np.ndarray], slices: tuple[int, ...]) -> dict
 
 
 def bootstrap_indices(
-    blood: ModuleType,
+    rust: ModuleType,
     seed: int,
     n_bootstrap: int,
     fit: Fit,
@@ -132,7 +132,7 @@ def bootstrap_indices(
     """Refit the expansion on every row resample.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         seed: Seed of the draws.
         n_bootstrap: Number of replicates.
         fit: The fit on the full sample.
@@ -154,7 +154,7 @@ def bootstrap_indices(
     limit = WHITENED_MARGIN_MIN[0 if values.dtype == np.float64 else 1]
 
     def refit(rows: np.ndarray) -> tuple[np.ndarray, ...]:
-        draws = blood.pce(
+        draws = rust.pce(
             fit.fields["Q"],
             fit.fields["R0"],
             values,
@@ -168,7 +168,7 @@ def bootstrap_indices(
         for r in np.flatnonzero(~(draws["margin"] > limit)):
             Y = values[rows[r]]
             scale = scale_down(np, np.where(np.isfinite(Y), np.abs(Y), 0).max(axis=0))
-            by_qr = blood.pce_fit(
+            by_qr = rust.pce_fit(
                 fit.Phi[rows[r]],
                 Y * scale,
                 active,
@@ -181,7 +181,7 @@ def bootstrap_indices(
         kept = (draws[name] for name in fields)
         return tuple(a.reshape(len(a), *slices, *a.shape[2:]) if a.ndim > 1 else a for a in kept)
 
-    return over_resamples(blood, seed, n_bootstrap, N, refit)
+    return over_resamples(rust, seed, n_bootstrap, N, refit)
 
 
 def fit_summary(fit: Fit, columns: Columns) -> tuple[np.ndarray, np.ndarray]:

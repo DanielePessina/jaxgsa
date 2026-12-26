@@ -1,6 +1,5 @@
-"""NumPy functions around the C kernels, shared by the compiled engines.
+"""NumPy functions around the C kernels. :class:`Kernels` binds them to the library.
 
-An engine is a library with the kernels, and :class:`Kernels` binds the functions to one library.
 Outputs in float32 run in float32, and everything else runs in float64.
 """
 
@@ -88,20 +87,14 @@ def _hdmr_sizes(B, Y, inputs, n_intervals):
 
 
 class Kernels:
-    """The kernels of one compiled engine.
+    """The kernels of the compiled engine."""
 
-    Attributes:
-        engine: Name of the engine, for the message of a kernel that fails.
-    """
-
-    def __init__(self, engine: str, library: ct.CDLL) -> None:
+    def __init__(self, library: ct.CDLL) -> None:
         """Bind the functions to a library.
 
         Args:
-            engine: Name of the engine, such as ``"blood"``.
-            library: Its library, from :func:`jaxgsa._engines._loader.load_library`.
+            library: The library, from :func:`jaxgsa._engines._loader.load_library`.
         """
-        self.engine = engine
         self._library = library
         self._process = None  # the process of the first call
 
@@ -118,8 +111,8 @@ class Kernels:
         self._process = self._process or os.getpid()
         if self._process != os.getpid():
             raise RuntimeError(
-                f"engine={self.engine!r} was used before this process was forked, and does not "
-                "work in the fork. Start processes with the 'spawn' method of multiprocessing."
+                "engine='rust' was used before this process was forked, and does not work "
+                "in the fork. Start processes with the 'spawn' method of multiprocessing."
             )
         kernel = getattr(
             self._library,
@@ -132,13 +125,11 @@ class Kernels:
             else:
                 flat.append(a)
         code = kernel(*flat)
-        trap = self._library.blood_last_trap_code()
+        trap = self._library.jaxgsa_last_trap_code()
         if trap == _NO_MEMORY:
-            raise MemoryError(f"the kernel {name!r} of engine={self.engine!r} needs more memory")
+            raise MemoryError(f"the kernel {name!r} of engine='rust' needs more memory")
         if trap or code and not (may_fail and code == 2):
-            raise RuntimeError(
-                f"{self.engine.capitalize()} kernel failed: code {code}, trap {trap}"
-            )
+            raise RuntimeError(f"Rust kernel failed: code {code}, trap {trap}")
         return code == 2
 
     def scan(self, Y):

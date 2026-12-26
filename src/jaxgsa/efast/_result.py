@@ -36,7 +36,7 @@ class EFASTResult(SchemaResult):
         ci: Always ``None``. eFAST has no bootstrap by design: its resampling
             unit is a search curve, which cannot be resampled. The field exists
             so generic code can read ``result.ci`` on any result.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S1: Array

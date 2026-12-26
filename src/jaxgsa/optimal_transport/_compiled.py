@@ -63,13 +63,13 @@ def univariate(
     """
     Y_3d, columns = ctx.Y3, ctx.scan()
     n, T, K = Y_3d.shape
-    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method, ctx.engine)
+    values = scaled_outputs(Y_3d.reshape(n, -1), columns, ctx.method)
     width = univariate_slice_width(Y_3d, slice_chunk_size)
     named = _named(columns)
     parts = []
     for members, sizes in groups:
         blocks = [
-            ctx.blood.ot1d(values[:, at : at + width], all_idx, members, sizes)
+            ctx.rust.ot1d(values[:, at : at + width], all_idx, members, sizes)
             for at in range(0, T * K, width)
         ]
         parts.append([np.concatenate(arrays, axis=1) for arrays in zip(*blocks, strict=True)])
@@ -123,7 +123,7 @@ def joint(
     # The division by the standard deviation gives JAX its default float type.
     wide = (np.integer, np.bool_) if standardize_outputs else ()
     dtype = index_dtype(ctx.Y3, *wide)
-    values = kernel_outputs(ctx.Y3, ctx.method, ctx.engine)
+    values = kernel_outputs(ctx.Y3, ctx.method)
     # One cloud per entry of the last axis.
     clouds = values.reshape(n, -1, 1) if mode == "multivariate" else values
     named = _named(columns).reshape(clouds.shape[1:])
@@ -140,7 +140,7 @@ def joint(
     for k in range(clouds.shape[2]):
         per_group = []
         for members, sizes in groups:
-            cost, shift, error, V = ctx.blood.ot(
+            cost, shift, error, V = ctx.rust.ot(
                 clouds[:, :, k],
                 all_idx,
                 members,

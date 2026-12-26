@@ -24,11 +24,11 @@ from jaxgsa.problem import Problem
 
 
 def bases(
-    blood: ModuleType, problem: Problem, X: np.ndarray, *, order: int, n_intervals: int
+    rust: ModuleType, problem: Problem, X: np.ndarray, *, order: int, n_intervals: int
 ) -> np.ndarray:
     """Return the B-spline bases of every row of ``X``."""
     unit = host_unit_interval(X, problem.input_specs)
-    return blood.hdmr_basis(unit, n_intervals=n_intervals, pairs=min(order, X.shape[1]) == 2)
+    return rust.hdmr_basis(unit, n_intervals=n_intervals, pairs=min(order, X.shape[1]) == 2)
 
 
 def totals(S: np.ndarray, D: int) -> np.ndarray:
@@ -49,7 +49,7 @@ def _by_jax(problem: Problem, X: np.ndarray, Y_3d: np.ndarray, **options: Any) -
 
 
 def fit(
-    blood: ModuleType,
+    rust: ModuleType,
     problem: Problem,
     X: np.ndarray,
     Y_3d: np.ndarray,
@@ -66,7 +66,7 @@ def fit(
     """Fit the expansion on the full sample.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         problem: Parameter names and distributions.
         X: Input samples, shape ``(N, D)``, in the dtype of ``Y_3d``.
         Y_3d: Outputs, shape ``(N, T, K)``.
@@ -82,7 +82,7 @@ def fit(
     (N, T, K), D, dtype = Y_3d.shape, X.shape[1], Y_3d.dtype
     host._check_rows(N, D, order, n_intervals)
     options = {"max_iter": max_iter, "n_intervals": n_intervals, "ridge": float(ridge)}
-    found = blood.hdmr_fit(B, Y_3d.reshape(N, -1), inputs=D, losses=check_ridge, **options)
+    found = rust.hdmr_fit(B, Y_3d.reshape(N, -1), inputs=D, losses=check_ridge, **options)
     if found is None:
         core = _by_jax(problem, X, Y_3d, order=order, check_ridge=check_ridge, **options)
         return core._replace(layout=layout)
@@ -126,7 +126,7 @@ def fit(
 
 
 def bootstrap_indices(
-    blood: ModuleType,
+    rust: ModuleType,
     seed: int,
     n_bootstrap: int,
     problem: Problem,
@@ -143,7 +143,7 @@ def bootstrap_indices(
     """Refit the expansion on every row resample.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         seed: Seed of the draws.
         n_bootstrap: Number of replicates.
         problem: As in :func:`fit`, with the arguments that follow.
@@ -168,13 +168,13 @@ def bootstrap_indices(
     no_index = zero_var
 
     def refit(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        Sa, S, ok = blood.hdmr(B, values, rows, inputs=D, **options)
+        Sa, S, ok = rust.hdmr(B, values, rows, inputs=D, **options)
         for r in () if no_index.all() else np.flatnonzero(~ok):
             core = _by_jax(problem, X[rows[r]], Y_3d[rows[r]], order=order, **options)
             Sa[r], S[r] = (a.reshape(T * K, -1) for a in (core.Sa, core.S))
         return Sa, S
 
-    draws = over_resamples(blood, seed, n_bootstrap, N, refit)
+    draws = over_resamples(rust, seed, n_bootstrap, N, refit)
     Sa, S = (np.where(no_index[:, None], np.nan, a).reshape(n_bootstrap, T, K, -1) for a in draws)
     # The warning about NaN draws lists the fields in this order, as with the JAX engine.
     fields = {"S": S, "ST": totals(S, D), "Sa": Sa, "Sb": S - Sa}

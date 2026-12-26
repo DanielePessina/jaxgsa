@@ -109,7 +109,7 @@ from jaxgsa._core.validation import (
     _zero_variance_stats,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.optimal_transport import _blood
+from jaxgsa.optimal_transport import _compiled
 from jaxgsa.optimal_transport._result import OTResult
 from jaxgsa.optimal_transport._solver import (
     _NEWTON_MAX_SIZE,
@@ -1322,7 +1322,7 @@ def _resolve_n_classes(n_classes: int | None, N: int, *, needs_M: bool) -> int:
 
 
 def _matched_dummy_group(
-    key: Any, N: int, sizes: np.ndarray, blood: ModuleType | None = None
+    key: Any, N: int, sizes: np.ndarray, rust: ModuleType | None = None
 ) -> PartitionGroup:
     """Random-membership partition group holding the given class sizes.
 
@@ -1334,11 +1334,11 @@ def _matched_dummy_group(
     class sizes fixed at the real column's own observed, non-empty counts.
 
     Args:
-        key: PRNG key for the random assignment, or a seed with ``blood``.
+        key: PRNG key for the random assignment, or a seed with ``rust``.
         N: Number of samples.
         sizes: Observed, non-empty class sizes, shape ``(M,)``, summing to
             ``N``.
-        blood: The compiled engine that draws the assignment. The group then
+        rust: The compiled engine that draws the assignment. The group then
             holds NumPy arrays.
 
     Returns:
@@ -1349,8 +1349,8 @@ def _matched_dummy_group(
     # Bucket the width so the kernels compile once per bucket, not once per
     # dataset. The padding is masked through the counts.
     P = _bucket_width(int(sizes.max()), N)
-    if blood is not None:
-        order = blood.draw_rows(key, 1, N, shuffled=True)[0]
+    if rust is not None:
+        order = rust.draw_rows(key, 1, N, shuffled=True)[0]
         take = np.minimum(edges[:-1, None] + np.arange(P), N - 1)
         return order[take][None, None], sizes[None, None, :]
     cls_idx = _dummy_class_indices(key, jnp.asarray(edges[:-1]), N, P)
@@ -1476,7 +1476,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> OTResult | IrregularResult:
     """Compute optimal-transport sensitivity indices from given data.
 
@@ -1647,17 +1647,16 @@ def analyze(
             the analysis, which for this method means without re-solving
             every transport problem.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the
-            JAX code. ``"blood"`` and ``"rust"`` run compiled CPU code, in
-            float64 for float32 data too, and compile nothing in JAX. In the
-            ``"univariate"`` mode all engines compute the same closed form, so
-            the indices agree to rounding. In the point-cloud modes the
-            compiled solver also takes scaling updates and then Newton steps,
-            but not the same ones as JAX, so it needs another number of
-            iterations. Converged indices agree to about ``tol``. The compiled
-            engines share their random numbers and JAX has others, so the same
-            ``key`` gives JAX other resamples and another ``dummy`` parameter.
-            Its intervals and ``ot_dummy`` then differ from theirs by sampling
-            noise.
+            JAX code. ``"rust"`` runs compiled CPU code, in float64 for float32
+            data too, and compiles nothing in JAX. In the ``"univariate"`` mode
+            both engines compute the same closed form, so the indices agree to
+            rounding. In the point-cloud modes the Rust solver also takes
+            scaling updates and then Newton steps, but not the same ones as
+            JAX, so it needs another number of iterations. Converged indices
+            agree to about ``tol``. The two engines draw different random numbers
+            for the same ``key``, so they have other resamples and another
+            ``dummy`` parameter. Their intervals and ``ot_dummy`` then differ
+            by sampling noise.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1673,8 +1672,8 @@ def analyze(
         against 0.
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, Y is not 1-D/2-D/3-D, X and Y have differing row
             counts, ``mode`` is unknown, ``mode="trajectory"`` is
@@ -1750,13 +1749,13 @@ def analyze(
         engine=engine,
     )
     assert ctx.X is not None
-    X, Y, invalid, blood, xp = ctx.X, ctx.Y, ctx.invalid, ctx.blood, ctx.xp
+    X, Y, invalid, rust, xp = ctx.X, ctx.Y, ctx.invalid, ctx.rust, ctx.xp
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":
         _warn_joint_zero_variance(
             Y,
             problem.output_names,
             stacklevel=_user_stacklevel(),
-            zero_mask=None if blood is None else ctx.scan().zero_variance(),
+            zero_mask=None if rust is None else ctx.scan().zero_variance(),
         )
 
     if mode == "trajectory" and Y.ndim != 3:
@@ -1808,7 +1807,7 @@ def analyze(
     # randomness, so each gets its own child key rather than sharing one.
     # Both are optional, so a caller who asks for neither needs no key.
     # With the compiled engine they are integer seeds.
-    split = split_key if blood is None else blood.split_seed
+    split = split_key if rust is None else rust.split_seed
     key_boot: Any = None
     key_dummy: Any = None
     if key is not None:
@@ -1820,7 +1819,7 @@ def analyze(
     identity = np.arange(N, dtype=np.int32)[None, :]
     if n_bootstrap > 0:
         assert key_boot is not None  # a missing key was refused above
-        draw = draw_row_matrix if blood is None else blood.draw_rows
+        draw = draw_row_matrix if rust is None else rust.draw_rows
         all_idx = cpu.concatenate([identity, cpu.readable(draw(key_boot, n_bootstrap, N))])
     else:
         all_idx = identity
@@ -1846,7 +1845,7 @@ def analyze(
         M,
         dims_levels,
         method="jaxgsa.optimal_transport.analyze",
-        blood=blood,
+        rust=rust,
     )
     group_levels = plan.group_levels
     col_order = plan.col_order
@@ -1870,12 +1869,12 @@ def analyze(
         dummy_keys = split(key_dummy, 1 + len(cat_dims))
         if cont_dims:
             take_np, sizes_np = _class_layout(N, M)
-            if blood is None:
+            if rust is None:
                 dummy_col = jax.random.permutation(dummy_keys[0], N)[:, None]
                 dummy_cls_idx = _build_class_indices(dummy_col, identity, jnp.asarray(take_np))
             else:
-                dummy_col = blood.draw_rows(dummy_keys[0], 1, N, shuffled=True).T
-                dummy_cls_idx, _ = blood.classes(dummy_col, identity, M)
+                dummy_col = rust.draw_rows(dummy_keys[0], 1, N, shuffled=True).T
+                dummy_cls_idx, _ = rust.classes(dummy_col, identity, M)
             # (1, 1, M, P) and (1, 1, M)
             dummy_groups.append((dummy_cls_idx, xp.asarray(sizes_np)[None, None, :]))
             dummy_levels.append(None)
@@ -1890,7 +1889,7 @@ def analyze(
             for j, key_j in enumerate(dummy_keys[1:]):
                 sizes_j = cat_counts0[j]
                 sizes_j = sizes_j[sizes_j > 0]
-                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j, blood))
+                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j, rust))
                 dummy_levels.append([len(sizes_j)])
 
     # `_run` maps replicate indices and partition-layout groups to
@@ -1911,13 +1910,13 @@ def analyze(
         run_groups: list[Any],
         run_levels: list[list[int] | None],
     ) -> tuple[Any, Any, Any, Any, Any, int]:
-        if blood is not None and mode == "univariate":
+        if rust is not None and mode == "univariate":
             if verbose and not slice_widths:
-                slice_widths.append(_blood.univariate_slice_width(Y_3d, slice_chunk_size))
-            found = _blood.univariate(ctx, idx, run_groups, slice_chunk_size)
+                slice_widths.append(_compiled.univariate_slice_width(Y_3d, slice_chunk_size))
+            found = _compiled.univariate(ctx, idx, run_groups, slice_chunk_size)
             return *found, 0, 0
-        if blood is not None:
-            return _blood.joint(
+        if rust is not None:
+            return _compiled.joint(
                 ctx,
                 idx,
                 run_groups,
@@ -2034,7 +2033,7 @@ def analyze(
     ci_info: CIInfo | None = None
     if n_bootstrap > 0:
         on_host = isinstance(ot_all, np.ndarray)
-        replicates = _blood.boot_replicates if on_host else _boot_replicates
+        replicates = _compiled.boot_replicates if on_host else _boot_replicates
         raw_draws = {
             "ot": replicates(ot_all, hats_raw["ot"], degen_all),
             "advective": replicates(adv_all, hats_raw["advective"], degen_all),

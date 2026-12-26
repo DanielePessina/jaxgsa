@@ -94,7 +94,7 @@ from jaxgsa._core.validation import (
     _zero_variance_mask,
 )
 from jaxgsa.problem import Problem
-from jaxgsa.rank import _blood
+from jaxgsa.rank import _compiled
 from jaxgsa.rank._result import RankResult
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -522,9 +522,9 @@ def _subsample_draws(
     n = int(X.shape[0])
     m = _subsample_size(n)
     scale = (m / (n - m)) ** 0.5
-    if ctx.blood is not None:
+    if ctx.rust is not None:
         stacked = over_resamples(
-            ctx.blood, key, n_resamples, n, _blood.kernel(ctx), keep=m, shuffled=True
+            ctx.rust, key, n_resamples, n, _compiled.kernel(ctx), keep=m, shuffled=True
         )
     else:
         assert full is not None
@@ -648,7 +648,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> RankResult | IrregularResult:
     """Compute first-order Sobol' indices from a given sample by rank statistics.
 
@@ -728,12 +728,11 @@ def analyze(
             intervals. A draw is NaN when its subsample had a constant
             output, so use ``np.nanpercentile`` on them.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the
-            JAX kernels. ``"blood"`` and ``"rust"`` run compiled CPU kernels.
-            The estimates agree to within rounding. The compiled engines share
-            their random numbers and JAX has others, so the intervals of JAX
-            differ from theirs by sampling error. The compiled engines have no
-            slice chunks, so they refuse ``slice_chunk_size``. They work in
-            float64 for float32 data too.
+            JAX kernels. ``"rust"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. The two engines draw different random
+            numbers, so their intervals differ by sampling error. The Rust
+            engine has no slice chunks, so it refuses ``slice_chunk_size``. It
+            works in float64 for float32 data too.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or
@@ -742,8 +741,8 @@ def analyze(
         ``invalid``.
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If the problem has categorical parameters, X is not 2-D,
             its column count does not match the problem, X and Y have differing
             row counts, ``conf_level`` is not in ``(0, 1)``, ``on_invalid`` is
@@ -827,11 +826,11 @@ def analyze(
     n, T, K = Y_3d.shape
     width = _slice_width(n, T * K, Y_3d.dtype, slice_chunk_size)
     t0 = _verbose.tic()
-    full = _full_order(X) if ctx.blood is None and n_bootstrap > 0 else None
-    if ctx.blood is None:
+    full = _full_order(X) if ctx.rust is None and n_bootstrap > 0 else None
+    if ctx.rust is None:
         s1_3d = cpu.readable(_rank_core(X, Y_3d, width, full))
     else:
-        s1_3d = on_sample(_blood.kernel(ctx), n)
+        s1_3d = on_sample(_compiled.kernel(ctx), n)
 
     s1_conf: Array | None = None
     ci: CIInfo | None = None

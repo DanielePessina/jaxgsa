@@ -58,7 +58,7 @@ from jaxgsa._core.validation import (
     _validate_output,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.morris import _blood
+from jaxgsa.morris import _compiled
 from jaxgsa.morris._result import MorrisResult
 from jaxgsa.morris._sampling import MorrisSamples
 
@@ -867,7 +867,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> MorrisResult | IrregularResult:
     """Compute Morris elementary-effects screening measures using JAX.
 
@@ -952,14 +952,13 @@ def analyze(
             it on to recompute an interval at another level without
             re-running the analysis.
         engine: Experimental; this keyword can still change. ``"jax"``
-            (default) runs the JAX kernels. ``"blood"`` and ``"rust"`` run
-            compiled CPU kernels. The measures agree to rounding. The bootstrap
-            of the compiled engines uses another random generator, so the same
-            ``key`` gives different draws, and the intervals agree
-            statistically, not digit by digit. They have no batches, so they
-            refuse ``slice_chunk_size`` and ``resample_chunk_size``. They work
-            in float64 for float32 outputs too. :func:`jaxgsa.morris.indices`
-            always uses JAX.
+            (default) runs the JAX kernels. ``"rust"`` runs compiled CPU
+            kernels. The measures agree to rounding. The bootstrap of the Rust
+            engine uses another random generator, so the same ``key`` gives
+            different draws, and the intervals agree statistically, not digit
+            by digit. It has no batches, so it refuses ``slice_chunk_size`` and
+            ``resample_chunk_size``. It works in float64 for float32 outputs
+            too. :func:`jaxgsa.morris.indices` always uses JAX.
 
     Returns:
         A :class:`MorrisResult` holding:
@@ -972,8 +971,8 @@ def analyze(
             invalid  — what the non-finite check found, and what it did
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``Y`` does not have 1, 2, or 3 dimensions; if ``Y``'s
             first axis does not match ``samples.n_runs``; if
             ``on_invalid`` is not one of the three policies; if the sample
@@ -1063,7 +1062,7 @@ def analyze(
     if not keep.all():
         trailing = Y.shape[1:]
         grouped = Y.reshape(r, rows_per_traj, *trailing)
-        if ctx.blood is not None:
+        if ctx.rust is not None:
             Y = grouped[keep]
         else:
             Y = jnp.take(grouped, jnp.asarray(np.flatnonzero(np.asarray(keep))), axis=0)
@@ -1095,12 +1094,14 @@ def analyze(
     t0 = _verbose.tic()
     _, T, K = ctx.Y3.shape
     draws: tuple[Any, ...] | None = None
-    if ctx.blood is not None:
-        run = _blood.kernel(ctx, cast(Any, Y), idx_after, idx_before, delta, standardize_outputs)
+    if ctx.rust is not None:
+        run = _compiled.kernel(
+            ctx, cast(Any, Y), idx_after, idx_before, delta, standardize_outputs
+        )
         mu, mu_star, sigma = on_sample(run, remaining)
         if n_bootstrap > 0:
             assert key is not None  # a missing key was refused by prepare
-            draws = over_resamples(ctx.blood, key, n_bootstrap, remaining, run)
+            draws = over_resamples(ctx.rust, key, n_bootstrap, remaining, run)
     else:
         # Sized on the expanded design whichever path runs below, so the width
         # does not depend on whether the expansion was deferred.

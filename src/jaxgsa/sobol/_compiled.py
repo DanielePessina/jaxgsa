@@ -53,9 +53,9 @@ def _shape_like(x: np.ndarray, Y: np.ndarray, lead: int, trail: int) -> Array:
     return to_device(x.reshape(*x.shape[:lead], *Y.shape[1:], *x.shape[x.ndim - trail :]))
 
 
-def _point_fields(blood: ModuleType, Y: np.ndarray, D: int, second: bool) -> dict[str, Any]:
+def _point_fields(rust: ModuleType, Y: np.ndarray, D: int, second: bool) -> dict[str, Any]:
     """Compute the point estimates as ``SobolResult`` fields."""
-    S1, ST, S2 = blood.point(Y, D, second=second)
+    S1, ST, S2 = rust.point(Y, D, second=second)
     return {
         "S1": _shape_like(S1.T, Y, 0, 1),
         "ST": _shape_like(ST.T, Y, 0, 1),
@@ -63,14 +63,14 @@ def _point_fields(blood: ModuleType, Y: np.ndarray, D: int, second: bool) -> dic
     }
 
 
-def output_variance(blood: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
+def output_variance(rust: ModuleType, Y: Any, columns: Columns) -> np.ndarray:
     """Return the variance of each output over the design, also where the squares overflow."""
     variance = columns.variance
     if np.isinf(variance).any():
         scale = columns.overflow_scale()
-        scaled = kernel_outputs(Y, _METHOD, blood.ENGINE).reshape(Y.shape[0], -1) * scale
+        scaled = kernel_outputs(Y, _METHOD).reshape(Y.shape[0], -1) * scale
         with np.errstate(over="ignore"):
-            variance = Columns.of(blood, scaled).variance / scale / scale
+            variance = Columns.of(rust, scaled).variance / scale / scale
     # ``jnp.var`` gives float32 for the integers of up to 32 bits.
     narrow = Y.dtype.kind in "iub" and Y.dtype.itemsize < 8
     return variance.reshape(Y.shape[1:]).astype(np.float32 if narrow else variance.dtype)
@@ -83,21 +83,21 @@ def analyze_no_bootstrap(
     slice_chunk_size: int | None,
     estimator: str,
     invalid: InvalidReport,
-    blood: ModuleType,
+    rust: ModuleType,
     columns: Columns,
     expand_map: Array | None = None,
 ) -> SobolResult:
     """Do the work of ``_analyze_no_bootstrap`` with the compiled kernels."""
     del slice_chunk_size  # rejected by unsupported_reason
     del expand_map  # the preamble expands a NumPy array itself
-    values = scaled_outputs(Y, columns, _METHOD, blood.ENGINE, only_down=True)
-    fields = _point_fields(blood, values, samples.n_params, samples.calc_second_order)
+    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
+    fields = _point_fields(rust, values, samples.n_params, samples.calc_second_order)
     return SobolResult(
         **fields,
         problem=samples.problem,
         invalid=invalid,
         estimator=estimator,
-        engine=blood.ENGINE,
+        engine="rust",
     )
 
 
@@ -114,7 +114,7 @@ def analyze_bootstrap(
     invalid: InvalidReport,
     keep_replicates: bool,
     check_near_constant: bool,
-    blood: ModuleType,
+    rust: ModuleType,
     columns: Columns,
 ) -> tuple[SobolResult, str | None]:
     """Do the work of ``_analyze_bootstrap`` with the compiled kernels.
@@ -125,10 +125,10 @@ def analyze_bootstrap(
     """
     del slice_chunk_size, keep_replicates  # rejected by unsupported_reason
     D, second = samples.n_params, samples.calc_second_order
-    values = scaled_outputs(Y, columns, _METHOD, blood.ENGINE, only_down=True)
+    values = scaled_outputs(Y, columns, _METHOD, only_down=True)
     check_exact_count(Y.shape[0] // host._saltelli_step(D, second), values.dtype)
-    fields = _point_fields(blood, values, D, second)
-    ends, (dropped, hit, near) = blood.bootstrap(
+    fields = _point_fields(rust, values, D, second)
+    ends, (dropped, hit, near) = rust.bootstrap(
         values,
         D,
         second=second,
@@ -164,6 +164,6 @@ def analyze_bootstrap(
         problem=samples.problem,
         invalid=invalid,
         estimator=estimator,
-        engine=blood.ENGINE,
+        engine="rust",
     )
     return result, large_draws

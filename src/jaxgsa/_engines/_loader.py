@@ -1,8 +1,4 @@
-"""Load the library of a compiled engine and declare its C functions.
-
-Every engine exports the same C functions, so all of them share this module. It keeps no state:
-each call opens one library and returns its handle.
-"""
+"""Load the library of the compiled engine and declare its C functions."""
 
 import ctypes as ct
 import os
@@ -92,21 +88,20 @@ _DOUBLE = {
 _DRAWS = {"rows": "uuuuwI", "seeds": "uU"}
 
 
-def library_path(engine: str, folder: Path) -> Path:
-    """Return where the library of an engine is on this system.
+def library_path(folder: Path) -> Path:
+    """Return where the library of the engine is on this system.
 
     Args:
-        engine: Name of the engine, such as ``"blood"``.
         folder: The package folder of the engine.
     """
-    name = {"darwin": f"libjaxgsa_{engine}.dylib", "win32": f"jaxgsa_{engine}.dll"}.get(
-        sys.platform, f"libjaxgsa_{engine}.so"
+    name = {"darwin": "libjaxgsa_rust.dylib", "win32": "jaxgsa_rust.dll"}.get(
+        sys.platform, "libjaxgsa_rust.so"
     )
     return folder / name
 
 
 def load_library(path: Path) -> ct.CDLL:
-    """Load the library of an engine, ready for its kernels to be called.
+    """Load the library of the engine, ready for its kernels to be called.
 
     Args:
         path: The library, from :func:`library_path`.

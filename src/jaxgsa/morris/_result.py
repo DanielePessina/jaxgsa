@@ -55,7 +55,7 @@ class MorrisResult(SchemaResult):
             a bootstrap. :meth:`to_physical_units` rescales any kept draws
             along with the measures. See
             :class:`jaxgsa._core.result.CIInfo`.
-        engine: Which engine computed the result: ``"jax"``, ``"blood"`` or ``"rust"``.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     mu: Array

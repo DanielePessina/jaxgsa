@@ -103,7 +103,7 @@ from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.transforms import cdf_to_unit_interval
 from jaxgsa._core.validation import _prepare_Y, _reshape_without_copy, _validate_output
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.pawn import _blood, _resample
+from jaxgsa.pawn import _compiled, _resample
 from jaxgsa.pawn._edges import class_edges
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
@@ -1092,7 +1092,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> PAWNResult | IrregularResult:
     """Compute PAWN sensitivity indices.
 
@@ -1197,12 +1197,11 @@ def analyze(
             recompute an interval at another level without re-running the
             analysis.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the
-            JAX kernels. ``"blood"`` and ``"rust"`` run compiled CPU kernels.
-            The estimates agree to within rounding. The compiled engines share
-            their random numbers and JAX has others, so the intervals of JAX
-            differ from theirs by sampling error. The compiled engines have no
-            slice batches, so they refuse ``slice_chunk_size``. They work in
-            float64 for float32 data too.
+            JAX kernels. ``"rust"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. The two engines draw different random
+            numbers, so their intervals differ by sampling error. The Rust
+            engine has no slice batches, so it refuses ``slice_chunk_size``. It
+            works in float64 for float32 data too.
 
     Returns:
         A :class:`PAWNResult` with ``pawn`` shaped ``(D,)``, ``(K, D)``, or
@@ -1212,8 +1211,8 @@ def analyze(
         ``invalid``.
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``statistic`` is
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,
@@ -1285,10 +1284,10 @@ def analyze(
     # Refusing a malformed categorical column needs concrete values, so it
     # runs here and not in the traceable binning it guards.
     _check_categorical_codes(problem, X)
-    if ctx.blood is None:
+    if ctx.rust is None:
         bin_idx, n_eff = cast(Any, _bin_indices(problem, X, n_classes))
     else:
-        bin_idx, n_eff = cast(Any, _blood.bin_indices(ctx, n_classes))
+        bin_idx, n_eff = cast(Any, _compiled.bin_indices(ctx, n_classes))
 
     # The contributing-bin diagnostic depends on the binning alone, so it is
     # computed once here, from the same bin assignment the kernel uses.
@@ -1297,20 +1296,20 @@ def analyze(
 
     run: Any = None
     boot_stack: Any = None
-    if ctx.blood is None and n_bootstrap > 0:
+    if ctx.rust is None and n_bootstrap > 0:
         assert key is not None  # checked above
         pawn_3d, boot_stack = _pawn_bootstrap(
             bin_idx, Y_3d, n_eff, statistic, slice_chunk_size, key, n_bootstrap
         )
-    elif ctx.blood is None:
+    elif ctx.rust is None:
         pawn_3d = _pawn_core(bin_idx, Y_3d, n_eff, statistic, slice_chunk_size)
     else:
-        run = _blood.kernel(ctx, bin_idx, n_eff, statistic)
+        run = _compiled.kernel(ctx, bin_idx, n_eff, statistic)
         pawn_3d = on_sample(run, len(bin_idx))
     # Only "propagate" can reach this point with a reported bad output.
     # "skip" checks nothing, so its report never names "Y".
-    # The adapter of the compiled engines takes care of a bad output itself.
-    bad_output = ctx.blood is None and "Y" in invalid.sources and invalid.policy == "propagate"
+    # The adapter of the Rust engine takes care of a bad output itself.
+    bad_output = ctx.rust is None and "Y" in invalid.sources and invalid.policy == "propagate"
     if bad_output:
         pawn_3d = _nan_where_output_is_not_finite(pawn_3d, Y_3d)
     _warn_all_empty(n_valid_classes_per_param)
@@ -1319,8 +1318,8 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the point estimate ran
-        if ctx.blood is not None:
-            boot_stack = over_resamples(ctx.blood, key, n_bootstrap, len(bin_idx), run)
+        if ctx.rust is not None:
+            boot_stack = over_resamples(ctx.rust, key, n_bootstrap, len(bin_idx), run)
         if bad_output:
             boot_stack = _nan_where_output_is_not_finite(boot_stack, Y_3d)
 
@@ -1367,7 +1366,7 @@ def analyze(
         # Same resolver and clamp _pawn_core ran, on the same shapes: cheap
         # arithmetic, reported rather than re-derived by hand.
         itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
-        if ctx.blood is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
+        if ctx.rust is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
             shape = (N, problem.n_params, T * K)
             layout = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size)
             cs = 1 if layout.split else layout.outputs

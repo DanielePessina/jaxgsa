@@ -1560,7 +1560,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood", "rust"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> PCEResult | IrregularResult:
     """Compute Sobol indices via polynomial chaos expansion (PCE).
 
@@ -1667,11 +1667,10 @@ def analyze(
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
         engine: Experimental; this keyword can still change. ``"jax"`` runs the
-            JAX code. ``"blood"`` and ``"rust"`` run the fit and the bootstrap
-            in compiled CPU kernels. They give the same estimates to within
-            rounding. They make their own bootstrap draws, so their intervals
-            differ from those of JAX by their Monte Carlo error. They do not
-            take ``batch_size``.
+            JAX code. ``"rust"`` runs the fit and the bootstrap in compiled CPU
+            kernels. It gives the same estimates to within rounding. It makes
+            its own bootstrap draws, so its intervals differ from those of JAX
+            by their Monte Carlo error. It does not take ``batch_size``.
 
     Returns:
         PCEResult holding S1 and ST, shape ``(D,)`` / ``(K, D)`` /
@@ -1683,8 +1682,8 @@ def analyze(
         intervals when ``n_bootstrap > 0``.
 
     Raises:
-        ImportError: If ``engine`` is ``"blood"`` or ``"rust"`` and this
-            installation does not have that engine, or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``X`` fails validation against ``problem``, ``Y``'s
             layout cannot be resolved against ``X``'s row count,
             ``batch_size`` is given and not a positive integer,
@@ -1718,7 +1717,7 @@ def analyze(
         )
     Y = cast(Array, Y)
 
-    from jaxgsa.pce import _SPEC, _blood
+    from jaxgsa.pce import _SPEC, _compiled
 
     # The non-finite check runs here, in the public entry point only.
     # Everything downstream (`_fit_pce_core`, and Shapley routing through
@@ -1775,22 +1774,22 @@ def analyze(
     t0 = _verbose.tic()
     # The squares of very large outputs overflow. Such an output is fitted at
     # another scale, and the fields with its unit are scaled back below.
-    blood, xp = ctx.blood, ctx.xp
+    rust, xp = ctx.rust, ctx.xp
     T, K = ctx.Y3.shape[1:]
-    if blood is None:
+    if rust is None:
         y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
     else:
         columns = ctx.scan()
         y_scale = columns.overflow_scale().reshape(T, K)
     scaled = bool((y_scale != 1).any())
     Y3 = ctx.Y3 * y_scale if scaled else ctx.Y3
-    if blood is None:
+    if rust is None:
         fit = _fit_pce_core(
             problem, X, Y3, order=order, ridge=ridge, fit_ratio=fit_ratio, batch_size=batch_size
         )
     else:
-        fit = _blood.fit(
-            blood,
+        fit = _compiled.fit(
+            rust,
             problem,
             X,
             Y3,
@@ -1799,7 +1798,7 @@ def analyze(
             fit_ratio=fit_ratio,
             factors=n_bootstrap > 0,
         )
-    fit = cast(Any, fit)  # one of two classes; `blood` tells which
+    fit = cast(Any, fit)  # one of two classes; `rust` tells which
     # Messages name the public entry point the caller used: jaxgsa.shapley
     # runs this function under its own alias.
     namespace = _METHOD_ALIAS.get() or "jaxgsa.pce"
@@ -1823,7 +1822,7 @@ def analyze(
     # _fit_pce_core ran with its default diagnostics=True here, so both
     # fields are populated. The extraction is two jitted calls; the warnings
     # below then read their outputs on the host.
-    if blood is None:
+    if rust is None:
         assert fit.loo_flat is not None
         assert fit.rmse_flat is not None
         Y_p, n_rows = _pad_y(Y3)
@@ -1843,9 +1842,9 @@ def analyze(
     else:
         names = ("S1", "ST", "S2", "loo", "rmse", "coefficients", "share")
         S1, ST, S2, loo, rmse, coeffs, share = (fit.fields[name] for name in names)
-        columns = Columns.of(blood, Y3) if scaled else columns
-        explained_variance, y_std = _blood.fit_summary(fit, columns)
-        finite_data = bool(columns.ok.all() and Columns.of(blood, X).ok.all())
+        columns = Columns.of(rust, Y3) if scaled else columns
+        explained_variance, y_std = _compiled.fit_summary(fit, columns)
+        finite_data = bool(columns.ok.all() and Columns.of(rust, X).ok.all())
 
     # Non-finite numbers come first: the two checks below skip them, so a
     # failed fit would otherwise pass as a clean one.
@@ -1864,7 +1863,7 @@ def analyze(
             share,
             advice="Remove duplicated or constant inputs, lower order, or add rows.",
         )
-        if blood is None:
+        if rust is None:
             assert fit.R is not None and fit.lam is not None
             ratio = ridge_sensitivity(fit.R, coeffs, fit.lam, fit.multi_index, is_constant)
         else:
@@ -1917,7 +1916,7 @@ def analyze(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the fit ran
-        if blood is None:
+        if rust is None:
             draws = _bootstrap_indices(
                 problem,
                 X,
@@ -1930,7 +1929,7 @@ def analyze(
                 batch_size=batch_size,
             )
         else:
-            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit, values=ctx.Y3)
+            draws = _compiled.bootstrap_indices(rust, key, n_bootstrap, fit, values=ctx.Y3)
         S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = draws
         # Every resample is its own fit, and its rank is not the point
         # estimate's. Resampling repeats rows, which can only lose rank.
@@ -1995,7 +1994,7 @@ def analyze(
         rmse=rmse,
         cv_rmse=loo,
         explained_variance=explained_variance,
-        streamed=blood is None and fit.streamed,
+        streamed=rust is None and fit.streamed,
         invalid=invalid,
         S1_conf=S1_conf,
         ST_conf=ST_conf,

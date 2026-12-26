@@ -26,7 +26,7 @@ def bin_indices(ctx: Context, n_classes: int) -> tuple[np.ndarray, int]:
     if cont:
         specs = [problem.input_specs[d] for d in cont]
         unit = host_unit_interval(X[:, cont], specs)
-        out[:, cont] = ctx.blood.bins(unit, class_edges(n_classes, unit.dtype))
+        out[:, cont] = ctx.rust.bins(unit, class_edges(n_classes, unit.dtype))
     for d, n_levels in levels.items():
         column = X[:, d]
         valid = (np.round(column) == column) & (column >= 0) & (column < n_levels)
@@ -43,7 +43,7 @@ def kernel(
     ``_pawn_bootstrap``.
     """
     Y, invalid = ctx.Y3, ctx.invalid
-    values = kernel_outputs(Y, ctx.method, ctx.engine).reshape(len(Y), -1)
+    values = kernel_outputs(Y, ctx.method).reshape(len(Y), -1)
     bad = np.zeros(values.shape[1], bool)
     # Only "propagate" lets a reported bad output through. "skip" reports none.
     if "Y" in invalid.sources and invalid.policy == "propagate":
@@ -51,7 +51,7 @@ def kernel(
         bad = ~(np.isfinite(columns.low) & np.isfinite(columns.high))
 
     def run(rows: np.ndarray) -> np.ndarray:
-        pawn = ctx.blood.pawn(values, classes, rows, n_classes=n_classes, statistic=statistic)
+        pawn = ctx.rust.pawn(values, classes, rows, n_classes=n_classes, statistic=statistic)
         pawn[:, bad] = np.nan
         return pawn.reshape(-1, *Y.shape[1:], classes.shape[1]).astype(index_dtype(Y), copy=False)
 
