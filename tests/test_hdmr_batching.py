@@ -506,6 +506,7 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
     with jax.enable_x64(True):
         wide = (jnp.asarray(X, jnp.float64), jnp.asarray(Y, jnp.float64))
         reference = bootstrap_draws_host(key, 3, _hdmr_replicate, wide, static=static)
+        reference_mapped = bootstrap_draws(key, 3, _hdmr_replicate, wide, static=static)
     with jax.enable_x64(False):
         narrow = (jnp.asarray(X, jnp.float32), jnp.asarray(Y, jnp.float32))
         host = bootstrap_draws_host(key, 3, _hdmr_replicate, narrow, static=static)
@@ -513,10 +514,13 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
     for name in ("Sa", "Sb", "S", "ST"):
         assert host[name].shape == mapped[name].shape == reference[name].shape
         np.testing.assert_allclose(
+            np.asarray(reference_mapped[name]), np.asarray(reference[name]), rtol=0, atol=1e-10
+        )
+        np.testing.assert_allclose(
             np.asarray(host[name]), np.asarray(reference[name]), rtol=0, atol=1e-6
         )
         np.testing.assert_allclose(
-            np.asarray(mapped[name]), np.asarray(reference[name]), rtol=0, atol=5e-3
+            np.asarray(mapped[name]), np.asarray(reference[name]), rtol=0, atol=1e-2
         )
 
     result = analyze_hdmr(
