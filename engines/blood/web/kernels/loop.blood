@@ -1,0 +1,18 @@
+/// One-thread stand-ins for the parallel loops of the native kernels. A page needs special headers for
+/// WebAssembly threads, and GitHub Pages cannot set them.
+namespace gsawasm
+
+fn each_chunk(mut items: [f64], len: u64, f: |u64, mut [f64]| -> ()) {
+    let count = items.len()
+    let at: u64 = 0
+    while at * len < count {
+        f(at, mut items[at * len..std.num.min((at + 1) * len, count)])
+        at += 1
+    }
+}
+
+fn each_ladder(items: Vec<u64>, f: |u64| -> Ladder) -> Vec<Ladder> {
+    let out: Vec<Ladder> = []
+    for t in items { out.push(f(t)) }
+    out
+}

@@ -22,7 +22,7 @@
 
 import { numpy as np } from "@jax-js/jax";
 import type { ProblemSpec } from "../sampling";
-import { fitPce, type PceDiagnostics, type PceFitOptions } from "../pce/analyze";
+import { fitPce, orUndefined, type PceDiagnostics, type PceFitOptions } from "../pce/analyze";
 import { multiIndexColumns, sobolFromCoefficients, type MultiIndex } from "../pce/engine";
 
 export interface ShapleyIndices {
@@ -135,9 +135,9 @@ export function analyzeShapleyPce(
   const shapley = shapleyFromPceCoefficients(fit.coeffs, fit.mi, fit.mi.D);
 
   return {
-    Sh: shapley.Sh,
-    S1: sobol.S1,
-    ST: sobol.ST,
+    Sh: orUndefined(fit, shapley.Sh),
+    S1: orUndefined(fit, sobol.S1),
+    ST: orUndefined(fit, sobol.ST),
     order: fit.order,
     diagnostics: fit.diagnostics,
   };

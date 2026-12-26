@@ -115,6 +115,7 @@ analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> MorrisResult | IrregularResult
 ```
 
@@ -154,6 +155,9 @@ elementary effects at once, so the full `(r, D, T, K)` effects tensor never
 exists for a large `T * K`. The bootstrap runs on each chunk with the same
 resamples. Every measure is per slice, so it changes no number. `None` derives
 the width from the memory budget, and the verbose summary prints it.
+
+`engine="blood"` runs the calculation in compiled CPU kernels. It is experimental and
+not on every platform. See [Compiled engine](/guide/engines).
 
 `on_invalid` counts one trajectory as the unit, so a single non-finite value
 condemns the whole trajectory's `D + 1` rows.

@@ -1,0 +1,267 @@
+"""The steps around the kernels of a compiled engine, without JAX.
+
+A call with ``engine="blood"`` compiles nothing in JAX: NumPy arrays go in, the
+loops over samples, outputs and resamples run in Blood, and only the result holds
+JAX arrays. This module is the Python side of the steps that all methods share. The
+JAX engine does not use it.
+
+:class:`Columns` answers what the shared checks ask about an array.
+:func:`kernel_outputs` and :func:`scaled_outputs` prepare the outputs for a kernel.
+:func:`resolve_key`, :func:`on_sample` and :func:`over_resamples` choose the rows of
+each estimate. :func:`interval` is :func:`jaxgsa._core.bootstrap.interval` on NumPy
+draws.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from functools import cached_property
+from types import ModuleType
+from typing import Any, Literal
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+from scipy.special import ndtri
+
+from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.moments import scale_down
+from jaxgsa._core.result import CIInfo
+from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
+
+
+def host_array(a: Any) -> np.ndarray:
+    """Return ``a`` as a NumPy array of the dtype that JAX would give it."""
+    a = np.asarray(a)
+    return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), copy=False)
+
+
+def promote(Y: Any) -> tuple[np.ndarray, YLayout]:
+    """Give outputs the missing axes of ``(N, T, K)``, without a copy, and name their layout."""
+    return Y.reshape(Y.shape[0], *(1,) * (3 - Y.ndim), *Y.shape[1:]), _layout_of(Y)
+
+
+def index_dtype(Y: np.ndarray, *wide: type[np.generic]) -> np.dtype[Any]:
+    """Return the dtype of the indices of ``Y``, as the JAX kernels choose it.
+
+    Args:
+        Y: The outputs.
+        *wide: The integer or boolean types whose indices have the default float
+            type of JAX. For the others it is float32.
+    """
+    if any(np.issubdtype(Y.dtype, kind) for kind in wide):
+        return np.dtype(jnp.result_type(float))
+    return np.dtype(jnp.result_type(Y.dtype, jnp.float32))
+
+
+@dataclass(frozen=True)
+class Columns:
+    """The finite rows of an array, and the range and the variance of each column.
+
+    Every field but ``ok`` has one value per column.
+
+    Attributes:
+        ok: Whether each row is finite.
+        low: The lowest value, NaN for a column that holds NaN.
+        high: The highest value, NaN for a column that holds NaN.
+        rounded_variance: The variance about the mean as rounded, which ``jnp.var`` computes.
+        variance: The variance.
+        largest: The largest finite size.
+    """
+
+    ok: npt.NDArray[np.bool_]
+    low: np.ndarray
+    high: np.ndarray
+    rounded_variance: np.ndarray
+    variance: np.ndarray
+    largest: np.ndarray
+
+    @classmethod
+    def of(cls, blood: ModuleType, a: Any) -> Columns:
+        """Scan ``a``, samples first, with its other axes flattened."""
+        ok, (low, high, rounded, variance, nans, largest) = blood.scan(a.reshape(a.shape[0], -1))
+        low, high = (np.where(nans > 0, np.nan, v) for v in (low, high))
+        return cls(ok, low, high, rounded, variance, largest)
+
+    @cached_property
+    def constant(self) -> npt.NDArray[np.bool_]:
+        """Whether every value of a column is the same."""
+        return self.low == self.high
+
+    def zero_variance(self, *, centred: bool = False) -> npt.NDArray[np.bool_]:
+        """Return the mask of ``_zero_variance_mask``: constant, or a variance that vanishes.
+
+        Args:
+            centred: Also test the variance about the exact mean, as ``rank`` does.
+        """
+        # JAX on a CPU takes a number below the smallest normal one for 0.
+        tiny = np.finfo(self.low.dtype).tiny
+        mask = self.constant | (self.rounded_variance < tiny)
+        return mask | (self.variance < tiny) if centred else mask
+
+    def power_of_two_scale(self) -> np.ndarray:
+        """Return :func:`jaxgsa._core.moments.power_of_two_scale` of the columns."""
+        info = np.finfo(self.low.dtype)
+        with np.errstate(over="ignore", invalid="ignore"):
+            spread = self.high - self.low
+            half = self.high / 2 - self.low / 2
+        use_half = np.isinf(spread) & np.isfinite(half)
+        spread = np.where(use_half, half, np.where(np.isfinite(spread), spread, 0))
+        exponent = np.frexp(spread)[1] + use_half
+        exponent = np.clip(exponent, -(info.maxexp - 1), -info.minexp)
+        return np.ldexp(np.ones_like(spread), -exponent)
+
+    def overflow_scale(self) -> np.ndarray:
+        """Return :func:`jaxgsa._core.moments.overflow_scale` of the columns."""
+        return scale_down(np, self.largest)
+
+
+def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
+    """Return ``Y`` in a dtype that the kernels have. Integers become floats.
+
+    A non-finite value needs no care here. The kernels make every index of
+    its output NaN, as the JAX kernels do.
+
+    Args:
+        Y: Model outputs.
+        method: Name of the calling method, for the message.
+
+    Raises:
+        ValueError: If the dtype is float16 or another that the kernels lack.
+    """
+    if not jnp.issubdtype(Y.dtype, jnp.inexact):
+        Y = Y.astype(jnp.result_type(Y, float))
+    if Y.dtype not in (np.float32, np.float64):
+        raise ValueError(
+            f"{method}: engine='blood' needs float32 or float64 outputs, got {Y.dtype}"
+        )
+    return Y
+
+
+def scaled_outputs(
+    Y: np.ndarray, columns: Columns, method: str, *, only_down: bool = False
+) -> np.ndarray:
+    """Return :func:`kernel_outputs` with each column times a power of 2.
+
+    The spread of a column is then near 1, so its squares neither overflow nor
+    vanish. For an index that does not depend on the scale of the output.
+
+    Args:
+        Y: Model outputs, samples first.
+        columns: The scan of ``Y``.
+        method: Name of the calling method, for the message.
+        only_down: Leave columns with a small spread as they are.
+    """
+    values = kernel_outputs(Y, method)
+    scale = columns.power_of_two_scale().reshape(Y.shape[1:])
+    scale = np.minimum(scale, 1) if only_down else scale
+    return values if (scale == 1).all() else values * scale.astype(values.dtype)
+
+
+def resolve_key(key: object, method: str, engine: str) -> Any:
+    """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
+
+    ``k`` and ``jax.random.key(k)`` give the same seed.
+
+    Args:
+        key: The value the user passed as ``key=``. ``None`` stays ``None``.
+        method: Method name for the error message, such as ``"pawn"``.
+        engine: The value the user passed as ``engine=``.
+
+    Raises:
+        TypeError: As :func:`~jaxgsa._core.validation.as_key`.
+    """
+    if engine == "blood" and isinstance(key, int | np.integer) and not isinstance(key, bool):
+        return int(key) & (2**64 - 1)
+    checked = as_key(key, method)
+    if engine != "blood" or checked is None:
+        return checked
+    if jnp.issubdtype(checked.dtype, jax.dtypes.prng_key):
+        checked = jax.random.key_data(checked)
+    seed = 0
+    # The default key has two words. A longer one folds the rest in with an odd factor.
+    for i, word in enumerate(np.asarray(checked).ravel().tolist()):
+        seed = (seed << 32 | word) if i < 2 else (seed * 0x9E3779B97F4A7C15 + word) & (2**64 - 1)
+    return seed
+
+
+def on_sample(kernel: Callable[[np.ndarray], Any], n: int) -> Any:
+    """Return what a kernel of :func:`over_resamples` gives for the sample of ``n`` rows itself."""
+    found = kernel(np.arange(n, dtype=np.int32)[None])
+    return tuple(a[0] for a in found) if isinstance(found, tuple) else found[0]
+
+
+def over_resamples(
+    blood: ModuleType,
+    seed: int,
+    count: int,
+    n: int,
+    kernel: Callable[[np.ndarray], Any],
+    *,
+    keep: int | None = None,
+    shuffled: bool = False,
+) -> Any:
+    """Draw the rows of every resample and run a kernel on them, block by block.
+
+    The rows of one block use at most a quarter of the memory budget. The
+    result does not depend on the block size.
+
+    Args:
+        blood: The engine.
+        seed: Seed of the draws.
+        count: Number of resamples.
+        n: Number of rows of the sample.
+        kernel: Function of the rows ``(r, keep)`` of some resamples that
+            returns their results, an array or a tuple of arrays, resamples first.
+        keep: Rows of a resample, or ``None`` for ``n``.
+        shuffled: Draw without replacement.
+
+    Returns:
+        The results of all resamples.
+    """
+    block = int(max(1, min(count, get_memory_budget() / 4 / (4 * n))))
+    parts = [
+        kernel(
+            blood.draw_rows(
+                seed, min(block, count - at), n, first=at, keep=keep, shuffled=shuffled
+            )
+        )
+        for at in range(0, count, block)
+    ]
+    if len(parts) == 1:
+        return parts[0]
+    if isinstance(parts[0], tuple):
+        return tuple(np.concatenate(field) for field in zip(*parts, strict=True))
+    return np.concatenate(parts)
+
+
+def interval(
+    blood: ModuleType,
+    points: Mapping[str, np.ndarray],
+    draws: Mapping[str, np.ndarray],
+    *,
+    level: float,
+    method: Literal["quantile", "gaussian"],
+    n_bootstrap: int,
+    keep_replicates: bool,
+) -> tuple[dict[str, np.ndarray], CIInfo]:
+    """Do the work of :func:`jaxgsa._core.bootstrap.interval` on NumPy arrays."""
+    conf = {}
+    for name, point in points.items():
+        flat = draws[name].reshape(n_bootstrap, -1)
+        ends, _, _ = blood.intervals(flat, level=level, normal=method == "gaussian")
+        ends = ends.reshape(2, *point.shape)
+        if method == "gaussian":
+            half = ends[0] * ends.dtype.type(ndtri(1 - (1 - level) / 2))
+            ends = np.stack([point - half, point + half])
+        conf[name] = ends.astype(draws[name].dtype, copy=False)
+    kept = {name: to_device(value) for name, value in draws.items()} if keep_replicates else None
+    return conf, CIInfo(level=level, method=method, n_bootstrap=n_bootstrap, replicates=kept)
+
+
+def mean_of_draws(blood: ModuleType, draws: np.ndarray) -> np.ndarray:
+    """Return the mean over the resamples, the first axis, without the NaN draws."""
+    flat = draws.reshape(draws.shape[0], -1)
+    return blood.intervals(flat, level=0.5, normal=True)[1].reshape(draws.shape[1:])

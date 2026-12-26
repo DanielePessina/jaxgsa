@@ -1,15 +1,14 @@
 /**
- * Pure logic behind the design form in the data panel: defaults, inline
- * validation, the config sent to `generateDesign`, and the check that the
- * form still matches the design in use.
+ * Pure logic behind the size of a study: defaults, inline checks, and the
+ * settings that make the design.
  */
 
 import { minNPerCurve } from "@/jaxgsa/efast/sample";
-import { kucherenkoBaseN, kucherenkoRuns } from "@/jaxgsa/kucherenko/sample";
+import { kucherenkoRuns } from "@/jaxgsa/kucherenko/sample";
 import { isPowerOfTwo } from "@/jaxgsa/sampling";
 import { saltelliStep } from "@/jaxgsa/sobol/sample";
 import { EFAST_LOW_N } from "./analysisGuards";
-import type { DesignConfig, DesignMethod, GeneratedDesign } from "./engine";
+import type { DesignConfig, DesignMethod } from "./model";
 
 /** Every design field, kept as text so a cleared input stays cleared. */
 export interface DesignForm {
@@ -31,6 +30,9 @@ export const DEFAULT_DESIGN_FORM: DesignForm = {
   seed: "0",
 };
 
+/** Runs times inputs of one design. It protects the browser's memory. */
+export const MAX_DESIGN_CELLS = 5_000_000;
+
 /** eFAST interference factor used by the browser design. */
 const EFAST_M = 4;
 
@@ -45,33 +47,6 @@ export function efastMinPoints(D: number): number {
  */
 export function efastDefaultPoints(D: number): number {
   return Math.max(efastMinPoints(D), EFAST_LOW_N);
-}
-
-const DESIGN_FORM_KEYS = ["baseN", "nTrajectories", "nLevels", "nSamples", "nPerCurve", "seed"] as const satisfies readonly (keyof DesignForm)[];
-
-/** What storage may hold for the form. Any field can be wrong at run time. */
-export type StoredForm = Partial<Record<keyof DesignForm, string>> | null;
-
-function isText(value: string | undefined): value is string {
-  return Object.prototype.toString.call(value) === "[object String]";
-}
-
-/**
- * Keep only stored fields that are strings; the rest fall back to the
- * defaults. A stale or hand-edited entry must not break the form.
- */
-export function mergeStoredForm(stored: StoredForm): DesignForm {
-  const form: DesignForm = { ...DEFAULT_DESIGN_FORM };
-
-  if (stored === null) return form;
-
-  for (const key of DESIGN_FORM_KEYS) {
-    const value = stored[key];
-
-    if (isText(value)) form[key] = value;
-  }
-
-  return form;
 }
 
 function isInt(text: string): boolean {
@@ -114,6 +89,13 @@ export function designFormErrors(
     }
   }
 
+  const key = SIZE_KEY[method];
+  const size = Number(form[key] || efastDefaultPoints(D));
+
+  if (errors[key] === undefined && runsOf(method, size, D) * D > MAX_DESIGN_CELLS) {
+    errors[key] = `This makes a table of more than ${MAX_DESIGN_CELLS.toLocaleString("en")} cells. Use a smaller number.`;
+  }
+
   return errors;
 }
 
@@ -136,89 +118,27 @@ export function designConfig(method: DesignMethod, form: DesignForm, D: number):
   return { nPerCurve: Number(form.nPerCurve || efastDefaultPoints(D)), M: EFAST_M, seed };
 }
 
+/** Upper bound on model runs for valid settings. */
+export function runsOf(method: DesignMethod, size: number, D: number): number {
+  if (method === "sobol") return size * saltelliStep(D, false);
+
+  if (method === "morris") return size * (D + 1);
+
+  // Kucherenko reads the size as a minimum run budget and rounds base N up to a power of 2.
+  return method === "kucherenko" ? kucherenkoRuns(size, D) : size * D;
+}
+
+/** The setting that decides how many runs a method makes. */
+export const SIZE_KEY = {
+  sobol: "baseN",
+  morris: "nTrajectories",
+  kucherenko: "nSamples",
+  efast: "nPerCurve",
+} as const satisfies Record<DesignMethod, keyof DesignForm>;
+
 /** Upper bound on model runs for the form, or null when the form is not valid. */
 export function plannedRuns(method: DesignMethod, form: DesignForm, D: number): number | null {
   if (Object.keys(designFormErrors(method, form, D)).length > 0) return null;
 
-  if (method === "sobol") return Number(form.baseN) * saltelliStep(D, false);
-
-  if (method === "morris") return Number(form.nTrajectories) * (D + 1);
-
-  // Kucherenko reads the field as a minimum run budget and rounds base N up to a power of 2.
-  if (method === "kucherenko") return kucherenkoRuns(Number(form.nSamples), D);
-
-  return Number(form.nPerCurve || efastDefaultPoints(D)) * D;
-}
-
-function summaryValue(design: GeneratedDesign, key: string): string | undefined {
-  return design.summary.find(([k]) => k === key)?.[1];
-}
-
-/** Short text for the settings a generated design was built with. */
-export function describeDesign(method: DesignMethod, design: GeneratedDesign): string {
-  if (method === "sobol" || method === "kucherenko") {
-    return `base N ${summaryValue(design, "base_n")}`;
-  }
-
-  if (method === "morris") {
-    return (
-      `${summaryValue(design, "trajectories")} trajectories, ` +
-      `${summaryValue(design, "n_levels")} levels`
-    );
-  }
-
-  return `${summaryValue(design, "n_per_curve")} points per curve`;
-}
-
-/** Short text for the same settings, read from the form. */
-export function describeForm(method: DesignMethod, form: DesignForm, D: number): string {
-  if (method === "sobol") return `base N ${form.baseN}`;
-
-  if (method === "kucherenko") {
-    return `base N ${kucherenkoBaseN(Number(form.nSamples), D)}`;
-  }
-
-  if (method === "morris") {
-    return `${form.nTrajectories} trajectories, ${form.nLevels} levels`;
-  }
-
-  return `${form.nPerCurve || efastDefaultPoints(D)} points per curve`;
-}
-
-/**
- * A sentence when the form shows settings that differ from the design in use,
- * else null. The seed is not stored in a design, so it is not compared.
- */
-export function designMismatch(
-  method: DesignMethod,
-  form: DesignForm,
-  design: GeneratedDesign,
-  D: number,
-  active = true,
-): string | null {
-  if (Object.keys(designFormErrors(method, form, D)).length > 0) return null;
-
-  const inUse = describeDesign(method, design);
-  const shown = describeForm(method, form, D);
-
-  if (inUse === shown) return null;
-
-  const lead = active ? "Design in use" : "This design";
-
-  return `${lead}: ${inUse}. The form shows ${shown}. Press "Regenerate design" to apply it.`;
-}
-
-/** Sentence about duplicate points dropped from the design, or null when none. */
-export function duplicatesNote(design: GeneratedDesign): string | null {
-  if (summaryValue(design, "duplicates removed") !== undefined) return null;
-
-  const expanded = Number(summaryValue(design, "n_expanded"));
-  const removed = expanded - design.nRuns;
-
-  if (!Number.isFinite(removed) || removed <= 0) return null;
-
-  return (
-    `${removed} duplicate points were removed: ${expanded} planned, ` +
-    `${design.nRuns} unique. Evaluate only the ${design.nRuns} rows in the CSV.`
-  );
+  return runsOf(method, Number(form[SIZE_KEY[method]] || efastDefaultPoints(D)), D);
 }

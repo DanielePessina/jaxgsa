@@ -1,0 +1,24 @@
+/** The engines that can compute the numbers. The page shows one at a time. */
+
+import { DESIGN_METHODS, GIVEN_METHODS, type MethodKey } from "./methodFacts";
+
+interface EngineFacts {
+  title: string;
+  /** A method that is not here is left out. It never moves to another engine. */
+  methods: readonly MethodKey[];
+  /** Work of a polynomial fit per second, for the estimate in `useAnalyses.ts`. */
+  fitSpeed: number;
+  /** All outputs together cost about one fit, so they are not cut into parts. */
+  sharesFit: boolean;
+  /** Work of the many refits behind an interval per second. */
+  refitSpeed: number;
+  /** Seconds per resample, row and input. */
+  drawCost: { borgonovo: number; pawn: number; design: number };
+}
+
+export const ENGINES = {
+  jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false, refitSpeed: 1.05e9, drawCost: { borgonovo: 2.3e-7, pawn: 5e-8, design: 4e-9 } },
+  blood: { title: "Blood", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 3.5e9, sharesFit: true, refitSpeed: 1.3e10, drawCost: { borgonovo: 5e-8, pawn: 2e-8, design: 4e-9 } },
+} satisfies Record<string, EngineFacts>;
+
+export type EngineKey = keyof typeof ENGINES;

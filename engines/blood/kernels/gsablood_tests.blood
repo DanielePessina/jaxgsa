@@ -1,0 +1,163 @@
+namespace gsablood
+
+test "an inert input has a total index of exactly zero" {
+    let y: Vec<f64> = [1.0, 1.0, 3.0, 2.0, 2.0, 5.0]
+    let out: Vec<f64> = Vec.filled(2, 9.0)
+    assert point(y, 2, 1, 1, 0, mut out) == 0
+    assert out[1] == 0.0
+}
+
+test "a constant output gives NaN" {
+    let y: Vec<f64> = Vec.filled(12, 0.1)
+    let out: Vec<f64> = Vec.filled(4, 9.0)
+    assert point(y, 3, 2, 1, 0, mut out) == 0
+    assert out[0].is_nan() && out[3].is_nan()
+}
+
+test "a wrong length is refused" {
+    let y: Vec<f64> = Vec.filled(11, 0.1)
+    let out: Vec<f64> = Vec.filled(4, 9.0)
+    assert point(y, 3, 2, 1, 0, mut out) == 1
+}
+
+test "quantile matches a full sort" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(200) + 1
+    let xs: Vec<f64> = []
+    for i in 0..n { xs.push(random.pick(50).to_f64()) }
+    let p = random.pick(1001).to_f64() / 1000.0
+    let sorted = xs.clone()
+    sorted.sort_by(|a: f64, b: f64| if a < b { .Less } else if a > b { .Greater } else { .Equal })
+    let at = p * (n - 1).to_f64()
+    let k = at.floor().to_u64()
+    let next = sorted[std.num.min(k + 1, n - 1)]
+    let want = sorted[k] + (at - k.to_f64()) * (next - sorted[k])
+    assert (quantile(mut xs.view_of_mut(), p) - want).abs() < 1e-12
+}
+
+test "counts add up to n" {
+    let row: Vec<f64> = Vec.filled(101, 0.0)
+    count_row(row_seed(3, 4), 101, mut row)
+    let total: f64 = 0.0
+    for x in row { total += x }
+    assert total == 101.0
+}
+
+test "a density is the mean of its Gaussians, however narrow" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(40) + 1
+    let points = random.pick(120) + 2
+    let x: Vec<f64> = []
+    for i in 0..n { x.push(random.pick(1000).to_f64() / 100.0) }
+    let h = 10.0 * std.f64.pow(0.002, random.pick(1001).to_f64() / 1000.0)
+    let grid = Grid { low: 0.0, step: 10.0 / (points - 1).to_f64(), points }
+    let w = scratch(n, points)
+    let got: Vec<f64> = Vec.filled(points, 9.0)
+    density(x, h, grid, mut w, mut got)
+    for k in 0..points {
+        let want: f64 = 0.0
+        for v in x {
+            let u = (grid.step * k.to_f64() - v) / h
+            want += (-0.5 * u * u).exp()
+        }
+        want = want / (n.to_f64() * h * SQRT_2PI)
+        assert (got[k] - want).abs() < 1e-10 / h
+    }
+}
+
+test "a series of waves gives the mean of the Gaussians" (seed: u64, mut random: std.Tape) {
+    let n = random.pick(40) + 1
+    let points = random.pick(60) + 2
+    let x: Vec<f64> = []
+    for i in 0..n { x.push(random.pick(1000).to_f64() / 100.0) }
+    let h = 10.0 * std.f64.pow(0.03, random.pick(1001).to_f64() / 1000.0)
+    let grid = Grid { low: 0.0, step: 10.0 / (points - 1).to_f64(), points }
+    let g = wave(0.0, 10.0, h, grid)
+    assert g.first == 0 && g.last == points - 1
+    g.terms = g.needs(h) + 2 * LANES
+    let len = 2 * g.terms
+    let row: Vec<f64> = Vec.filled(len, 0.0)
+    let sum: Vec<f64> = Vec.filled(len, 0.0)
+    for v in x {
+        waves(g.w * (v - g.middle), mut row.view_of_mut())
+        for k in 0..len { sum[k] += row[k] }
+    }
+    let factor: Vec<f64> = Vec.filled(g.needs(h), 0.0)
+    damp(h * g.w, g.w / (0.5 * TWO_PI * n.to_f64()), mut factor.view_of_mut(), mut sum.view_of_mut())
+    for j in 0..points {
+        waves(g.w * (grid.step * j.to_f64() - g.middle), mut row.view_of_mut())
+        let (got, want): (f64, f64) = (0.0, 0.0)
+        for k in 0..len { got += sum[k] * row[k] }
+        for v in x {
+            let u = (grid.step * j.to_f64() - v) / h
+            want += (-0.5 * u * u).exp()
+        }
+        assert (got - want / (n.to_f64() * h * SQRT_2PI)).abs() < 1e-12 / h
+    }
+}
+
+test "the fast exponential matches the library's" (seed: u64, mut random: std.Tape) {
+    let x = random.pick(1200001).to_f64() / 1000.0 - 600.0
+    assert (exp_normal(x) / x.exp() - 1.0).abs() < 1e-15
+}
+
+test "the default ridge follows jaxgsa's rule" {
+    // Shares and the values of jaxgsa's default_ridge_rel.
+    let cases: Vec<(f64, f64)> = [(0.0, 1e-12), (1e-26, 3e-12), (1e-21, 9.486832980505139e-10), (1e-20, 3e-09), (3e-18, 1.1514123150252387e-13), (5e-17, 7.639720062791325e-16), (1e-16, 2.2204460492503343e-16), (0.5, 2.2204460492503185e-16)]
+    for (share, want) in cases { assert (default_ridge(share) / want - 1.0).abs() < 1e-9 }
+}
+
+test "a small Cholesky solve inverts the product" {
+    // l l' = [[4, 2], [2, 5]], and that times (1, 2) is (8, 12).
+    let l: Vec<f64> = [2.0, 0.0, 1.0, 2.0]
+    let b: Vec<f64> = [8.0, 12.0]
+    solve_small(l, mut b.view_of_mut())
+    assert (b[0] - 1.0).abs() < 1e-14 && (b[1] - 2.0).abs() < 1e-14
+}
+
+test "rows are sorted with ties in order and NaN last" {
+    let nan = std.f64.NAN
+    let x: Vec<f64> = [nan, 2.0, 0.0, -1.0, -0.0, nan, 2.0]
+    let want: Vec<u64> = [3, 2, 4, 1, 6, 0, 5]
+    let k: u64 = 0
+    for (_, i) in sorted_places(x) {
+        assert i == want[k]
+        k += 1
+    }
+    assert k == 7
+}
+
+fn some_values(n: u64, mut random: std.Tape) -> Vec<f64> {
+    let x: Vec<f64> = []
+    for i in 0..n { x.push(random.pick(2001).to_f64() / 100.0 - 10.0) }
+    x
+}
+
+test "the vector loops match plain ones at every length" (seed: u64, mut random: std.Tape) {
+    for n in 0..19 {
+        let (a, b, ab, c) = (some_values(n, mut random), some_values(n, mut random), some_values(n, mut random), some_values(n, mut random))
+        let centred = a.clone()
+        add_centred(mut centred.view_of_mut(), b, c)
+        let products = c.clone()
+        add_products(mut products.view_of_mut(), a, b, ab, a, c)
+        // Rows of three sums, one place in and with a place between them.
+        let gap = n + 1
+        let three: Vec<f64> = Vec.filled(3 * gap + 1, 1.0)
+        add_difference(mut three.view_of_mut(), 1, gap, a, b, ab, c)
+        let (squares, plain): (f64, f64) = (0.0, 0.0)
+        for s in 0..n {
+            let e = ab[s] - a[s]
+            assert (centred[s] - (a[s] + b[s] - c[s])).abs() < 1e-9
+            assert (products[s] - (c[s] + (a[s] - c[s]) * (b[s] - c[s]) + (ab[s] - c[s]) * (a[s] - c[s]))).abs() < 1e-9
+            assert (three[1 + s] - (1.0 + e)).abs() < 1e-9
+            assert (three[1 + gap + s] - (1.0 + (b[s] - c[s]) * e)).abs() < 1e-9
+            assert (three[1 + 2 * gap + s] - (1.0 + e * e)).abs() < 1e-9
+            squares += (a[s] - 3.0) * (a[s] - 3.0)
+            plain += a[s]
+        }
+        assert (sum_squares(a, 3.0) - squares).abs() < 1e-9 && (sum_of(a) - plain).abs() < 1e-9
+        if n > 0 {
+            let lag: f64 = 0.0
+            for s in 0..n { lag += a[s] * a[(s + 1) % n] }
+            assert (lag_sum(a) - lag).abs() < 1e-9
+        }
+    }
+}

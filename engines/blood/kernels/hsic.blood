@@ -1,0 +1,405 @@
+/// HSIC of every input with every output, its permutation test, and the products behind the total index.
+///
+/// The first-order part compresses each Gaussian kernel by pivoted Cholesky, `K = U U'`. With centred
+/// columns `Uc`, `sum(HKH * HLH) = |Uc' Vc|^2`, so one permutation is one small matrix product. A
+/// kernel too rich for that is summed pair by pair. The total index multiplies kernels of all inputs,
+/// which do not compress, so it runs over tiles of the full matrices.
+namespace gsablood
+
+/// Largest diagonal entry of the remainder that is left out, over the largest one of the kernel.
+const RANK_TOL: f64 = 1e-15
+/// Exponents beyond this give a kernel value of 0 at working precision.
+const EXP_LIMIT: f64 = 700.0
+/// A permutation reaches the observed HSIC when it is at most `tie_eps(n) EPSILON / n` of
+/// `sqrt(hxx hyy)` below it: jaxgsa's `_tie_tolerance`. Rounding must not decide exact ties.
+@inline
+fn tie_eps(n: u64) -> f64 { if n < 64 { 16384.0 } else { 1024.0 } }
+/// Rows and columns of one tile of the total pass.
+const HSIC_TILE: u64 = 128
+
+/// The kernel of one variable: `c = sqrt(1 / (2 width))`, the row means and the mean of `K`, and the centred
+/// `(n, rank)` factor. A `dense` kernel has no factor. A constant one has rank 0.
+struct Kernel { c: f64, dense: bool, rank: u64, factor: Vec<f64>, means: Vec<f64>, grand: f64, own: f64 }
+
+/// `out[j] = exp(-(c (x - xs[j]))^2)`
+@inline
+fn gaussians(x: f64, xs: [f64], c: f64, mut out: [f64]) {
+    for j in 0..out.len() {
+        let e = x - xs[j]
+        out[j] = exp_normal(-std.f64.min((c * e) * (c * e), EXP_LIMIT))
+    }
+}
+
+/// Pairs `i < j` of the sorted `x` whose squared distance is at most `t`.
+fn pairs_within(x: [f64], t: f64) -> u64 {
+    let found: u64 = 0
+    let end: u64 = 0
+    for i in 0..x.len() {
+        while end < x.len() && (x[end] - x[i]) * (x[end] - x[i]) <= t { end += 1 }
+        found += end - i - 1
+    }
+    found
+}
+
+/// The squared distance of rank `rank`, from 0, among the pairs of the sorted `x`, by bisection.
+fn ranked_distance(x: [f64], rank: u64) -> f64 {
+    let low: f64 = 0.0
+    let span = x[x.len() - 1] - x[0]
+    let high = span * span
+    if pairs_within(x, low) > rank { return low }
+    let (a, b) = (low.to_bits(), high.to_bits())
+    while b - a > 1 {
+        let mid = a + (b - a) / 2
+        if pairs_within(x, std.f64.from_bits(mid)) > rank { b = mid } else { a = mid }
+    }
+    std.f64.from_bits(b)
+}
+
+/// The median of the non-zero squared distances, or 1 when there are none.
+fn median_distance(x: [f64]) -> f64 {
+    let sorted: Vec<f64> = []
+    for v in x { sorted.push(v) }
+    std.slice.sort_f64(mut sorted.view_of_mut())
+    let n = x.len()
+    let pairs = n * (n - 1) / 2
+    let tied = pairs_within(sorted, 0.0)
+    if tied == pairs { return 1.0 }
+    let apart = pairs - tied
+    let low = ranked_distance(sorted, tied + (apart - 1) / 2)
+    if apart % 2 == 1 { return low }
+    0.5 * (low + ranked_distance(sorted, tied + apart / 2))
+}
+
+/// Subtracts the mean of each column of the `(n, r)` matrix `u`.
+fn centre_columns(mut u: [f64], r: u64) {
+    let n = u.len() / r
+    let mean: Vec<f64> = Vec.filled(r, 0.0)
+    // The second pass removes the rounding error of the first mean.
+    for pass in 0..2 {
+        fill(mut mean.view_of_mut(), 0.0)
+        for i in 0..n { for k in 0..r { mean[k] += u[i * r + k] } }
+        for i in 0..n { for k in 0..r { u[i * r + k] -= mean[k] / n.to_f64() } }
+    }
+}
+
+/// `out[j] = exp(-(c (x - xs[j]))^2) - 1`
+@inline
+fn gaussians_less_one(x: f64, xs: [f64], c: f64, mut out: [f64]) {
+    for j in 0..out.len() {
+        let e = x - xs[j]
+        out[j] = expm1_normal(-std.f64.min((c * e) * (c * e), EXP_LIMIT))
+    }
+}
+
+/// Builds the kernel of `x` for a width of `scale` medians, with a factor of at most `cap` columns.
+///
+/// With `E = K - 1` and a fixed row `o`, `G[i, j] = E[i, j] - E[i, o] - E[j, o]` is positive
+/// semidefinite and has the same centred form as `K`. For a wide kernel `K` is 1 plus something small.
+/// `G` is only the small part, so factoring `G` keeps its digits.
+fn build_kernel(x: [f64], scale: f64, cap: u64) -> Kernel {
+    let n = x.len()
+    // Two roots, because the product under one can be too small for a number.
+    let c = 1.0 / ((2.0 * scale).sqrt() * median_distance(x).sqrt())
+    let from: Vec<f64> = Vec.filled(n, 0.0)
+    gaussians_less_one(x[0], x, c, mut from.view_of_mut())
+    let columns: Vec<f64> = Vec.filled(cap * n, 0.0)
+    let left: Vec<f64> = Vec.filled(n, 0.0)
+    copy_scaled(from, -2.0, mut left.view_of_mut())
+    let column: Vec<f64> = Vec.filled(n, 0.0)
+    let rank: u64 = 0
+    let wide = false
+    let least: f64 = 0.0
+    loop {
+        let at: u64 = 0
+        for i in 1..n { if left[i] > left[at] { at = i } }
+        if rank == 0 { least = RANK_TOL * left[at] }
+        // `least` is 0 for a constant column, which has no factor to add.
+        if left[at] <= least { break }
+        if rank == cap {
+            wide = true
+            break
+        }
+        gaussians_less_one(x[at], x, c, mut column.view_of_mut())
+        for i in 0..n { column[i] = column[i] - from[i] - from[at] }
+        for k in 0..rank { take(columns.view_of()[k * n..(k + 1) * n], columns[k * n + at], mut column.view_of_mut()) }
+        let root = 1.0 / left[at].sqrt()
+        for i in 0..n {
+            let v = column[i] * root
+            columns[rank * n + i] = v
+            left[i] -= v * v
+        }
+        left[at] = 0.0
+        rank += 1
+    }
+    let means: Vec<f64> = Vec.filled(n, 0.0)
+    if wide {
+        for i in 0..n {
+            gaussians(x[i], x, c, mut column.view_of_mut())
+            means[i] = sum_of(column) / n.to_f64()
+        }
+        let grand = sum_of(means) / n.to_f64()
+        return Kernel { c, dense: true, rank: 0, factor: [], means, grand, own: 0.0 }
+    }
+    // K[i, j] = 1 + G[i, j] + E[i, o] + E[j, o]
+    let base = 1.0 + sum_of(from) / n.to_f64()
+    for i in 0..n { means[i] = base + from[i] }
+    for k in 0..rank {
+        let mean = sum_of(columns.view_of()[k * n..(k + 1) * n]) / n.to_f64()
+        take(columns.view_of()[k * n..(k + 1) * n], -mean, mut means.view_of_mut())
+    }
+    let factor: Vec<f64> = Vec.filled(n * rank, 0.0)
+    for k in 0..rank { for i in 0..n { factor[i * rank + k] = columns[k * n + i] } }
+    if rank > 0 { centre_columns(mut factor.view_of_mut(), rank) }
+    let grand = sum_of(means) / n.to_f64()
+    Kernel { c, dense: false, rank, factor, means, grand, own: 0.0 }
+}
+
+/// `out[j]` = entry `(i, j)` of the centred kernel of `x`, for the first `out.len()` columns.
+@inline
+fn centred_row(x: [f64], means: [f64], i: u64, c: f64, grand: f64, mut out: [f64]) {
+    gaussians(x[i], x, c, mut out)
+    let shift = grand - means[i]
+    for j in 0..out.len() { out[j] += shift - means[j] }
+}
+
+/// `n^2` times the HSIC of the kernel of `y` with each kernel of `xs` marked in `which`, pair by pair.
+fn dense_scores(xs: [f64], kernels: [Kernel], which: [bool], y: [f64], means: [f64], c: f64, grand: f64, mut out: [f64]) {
+    let n = y.len()
+    let a: Vec<f64> = Vec.filled(n, 0.0)
+    let b: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n {
+        centred_row(y, means, i, c, grand, mut a[0..i + 1])
+        for d in 0..kernels.len() {
+            if !which[d] { continue }
+            centred_row(xs[d * n..(d + 1) * n], kernels[d].means, i, kernels[d].c, kernels[d].grand, mut b[0..i + 1])
+            for j in 0..i + 1 { b[j] *= a[j] }
+            out[d] += 2.0 * sum_of(b.view_of()[0..i]) + b[i]
+        }
+    }
+}
+
+/// `n^2` times the HSIC of a kernel with itself.
+fn own_score(x: [f64], k: Kernel) -> f64 needs { Cblas } {
+    if !k.dense {
+        if k.rank == 0 { return 0.0 }
+        let r = k.rank
+        let g: Vec<f64> = Vec.filled(r * r, 0.0)
+        multiply(TRANS, NO_TRANS, r, r, x.len(), 1.0, k.factor, r, k.factor, r, 0.0, mut g.view_of_mut(), r)
+        return sum_squares(g, 0.0)
+    }
+    let a: Vec<f64> = Vec.filled(x.len(), 0.0)
+    let total: f64 = 0.0
+    for i in 0..x.len() {
+        centred_row(x, k.means, i, k.c, k.grand, mut a[0..i + 1])
+        total += 2.0 * sum_squares(a.view_of()[0..i], 0.0) + a[i] * a[i]
+    }
+    total
+}
+
+/// Sizes of one call: `n` rows, `d` inputs, `m` outputs, `b` permutations per output.
+@derive(Copy)
+struct Hsic { n: u64, d: u64, m: u64, b: u64 }
+
+/// `n^2` times the HSIC of output `t` with every input, with the rows of the output in the order `row`.
+fn first_order(g: Hsic, x: [f64], y: [f64], kernels: [Kernel], all: [f64], rank: u64, t: u64, row: |u64| -> u64, mut out: [f64]) needs { Cblas } {
+    out.fill(0.0)
+    let own = kernels[g.d + t]
+    let r = own.rank
+    let which: Vec<bool> = []
+    let dense = false
+    for d in 0..g.d {
+        let on = kernels[d].dense || own.dense
+        which.push(on)
+        dense = dense || on
+    }
+    if r > 0 && rank > 0 {
+        let v: Vec<f64> = Vec.filled(g.n * r, 0.0)
+        for i in 0..g.n {
+            let at = row(i)
+            copy(own.factor.view_of()[at * r..(at + 1) * r], mut v[i * r..(i + 1) * r])
+        }
+        let c: Vec<f64> = Vec.filled(rank * r, 0.0)
+        multiply(TRANS, NO_TRANS, rank, r, g.n, 1.0, all, rank, v, r, 0.0, mut c.view_of_mut(), r)
+        let at: u64 = 0
+        for d in 0..g.d {
+            let width = kernels[d].rank
+            out[d] = sum_squares(c.view_of()[at * r..(at + width) * r], 0.0)
+            at += width
+        }
+    }
+    if dense {
+        let values: Vec<f64> = Vec.filled(g.n, 0.0)
+        let means: Vec<f64> = Vec.filled(g.n, 0.0)
+        for i in 0..g.n {
+            values[i] = y[t * g.n + row(i)]
+            means[i] = own.means[row(i)]
+        }
+        dense_scores(x, kernels[0..g.d], which, values, means, own.c, own.grand, mut out)
+    }
+}
+
+/// Adds the sums of one tile to `out`, `(d + 1, m)`: per output the product of its centred kernel with
+/// the augmented kernels `1 + HKH` of all inputs but one, and last of all inputs.
+fn total_tile(g: Hsic, x: [f64], y: [f64], kernels: [Kernel], top: u64, left: u64, mut a: [f64], mut p: [f64], mut q: [f64], mut out: [f64]) needs { Cblas } {
+    let rows = std.num.min(HSIC_TILE, g.n - top)
+    let cols = std.num.min(HSIC_TILE, g.n - left)
+    let size = rows * cols
+    let weight = if top == left { 1.0 } else { 2.0 }
+    for v in 0..g.d + g.m {
+        let k = kernels[v]
+        let column = if v < g.d { x[v * g.n..(v + 1) * g.n] } else { y[(v - g.d) * g.n..(v - g.d + 1) * g.n] }
+        let lift: f64 = if v < g.d { 1.0 } else { 0.0 }
+        for i in 0..rows {
+            let shift = lift + k.grand - k.means[top + i]
+            if v < g.d {
+                tile_row(column[left..left + cols], column[top + i], k.c, k.means.view_of()[left..left + cols], shift, mut a[v * size + i * cols..v * size + (i + 1) * cols])
+            } else {
+                tile_row(column[left..left + cols], column[top + i], k.c, k.means.view_of()[left..left + cols], shift, mut q[(v - g.d) * size + i * cols..(v - g.d) * size + (i + 1) * cols])
+            }
+        }
+    }
+    // p[e] = product of a[0..e], then times the product of a[e+1..].
+    for j in 0..size { p[j] = weight }
+    for e in 0..g.d {
+        for j in 0..size { p[(e + 1) * size + j] = p[e * size + j] * a[e * size + j] }
+    }
+    let back: Vec<f64> = Vec.filled(size, 1.0)
+    for s in 0..g.d {
+        let e = g.d - 1 - s
+        for j in 0..size {
+            p[e * size + j] *= back[j]
+            back[j] *= a[e * size + j]
+        }
+    }
+    multiply(NO_TRANS, TRANS, g.d + 1, g.m, size, 1.0, p, size, q, size, 1.0, mut out, g.m)
+}
+
+@inline
+fn tile_row(xs: [f64], x: f64, c: f64, means: [f64], shift: f64, mut out: [f64]) {
+    gaussians(x, xs, c, mut out)
+    for j in 0..out.len() { out[j] += shift - means[j] }
+}
+
+/// All sums of the total pass, `(d + 1, m)`.
+fn total_sums(g: Hsic, x: [f64], y: [f64], kernels: [Kernel]) -> Vec<f64> needs { std.tasks.Tasks, Cblas } {
+    let len = (g.d + 1) * g.m
+    let blocks = (g.n + HSIC_TILE - 1) / HSIC_TILE
+    let tasks = std.num.min(blocks * (blocks + 1) / 2, 64)
+    let parts: Vec<f64> = Vec.filled(tasks * len, 0.0)
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), len, |task: u64, mut part: [f64]| -> () {
+        let size = HSIC_TILE * HSIC_TILE
+        let a: Vec<f64> = Vec.filled(g.d * size, 0.0)
+        let p: Vec<f64> = Vec.filled((g.d + 1) * size, 0.0)
+        let q: Vec<f64> = Vec.filled(g.m * size, 0.0)
+        let at: u64 = 0
+        for i in 0..blocks {
+            for j in 0..i + 1 {
+                if at % tasks == task { total_tile(g, x, y, kernels, i * HSIC_TILE, j * HSIC_TILE, mut a, mut p, mut q, mut part) }
+                at += 1
+            }
+        }
+    })
+    let out: Vec<f64> = Vec.filled(len, 0.0)
+    for t in 0..tasks { add_row(parts.view_of()[t * len..(t + 1) * len], mut out.view_of_mut()) }
+    out
+}
+
+/// `x` is `(d, n)` and `y` `(m, n)`, one variable per row, without NaN or infinity. `perms` is
+/// `(m, b, n)`. `scale` is the squared bandwidth multiplier. `out` is `(m, 3 d + 2) + (d)`: per output
+/// the HSIC with each input, the exceedance counts, the total-index values without each input, that of
+/// all inputs, and the output's own HSIC; at the end the own HSIC of each input. Returns 0, or 1 when a
+/// size does not match.
+@export("gsa_hsic")
+pub fn hsic(y: [f64], x: [f64], perms: [i32], n: u64, d: u64, m: u64, b: u64, scale: f64, mut out: [f64]) -> i32 {
+    let len = 3 * d + 2
+    if n < 2 || d == 0 || m == 0 || b == 0 || x.len() != n * d || y.len() != n * m || perms.len() != m * b * n || out.len() != m * len + d { return 1 }
+    let g = Hsic { n, d, m, b }
+    let nn = n.to_f64() * n.to_f64()
+    provide { std.tasks.PoolTasks, Cblas } {
+        let cap = std.num.min(std.num.min(n, (4.0 * n.to_f64()).sqrt().to_u64()), 128)
+        let kernels = std.tasks.par_map_dynamic(numbers(0, d + m), 1, |v: u64| -> Kernel {
+            let column = if v < d { x[v * n..(v + 1) * n] } else { y[(v - d) * n..(v - d + 1) * n] }
+            let k = build_kernel(column, scale, cap)
+            k.own = own_score(column, k) / nn
+            k
+        })
+        let rank: u64 = 0
+        for v in 0..d { rank += kernels[v].rank }
+        let all: Vec<f64> = Vec.filled(n * rank, 0.0)
+        for i in 0..n {
+            let at = i * rank
+            for v in 0..d {
+                let r = kernels[v].rank
+                copy(kernels[v].factor.view_of()[i * r..(i + 1) * r], mut all[at..at + r])
+                at += r
+            }
+        }
+        // Score 0 of an output is the observed one.
+        let scores: Vec<f64> = Vec.filled(m * (b + 1) * d, 0.0)
+        std.tasks.par_for_chunks_mut(mut scores.view_of_mut(), d, |s: u64, mut part: [f64]| -> () {
+            let t = s / (b + 1)
+            let k = s % (b + 1)
+            if k == 0 {
+                first_order(g, x, y, kernels, all, rank, t, |i: u64| -> u64 { i }, mut part)
+            } else {
+                let perm = perms[(t * b + k - 1) * n..(t * b + k) * n]
+                first_order(g, x, y, kernels, all, rank, t, |i: u64| -> u64 { perm[i].to_u64() }, mut part)
+            }
+        })
+        let total = total_sums(g, x, y, kernels)
+        for t in 0..m {
+            let from = t * len
+            for j in 0..d {
+                let seen = scores[t * (b + 1) * d + j] / nn
+                let least = seen - tie_eps(n) * std.f64.EPSILON / n.to_f64() * (kernels[j].own.sqrt() * kernels[d + t].own.sqrt())
+                let count: f64 = 0.0
+                for k in 1..b + 1 { if scores[(t * (b + 1) + k) * d + j] / nn >= least { count += 1.0 } }
+                out[from + j] = seen
+                out[from + d + j] = count
+                out[from + 2 * d + j] = total[j * m + t] / nn
+            }
+            out[from + 3 * d] = total[d * m + t] / nn
+            out[from + 3 * d + 1] = kernels[d + t].own
+        }
+        for j in 0..d { out[m * len + j] = kernels[j].own }
+    }
+    0
+}
+
+/// Whether the median of the non-zero squared distances of `x` is below `ratio` times its variance.
+/// Values that are not finite do not count.
+fn is_near_tied(x: [f64], ratio: f64) -> bool {
+    let most: f64 = 0.0
+    let own: Vec<f64> = []
+    for v in x {
+        if v.is_finite() {
+            own.push(v)
+            most = std.f64.max(most, v.abs())
+        }
+    }
+    let n = own.len()
+    if n < 2 { return false }
+    // With values around 1, no square leaves the range of the numbers.
+    let (unit, back) = unit_of(most)
+    for v in mut own { v *= unit }
+    std.slice.sort_f64(mut own.view_of_mut())
+    let least = ratio * sum_squares(own, sum_of(own) / n.to_f64()) / n.to_f64()
+    let tied = pairs_within(own, 0.0)
+    let apart = n * (n - 1) / 2 - tied
+    // Counting the close pairs rules out most columns without the median.
+    if apart == 0 || 2 * (pairs_within(own, least) - tied) < apart { return false }
+    median_distance(own) < least
+}
+
+/// Sets `out` to 1 for each row of `x`, `(v, n)`, that [[is_near_tied]], and to 0 for the others.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_near_ties")
+pub fn near_ties(x: [f64], n: u64, ratio: f64, mut out: [i32]) -> i32 {
+    if n == 0 || x.len() != n * out.len() { return 1 }
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, 1, |v: u64, mut part: [i32]| -> () {
+            part[0] = if is_near_tied(x[v * n..(v + 1) * n], ratio) { 1 } else { 0 }
+        })
+    }
+    0
+}

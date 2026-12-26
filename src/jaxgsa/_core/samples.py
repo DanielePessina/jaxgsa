@@ -14,6 +14,7 @@ point is warranted.
 from __future__ import annotations
 
 import json
+import math
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Self
 import jax.numpy as jnp
 import numpy as np
 
+from jaxgsa._core import cpu
+from jaxgsa._core.validation import to_device
 from jaxgsa.problem import (
     Problem,
     _canonical_correlation,
@@ -154,6 +157,11 @@ def _problem_from_meta(problem_meta: Mapping[str, Any]) -> Problem:
     )
 
 
+# Most elements that expand_outputs gathers in NumPy. The compiled gather is a little
+# faster, 0.16 ms against 0.21 ms at this size, and costs about 15 ms on a first call.
+_NUMPY_GATHER = 2**19
+
+
 class UniqueDesignSamples:
     """Shared machinery for unique-row sample designs (private base).
 
@@ -210,7 +218,7 @@ class UniqueDesignSamples:
         frozen dataclasses, so the warmed cache is stored with
         ``object.__setattr__``, which the frozen contract does not block.
         """
-        object.__setattr__(self, "_jax_expansion_map", jnp.asarray(self.expanded_to_unique))
+        object.__setattr__(self, "_jax_expansion_map", to_device(self.expanded_to_unique))
         # A design with no repeated row maps every expanded row to itself.
         # Its expansion would be a gather that writes a full copy of Y and
         # changes nothing, so expand_outputs skips it. Read once here, for
@@ -257,6 +265,10 @@ class UniqueDesignSamples:
             )
         if self._expansion_is_identity:
             return jnp.asarray(Y)
+        small = self.n_expanded * math.prod(Y.shape[1:]) <= _NUMPY_GATHER
+        host = cpu.view(Y) if small else None
+        if host is not None:
+            return cpu.put(self._expand_on_host(host), like=Y)
         # expanded_to_unique[i] gives the unique-row index for expanded
         # position i. The map was warmed at construction (see
         # __post_init__), so this read is a constant even under a jit trace.
@@ -265,6 +277,14 @@ class UniqueDesignSamples:
     # ------------------------------------------------------------------
     # Downsample mechanics (semantics stay per-class)
     # ------------------------------------------------------------------
+
+    def _expand_on_host(self, Y: np.ndarray) -> np.ndarray:
+        """Do the work of :meth:`expand_outputs` on a NumPy array."""
+        if self._expansion_is_identity:
+            return Y
+        # take copies whole rows faster, and indexing is faster for single values.
+        rows = self.expanded_to_unique
+        return Y[rows] if Y.ndim == 1 else np.take(Y, rows, axis=0)
 
     def _validate_downsample_Y(self, Y: np.ndarray | None) -> None:
         """Raise if optional co-sliced outputs are misaligned with ``samples``."""

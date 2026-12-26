@@ -1,0 +1,204 @@
+/// Gaussian density estimates on an evenly spaced grid.
+///
+/// With a sample at distance `z` from the middle of a stretch of grid and a grid point at `u`, both
+/// in bandwidths, `exp(-(u - z)^2 / 2) = exp(-z^2 / 2) * exp(u z) * exp(-u^2 / 2)`. The middle factor
+/// is a power that grows by one multiplication per grid point, and the last does not depend on the
+/// sample. So a sample costs two `exp` and then one multiplication per grid point. Every term is
+/// positive, so no digits cancel.
+namespace gsablood
+
+const LANES: u64 = 4
+
+/// A sample further than this many bandwidths from a grid point adds nothing at working precision.
+const REACH: f64 = 8.5
+/// Longest half-stretch of grid, in bandwidths, that keeps every factor inside the number range.
+const HALF: f64 = 20.0
+
+const SQRT_2PI: f64 = 2.5066282746310002
+
+const EXP_ROUND: f64 = 6755399441055744.0
+const LN2_HIGH: f64 = 0.6931471803691238
+const LN2_LOW: f64 = 1.9082149292705877e-10
+const EXP_BIAS: u64 = 1023
+const EXP_SHIFT: u64 = 52
+
+/// `exp(x)` for an `x` whose result is a normal number. It has no branches, so loops
+/// vectorize. A scalar `fma` in here stops that and is slower.
+@inline
+@overflow(wrap)
+fn exp_normal(x: f64) -> f64 {
+    let t = x * 1.4426950408889634 + EXP_ROUND
+    let k = t - EXP_ROUND
+    let r = x - k * LN2_HIGH - k * LN2_LOW
+    let p: f64 = 2.08767569878681e-9
+    p = p * r + 2.505210838544172e-8
+    p = p * r + 2.755731922398589e-7
+    p = p * r + 2.7557319223985893e-6
+    p = p * r + 2.48015873015873e-5
+    p = p * r + 1.984126984126984e-4
+    p = p * r + 1.388888888888889e-3
+    p = p * r + 8.333333333333333e-3
+    p = p * r + 4.1666666666666664e-2
+    p = p * r + 1.6666666666666666e-1
+    p = p * r + 0.5
+    p = p * r + 1.0
+    p = p * r + 1.0
+    p * std.f64.from_bits((t.to_bits() + EXP_BIAS) << EXP_SHIFT)
+}
+
+/// `exp(x) - 1` with a small relative error also near 0, for the same `x` as [[exp_normal]].
+@inline
+@overflow(wrap)
+fn expm1_normal(x: f64) -> f64 {
+    let t = x * 1.4426950408889634 + EXP_ROUND
+    let k = t - EXP_ROUND
+    let r = x - k * LN2_HIGH - k * LN2_LOW
+    let p: f64 = 2.08767569878681e-9
+    p = p * r + 2.505210838544172e-8
+    p = p * r + 2.755731922398589e-7
+    p = p * r + 2.7557319223985893e-6
+    p = p * r + 2.48015873015873e-5
+    p = p * r + 1.984126984126984e-4
+    p = p * r + 1.388888888888889e-3
+    p = p * r + 8.333333333333333e-3
+    p = p * r + 4.1666666666666664e-2
+    p = p * r + 1.6666666666666666e-1
+    p = p * r + 0.5
+    p = p * r + 1.0
+    let s = std.f64.from_bits((t.to_bits() + EXP_BIAS) << EXP_SHIFT)
+    s * (p * r) + (s - 1.0)
+}
+
+/// `sum(x)`
+fn sum_of(x: [f64]) -> f64 {
+    let v = x.len() / 4 * 4
+    let t = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        t = t + std.simd.f64x4.load_slice(x, s)
+        s += 4
+    }
+    let total = std.simd.f64x4.reduce_add(t)
+    while s < x.len() {
+        total += x[s]
+        s += 1
+    }
+    total
+}
+
+/// `sum((x - c)^2)`
+fn sum_squares(x: [f64], c: f64) -> f64 {
+    let v = x.len() / 4 * 4
+    let vc = std.simd.f64x4.splat(c)
+    let t = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        let e = std.simd.f64x4.load_slice(x, s) - vc
+        t = e.fma(e, t)
+        s += 4
+    }
+    let total = std.simd.f64x4.reduce_add(t)
+    while s < x.len() {
+        total += (x[s] - c) * (x[s] - c)
+        s += 1
+    }
+    total
+}
+
+/// `points` evenly spaced values from `low`.
+@derive(Copy)
+struct Grid { low: f64, step: f64, points: u64 }
+
+/// Work space for [[density]]: one entry per sample in `z`, `power` and `ratio`, rounded up to four
+/// vectors, then `LANES` per grid point in `lanes` and one per grid point in `table`.
+struct Scratch { z: Vec<f64>, power: Vec<f64>, ratio: Vec<f64>, lanes: Vec<f64>, table: Vec<f64> }
+
+fn scratch(samples: u64, points: u64) -> Scratch {
+    let n = samples + 4 * LANES
+    Scratch { z: Vec.filled(n, 0.0), power: Vec.filled(n, 0.0), ratio: Vec.filled(n, 0.0), lanes: Vec.filled(points * LANES, 0.0), table: Vec.filled(points, 0.0) }
+}
+
+/// `lanes[k] += power * ratio^k`, summed over samples in groups of four vectors.
+fn add_powers(power: [f64], ratio: [f64], mut lanes: [f64]) {
+    let i: u64 = 0
+    while i < power.len() {
+        let p0 = std.simd.f64x4.load_slice(power, i)
+        let p1 = std.simd.f64x4.load_slice(power, i + LANES)
+        let p2 = std.simd.f64x4.load_slice(power, i + 2 * LANES)
+        let p3 = std.simd.f64x4.load_slice(power, i + 3 * LANES)
+        let r0 = std.simd.f64x4.load_slice(ratio, i)
+        let r1 = std.simd.f64x4.load_slice(ratio, i + LANES)
+        let r2 = std.simd.f64x4.load_slice(ratio, i + 2 * LANES)
+        let r3 = std.simd.f64x4.load_slice(ratio, i + 3 * LANES)
+        let k: u64 = 0
+        while k < lanes.len() {
+            let t = (p0 + p1) + (p2 + p3)
+            std.simd.f64x4.store_slice(std.simd.f64x4.load_slice(lanes, k) + t, mut lanes, k)
+            p0 = p0 * r0
+            p1 = p1 * r1
+            p2 = p2 * r2
+            p3 = p3 * r3
+            k += LANES
+        }
+        i += 4 * LANES
+    }
+}
+
+/// The density of the samples `x` with bandwidth `h`, or zero everywhere when `h` is zero.
+fn density(x: [f64], h: f64, grid: Grid, mut w: Scratch, mut out: [f64]) {
+    out.fill(0.0)
+    if !(h > 0.0) || x.len() == 0 { return }
+    let inv = 1.0 / h
+    let gap = grid.step * inv
+    // Stretches of equal length, each short enough for the number range.
+    let most = if gap > HALF { 1 } else if gap * (grid.points - 1).to_f64() <= 2.0 * HALF { grid.points } else { (2.0 * HALF / gap).floor().to_u64() + 1 }
+    let stretches = (grid.points + most - 1) / most
+    let len = (grid.points + stretches - 1) / stretches
+    let half = 0.5 * (len - 1).to_f64() * gap
+    let far = half + REACH
+    // Splits the range of exponents evenly around zero.
+    let shift = 0.5 * (0.5 * far * far + half * far - 0.5 * half * half)
+    for k in 0..len {
+        let u = k.to_f64() * gap - half
+        w.table[k] = exp_normal(-0.5 * u * u - shift)
+    }
+    let scale = inv / (x.len().to_f64() * SQRT_2PI)
+    let start: u64 = 0
+    while start < grid.points {
+        let points = std.num.min(len, grid.points - start)
+        let middle = grid.low + grid.step * (start.to_f64() + 0.5 * (len - 1).to_f64())
+        let n = near(x, middle, inv, far, mut w.z.view_of_mut())
+        if n > 0 {
+            // The unused lanes of the last group hold a zero.
+            let full = (n + 4 * LANES - 1) / (4 * LANES) * (4 * LANES)
+            start_powers(w.z.view_of()[0..n], half, gap, shift, mut w.power[0..n], mut w.ratio[0..n])
+            for i in n..full {
+                w.power[i] = 0.0
+                w.ratio[i] = 0.0
+            }
+            for i in 0..points * LANES { w.lanes[i] = 0.0 }
+            add_powers(w.power.view_of()[0..full], w.ratio.view_of()[0..full], mut w.lanes[0..points * LANES])
+            for k in 0..points {
+                out[start + k] = std.simd.f64x4.reduce_add(std.simd.f64x4.load_slice(w.lanes.view_of(), k * LANES)) * w.table[k] * scale
+            }
+        }
+        start += len
+    }
+}
+
+/// Writes the scaled distance from `middle` of each sample within `far`, and returns how many.
+fn near(x: [f64], middle: f64, inv: f64, far: f64, mut z: [f64]) -> u64 {
+    let n: u64 = 0
+    for i in 0..x.len() {
+        let d = (x[i] - middle) * inv
+        z[n] = d
+        if d.abs() <= far { n += 1 }
+    }
+    n
+}
+
+/// The value of each sample's power at the first grid point, and its growth per grid point.
+fn start_powers(z: [f64], half: f64, gap: f64, shift: f64, mut power: [f64], mut ratio: [f64]) {
+    for i in 0..z.len() { power[i] = exp_normal((-0.5 * z[i] - half) * z[i] + shift) }
+    for i in 0..z.len() { ratio[i] = exp_normal(gap * z[i]) }
+}

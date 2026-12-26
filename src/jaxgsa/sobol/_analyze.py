@@ -29,8 +29,8 @@ Array shape conventions used throughout:
 import dataclasses
 import math
 import warnings
-from functools import lru_cache
-from typing import Literal, NamedTuple, cast
+from functools import lru_cache, partial
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -38,11 +38,12 @@ import numpy as np
 import numpy.typing as npt
 from jax import Array
 
+from jaxgsa._core import cpu
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import (
-    _bootstrap_ci_endpoints,
-    dropped_draws,
-    interval,
+    ci_array,
+    count_dropped_draws,
     resample_keys,
     warn_dropped_draws,
 )
@@ -55,6 +56,7 @@ from jaxgsa._core.entry import (
     require,
 )
 from jaxgsa._core.fit_quality import PACKAGE_DIR
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -71,10 +73,15 @@ from jaxgsa._core.validation import (
     _layout_of,
     _slice_labels,
     _standardize_outputs,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.sobol._bootstrap import _bootstrap_indices
+from jaxgsa.sobol._bootstrap import (
+    _bootstrap_indices,
+    _count_near_constant,
+    _needs_exact_test,
+    _resample_kernel,
+)
 from jaxgsa.sobol._chunking import (
     pad_slice_axis,
     resolve_bootstrap_widths,
@@ -87,6 +94,7 @@ from jaxgsa.sobol._estimators import (
     NEAR_CONSTANT_RATIO,
     Estimator,
     check_exact_count,
+    constant_draw_tolerance,
     first_total_kernel,
     requires_second_order_design,
     second_order_kernel,
@@ -98,6 +106,7 @@ from jaxgsa.sobol._sampling import SobolSamples, _saltelli_step
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
 _IRREGULAR_KWARGS = (
+    "engine",
     "estimator",
     "n_bootstrap",
     "conf_level",
@@ -348,6 +357,8 @@ class _SeparatedSlices:
     the chunk executable folds the trailing axes itself, for free.
 
     Attributes:
+        outputs: The outputs, ``Y``.
+        n_params: Number of input parameters.
         total: Number of output slices ``T * K``.
         base_n: Base sample size ``N``.
         dtype: Dtype of the flattened blocks.
@@ -367,11 +378,11 @@ class _SeparatedSlices:
             ValueError: If the row count is not a multiple of the Saltelli
                 group size (raised while tracing the front half).
         """
-        self._D = D
+        self.n_params = D
         self.calc_second_order = calc_second_order
         self._rows = Y.shape[0]
         self.total = math.prod(Y.shape[1:])
-        self._Y = Y
+        self.outputs = Y
         probe = jax.ShapeDtypeStruct((self._rows, 1, 1), Y.dtype)
         a, _, _, _ = jax.eval_shape(_get_separate_flatten(D, calc_second_order), probe)
         self.base_n = a.shape[1]
@@ -393,8 +404,8 @@ class _SeparatedSlices:
         # The slice happens inside the executable, so the only new buffers
         # are one chunk's blocks, never a copy of the whole ``Y``. A chunk
         # that spans every slice is the same program with a no-op slice.
-        front = _get_chunk_front(self._D, self.calc_second_order, end - start)
-        A, AB, BA, B = front(self._Y, start)
+        front = _get_chunk_front(self.n_params, self.calc_second_order, end - start)
+        A, AB, BA, B = front(self.outputs, start)
         return (
             pad_slice_axis(A, width),
             pad_slice_axis(AB, width),
@@ -403,6 +414,7 @@ class _SeparatedSlices:
         )
 
 
+@jax.jit
 def _symmetrize_s2(S2: Array) -> Array:
     """Average the upper and lower triangles of a raw S2 matrix.
 
@@ -436,14 +448,15 @@ def _symmetrize_s2(S2: Array) -> Array:
     return 0.5 * (S2 + jnp.swapaxes(S2, -1, -2))
 
 
-def _mask_s2_diagonal(S2: Array) -> Array:
+def _mask_s2_diagonal(S2: Any) -> Any:
     """Set the diagonal of an already-symmetric S2 matrix to NaN.
 
     ``S2_jj`` (a parameter's interaction with itself) is undefined in Sobol
-    ANOVA, so it is never a value to read; NaN says so.
+    ANOVA, so it is never a value to read; NaN says so. A NumPy array gives a
+    NumPy array.
     """
-    D = S2.shape[-1]
-    return jnp.where(jnp.eye(D, dtype=bool), jnp.nan, S2)
+    xp = np if isinstance(S2, np.ndarray) else jnp
+    return xp.where(np.eye(S2.shape[-1], dtype=bool), S2.dtype.type(np.nan), S2)
 
 
 def _normalize_s2_matrix(S2: Array) -> Array:
@@ -904,13 +917,35 @@ _DROPPED_DRAW_CAUSE = (
 )
 
 
-@jax.jit
-def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array, Array]:
+def _large_draws_sentence(near: np.ndarray, n_bootstrap: int, ci_method: str) -> str | None:
+    """Say how many bootstrap draws are large because of a tiny denominator.
+
+    Args:
+        near: Number of such draws per resample, shape ``(R,)``.
+        n_bootstrap: Number of resamples, ``R``.
+        ci_method: The interval method, named in the sentence.
+
+    Returns:
+        The sentence for :func:`_warn_large`, or ``None`` if there are none.
+    """
+    if not near.any():
+        return None
+    ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
+    return (
+        f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
+        f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
+        f"the variance they divide by is below {ratio} times the output variance. "
+        f"They are kept, and they can widen the {ci_method!r} intervals."
+    )
+
+
+def _large_points(xp: Any, S1: Any, ST: Any, S2: Any | None) -> tuple[Any, Any, Any]:
     """Find the point estimates above ``LARGE_INDEX`` in absolute value.
 
     NaN is not large and an infinity is. A pair of ``S2`` counts once.
 
     Args:
+        xp: ``jax.numpy``, or ``numpy`` for NumPy arrays.
         S1: First-order indices, shape ``(..., D)``.
         ST: Total-order indices, shape ``(..., D)``.
         S2: Second-order indices, shape ``(..., D, D)``, or ``None``.
@@ -921,15 +956,18 @@ def _large_points(S1: Array, ST: Array, S2: Array | None) -> tuple[Array, Array,
         slices, shape ``(n_slices,)``.
     """
     D = S1.shape[-1]
-    first = (jnp.abs(S1) > LARGE_INDEX).reshape(-1, D)
-    total = (jnp.abs(ST) > LARGE_INDEX).reshape(-1, D)
-    count = jnp.sum(first) + jnp.sum(total)
+    first = (xp.abs(S1) > LARGE_INDEX).reshape(-1, D)
+    total = (xp.abs(ST) > LARGE_INDEX).reshape(-1, D)
+    count = xp.sum(first) + xp.sum(total)
     hit = first | total
     if S2 is not None:
-        pairs = jnp.triu((jnp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
-        count = count + jnp.sum(pairs)
-        hit = hit | jnp.any(pairs, axis=-1) | jnp.any(pairs, axis=-2)
-    return count, jnp.any(hit, axis=0), jnp.any(hit, axis=1)
+        pairs = xp.triu((xp.abs(S2) > LARGE_INDEX).reshape(-1, D, D), 1)
+        count = count + xp.sum(pairs)
+        hit = hit | xp.any(pairs, axis=-1) | xp.any(pairs, axis=-2)
+    return count, xp.any(hit, axis=0), xp.any(hit, axis=1)
+
+
+_large_points_jit = jax.jit(partial(_large_points, jnp))
 
 
 def _warn_large(result: SobolResult, large_draws: str | None) -> None:
@@ -945,7 +983,12 @@ def _warn_large(result: SobolResult, large_draws: str | None) -> None:
             :data:`~jaxgsa.sobol._estimators.LARGE_INDEX` in absolute value,
             or if ``large_draws`` is given.
     """
-    count, inputs, outputs = jax.device_get(_large_points(result.S1, result.ST, result.S2))
+    fields = (result.S1, result.ST, result.S2)
+    if cpu.view(result.S1) is not None:
+        arrays = (None if a is None else cpu.view(a) for a in fields)
+        count, inputs, outputs = _large_points(np, *arrays)
+    else:
+        count, inputs, outputs = jax.device_get(_large_points_jit(*fields))
     parts = []
     if count:
         problem = result.problem
@@ -970,6 +1013,173 @@ def _warn_large(result: SobolResult, large_draws: str | None) -> None:
             skip_file_prefixes=(PACKAGE_DIR,),
             category=JaxgsaWarning,
         )
+
+
+class _Chunk(NamedTuple):
+    """What the bootstrap keeps of one chunk of output slices.
+
+    The arrays are NumPy arrays if the analysis runs on the CPU.
+
+    Attributes:
+        points: Point estimates per index name, slices first.
+        draws: Draws per index name, resamples first, slices second. ``S2`` is symmetric.
+        near: The large draws of each slice and resample, or ``None``.
+        variance: Variance of each output slice, or ``None``.
+    """
+
+    points: dict[str, Any]
+    draws: dict[str, Any]
+    near: Any
+    variance: Any
+
+
+@lru_cache(maxsize=32)
+def _get_chunk_program(
+    D: int,
+    calc_second_order: bool,
+    width: int,
+    is_scalar: bool,
+    estimator: str,
+    exact_test: bool,
+    near_constant: bool,
+):
+    """Build the program that does everything for one chunk of output slices.
+
+    A program costs at least 8 ms on its first call, and a repeat call pays for the
+    dispatch and the wait of each one. The barriers keep the parts apart, so each
+    part gives the digits it gives as its own program.
+
+    Args:
+        D: Number of input parameters.
+        calc_second_order: Whether the layout includes the BA blocks.
+        width: Number of output slices.
+        is_scalar: Whether the output is a scalar, see :func:`_point_kernel_chunk`.
+        estimator: Which named estimator pair to use.
+        exact_test: As in :func:`jaxgsa.sobol._bootstrap._resample_kernel`.
+        near_constant: Whether to count the large draws.
+
+    Returns:
+        A jitted function ``(Y, start, keys) -> (points, draws, near, variance, retry)``,
+        the fields of :class:`_Chunk`, with ``None`` for an ``S2`` that the design does
+        not have. ``retry`` is True if the draws need ``exact_test=True``.
+    """
+    front = _get_chunk_front(D, calc_second_order, width)
+    resample = _resample_kernel(estimator, calc_second_order, D, exact_test)
+
+    def fn(Y: Array, start: Array, keys: Any):
+        cols = jax.lax.dynamic_slice_in_dim(Y.reshape(Y.shape[0], -1), start, width, axis=1)
+        blocks = jax.lax.optimization_barrier(front(Y, start))
+        n = blocks[0].shape[1]
+        points = _point_kernel_chunk(blocks, D=D, is_scalar=is_scalar, estimator=estimator)
+        found = jax.lax.optimization_barrier(resample(keys, *blocks))
+        near = _count_near_constant(*found, estimator, n) if near_constant else None
+        retry = _needs_exact_test(found[-1], estimator, calc_second_order, n, D)
+        S1, ST, S2 = (None if a is None else jnp.moveaxis(a, 1, 0) for a in found[:3])
+        if S2 is not None:
+            points = (*points[:2], _symmetrize_s2(points[2]))
+            S2 = _symmetrize_s2(S2)
+        return points, (S1, ST, S2), near, jnp.var(cols, axis=0), retry
+
+    return jax.jit(fn)
+
+
+def _bootstrap_chunk(
+    slices: _SeparatedSlices,
+    start: int,
+    width: int,
+    keys: Any,
+    *,
+    resample_chunk_size: int,
+    is_scalar: bool,
+    estimator: str,
+    near_constant: bool,
+) -> _Chunk:
+    """Compute one chunk of output slices with all its resamples in one program.
+
+    Args:
+        slices: The outputs.
+        start: First slice of the chunk.
+        width: Slices per chunk. The last chunk can have fewer.
+        keys: One entry per resample, from
+            :func:`jaxgsa._core.bootstrap.resample_keys`.
+        resample_chunk_size: Not used. All resamples run together.
+        is_scalar: Whether the output is a scalar.
+        estimator: Which named estimator pair to use.
+        near_constant: Whether to count the large draws.
+    """
+    del resample_chunk_size
+    # Above this tolerance an ordinary resample would fail the cheap test too.
+    exact = constant_draw_tolerance(slices.base_n, slices.dtype) > 0.1
+    # A short last chunk starts earlier, so that all chunks share one program. The
+    # slices that it repeats are cut off.
+    first = min(start, slices.total - width)
+    for exact_test in (exact, True):
+        program = _get_chunk_program(
+            slices.n_params,
+            slices.calc_second_order,
+            width,
+            is_scalar,
+            estimator,
+            exact_test,
+            near_constant,
+        )
+        points, draws, near, variance, retry = program(slices.outputs, first, keys)
+        if exact_test or not bool(retry):
+            break
+    skip = start - first
+    names = ("S1", "ST", "S2")
+    return _Chunk(
+        points={n: cpu.readable(a)[skip:] for n, a in zip(names, points) if a is not None},
+        draws={n: cpu.readable(a)[:, skip:] for n, a in zip(names, draws) if a is not None},
+        near=None if near is None else cpu.readable(near)[skip:],
+        variance=cpu.readable(variance)[skip:],
+    )
+
+
+def _bootstrap_chunk_in_blocks(
+    slices: _SeparatedSlices,
+    start: int,
+    width: int,
+    keys: Any,
+    *,
+    resample_chunk_size: int,
+    is_scalar: bool,
+    estimator: str,
+    near_constant: bool,
+) -> _Chunk:
+    """Do the work of :func:`_bootstrap_chunk` with a limited number of resamples per call.
+
+    The blocks of resamples share the prepared outputs, so those stay outside the
+    program. The arguments are those of :func:`_bootstrap_chunk`.
+    """
+    actual = min(width, slices.total - start)
+    blocks = slices.chunk(start, start + actual, width)
+    S1, ST, S2 = _point_kernel_chunk(
+        blocks, D=slices.n_params, is_scalar=is_scalar, estimator=estimator
+    )
+    A, AB, BA, B = blocks
+    S1_draws, ST_draws, S2_draws, near = _bootstrap_indices(
+        keys,
+        A,
+        AB,
+        BA,
+        B,
+        width,
+        estimator,
+        resample_chunk_size=resample_chunk_size,
+        near_constant=near_constant,
+    )
+    points = {"S1": S1, "ST": ST}
+    draws = {"S1": S1_draws, "ST": ST_draws}
+    if S2 is not None:
+        points["S2"] = _symmetrize_s2(S2)
+        draws["S2"] = _symmetrize_s2(S2_draws)
+    return _Chunk(
+        points={name: cpu.readable(a)[:actual] for name, a in points.items()},
+        draws={name: cpu.readable(a)[:actual].swapaxes(0, 1) for name, a in draws.items()},
+        near=None if near is None else cpu.readable(near)[:actual],
+        variance=None,
+    )
 
 
 def _analyze_bootstrap(
@@ -1036,190 +1246,90 @@ def _analyze_bootstrap(
         estimator,
     )
 
-    point_s1, point_st, point_s2 = [], [], []
-    s1_draw_parts, st_draw_parts, s2_draw_parts = [], [], []
-    dropped: dict[str, list[Array]] = {"S1": [], "ST": []}
+    # The names of the indices, with the axes of each one after its output slices.
+    fields = {"S1": (D,), "ST": (D,)}
     if calc_second_order:
-        dropped["S2"] = []
-    dropped_resamples = jnp.zeros(n_bootstrap, dtype=bool)
-    near_parts: list[Array] = []
-    s1_conf_parts, st_conf_parts, s2_conf_parts = [], [], []
+        fields["S2"] = (D, D)
+    one_program = rs >= n_bootstrap
+    chunks: list[_Chunk] = []
+    confs: dict[str, list[Any]] = {name: [] for name in fields}
+    dropped = dict.fromkeys(fields, 0)
+    dropped_resamples = np.zeros(n_bootstrap, dtype=bool)
     for start in range(0, total, cs):
-        end = min(start + cs, total)
-        actual = end - start
-        blocks = slices.chunk(start, end, cs)
-        A_chunk, AB_chunk, BA_chunk, B_chunk = blocks
-        # The point estimate reuses the blocks the draws need, so each chunk is
-        # prepared once. The interval is centred on this exact value.
-        s1_pt, st_pt, s2_pt = _point_kernel_chunk(
-            blocks,
-            D=D,
+        run = _bootstrap_chunk if one_program else _bootstrap_chunk_in_blocks
+        chunk = run(
+            slices,
+            start,
+            cs,
+            draw_keys,
+            resample_chunk_size=rs,
             is_scalar=layout is YLayout.SCALAR,
             estimator=estimator,
-        )
-        s1_pt, st_pt = s1_pt[:actual], st_pt[:actual]
-        point_s1.append(s1_pt)
-        point_st.append(st_pt)
-        s1_chunk, st_chunk, s2_chunk, near_chunk = _bootstrap_indices(
-            draw_keys,
-            A_chunk,
-            AB_chunk,
-            BA_chunk,
-            B_chunk,
-            cs,
-            estimator,
-            resample_chunk_size=rs,
             near_constant=check_near_constant,
         )
-        if near_chunk is not None:
-            near_parts.append(jnp.sum(near_chunk[:actual], axis=0))
-        s1_draws = jnp.moveaxis(s1_chunk[:actual], 1, 0)
-        st_draws = jnp.moveaxis(st_chunk[:actual], 1, 0)
-        for name, draws in (("S1", s1_draws), ("ST", st_draws)):
-            count, hit = dropped_draws(draws)
-            dropped[name].append(count)
-            dropped_resamples = dropped_resamples | hit
-        if keep_replicates:
-            s1_draw_parts.append(s1_draws)
-            st_draw_parts.append(st_draws)
-
-        if not keep_replicates:
-            s1_lo, s1_hi = _bootstrap_ci_endpoints(
-                s1_pt,
-                s1_draws,
-                conf_level=conf_level,
-                ci_method=ci_method,
-            )
-            st_lo, st_hi = _bootstrap_ci_endpoints(
-                st_pt,
-                st_draws,
-                conf_level=conf_level,
-                ci_method=ci_method,
-            )
-            s1_conf_parts.append(jnp.stack([s1_lo, s1_hi]))
-            st_conf_parts.append(jnp.stack([st_lo, st_hi]))
-
-        if calc_second_order:
-            assert s2_chunk is not None and s2_pt is not None
-            s2_pt = _symmetrize_s2(s2_pt[:actual])
-            point_s2.append(s2_pt)
-            s2_draws = _symmetrize_s2(jnp.moveaxis(s2_chunk[:actual], 1, 0))
-            count, hit = dropped_draws(s2_draws, pairs=True)
-            dropped["S2"].append(count)
-            dropped_resamples = dropped_resamples | hit
-            if keep_replicates:
-                s2_draw_parts.append(s2_draws)
+        for name, draws in chunk.draws.items():
+            count, hit = count_dropped_draws(draws, pairs=name == "S2")
+            dropped[name] += count
+            dropped_resamples |= hit
             if not keep_replicates:
-                s2_lo, s2_hi = _bootstrap_ci_endpoints(
-                    s2_pt,
-                    s2_draws,
-                    conf_level=conf_level,
-                    ci_method=ci_method,
+                ends = ci_array(
+                    chunk.points[name], draws, conf_level=conf_level, ci_method=ci_method
                 )
-                s2_conf_parts.append(jnp.stack([s2_lo, s2_hi]))
+                confs[name].append(cpu.readable(ends))
+        chunks.append(chunk if keep_replicates else chunk._replace(draws={}))
 
     warn_dropped_draws(
         "jaxgsa.sobol.analyze",
-        {name: int(sum(int(c) for c in counts)) for name, counts in dropped.items()},
-        int(jnp.sum(dropped_resamples)),
+        dropped,
+        int(dropped_resamples.sum()),
         n_bootstrap,
         cause=_DROPPED_DRAW_CAUSE,
     )
     large_draws = None
-    if near_parts:
-        near = np.sum(jax.device_get(near_parts), axis=0)
-        if near.any():
-            ratio = f"{NEAR_CONSTANT_RATIO:.0e}".replace("e-0", "e-")
-            large_draws = (
-                f"{near.sum()} bootstrap draws, from {np.count_nonzero(near)} of "
-                f"{n_bootstrap} resamples, are above {LARGE_INDEX:g} in absolute value, because "
-                f"the variance they divide by is below {ratio} times the output variance. "
-                f"They are kept, and they can widen the {ci_method!r} intervals."
-            )
+    if check_near_constant:
+        near = np.sum([np.asarray(c.near).sum(axis=0) for c in chunks], axis=0)
+        large_draws = _large_draws_sentence(near, n_bootstrap, ci_method)
 
-    S1_out = jnp.concatenate(point_s1).reshape(T, K, D)
-    ST_out = jnp.concatenate(point_st).reshape(T, K, D)
-    S2_sym = jnp.concatenate(point_s2).reshape(T, K, D, D) if calc_second_order else None
+    def joined(parts: list[Any], lead: tuple[int, ...], name: str) -> Any:
+        """Join the chunks of one index along the slices, at the caller's rank."""
+        whole = cpu.concatenate(parts, axis=len(lead)).reshape(*lead, T, K, *fields[name])
+        return layout.squeeze(whole, n_trailing=len(fields[name]))
 
+    def finished(value: Any, name: str) -> Array:
+        """Bring one index to the device, with NaN on the diagonal of ``S2``."""
+        return cpu.put(_mask_s2_diagonal(value) if name == "S2" else value, like=Y)
+
+    points = {name: joined([c.points[name] for c in chunks], (), name) for name in fields}
+    replicates = None
     if keep_replicates:
-        S1_boot = jnp.concatenate(s1_draw_parts, axis=1).reshape(n_bootstrap, T, K, D)
-        ST_boot = jnp.concatenate(st_draw_parts, axis=1).reshape(n_bootstrap, T, K, D)
-        points = {"S1": S1_out, "ST": ST_out}
-        draws = {"S1": S1_boot, "ST": ST_boot}
-        if calc_second_order:
-            assert S2_sym is not None
-            S2_boot = jnp.concatenate(s2_draw_parts, axis=1).reshape(n_bootstrap, T, K, D, D)
-            points["S2"] = S2_sym
-            draws["S2"] = S2_boot
-        conf, ci = interval(
-            points,
-            draws,
-            level=conf_level,
-            method=ci_method,
-            n_bootstrap=n_bootstrap,
-            keep_replicates=True,
-        )
-    else:
+        draws = {
+            name: joined([c.draws[name] for c in chunks], (n_bootstrap,), name) for name in fields
+        }
         conf = {
-            "S1": jnp.concatenate(s1_conf_parts, axis=1).reshape(2, T, K, D),
-            "ST": jnp.concatenate(st_conf_parts, axis=1).reshape(2, T, K, D),
+            name: cpu.readable(
+                ci_array(points[name], draws[name], conf_level=conf_level, ci_method=ci_method)
+            )
+            for name in fields
         }
-        if calc_second_order:
-            conf["S2"] = jnp.concatenate(s2_conf_parts, axis=1).reshape(2, T, K, D, D)
-        ci = CIInfo(
-            level=conf_level,
-            method=ci_method,
-            n_bootstrap=n_bootstrap,
-            replicates=None,
-        )
-    S1_conf = conf["S1"]
-    ST_conf = conf["ST"]
+        replicates = {name: finished(value, name) for name, value in draws.items()}
+    else:
+        conf = {name: joined(parts, (2,), name) for name, parts in confs.items()}
+    ci = CIInfo(level=conf_level, method=ci_method, n_bootstrap=n_bootstrap, replicates=replicates)
+    variance = None
+    if one_program:
+        variance = cpu.concatenate([c.variance for c in chunks]).reshape(T, K)
+        variance = cpu.put(layout.squeeze(variance, n_trailing=0), like=Y)
 
-    S2_out = None
-    S2_conf = None
-    if calc_second_order:
-        assert S2_sym is not None
-        S2_out = _mask_s2_diagonal(S2_sym)
-        S2_conf = _mask_s2_diagonal(conf["S2"])
-        if ci.replicates is not None:
-            # dataclasses are frozen, so build the replacement dict first and
-            # swap it in below with dataclasses.replace. Every other key
-            # (S1, ST) is already the reported quantity; only S2 needs its
-            # diagonal masked after the fact.
-            replicates = dict(ci.replicates)
-            replicates["S2"] = _mask_s2_diagonal(replicates["S2"])
-            ci = dataclasses.replace(ci, replicates=replicates)
-
-    S1_out = layout.squeeze(S1_out)
-    ST_out = layout.squeeze(ST_out)
-    S1_conf = layout.squeeze(S1_conf)
-    ST_conf = layout.squeeze(ST_conf)
-    if S2_out is not None:
-        S2_out = layout.squeeze(S2_out, n_trailing=2)
-    if S2_conf is not None:
-        S2_conf = layout.squeeze(S2_conf, n_trailing=2)
-    if ci.replicates is not None:
-        # The draws already lead with the resample axis, which the squeeze
-        # leaves alone because it addresses T and K from the end.
-        squeezed = {
-            "S1": layout.squeeze(ci.replicates["S1"], n_trailing=1),
-            "ST": layout.squeeze(ci.replicates["ST"], n_trailing=1),
-        }
-        if "S2" in ci.replicates:
-            squeezed["S2"] = layout.squeeze(ci.replicates["S2"], n_trailing=2)
-        ci = dataclasses.replace(ci, replicates=squeezed)
-
+    arrays: dict[str, Any] = {"S2": None}
+    arrays |= {name: finished(value, name) for name, value in points.items()}
+    arrays |= {f"{name}_conf": finished(value, name) for name, value in conf.items()}
     result = SobolResult(
-        S1=S1_out,
-        ST=ST_out,
-        S2=S2_out,
+        **arrays,
         problem=samples.problem,
         invalid=invalid,
         estimator=estimator,
-        S1_conf=S1_conf,
-        ST_conf=ST_conf,
-        S2_conf=S2_conf,
         ci=ci,
+        variance=variance,
     )
     return result, large_draws
 
@@ -1258,6 +1368,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> SobolResult | IrregularResult:
     """Compute Sobol sensitivity indices from model outputs using JAX.
 
@@ -1368,6 +1479,15 @@ def analyze(
             symmetrised, with a NaN diagonal, exactly as the ``S2`` point
             estimate is. Off by default, because the draws are ``n_bootstrap``
             copies of every index array.
+        engine: Experimental; the name and the place of this keyword can still change.
+            ``"jax"`` (default) runs the kernels described here. ``"blood"``
+            runs compiled CPU kernels. The checks, warnings and result fields
+            are the same. The point estimates agree to rounding. The bootstrap
+            uses another random generator, so the same ``key`` gives different
+            draws, and the intervals agree statistically, not digit by digit.
+            It supports ``estimator="saltelli-jansen"`` and
+            ``ci_method="quantile"``, and not ``keep_replicates`` or
+            ``slice_chunk_size``. :func:`jaxgsa.sobol.indices` always uses JAX.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
@@ -1385,6 +1505,8 @@ def analyze(
 
     Raises:
         TypeError: If ``samples`` is not a ``SobolSamples``.
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``estimator`` is not a known name, or needs the BA
             blocks and the design has none; if ``on_invalid`` is not one of
             the three policies; if
@@ -1394,7 +1516,9 @@ def analyze(
             non-finite value under ``on_invalid="raise"``; if fewer than 2
             Saltelli groups survive a drop; or if ``n_bootstrap > 0`` and the
             surviving ``base_n`` is above ``2**24`` with float32 outputs, where
-            the bootstrap's resample counts are not exact.
+            the bootstrap's resample counts are not exact. Also if
+            ``engine`` is not a known name, or ``"blood"`` does not support
+            one of the other arguments.
 
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
@@ -1408,7 +1532,7 @@ def analyze(
             Under ``on_invalid="skip"`` only the NaN draws are reported.
     """
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
-    key = as_key(key, "sobol")
+    key = resolve_key(key, "sobol", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -1423,6 +1547,23 @@ def analyze(
     Y = cast(Array, Y)
 
     from jaxgsa.sobol import _SPEC
+
+    # Which of the two kernels a call needs; see _blood for the seam.
+    kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
+    engine_checks = [one_of("engine", engine, ("jax", "blood"))]
+    if engine == "blood":
+        from jaxgsa.sobol import _blood
+
+        kernels = cast(Any, (_blood.analyze_no_bootstrap, _blood.analyze_bootstrap))
+        reason = _blood.unsupported_reason(
+            estimator=estimator,
+            n_bootstrap=n_bootstrap,
+            ci_method=ci_method,
+            keep_replicates=keep_replicates,
+            slice_chunk_size=slice_chunk_size,
+        )
+        engine_checks.append(require(reason is None, f"engine='blood' does not support {reason}"))
+    no_bootstrap_kernel, bootstrap_kernel = kernels
 
     D = samples.n_params
     # step = rows per Saltelli group: D+2 (first-order only) or 2D+2 (with S2)
@@ -1446,9 +1587,16 @@ def analyze(
             *_estimator_checks(estimator, samples.calc_second_order),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            *engine_checks,
         ),
         n_expected=int(samples.samples.shape[0]),
-        expand=None if _expansion_is_identity(samples, Y) else samples.expand_outputs,
+        expand=(
+            None
+            if _expansion_is_identity(samples, Y)
+            else samples.expand_outputs
+            if engine == "jax"
+            else samples._expand_on_host
+        ),
         n_units=base_n,
         unit_of_row=unit_of_row,
         # The Saltelli layout groups units contiguously, step rows each.
@@ -1461,6 +1609,7 @@ def analyze(
         # the expansion is deferred to the estimator, which fuses the gather
         # into the scalar front half (see _get_fused_scalar_indices). Every
         # other policy expands here, inside prepare.
+        engine=engine,
     )
     # The estimator reads the expanded layout, and its scalar fast path
     # branches on Y's own rank, so this is ctx.Y and not ctx.Y3.
@@ -1471,6 +1620,7 @@ def analyze(
     keep = ctx.keep
     deferred_expand = ctx.deferred_expand
     check_near_constant = ctx.policy != "skip"
+    blood, columns = ctx.blood, ctx.columns
     # ctx.Y3 is a promoted copy of Y whenever Y has rank 1 or 2. Nothing below
     # reads it, so the context is dropped here instead of holding that copy
     # alive through the estimator.
@@ -1480,7 +1630,8 @@ def analyze(
         # Boolean indexing gives a variable-length result, which JAX cannot
         # trace, so the compaction round-trips through NumPy.
         grouped = np.asarray(Y).reshape(base_n, step, *trailing)[keep]
-        Y = jnp.asarray(grouped.reshape(-1, *trailing))
+        Y = grouped.reshape(-1, *trailing)
+        Y = jnp.asarray(Y) if blood is None else Y
 
     # on_invalid='skip' held the expansion back from the preamble (see
     # Context.deferred_expand). A scalar analysis without a bootstrap
@@ -1500,10 +1651,15 @@ def analyze(
     # The outputs are standardized inside _separate_output_values, which both
     # paths below reach, so there is nothing to do to Y here.
     t0 = _verbose.tic()
+    if blood is not None:
+        columns = Columns.of(blood, Y) if columns is None else columns
+        no_bootstrap_kernel, bootstrap_kernel = (
+            partial(k, blood=blood, columns=columns) for k in kernels
+        )
     large_draws = None
     if n_bootstrap > 0:
         assert key is not None  # checked above, in checks=
-        result, large_draws = _analyze_bootstrap(
+        result, large_draws = bootstrap_kernel(
             samples,
             Y,
             estimator=estimator,
@@ -1517,7 +1673,7 @@ def analyze(
             check_near_constant=check_near_constant,
         )
     else:
-        result = _analyze_no_bootstrap(
+        result = no_bootstrap_kernel(
             samples,
             Y,
             slice_chunk_size=slice_chunk_size,
@@ -1526,29 +1682,42 @@ def analyze(
             expand_map=expand_map,
         )
 
-    result = dataclasses.replace(result, variance=_output_variance(Y, expand_map))
+    if blood is not None:
+        variance = to_device(_blood.output_variance(blood, Y, cast(Columns, columns)))
+    else:
+        # The bootstrap has computed it already, unless its resamples ran in blocks.
+        variance = result.variance
+        if variance is None:
+            variance = _output_variance(Y, expand_map)
+        if np.isinf(np.asarray(variance)).any():
+            # The squares overflowed. The variance itself can still fit the dtype.
+            scale = _moments.overflow_scale(Y)
+            variance = _moments.undo_scale(_output_variance(Y * scale, expand_map), scale, 2)
+    result = dataclasses.replace(result, variance=variance)
     if check_near_constant:
         _warn_large(result, large_draws)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        # The same resolvers the kernels ran, on the same shapes: cheap
-        # arithmetic, reported rather than re-derived by hand.
-        boot_n, itemsize = int(Y.shape[0]) // step, Y.dtype.itemsize
-        second = samples.calc_second_order
-        notes = [f"estimator: {estimator}"]
-        if n_bootstrap > 0:
-            cs, rs = resolve_bootstrap_widths(
-                slice_chunk_size, T * K, n_bootstrap, boot_n, D, second, itemsize, estimator
-            )
-            # Not a keyword: an internal width, always from the memory budget.
-            notes.insert(
-                0, f"bootstrap resamples per call: {rs} (resolved from the memory budget)"
-            )
+        if engine == "blood":
+            notes = ["engine: blood"]
         else:
-            cs = resolve_point_chunk_size(slice_chunk_size, T * K, boot_n, D, second, itemsize)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        notes.insert(0, f"slice_chunk_size: {cs} ({origin})")
+            # The same resolvers the kernels ran, on the same shapes: cheap
+            # arithmetic, reported rather than re-derived by hand.
+            shape = (int(Y.shape[0]) // step, D, samples.calc_second_order, Y.dtype.itemsize)
+            budgeted = "resolved from the memory budget"
+            origin = "user-set" if slice_chunk_size is not None else budgeted
+            if n_bootstrap > 0:
+                cs, rs = resolve_bootstrap_widths(
+                    slice_chunk_size, T * K, n_bootstrap, *shape, estimator
+                )
+                # Not a keyword: an internal width, always from the memory budget.
+                extra = [f"bootstrap resamples per call: {rs} ({budgeted})"]
+            else:
+                cs = resolve_point_chunk_size(slice_chunk_size, T * K, *shape)
+                extra = []
+            notes = [f"slice_chunk_size: {cs} ({origin})", *extra]
+        notes.append(f"estimator: {estimator}")
         _verbose.analysis_summary(
             method="jaxgsa.sobol.analyze",
             problem=samples.problem,

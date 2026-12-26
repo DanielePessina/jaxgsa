@@ -51,13 +51,10 @@ References:
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import hashlib
 import os
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Literal, NamedTuple
+from typing import Literal, NamedTuple
 
 import jax
 import jax.core
@@ -67,6 +64,7 @@ from jax import Array
 from numpy.typing import ArrayLike
 
 from jaxgsa._core.batching import get_memory_budget
+from jaxgsa._core.threads import run_tasks
 
 # Paper defaults (Hilhorst et al. 2024): tau_P = 5e-8 on the power function,
 # tau_R = 1e-4 on the interpolation residual, lambda = 1e-10 on the RKHS term.
@@ -876,48 +874,6 @@ def _usable_cpus() -> int:
     return os.cpu_count() or 1
 
 
-def _thread_local_config() -> list[tuple[Any, Any]] | None:
-    """Capture the JAX config values set on the calling thread only.
-
-    Context managers such as ``jax.enable_x64()`` or ``jax.default_device()``
-    set a thread-local value, which a pool thread does not see. Each pair
-    here is re-entered in the worker by :func:`_in_config`.
-
-    Returns:
-        ``(state, value)`` pairs for every config option with a thread-local
-        value, or ``None`` if this JAX version does not expose them. The
-        caller then runs everything on its own thread.
-    """
-    try:
-        from jax._src import config as jax_config  # noqa: PLC0415
-
-        unset = jax_config.config_ext.unset
-        states = list(jax_config.config_states.values())
-        return [(state, value) for state in states if (value := state.get_local()) is not unset]
-    except AttributeError:
-        return None
-
-
-def _in_config(
-    local: list[tuple[Any, Any]], fn: Callable[[], tuple[Array, Array]]
-) -> tuple[Array, Array]:
-    """Run ``fn`` with the captured thread-local config values entered.
-
-    Args:
-        local: Pairs from :func:`_thread_local_config`.
-        fn: Zero-argument function to run.
-
-    Returns:
-        ``fn()``.
-    """
-    from jax._src import config as jax_config  # noqa: PLC0415
-
-    with contextlib.ExitStack() as stack:
-        for state, value in local:
-            stack.enter_context(jax_config.StateContextManager(state, value))
-        return fn()
-
-
 def _cv_scores(
     X: Array,
     Y: Array,
@@ -982,24 +938,31 @@ def _cv_scores(
     workers = _cv_workers(
         n, n_slices, max_centers, int(ridge_vec.shape[0]), X.dtype.itemsize, len(tasks) - 1
     )
-    # Pool threads do not inherit thread-local JAX config (for example
-    # ``with jax.enable_x64():``), so each task re-enters the caller's values.
-    local = _thread_local_config()
-    if workers > 1 and local is not None:
-        pool = ThreadPoolExecutor(max_workers=workers)
-        futures = [pool.submit(_in_config, local, functools.partial(_run, t)) for t in tasks[1:]]
-        try:
-            results.extend(future.result() for future in futures)
-        finally:
-            # On an error, drop the queued tasks so it surfaces promptly.
-            pool.shutdown(wait=True, cancel_futures=True)
-    else:
-        results.extend(_run(task) for task in tasks[1:])
+    results += run_tasks(_run, tasks[1:], workers)
     sse_slice = jnp.stack([r[0] for r in results]).reshape(
         len(gammas), n_folds, *results[0][0].shape
     )
     sse_total = jnp.stack([r[1] for r in results]).reshape(len(gammas), n_folds, -1)
     return _cv_reduce(sse_slice, sse_total, n=n)
+
+
+def _fold_of(n: int, n_folds: int, seed: int | None) -> np.ndarray:
+    """Return the fold index of each of ``n`` rows, shape ``(n,)``.
+
+    Interleaved assignment (row ``i`` to fold ``i % n_folds``) after an
+    optional permutation. Contiguous blocks would correlate with sample order
+    for a sequential design; interleaving spreads each fold evenly.
+
+    Args:
+        n: Number of rows.
+        n_folds: Number of folds.
+        seed: Seed of the permutation, or ``None`` for the sample order.
+
+    Returns:
+        Integers in ``[0, n_folds)``.
+    """
+    order = np.arange(n) if seed is None else np.random.default_rng(seed).permutation(n)
+    return np.argsort(order) % n_folds
 
 
 def _cross_validate(
@@ -1067,11 +1030,7 @@ def _cross_validate(
     n = X.shape[0]
     n_folds = min(n_folds, n)
 
-    # Interleaved fold assignment (row i -> fold i % k) after an optional
-    # permutation: contiguous blocks would correlate with sample order for a
-    # sequential design, whereas interleaving spreads each fold evenly.
-    order = np.arange(n) if seed is None else np.random.default_rng(seed).permutation(n)
-    fold_of = jnp.asarray(np.argsort(order) % n_folds)
+    fold_of = jnp.asarray(_fold_of(n, n_folds, seed))
     ridge_vec = jnp.asarray(ridge_grid, dtype=X.dtype)
 
     return _cv_scores(

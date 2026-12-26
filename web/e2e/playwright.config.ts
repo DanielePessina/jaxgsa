@@ -9,7 +9,8 @@ import { defineConfig, devices } from "@playwright/test";
  * instead. Locally the installed Google Chrome is used. In CI, or with
  * `E2E_CHANNEL=chromium`, the Playwright Chromium build is used.
  */
-const PORT = 4173;
+/** Not Vite's default port, which another project's preview may hold. */
+const PORT = 4187;
 
 const external = process.env.E2E_BASE_URL;
 
@@ -33,6 +34,7 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     baseURL,
     acceptDownloads: true,
+    actionTimeout: 30_000,
     viewport: { width: 1280, height: 900 },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
@@ -45,7 +47,8 @@ export default defineConfig({
         cwd: "..",
         env: { VITE_BASE: "/" },
         url: baseURL,
-        reuseExistingServer: !process.env.CI,
+        // A server that is already there may hold an old build or another site.
+        reuseExistingServer: false,
         timeout: 300_000,
       },
 });

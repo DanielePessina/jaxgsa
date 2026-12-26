@@ -94,6 +94,7 @@ analyze(
     slice_chunk_size: int | None = None,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> EFASTResult | IrregularResult
 ```
 
@@ -120,6 +121,9 @@ Ishigami's analytical answer is `S1 = [0.3139, 0.4424, 0.0]` and
 batch. Each batch runs all `D` search curves of its slices. It bounds peak device memory when `T * K` is large, and trades speed
 for memory. `None` derives a width from the memory budget. It changes no index
 beyond float summation order.
+
+`engine="blood"` runs the calculation in compiled CPU kernels. It is experimental and
+not on every platform. See [Compiled engine](/guide/engines).
 
 `on_invalid` accepts `"raise"` (the default), `"propagate"` and `"skip"`
 here. `"drop"` raises a `ValueError`. Dropping a point from a search curve

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 from jax.scipy.special import ndtr
+from scipy import special
 
+from jaxgsa._core import cpu
 from jaxgsa._core.precision import unit_clip_bounds
 from jaxgsa._core.sampling import UNIT_CLIP
 from jaxgsa.problem import (
@@ -77,6 +80,50 @@ def _truncnorm_cdf(
         cdf_a, cdf_b = ndtr(lo), ndtr(hi)
         u = (ndtr(z) - cdf_a) / (cdf_b - cdf_a)
     return jnp.clip(u, 0.0, 1.0) if clip else u
+
+
+def host_unit_interval(X: np.ndarray, specs: Sequence[Any]) -> np.ndarray:
+    """Do the work of :func:`cdf_to_unit_interval` with NumPy and SciPy.
+
+    SciPy computes the CDFs in float64. The result has the dtype of ``X``, or
+    the default float dtype for integers.
+
+    Args:
+        X: ``(N, D)`` input samples in physical units.
+        specs: The marginal of each column, none of them categorical.
+
+    Returns:
+        ``(N, D)`` array with the values that :func:`cdf_to_unit_interval` gives,
+        the ones outside ``[0, 1]`` included.
+    """
+    if not np.issubdtype(X.dtype, np.floating):
+        X = X.astype(jnp.result_type(X.dtype, float))
+    clip_lo, clip_hi = unit_clip_bounds(UNIT_CLIP, X.dtype)
+    out = np.empty_like(X)
+    for d, spec in enumerate(specs):
+        x = X[:, d]
+        if isinstance(spec, UniformSpec):
+            out[:, d] = (x - spec.low) / (spec.high - spec.low)
+            continue
+        if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
+            low, high = spec.support()
+            u = spec.cdf(x)
+            # The signal for a value outside the support, as in the specs' jax_cdf.
+            outside = (x - low) / (high - low) if np.isfinite(high) else x
+            u = np.where((x < low) | (x > high) | np.isnan(x), outside, u)
+        else:
+            std = math.sqrt(spec.variance)
+            z = (x.astype(np.float64) - spec.mean) / std
+            a = -np.inf if spec.low is None else (spec.low - spec.mean) / std
+            b = np.inf if spec.high is None else (spec.high - spec.mean) / std
+            if a > 0:  # in the upper tail, the survival function keeps the digits
+                z, a, b = -z, -b, -a
+                u = (special.ndtr(b) - special.ndtr(z)) / (special.ndtr(b) - special.ndtr(a))
+            else:
+                u = (special.ndtr(z) - special.ndtr(a)) / (special.ndtr(b) - special.ndtr(a))
+        u = u.astype(X.dtype)
+        out[:, d] = np.where((u >= 0) & (u <= 1), np.clip(u, clip_lo, clip_hi), u)
+    return out
 
 
 def cdf_to_unit_interval(X: Array, problem: Problem) -> Array:
@@ -158,6 +205,9 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
 
     D = problem.n_params
     cols = []  # one column per dimension, stacked at the end into (N, D)
+    host = cpu.view(X)
+    # Only for float data: NumPy would cut the bounds to the type of an integer X.
+    float_host = host if host is not None and host.dtype.kind == "f" else None
 
     # CDF-to-unit-interval mapping: apply F(x) per dimension. For Gaussian
     # inputs, standardised truncation bounds a=(lo-mu)/sigma, b=(hi-mu)/sigma
@@ -173,7 +223,19 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
                 "for categorical inputs"
             )
         if isinstance(spec, UniformSpec):  # affine map (x - lo)/(hi - lo) is the CDF of U(lo, hi)
-            cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
+            if (
+                float_host is not None
+                and isinstance(spec.low, float)
+                and isinstance(spec.high, float)
+            ):
+                # The digits of the line below, without a program for each step. XLA
+                # multiplies by the reciprocal. A division differs in the last bit, and an
+                # ill-conditioned float32 fit of vkoga then moves by 4e-3.
+                one = float_host.dtype.type(1)
+                scale = one / float_host.dtype.type(spec.high - spec.low)
+                cols.append((float_host[:, d] - spec.low) * scale)
+            else:
+                cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
             continue
         if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             cols.append(family_cdf_block(X[:, d : d + 1], [spec])[:, 0])
@@ -202,7 +264,10 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
         in_range = (u >= 0.0) & (u <= 1.0)
         cols.append(jnp.where(in_range, jnp.clip(u, clip_lo, clip_hi), u))
 
-    return jnp.column_stack(cols)
+    if host is None:
+        return jnp.column_stack(cols)
+    parts = [cpu.readable(c)[:, None] for c in cols]
+    return cpu.put(cpu.concatenate(parts, axis=1), like=X)
 
 
 def _cdf_by_group(X: Array, problem: Problem) -> Array:

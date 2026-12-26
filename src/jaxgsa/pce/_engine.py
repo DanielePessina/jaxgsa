@@ -25,6 +25,7 @@ from jaxgsa._core.batching import get_memory_budget
 
 # Shared recurrence in _core.legendre; the VKOGA component fit uses it too.
 from jaxgsa._core.legendre import legendre_orthonormal as _legendre_1d
+from jaxgsa._core.moments import overflow_scale
 from jaxgsa._core.precision import default_float_dtype, unit_clip_bounds
 
 # Nominal gap the leverage clip keeps between h_i and 1. The value the clip
@@ -494,7 +495,9 @@ def sobol_from_coefficients(
     D = mi.shape[1]
     # Orthonormality ensures each c_alpha^2 equals the partial variance
     # contributed by the basis function Psi_alpha (Parseval's identity).
-    c2 = jnp.asarray(coefficients) ** 2
+    # The scale cancels in every index. It keeps the squares of large values finite.
+    coefficients = jnp.asarray(coefficients)
+    c2 = (coefficients * overflow_scale(coefficients, axis=-1)[..., None]) ** 2
 
     # Total variance = sum of all c_alpha^2 excluding the constant term
     # (alpha=0), per output slice.
@@ -566,23 +569,6 @@ def sobol_from_coefficients(
     S2 = S2.at[..., iu, ju].set(s2_upper).at[..., ju, iu].set(s2_upper)
 
     return S1, ST, S2
-
-
-def gram_cholesky(Phi: Array, ridge: float = 0.0) -> Array:
-    """Factor the (regularized) Gram matrix of a design block.
-
-    Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
-        ridge: Tikhonov parameter added to the diagonal.
-
-    Returns:
-        Lower-triangular Cholesky factor ``L`` of ``Phi^T Phi + ridge*I``,
-        shape ``(n_terms, n_terms)``.
-    """
-    gram = Phi.T @ Phi
-    if ridge > 0:
-        gram = gram + ridge * jnp.eye(gram.shape[0], dtype=gram.dtype)
-    return jnp.linalg.cholesky(gram)
 
 
 # Default Tikhonov parameter in float32, absolute. See resolve_ridge.
@@ -785,8 +771,14 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
     Cholesky factor for :func:`hat_diagonal`, and :func:`r_pivot_share`
     reads the rank diagnostic off it.
 
+    The solve runs on ``Y`` without its mean, and the mean is put back exactly.
+    The rounding error of the factorization is multiplied by the size of the
+    right-hand side. Without this, a float32 output with an offset of 1e5 times
+    its spread moved ``S1`` and ``ST`` by up to 0.04.
+
     Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
+        Phi: Design matrix, shape ``(N, n_terms)``. Its first column is the
+            constant term: 1, or 0 in a padded row, where ``Y`` is 0 too.
         Y: Outputs, shape ``(N, M)``, one column per output slice, in the
             dtype of ``Phi``.
         ridge: Tikhonov parameter, at least 0, or ``None`` for the default of
@@ -799,10 +791,13 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
         share for the rank check (see :func:`resolve_ridge`).
     """
     n_terms = Phi.shape[1]
+    mean = jnp.sum(Y, axis=0) / jnp.sum(Phi[:, 0])
+    Y = Y - Phi[:, :1] * mean
     if ridge is None and Phi.dtype == jnp.float64:
         R0, z0 = qr_with_rhs(Phi, Y)
         lam, share = resolve_ridge(None, R0)
-        R, z = fold_ridge(R0, z0, lam)
+        # Y = mean * Phi[:, 0] has the right-hand side mean * R0[:, 0].
+        R, z = fold_ridge(R0, z0 + R0[:, :1] * mean, lam)
     else:
         lam, _ = resolve_ridge(ridge, jnp.zeros((1, 1), Phi.dtype))
         # The ridge rows go below Phi, with zero right-hand side rows.
@@ -810,6 +805,10 @@ def ridge_qr(Phi: Array, Y: Array, ridge: float | None) -> tuple[Array, Array, A
             jnp.concatenate([Phi, jnp.sqrt(lam) * jnp.eye(n_terms, dtype=Phi.dtype)], axis=0),
             jnp.concatenate([Y, jnp.zeros((n_terms, Y.shape[1]), dtype=Y.dtype)], axis=0),
         )
+        # Phi^T Phi = R^T R - lam * I here, so the mean has the right-hand side
+        # mean * (R[:, 0] - lam * R^-T e_0).
+        e_0 = jnp.eye(n_terms, 1, dtype=R.dtype)
+        z = z + (R[:, :1] - lam * solve_triangular(R, e_0, lower=False, trans=1)) * mean
         share = r_pivot_share(R)
     coefficients = solve_triangular(R, z, lower=False)
     return coefficients, R, lam, share
@@ -952,7 +951,13 @@ def loo_residuals(
     Returns:
         ``(loo, residuals)``, each ``(b, M)``.
     """
-    residuals = Y - Phi @ coefficients
+
+    def misfit(c: Array) -> Array:
+        # The constant term first: it takes the offset of Y away, so the sum
+        # over the other terms rounds at the size of the spread.
+        return (Y - Phi[:, :1] * c[:1]) - Phi @ c.at[0].set(0.0)
+
+    residuals = misfit(coefficients)
     # One leverage serves the shortcut and the margin test.
     raw = _raw_leverage(Phi, R.T)
     _, high = unit_clip_bounds(_LEVERAGE_CLIP, raw.dtype)
@@ -968,7 +973,7 @@ def loo_residuals(
     def with_fallback() -> Array:
         c2, R2, R_double = fallback()
         made = (margin < tiny) | (margin < (1.0 - _raw_leverage(Phi, R_double.T)) / 1.5)
-        loo2 = (Y - Phi @ c2) / (1.0 - hat_diagonal(Phi, R2.T))[:, None]
+        loo2 = misfit(c2) / (1.0 - hat_diagonal(Phi, R2.T))[:, None]
         return jnp.where(made[:, None], loo2, loo)
 
     # No row can be made by the ridge unless its margin is tiny, so a fit
@@ -1101,54 +1106,3 @@ def _raw_leverage(Phi: Array, gram_chol: Array) -> Array:
     L_inv = solve_triangular(gram_chol, eye, lower=True)
     Z = Phi @ L_inv.T
     return jnp.sum(Z * Z, axis=1)
-
-
-def loo_error(
-    Phi: Array,
-    Y: Array,
-    coefficients: Array,
-    ridge: float = 0.0,
-    gram_chol: Array | None = None,
-    n_rows: Array | int | None = None,
-) -> Array:
-    """Efficient leave-one-out cross-validation error from the hat matrix.
-
-    Uses the identity: ``e_LOO_i = (Y_i - Phi_i @ c) / (1 - H_ii)``
-    where ``H = Phi @ (Phi^T Phi + ridge*I)^{-1} @ Phi^T``.
-
-    The leverage ``H_ii`` depends only on ``Phi``, so a single hat-matrix
-    diagonal serves every output slice; residuals broadcast over trailing
-    slice columns. :func:`hat_diagonal` computes it.
-
-    Args:
-        Phi: Design matrix, shape ``(N, n_terms)``.
-        Y: Outputs, shape ``(N,)``, or ``(N, M)`` with one column per output
-            slice.
-        coefficients: Fitted coefficients, shape ``(n_terms,)`` or
-            ``(n_terms, M)``.
-        ridge: Tikhonov parameter used during fitting.
-        gram_chol: Pre-computed lower-triangular Cholesky factor of
-            ``Phi^T Phi + ridge*I``, shape ``(n_terms, n_terms)``. Pass it to
-            reuse a factorization the caller already holds. It is the small
-            factor, not an ``(n_terms, N)`` product, so reuse costs no memory
-            that scales with ``N``.
-        n_rows: Number of real rows, when ``Phi`` and ``Y`` carry zero rows
-            after them (a padded fit). The sum of squared leave-one-out
-            residuals divides by this count. A zero row has leverage 0 and
-            residual 0, so it adds nothing to the sum. ``None`` means every
-            row is real, and the mean runs over all of them.
-
-    Returns:
-        Scalar LOO RMSE for 1-D ``Y``, or per-slice LOO RMSE of shape
-        ``(M,)`` for 2-D ``Y``.
-    """
-    residuals = Y - Phi @ coefficients  # (N,) or (N, M)
-    if gram_chol is None:
-        gram_chol = gram_cholesky(Phi, ridge)
-    denom = 1.0 - hat_diagonal(Phi, gram_chol)
-    if residuals.ndim == 2:
-        denom = denom[:, None]  # broadcast the shared leverage over slices
-    loo_residuals = residuals / denom
-    if n_rows is None:
-        return jnp.sqrt(jnp.mean(loo_residuals**2, axis=0))
-    return jnp.sqrt(jnp.sum(loo_residuals**2, axis=0) / n_rows)

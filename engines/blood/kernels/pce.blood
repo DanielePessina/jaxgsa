@@ -1,0 +1,362 @@
+/// Polynomial chaos refits on row resamples, and the Sobol indices of each refit.
+///
+/// The full design is `Phi = Q R0`. A resample that draws row `i` `w[i]` times has the Gram matrix
+/// `R0' G R0` with `G = Q' diag(w) Q`. `Q` is orthonormal, so `G` is well conditioned whatever the
+/// condition of `Phi`, and its Cholesky factor `G = L L'` keeps the digits that a Cholesky of
+/// `Phi' Phi` would lose. A resample that nearly loses a direction of the design is the exception, and
+/// [[margin]] shows it. `R = L' R0` and `z = L^-1 Q' diag(w) Y` are then what a QR of the resample gives.
+///
+/// With `S = R^-T R^-1`, the coefficients for a ridge `lam` are `R^-1 (I + lam S)^-1 z`.
+namespace gsablood
+
+/// Outputs and design sizes. `ridge` is NaN for jaxgsa's default rule.
+@derive(Copy)
+struct Fit { n: u64, p: u64, m: u64, d: u64, ridge: f64, pairs: bool }
+
+/// Design rows per matrix product.
+const ROWS: u64 = 256
+
+/// Below this [[margin]] the right-hand side gets one step of iterative refinement. Float64 needs none.
+const REFINE_BELOW: f64 = 0.0
+
+/// An output whose largest finite value in the resample is above `VERY_LARGE` is multiplied by `SCALE_DOWN`, 2^-640,
+/// because its squares would overflow. The indices do not depend on the scale.
+const VERY_LARGE: f64 = 3.940200619639448e+115
+const SCALE_DOWN: f64 = 2.191809349008403e-193
+
+const FIXED_RIDGE: f64 = 0.0
+/// Largest bound on the condition number of `I + 2 lam S` for which the ridge step keeps its digits.
+const RIDGE_LIMIT: f64 = 1e5
+
+/// jaxgsa's float64 default ridge over the mean Gram diagonal: `default_ridge_rel`.
+const SINGULAR_RIDGE: f64 = 1e-12
+const SHARE_SLOPE: f64 = 30.0
+const BAND_LOW: f64 = 1e-20
+const BAND_HIGH: f64 = 1e-16
+
+fn default_ridge(share: f64) -> f64 {
+    let t = std.f64.clamp(share, std.f64.MIN_POSITIVE, 1.0)
+    if t <= BAND_LOW { return std.f64.max(SINGULAR_RIDGE, SHARE_SLOPE * t.sqrt()) }
+    let low = std.f64.max(SINGULAR_RIDGE, SHARE_SLOPE * BAND_LOW.sqrt()).ln()
+    let at = std.f64.clamp((t / BAND_LOW).ln() / (BAND_HIGH / BAND_LOW).ln(), 0.0, 1.0)
+    (low + at * (std.f64.EPSILON.ln() - low)).exp()
+}
+
+/// The ridge of the fit with the factor `r`, and the pivot share that jaxgsa's default rule needs, which
+/// is NaN when another rule gives the ridge. `ridge` is NaN for the default.
+fn ridge_of(ridge: f64, r: [f64], p: u64) -> (f64, f64) {
+    if !ridge.is_nan() { return (ridge, std.f64.NAN) }
+    if FIXED_RIDGE > 0.0 { return (FIXED_RIDGE, std.f64.NAN) }
+    let share = pivot_share(r, p, 0.0)
+    (default_ridge(share) * sum_squares(r, 0.0) / p.to_f64(), share)
+}
+
+/// The smallest `R[j, j]^2` over the squared norm of column `j`. A zero column counts as `empty`.
+fn pivot_share(r: [f64], p: u64, empty: f64) -> f64 {
+    let norm: Vec<f64> = Vec.filled(p, 0.0)
+    for i in 0..p {
+        for j in i..p { norm[j] += r[i * p + j] * r[i * p + j] }
+    }
+    let share = std.f64.INFINITY
+    for j in 0..p {
+        let own = if norm[j] > 0.0 { r[j * p + j] * r[j * p + j] / norm[j] } else { empty }
+        if own < share || own.is_nan() { share = own }
+        if share.is_nan() { return share }
+    }
+    share
+}
+
+/// Buffers of one task.
+struct Bench { count: Vec<f64>, a: Vec<f64>, b: Vec<f64>, l: Vec<f64>, r: Vec<f64>, s: Vec<f64>, x: Vec<f64>, z: Vec<f64>, c: Vec<f64>, c2: Vec<f64>, total: Vec<f64>, st: Vec<f64>, st2: Vec<f64>, same: Vec<f64>, mean: Vec<f64>, scale: Vec<f64> }
+
+fn bench(g: Fit) -> Bench {
+    let pp = g.p * g.p
+    let pm = g.p * g.m
+    let dm = g.d * g.m
+    Bench {
+        count: Vec.filled(g.n, 0.0), a: Vec.filled(ROWS * g.p, 0.0), b: Vec.filled(ROWS * g.m, 0.0),
+        l: Vec.filled(pp, 0.0), r: Vec.filled(pp, 0.0), s: Vec.filled(pp, 0.0), x: Vec.filled(pp, 0.0),
+        z: Vec.filled(pm, 0.0), c: Vec.filled(pm, 0.0), c2: Vec.filled(pm, 0.0),
+        total: Vec.filled(g.m, 0.0), st: Vec.filled(dm, 0.0), st2: Vec.filled(dm, 0.0), same: Vec.filled(g.m, 0.0),
+        mean: Vec.filled(g.m, 0.0), scale: Vec.filled(g.m, 0.0),
+    }
+}
+
+/// `to = scale * from`
+@inline
+fn copy_scaled(from: [f64], scale: f64, mut to: [f64]) {
+    for i in 0..to.len() { to[i] = scale * from[i] }
+}
+
+/// Loads the next [[ROWS]] drawn rows from row `at` on into `w.a` and `w.b`, each scaled by the root of
+/// its count, the outputs without `w.mean`, and returns how many it found and where to go on.
+fn load_rows(q: [f64], y: [f64], g: Fit, at: u64, mut w: Bench) -> (u64, u64) {
+    let k: u64 = 0
+    let i = at
+    while i < g.n && k < ROWS {
+        // A row that was not drawn must not enter, not even as 0 * NaN.
+        if w.count[i] > 0.0 {
+            let s = w.count[i].sqrt()
+            copy_scaled(q[i * g.p..(i + 1) * g.p], s, mut w.a[k * g.p..(k + 1) * g.p])
+            for j in 0..g.m { w.b[k * g.m + j] = s * (y[i * g.m + j] * w.scale[j] - w.mean[j]) }
+            k += 1
+        }
+        i += 1
+    }
+    (k, i)
+}
+
+/// Fills `w.count`, `w.scale`, `w.mean` with the mean of each scaled output in the resample, and `w.same`
+/// with 1 for each output that has one value in the whole resample.
+fn count_rows(y: [f64], rows: [i32], g: Fit, mut w: Bench) {
+    fill(mut w.count.view_of_mut(), 0.0)
+    fill(mut w.same.view_of_mut(), 1.0)
+    fill(mut w.mean.view_of_mut(), 0.0)
+    fill(mut w.scale.view_of_mut(), 0.0)
+    let first = rows[0].to_u64() * g.m
+    for r in rows { w.count[r.to_u64()] += 1.0 }
+    for i in 0..g.n {
+        if w.count[i] == 0.0 { continue }
+        for j in 0..g.m {
+            let v = y[i * g.m + j]
+            if v != y[first + j] { w.same[j] = 0.0 }
+            if v.is_finite() && v.abs() > w.scale[j] { w.scale[j] = v.abs() }
+        }
+    }
+    for j in 0..g.m { w.scale[j] = if w.scale[j] > VERY_LARGE { SCALE_DOWN } else { 1.0 } }
+    for i in 0..g.n {
+        if w.count[i] == 0.0 { continue }
+        let share = w.count[i] / g.n.to_f64()
+        for j in 0..g.m { w.mean[j] += share * (y[i * g.m + j] * w.scale[j]) }
+    }
+}
+
+/// Fills `w.l` with the lower triangle of `G` and `w.z` with `Q' diag(count) (Y - mean)`.
+fn cross_products(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
+    fill(mut w.l.view_of_mut(), 0.0)
+    fill(mut w.z.view_of_mut(), 0.0)
+    let (p, m) = (g.p, g.m)
+    let at: u64 = 0
+    while at < g.n {
+        let (k, next) = load_rows(q, y, g, at, mut w)
+        at = next
+        if k == 0 { continue }
+        gram(TRANS, p, k, 1.0, w.a, p, 1.0, mut w.l.view_of_mut(), p)
+        multiply(TRANS, NO_TRANS, p, m, k, 1.0, w.a, p, w.b, m, 1.0, mut w.z.view_of_mut(), m)
+    }
+}
+
+/// `z += L^-1 Q' diag(count) (Y - mean - Q L^-T z)`
+fn refine(q: [f64], y: [f64], g: Fit, mut w: Bench) needs { Cblas } {
+    let (p, m) = (g.p, g.m)
+    copy(w.z, mut w.c.view_of_mut())
+    solve(LOWER, TRANS, w.l, g.p, mut w.c.view_of_mut(), g.m)
+    fill(mut w.c2.view_of_mut(), 0.0)
+    let at: u64 = 0
+    while at < g.n {
+        let (k, next) = load_rows(q, y, g, at, mut w)
+        at = next
+        if k == 0 { continue }
+        multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.a, p, w.c, m, 1.0, mut w.b.view_of_mut(), m)
+        multiply(TRANS, NO_TRANS, p, m, k, 1.0, w.a, p, w.b, m, 1.0, mut w.c2.view_of_mut(), m)
+    }
+    solve(LOWER, NO_TRANS, w.l, g.p, mut w.c2.view_of_mut(), g.m)
+    for i in 0..w.z.len() { w.z[i] += w.c2[i] }
+}
+
+/// `1 / (|L^-1|_1 |L^-1|_inf)`, which is at most the smallest eigenvalue of `G`. The pivots of `L` do
+/// not show a small one. Overwrites `w.x`.
+fn margin(p: u64, mut w: Bench) -> f64 needs { Cblas } {
+    identity(p, mut w.x.view_of_mut())
+    solve(LOWER, NO_TRANS, w.l, p, mut w.x.view_of_mut(), p)
+    let columns: Vec<f64> = Vec.filled(p, 0.0)
+    let widest: f64 = 0.0
+    for i in 0..p {
+        let across: f64 = 0.0
+        for j in 0..i + 1 {
+            let v = w.x[i * p + j].abs()
+            across += v
+            columns[j] += v
+        }
+        widest = std.f64.maximum(widest, across)
+    }
+    let tallest: f64 = 0.0
+    for v in columns { tallest = std.f64.maximum(tallest, v) }
+    1.0 / (widest * tallest)
+}
+
+fn identity(p: u64, mut x: [f64]) {
+    x.fill(0.0)
+    for i in 0..p { x[i * p + i] = 1.0 }
+}
+
+/// Fills `w.c` with the coefficients for ridge `lam`, and `w.x` with the factor of `I + lam S`.
+fn coefficients(g: Fit, lam: f64, mut w: Bench) -> bool needs { Cblas } {
+    copy_scaled(w.s, lam, mut w.x.view_of_mut())
+    for i in 0..g.p { w.x[i * g.p + i] += 1.0 }
+    if !cholesky(mut w.x.view_of_mut(), g.p) { return false }
+    copy(w.z, mut w.c.view_of_mut())
+    solve(LOWER, NO_TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
+    solve(LOWER, TRANS, w.x, g.p, mut w.c.view_of_mut(), g.m)
+    solve(UPPER, NO_TRANS, w.r, g.p, mut w.c.view_of_mut(), g.m)
+    true
+}
+
+/// `to -= by * from`
+@inline
+fn take(from: [f64], by: f64, mut to: [f64]) {
+    for i in 0..to.len() { to[i] -= by * from[i] }
+}
+
+/// `to += from`
+@inline
+fn add_row(from: [f64], mut to: [f64]) {
+    for i in 0..to.len() { to[i] += from[i] }
+}
+
+/// Squares the coefficients into `w.c2`, sums them without the constant term into `w.total` and, per
+/// input, over the terms that hold the input into `w.st`, `(d, m)`.
+fn partial_variances(active: [u8], g: Fit, mut w: Bench) {
+    for i in 0..w.c.len() { w.c2[i] = w.c[i] * w.c[i] }
+    fill(mut w.total.view_of_mut(), 0.0)
+    fill(mut w.st.view_of_mut(), 0.0)
+    for k in 1..g.p {
+        let own = w.c2.view_of()[k * g.m..(k + 1) * g.m]
+        add_row(own, mut w.total.view_of_mut())
+        for j in 0..g.d {
+            if active[k * g.d + j] != 0 { add_row(own, mut w.st[j * g.m..(j + 1) * g.m]) }
+        }
+    }
+}
+
+/// The largest difference between the total indices in `w.st2` and those of the partial variances.
+fn largest_move(g: Fit, w: Bench) -> f64 {
+    let ratio: f64 = 0.0
+    for i in 0..w.st.len() {
+        let moved = (w.st2[i] - w.st[i] / w.total[i % g.m]).abs()
+        if w.same[i % g.m] == 0.0 && moved.is_finite() && moved > ratio { ratio = moved }
+    }
+    ratio
+}
+
+/// Writes S1, ST and the Shapley effects, which split the variance of each term equally between its
+/// inputs, each `(m, d)`. With `g.pairs`, S2 `(m, d, d)` follows, whose diagonal is NaN.
+fn write_indices(active: [u8], g: Fit, w: Bench, mut out: [f64]) {
+    let md = g.m * g.d
+    let (sh, s2) = (2 * md, 3 * md)
+    out.fill(0.0)
+    for i in 0..g.m {
+        for j in 0..g.d { out[md + i * g.d + j] = w.st[j * g.m + i] }
+    }
+    for k in 1..g.p {
+        let held: u64 = 0
+        let low: u64 = 0
+        let high: u64 = 0
+        for j in 0..g.d {
+            if active[k * g.d + j] != 0 {
+                if held == 0 { low = j }
+                high = j
+                held += 1
+            }
+        }
+        for j in 0..g.d {
+            if active[k * g.d + j] != 0 {
+                for i in 0..g.m { out[sh + i * g.d + j] += w.c2[k * g.m + i] / held.to_f64() }
+            }
+        }
+        if held == 1 { for i in 0..g.m { out[i * g.d + low] += w.c2[k * g.m + i] } }
+        if held == 2 && g.pairs {
+            for i in 0..g.m {
+                out[s2 + (i * g.d + low) * g.d + high] += w.c2[k * g.m + i]
+                out[s2 + (i * g.d + high) * g.d + low] += w.c2[k * g.m + i]
+            }
+        }
+    }
+    for i in 0..g.m {
+        // A total that is infinite, or below the normal numbers, has lost its digits.
+        let usable = w.same[i] != 1.0 && w.total[i] >= std.f64.MIN_POSITIVE && w.total[i] < std.f64.INFINITY
+        let inv = if usable { 1.0 / w.total[i] } else { std.f64.NAN }
+        for j in 0..g.d {
+            out[i * g.d + j] *= inv
+            out[md + i * g.d + j] *= inv
+            out[sh + i * g.d + j] *= inv
+            if g.pairs {
+                for k in 0..g.d { out[s2 + (i * g.d + j) * g.d + k] *= inv }
+                out[s2 + (i * g.d + j) * g.d + j] = std.f64.NAN
+            }
+        }
+    }
+}
+
+/// One resample. `out` gets the indices of [[write_indices]], the pivot share, the ridge ratio and the margin. Returns early,
+/// with `out` still NaN, when this form of the fit cannot be trusted.
+fn refit(q: [f64], r0: [f64], y: [f64], rows: [i32], active: [u8], g: Fit, mut w: Bench, mut out: [f64]) needs { Cblas } {
+    let p = g.p
+    let last = out.len()
+    out.fill(std.f64.NAN)
+    count_rows(y, rows, g, mut w)
+    cross_products(q, y, g, mut w)
+    if !cholesky(mut w.l.view_of_mut(), p) { return }
+    let safe = margin(p, mut w)
+    solve(LOWER, NO_TRANS, w.l, p, mut w.z.view_of_mut(), g.m)
+    if safe < REFINE_BELOW { refine(q, y, g, mut w) }
+    copy(r0, mut w.r.view_of_mut())
+    lift(w.l, mut w.r.view_of_mut(), p)
+    // The rounding error of `L` is multiplied by the size of the outputs, so they had their mean removed.
+    // It comes back without that error: term 0 is 1, so `Y = mean` has the right-hand side `mean R[:, 0]`.
+    for j in 0..g.m { w.z[j] += w.mean[j] * w.r[0] }
+
+    let (lam, share) = ridge_of(g.ridge, w.r, p)
+
+    // S = X X' with X = R^-T.
+    identity(p, mut w.x.view_of_mut())
+    solve(UPPER, TRANS, w.r, p, mut w.x.view_of_mut(), p)
+    gram(NO_TRANS, p, p, 1.0, w.x, p, 0.0, mut w.s.view_of_mut(), p)
+    let trace: f64 = 0.0
+    for i in 0..p { trace += w.s[i * p + i] }
+    // The eigenvalues of S lie between 1 / |R|^2 and its trace.
+    let largest = 1.0 + 2.0 * lam * trace
+    let smallest = 1.0 + 2.0 * lam / sum_squares(w.r, 0.0)
+    if !(largest <= RIDGE_LIMIT * smallest) { return }
+
+    // The doubled ridge first, so that the buffers end with the fit itself.
+    if !coefficients(g, 2.0 * lam, mut w) { return }
+    partial_variances(active, g, mut w)
+    for i in 0..w.st.len() { w.st2[i] = w.st[i] / w.total[i % g.m] }
+    if !coefficients(g, lam, mut w) { return }
+    partial_variances(active, g, mut w)
+    let ratio = largest_move(g, w)
+    write_indices(active, g, w, mut out[0..last - 3])
+    if share.is_nan() {
+        lift(w.x, mut w.r.view_of_mut(), p)
+        share = pivot_share(w.r, p, std.f64.NAN)
+    }
+    out[last - 3] = share
+    out[last - 2] = ratio
+    out[last - 1] = safe
+}
+
+/// Refits every resample. `q` is `(n, p)`, `r0` `(p, p)`, `y` `(n, m)`, `rows` `(r, n)` and `active`
+/// `(p, d)`, 1 where the term holds the input. Term 0 is the constant. `ridge` is NaN for the default.
+/// `out` is `(r, m (3 d + d^2) + 3)`: the indices of [[write_indices]], the pivot share, the ridge ratio
+/// and the [[margin]]. It is `(r, 3 m d + 3)` when `pairs` is 0. The caller has to refit by QR where the margin is too small, or all of them are
+/// NaN. Returns 0, or 1 when a size does not match.
+@export("gsa_pce")
+pub fn pce(y: [f64], q: [f64], r0: [f64], rows: [i32], active: [u8], n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: f64, mut out: [f64]) -> i32 {
+    let g = Fit { n, p, m, d, ridge, pairs: pairs != 0 }
+    let len = m * (if pairs != 0 { 3 * d + d * d } else { 3 * d }) + 3
+    if n == 0 || p == 0 || m == 0 || d == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
+    if q.len() != n * p || r0.len() != p * p || y.len() != n * m || active.len() != p * d || out.len() != rows.len() / n * len { return 1 }
+    // A few resamples per task reuse one set of buffers.
+    let per = std.num.clamp(rows.len() / n / 64, 1, 16)
+    provide { std.tasks.PoolTasks, Cblas } {
+        std.tasks.par_for_chunks_mut(mut out, per * len, |t: u64, mut part: [f64]| -> () {
+            let w = bench(g)
+            for i in 0..part.len() / len {
+                let r = t * per + i
+                refit(q, r0, y, rows[r * n..(r + 1) * n], active, g, mut w, mut part[i * len..(i + 1) * len])
+            }
+        })
+    }
+    0
+}

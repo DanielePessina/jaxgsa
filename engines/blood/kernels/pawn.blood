@@ -1,0 +1,167 @@
+/// The PAWN kernel: the largest gap between the distribution of the output and its distribution in each
+/// class of each input, on the sample and on resamples of its rows.
+///
+/// The rows are sorted by output once. A resample is then one pass over that order, each row counted as
+/// often as it was drawn. Between two points of a class the overall distribution only rises, so the
+/// largest gap of a class is next to one of its own points, and no other place needs a look.
+namespace gsablood
+
+/// Statistics over the classes, as the Python side passes them. Any other number is the mean.
+const MEDIAN: u64 = 0
+const LARGEST: u64 = 1
+/// Most output slices whose sorted rows are in memory at a time, and most class numbers they may hold
+/// together: 2^27, or 512 MiB.
+const SLICES: u64 = 32
+const HELD: u64 = 134217728
+/// From this many resamples on, each core takes whole resamples; below it, output slices.
+const RESAMPLES: u64 = 4
+
+/// The rows in ascending order of one output, NaN last.
+struct Ladder {
+    rows: Vec<u64>
+    /// The class of each of these rows for each input, `(d, n)`.
+    class: Vec<i32>
+    /// Where each group of equal outputs ends; empty when no two outputs are equal.
+    ends: Vec<u64>
+}
+
+fn ladder_of(y: [f64], class: [i32], d: u64) -> Ladder {
+    let n = y.len()
+    let rows: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let before: f64 = std.f64.NAN
+    for (v, i) in sorted_places(y) {
+        if rows.len() > 0 && v != before { ends.push(rows.len()) }
+        rows.push(i)
+        before = v
+    }
+    ends.push(n)
+    if ends.len() == n { ends = [] }
+    let own: Vec<i32> = Vec.filled(d * n, 0)
+    for k in 0..d { for j in 0..n { own[k * n + j] = class[k * n + rows[j]] } }
+    Ladder { rows, class: own, ends }
+}
+
+/// A resample: how often it holds each row, and the rows it holds of each class, `(d, classes + 1)`.
+struct Draw { counts: Vec<i32>, sizes: Vec<i64> }
+
+fn draw_of(rows: [i32], class: [i32], d: u64, classes: u64) -> Draw {
+    let n = rows.len()
+    let wide = classes + 1
+    let counts: Vec<i32> = Vec.filled(n, 0)
+    for i in rows { counts[i.to_u64()] += 1 }
+    let sizes: Vec<i64> = Vec.filled(d * wide, 0)
+    for k in 0..d { for i in 0..n { sizes[k * wide + class[k * n + i].to_u64()] += counts[i].to_i64() } }
+    Draw { counts, sizes }
+}
+
+/// The largest gap of every class of one input, times `n` and the size of the class.
+///
+/// `counts` and `class` are in the order of the output. With `at` rows so far, `below` of them in the
+/// class, the gap is `|at size - below n|`, an exact integer.
+fn gaps(counts: [i64], class: [i32], ends: [u64], sizes: [i64], mut below: [i64], mut out: [i64]) {
+    let n = counts.len().to_i64()
+    below.fill(0)
+    out.fill(0)
+    let at: i64 = 0
+    if ends.len() == 0 {
+        // A row that was not drawn changes nothing, and a look at it does no harm.
+        for j in 0..counts.len() {
+            let c = class[j].to_u64()
+            let (size, count) = (sizes[c], counts[j])
+            let gap = at * size - below[c] * n
+            let after = gap + count * (size - n)
+            out[c] = std.num.max(out[c], std.num.max(gap.abs(), after.abs()))
+            below[c] += count
+            at += count
+        }
+        return
+    }
+    let start: u64 = 0
+    for stop in ends {
+        for j in start..stop {
+            let c = class[j].to_u64()
+            out[c] = std.num.max(out[c], (at * sizes[c] - below[c] * n).abs())
+        }
+        for j in start..stop {
+            below[class[j].to_u64()] += counts[j]
+            at += counts[j]
+        }
+        for j in start..stop {
+            let c = class[j].to_u64()
+            out[c] = std.num.max(out[c], (at * sizes[c] - below[c] * n).abs())
+        }
+        start = stop
+    }
+}
+
+/// The statistic of the values in `x`, which it may reorder. NaN when there are none.
+fn summary(mut x: Vec<f64>, statistic: u64) -> f64 {
+    if x.len() == 0 { return std.f64.NAN }
+    if statistic == MEDIAN {
+        std.slice.sort_f64(mut x.view_of_mut())
+        let half = x.len() / 2
+        return if x.len() % 2 == 1 { x[half] } else { 0.5 * (x[half - 1] + x[half]) }
+    }
+    if statistic == LARGEST {
+        let most: f64 = 0.0
+        for v in x { most = std.f64.max(most, v) }
+        return most
+    }
+    sum_of(x) / x.len().to_f64()
+}
+
+/// The PAWN index of every input for one output and one resample.
+fn pawn_indices(l: Ladder, r: Draw, wide: u64, statistic: u64, mut out: [f64]) {
+    let n = l.rows.len()
+    let counts: Vec<i64> = Vec.filled(n, 0)
+    for j in 0..n { counts[j] = r.counts[l.rows[j]].to_i64() }
+    let (below, most): (Vec<i64>, Vec<i64>) = (Vec.filled(wide, 0), Vec.filled(wide, 0))
+    let valid: Vec<f64> = []
+    for k in 0..out.len() {
+        let sizes = r.sizes.view_of()[k * wide..(k + 1) * wide]
+        gaps(counts, l.class.view_of()[k * n..(k + 1) * n], l.ends, sizes, mut below.view_of_mut(), mut most.view_of_mut())
+        valid.clear()
+        // The last class holds the rows that belong to none.
+        for c in 0..wide - 1 { if sizes[c] >= 2 { valid.push(most[c].to_f64() / (n.to_i64() * sizes[c]).to_f64()) } }
+        out[k] = summary(mut valid, statistic)
+    }
+}
+
+/// `y` is `(s, n)`. `class`, `(d, n)`, holds the class of each row for each input, from 0 to `classes`,
+/// where `classes` stands for none. `rows`, `(r, n)`, holds the rows of each resample. `out`,
+/// `(r, s, d)`, receives the statistic over the classes with two rows or more, NaN when there are none.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_pawn")
+pub fn pawn(y: [f64], class: [i32], rows: [i32], n: u64, classes: u64, statistic: u64, mut out: [f64]) -> i32 {
+    if n == 0 || class.len() == 0 || y.len() % n != 0 || class.len() % n != 0 || rows.len() % n != 0 { return 1 }
+    let (s, d, r) = (y.len() / n, class.len() / n, rows.len() / n)
+    if out.len() != r * s * d { return 1 }
+    let wide = classes + 1
+    provide { std.tasks.PoolTasks } {
+        let many = std.num.min(std.num.max(HELD / class.len(), 1), SLICES)
+        let first: u64 = 0
+        while first < s {
+            let slices = numbers(first, std.num.min(first + many, s))
+            let ladders = std.tasks.par_map_dynamic(slices, 1, |t: u64| -> Ladder { ladder_of(y[t * n..(t + 1) * n], class, d) })
+            let some = slices.len()
+            let part: Vec<f64> = Vec.filled(r * some * d, 0.0)
+            if r >= RESAMPLES {
+                std.tasks.par_for_chunks_mut(mut part.view_of_mut(), some * d, |at: u64, mut own: [f64]| -> () {
+                    let drawn = draw_of(rows[at * n..(at + 1) * n], class, d, classes)
+                    for t in 0..some { pawn_indices(ladders[t], drawn, wide, statistic, mut own[t * d..(t + 1) * d]) }
+                })
+            } else {
+                for at in 0..r {
+                    let drawn = draw_of(rows[at * n..(at + 1) * n], class, d, classes)
+                    std.tasks.par_for_chunks_mut(mut part[at * some * d..(at + 1) * some * d], d, |t: u64, mut own: [f64]| -> () {
+                        pawn_indices(ladders[t], drawn, wide, statistic, mut own)
+                    })
+                }
+            }
+            for at in 0..r { for k in 0..some * d { out[(at * s + first) * d + k] = part[at * some * d + k] } }
+            first += many
+        }
+    }
+    0
+}

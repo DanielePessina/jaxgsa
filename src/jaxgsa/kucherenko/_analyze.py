@@ -56,6 +56,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws, resample_counts
@@ -513,6 +514,9 @@ def _bootstrap_closed(
     return out
 
 
+# Output columns that share one matrix product with the bootstrap weights.
+_PRODUCT_COLUMNS = 64
+
 # A one-pass resample variance or covariance, ``mean(ab) - mean(a) mean(b)``,
 # loses digits when the products are large against the variance. It is used
 # where no squared output is above this many resample variances. Its error is
@@ -586,10 +590,43 @@ def _bootstrap_moments(
         safe = _safe_variance(var, constant)
     cols = slice(None) if one_pass.all() else np.flatnonzero(one_pass)
     a, m_a, safe_cols = g_a[:, cols], m_a[:, cols], safe[:, cols]
-    for m in range(f_blocks.shape[0]):
-        b = f_blocks[m][:, cols] - shift[cols]
-        closed[:, m, cols] = (W @ (a * b) - m_a * (W @ b)) / safe_cols
+    for blocks in _block_groups(f_blocks.shape[0], a.shape[1]):
+        b = f_blocks[blocks][:, :, cols] - shift[cols]
+        moment = _weigh_blocks(W, a * b) - m_a[:, None] * _weigh_blocks(W, b)
+        closed[:, blocks, cols] = moment / safe_cols[:, None]
     return safe, closed
+
+
+def _block_groups(n_blocks: int, n_slices: int) -> list[slice]:
+    """Split the blocks into groups of about ``_PRODUCT_COLUMNS`` output columns.
+
+    Args:
+        n_blocks: Number of blocks ``M``.
+        n_slices: Output columns per block.
+
+    Returns:
+        Consecutive slices of the block axis, at least one block each.
+    """
+    step = max(1, _PRODUCT_COLUMNS // max(n_slices, 1))
+    return [slice(start, min(start + step, n_blocks)) for start in range(0, n_blocks, step)]
+
+
+def _weigh_blocks(W: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """Apply the weights to several blocks with one matrix product.
+
+    A product with one column reads all of ``W`` for it. Side by side, the
+    columns share one read.
+
+    Args:
+        W: Count weights, shape ``(r, N)``.
+        values: Block values, shape ``(m, N, S)``.
+
+    Returns:
+        Weighted sums, shape ``(r, m, S)``.
+    """
+    m, n, n_slices = values.shape
+    columns = values.transpose(1, 0, 2).reshape(n, m * n_slices)
+    return (W @ columns).reshape(W.shape[0], m, n_slices)
 
 
 def _bootstrap_jansen(
@@ -601,8 +638,9 @@ def _bootstrap_jansen(
     :func:`_bootstrap_closed`; the result has shape ``(R, M, S)``.
     """
     out = np.empty((W.shape[0], f_blocks.shape[0], f_a.shape[1]))
-    for m in range(f_blocks.shape[0]):
-        out[:, m] = 0.5 * (W @ (f_a - f_blocks[m]) ** 2) / safe_variance
+    for blocks in _block_groups(f_blocks.shape[0], f_a.shape[1]):
+        squares = (f_a - f_blocks[blocks]) ** 2
+        out[:, blocks] = 0.5 * _weigh_blocks(W, squares) / safe_variance[:, None]
     return out
 
 
@@ -844,6 +882,13 @@ def analyze(
     # promoted copy it holds (ctx.Y3, a full copy of Y for rank 1 or 2) does
     # not stay alive through the estimators.
     Y_blocks = np.asarray(ctx.Y).reshape(n_blocks, N, n_slices)
+    # The estimators square float64 values, so only huge float64 outputs need a
+    # scale. The indices do not depend on it. The variance is scaled back below.
+    y_scale = np.ones(n_slices)
+    if ctx.Y.dtype == jnp.float64:
+        y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
+        if (y_scale != 1).any():
+            Y_blocks = Y_blocks * y_scale
     del ctx
     n_kept = int(keep.sum())
 
@@ -921,6 +966,10 @@ def analyze(
     first_est, second_est, variance = (
         np.concatenate([part[i] for part in parts], axis=-1) for i in range(3)
     )
+    # Two steps: the square of the scale underflows. A variance that does not fit
+    # the dtype is infinite.
+    with np.errstate(over="ignore"):
+        variance = variance / y_scale / y_scale
     # (M, S) estimates: a flagged slice is NaN in every index, as warned.
     first_est = np.where(zero_slices, np.nan, first_est)
     second_est = np.where(zero_slices, np.nan, second_est)

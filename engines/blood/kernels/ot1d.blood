@@ -1,0 +1,268 @@
+/// Optimal transport between the distribution of each output and its distribution in each class of each
+/// input, in one dimension, where the best plan joins equal quantiles.
+///
+/// Each output is sorted once. A resample is then one pass over that order, each row counted as often as
+/// it was drawn, and the members of a class come up in ascending order without a sort of their own.
+///
+/// The k-th smallest of the `c` members of a class holds the mass between the quantiles `k / c` and
+/// `(k + 1) / c`. Over this slot the cost is the variance of the sample's quantiles plus the squared gap
+/// between their mean and the member. Only the gap depends on the class, not only on its size.
+namespace gsablood
+
+/// `n` rows, `d` inputs, `m` classes and `wide` places per class.
+@derive(Copy)
+struct Split { n: u64, d: u64, m: u64, wide: u64 }
+
+/// Resamples that are in memory at a time.
+const BATCH: u64 = 32
+
+/// One output with a mean of zero: its values in ascending order, and the row of each.
+struct Sorted { value: Vec<f64>, row: Vec<u64>, finite: bool }
+
+fn sorted_output(y: [f64]) -> Sorted {
+    let n = y.len()
+    let mean = sum_of(y) / n.to_f64()
+    let finite = true
+    for v in y { if !v.is_finite() { finite = false } }
+    let value: Vec<f64> = []
+    let row: Vec<u64> = []
+    for (v, i) in sorted_places(y) {
+        value.push(v - mean)
+        row.push(i)
+    }
+    Sorted { value, row, finite }
+}
+
+/// A resample. The copies of row `i` have the places `start[i]..start[i + 1]`, and `class`, `(n, d)`,
+/// holds the class of each place for each input.
+struct Resample {
+    start: Vec<u64>
+    class: Vec<i32>
+    /// The size of each class, `(d, m)`, the different sizes, and the position of each class's size
+    /// among them, `(d, m)`.
+    size: Vec<u64>
+    sizes: Vec<u64>
+    kind: Vec<u64>
+    /// Whether the classes of every input hold each drawn row as often as it was drawn.
+    ok: bool
+}
+
+/// `members`, `(d, m, wide)`, holds the rows of each class and `counts`, `(d, m)`, how many there are.
+fn resample_of(rows: [i32], members: [i32], counts: [i32], g: Split) -> Resample {
+    let start: Vec<u64> = Vec.filled(g.n + 1, 0)
+    for i in rows { start[i.to_u64() + 1] += 1 }
+    for i in 0..g.n { start[i + 1] += start[i] }
+    let class: Vec<i32> = Vec.filled(g.d * g.n, 0)
+    let size_of: Vec<u64> = Vec.filled(g.d * g.m, 0)
+    let sizes: Vec<u64> = []
+    let kind: Vec<u64> = Vec.filled(g.d * g.m, 0)
+    let next: Vec<u64> = Vec.filled(g.n, 0)
+    let ok = true
+    for j in 0..g.d {
+        for i in 0..g.n { next[i] = start[i] }
+        for c in 0..g.m {
+            let size = counts[j * g.m + c].to_u64()
+            size_of[j * g.m + c] = size
+            if size == 0 { continue }
+            let known: u64 = 0
+            while known < sizes.len() && sizes[known] != size { known += 1 }
+            if known == sizes.len() { sizes.push(size) }
+            kind[j * g.m + c] = known
+            let from = (j * g.m + c) * g.wide
+            for i in members[from..from + size] {
+                let own = i.to_u64()
+                if own >= g.n || next[own] == start[own + 1] {
+                    ok = false
+                    continue
+                }
+                class[next[own] * g.d + j] = c.to_i32()
+                next[own] += 1
+            }
+        }
+        for i in 0..g.n { if next[i] != start[i + 1] { ok = false } }
+    }
+    Resample { start, class, size: size_of, sizes, kind, ok }
+}
+
+/// Buffers of one task.
+struct OtRoom {
+    /// The resampled output in ascending order, and the place of each value.
+    value: Vec<f64>
+    place: Vec<u64>
+    /// The means of the slots, one class size after the other, and per size its first slot and the cost
+    /// inside its slots.
+    centre: Vec<f64>
+    first: Vec<u64>
+    spread: Vec<f64>
+    /// The members of the classes, `(d, n)`, and per input and class the place of the next one.
+    member: Vec<f64>
+    next: Vec<u64>
+}
+
+fn ot_room(g: Split) -> OtRoom {
+    OtRoom {
+        value: Vec.filled(g.n, 0.0), place: Vec.filled(g.n, 0), centre: [], first: [], spread: [],
+        member: Vec.filled(g.d * g.n, 0.0), next: Vec.filled(g.d * g.m, 0),
+    }
+}
+
+/// Fills `centre` with the mean of the sorted sample `x` over each of its `centre.len()` equal slots, and
+/// returns the cost of joining every slot to its own mean.
+fn slot_means(x: [f64], mut centre: [f64]) -> f64 {
+    let (n, c) = (x.len(), centre.len())
+    let total: f64 = 0.0
+    for k in 0..c {
+        // Lengths are in units of 1 / (n c): a value of the sample has length c, and a slot has n.
+        let (from, to) = (k * n, (k + 1) * n)
+        let (first, stop) = (from / c, (to + c - 1) / c)
+        // Sums of the distance to the first value keep the digits of a narrow slot.
+        let origin = x[first]
+        let mean: f64 = 0.0
+        for i in first..stop {
+            let share = std.num.min((i + 1) * c, to) - std.num.max(i * c, from)
+            mean += share.to_f64() * (x[i] - origin)
+        }
+        centre[k] = origin + mean / n.to_f64()
+        for i in first..stop {
+            let share = std.num.min((i + 1) * c, to) - std.num.max(i * c, from)
+            let e = x[i] - centre[k]
+            total += share.to_f64() * e * e
+        }
+    }
+    total / (n * c).to_f64()
+}
+
+/// The sum of the squared differences of `x` and `y`.
+fn sum_gaps(x: [f64], y: [f64]) -> f64 {
+    let v = x.len() / 4 * 4
+    let t = std.simd.f64x4.splat(0.0)
+    let s: u64 = 0
+    while s < v {
+        let e = std.simd.f64x4.load_slice(x, s) - std.simd.f64x4.load_slice(y, s)
+        t = e.fma(e, t)
+        s += 4
+    }
+    let total = std.simd.f64x4.reduce_add(t)
+    while s < x.len() {
+        total += (x[s] - y[s]) * (x[s] - y[s])
+        s += 1
+    }
+    total
+}
+
+/// Writes the total, the advective and the diffusive index of each input, each of length `d`, and then 1
+/// for a resample without variance, where they are zero. All are NaN for an output that is not finite.
+fn ot_indices(y: Sorted, r: Resample, g: Split, mut w: OtRoom, mut out: [f64]) {
+    out.fill(0.0)
+    if !y.finite {
+        fill(mut out[0..3 * g.d], std.f64.NAN)
+        out[3 * g.d] = 1.0
+        return
+    }
+    let at: u64 = 0
+    for j in 0..g.n {
+        let i = y.row[j]
+        for place in r.start[i]..r.start[i + 1] {
+            w.value[at] = y.value[j]
+            w.place[at] = place
+            at += 1
+        }
+    }
+    if w.value[0] == w.value[g.n - 1] {
+        out[3 * g.d] = 1.0
+        return
+    }
+    let n = g.n.to_f64()
+    let mean = sum_of(w.value) / n
+    // Twice the sample variance.
+    let scale = 2.0 * sum_squares(w.value, mean) / (n - 1.0)
+
+    // The slots of all class sizes, one size after the other.
+    let slots: u64 = 0
+    for c in r.sizes { slots += c }
+    while w.centre.len() < slots { w.centre.push(0.0) }
+    w.spread.clear()
+    w.first.clear()
+    let from: u64 = 0
+    for c in r.sizes {
+        w.first.push(from)
+        w.spread.push(slot_means(w.value, mut w.centre[from..from + c]))
+        from += c
+    }
+
+    // The members of every class in ascending order. The classes of one input lie one after the other.
+    for j in 0..g.d {
+        let at = j * g.n
+        for c in j * g.m..(j + 1) * g.m {
+            w.next[c] = at
+            at += r.size[c]
+        }
+    }
+    for i in 0..g.n {
+        let class = r.class.view_of()[w.place[i] * g.d..(w.place[i] + 1) * g.d]
+        for j in 0..g.d {
+            let c = j * g.m + class[j].to_u64()
+            w.member[w.next[c]] = w.value[i]
+            w.next[c] += 1
+        }
+    }
+    for j in 0..g.d {
+        let (total, advective, diffusive): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        for c in j * g.m..(j + 1) * g.m {
+            let size = r.size[c]
+            if size == 0 { continue }
+            let own = w.member.view_of()[w.next[c] - size..w.next[c]]
+            let kind = r.kind[c]
+            let cost = w.spread[kind] + sum_gaps(own, w.centre.view_of()[w.first[kind]..w.first[kind] + size]) / size.to_f64()
+            let shift = sum_of(own) / size.to_f64() - mean
+            let share = size.to_f64() / n
+            total += share * cost
+            advective += share * shift * shift
+            // Rounding can take the difference below zero.
+            diffusive += share * std.f64.max(cost - shift * shift, 0.0)
+        }
+        out[j] = total / scale
+        out[g.d + j] = advective / scale
+        out[2 * g.d + j] = diffusive / scale
+    }
+}
+
+/// `y` is `(s, n)`, with squares that neither overflow nor vanish. `rows`, `(r, n)`, holds the rows of
+/// each resample. `members`, `(r, d, m, wide)`, holds the rows of each class of each input and `counts`,
+/// `(r, d, m)`, how many there are; the classes of an input split the resample. `out`,
+/// `(r, s, 3 d + 1)`, receives what [[ot_indices]] writes. Returns 0, or 1 when a size does not match or
+/// the classes do not split a resample.
+@export("gsa_ot1d")
+pub fn ot1d(y: [f64], rows: [i32], members: [i32], counts: [i32], n: u64, d: u64, m: u64, mut out: [f64]) -> i32 {
+    if n < 2 || d == 0 || m == 0 || y.len() == 0 || y.len() % n != 0 || rows.len() % n != 0 || rows.len() == 0 { return 1 }
+    let (s, r) = (y.len() / n, rows.len() / n)
+    if counts.len() != r * d * m || members.len() % counts.len() != 0 || out.len() != r * s * (3 * d + 1) { return 1 }
+    let g = Split { n, d, m, wide: members.len() / counts.len() }
+    for i in rows { if i < 0 || i.to_u64() >= n { return 1 } }
+    for i in members { if i < 0 { return 1 } }
+    for c in counts { if c < 0 || c.to_u64() > g.wide { return 1 } }
+    let cell = 3 * d + 1
+    let (split, held) = (d * m, d * m * g.wide)
+    let first: u64 = 0
+    provide { std.tasks.PoolTasks } {
+        let sorted = std.tasks.par_map_dynamic(numbers(0, s), 1, |t: u64| -> Sorted { sorted_output(y[t * n..(t + 1) * n]) })
+        while first < r {
+            let batch = numbers(first, std.num.min(first + BATCH, r))
+            let draws = std.tasks.par_map_dynamic(batch, 1, |at: u64| -> Resample {
+                resample_of(rows[at * n..(at + 1) * n], members[at * held..(at + 1) * held], counts[at * split..(at + 1) * split], g)
+            })
+            for draw in draws { if !draw.ok { return 1 } }
+            let cells = batch.len() * s
+            let block = (cells + 63) / 64
+            std.tasks.par_for_chunks_mut(mut out[first * s * cell..(first * s + cells) * cell], block * cell, |b: u64, mut part: [f64]| -> () {
+                let w = ot_room(g)
+                for k in 0..part.len() / cell {
+                    let at = b * block + k
+                    ot_indices(sorted[at % s], draws[at / s], g, mut w, mut part[k * cell..(k + 1) * cell])
+                }
+            })
+            first += BATCH
+        }
+    }
+    0
+}

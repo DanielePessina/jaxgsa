@@ -11,7 +11,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from functools import lru_cache, partial
 from types import MappingProxyType
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -20,26 +20,25 @@ from jax import Array
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
-from jaxgsa._core.bootstrap import (
-    bootstrap_draws,
-    bootstrap_draws_host,
-    interval,
-    report_dropped_draws,
-)
+from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
+    Context,
     ScalarCheck,
     _user_stacklevel,
     at_least,
     bootstrap_checks,
     check_scalars,
     gates,
+    one_of,
     positive_int,
     prepare,
     require,
 )
-from jaxgsa._core.fit_quality import check_degenerate_inputs, warn_variance_fit
-from jaxgsa._core.invalid import InvalidReport, OnInvalid
+from jaxgsa._core.fit_quality import all_finite, check_degenerate_inputs, warn_variance_fit
+from jaxgsa._core.host import Columns, resolve_key
+from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
@@ -47,6 +46,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.precision import in_float64, is_traced, runs_on_cpu, x64_enabled
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.surrogate import _PredictPlan
 from jaxgsa._core.transforms import cdf_to_unit_interval
@@ -55,7 +55,7 @@ from jaxgsa._core.validation import (
     _centred_zero_variance_stats_of,
     _prepare_Y,
     _warn_zero_variance_slices,
-    as_key,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hdmr._engine import (
@@ -65,12 +65,20 @@ from jaxgsa.hdmr._engine import (
     _compute_f_crits,
 )
 from jaxgsa.hdmr._fit import (
+    DEFAULT_RIDGE,
     _fit_bytes_per_row,
     _fit_hdmr,
     _resolve_fit_widths,
     pair_solve_warning,
+    ridge_loss_warning,
 )
-from jaxgsa.hdmr._resample import build_basis, can_resample, refit
+from jaxgsa.hdmr._resample import (
+    build_basis,
+    can_resample,
+    first_order_bytes,
+    refit,
+    refit_first_order,
+)
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
 from jaxgsa.problem import Problem
 
@@ -78,6 +86,7 @@ from jaxgsa.problem import Problem
 # per-channel recursive analyze() calls. verbose is excluded:
 # the engine owns it.
 _IRREGULAR_KWARGS = (
+    "engine",
     "order",
     "max_iter",
     "n_intervals",
@@ -156,6 +165,18 @@ def _min_rows(D: int, order: int, n_intervals: int) -> int:
         The smallest row count for which the fit is computable.
     """
     return (n_intervals + 3) ** max(1, min(order, D)) + 1
+
+
+def _check_rows(N: int, D: int, order: int, n_intervals: int) -> None:
+    """Refuse a fit on fewer rows than :func:`_min_rows`."""
+    floor = _min_rows(D, order, n_intervals)
+    if N < floor:
+        raise ValueError(
+            f"jaxgsa.hdmr: N={N} rows is too few to fit order={min(order, D)} "
+            f"with n_intervals={n_intervals}. The largest term has "
+            f"{floor - 1} coefficients and the fit needs more rows than that "
+            f"(at least {floor}). Add rows, lower order, or lower n_intervals."
+        )
 
 
 def _fit_scalar_checks(max_iter: int, n_intervals: int, ridge: float) -> tuple[ScalarCheck, ...]:
@@ -298,6 +319,102 @@ def _get_hdmr_static_data(D: int, order: int, n_intervals: int) -> _HDMRStaticDa
         beta2=beta2,
         beta3=beta3,
     )
+
+
+def _fit_dtype(X: Array, Y: Array, order: int) -> np.dtype:
+    """Return the dtype a fit of this data runs in.
+
+    An order-2 fit of float32 data runs in float64 on the CPU. The pair system
+    is too ill-conditioned for a direct float32 solve, so a float32 fit uses
+    conjugate gradients and a larger ridge floor. Measured on the CPU at
+    D = 8, N = 2048 and 8192, with 1 to 100 outputs: the largest error in
+    ``S`` falls from between 4e-4 and 0.03 to below 1e-7. A bootstrap of 40
+    resamples is 4 to 20 times faster, because it can refit from Gram matrices
+    (:mod:`jaxgsa.hdmr._resample`). Without a bootstrap, one output takes 1.5
+    times as long and ten outputs take less time than in float32. Other
+    backends keep float32: nobody has measured them, and many GPUs are slow in
+    float64. A fit inside a JAX transform keeps float32 too, unless the caller
+    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`.
+
+    Args:
+        X: Input samples, shape ``(N, D)``.
+        Y: Model outputs.
+        order: Requested expansion order. It is clamped to ``D`` here.
+
+    Returns:
+        ``float64`` for the case above, else the promoted dtype of the data.
+    """
+    dtype = np.dtype(jnp.result_type(X, Y))
+    if dtype != np.float32 or min(order, X.shape[1]) < 2 or not runs_on_cpu(X, Y):
+        return dtype
+    return dtype if is_traced(X, Y) and not x64_enabled() else np.dtype(np.float64)
+
+
+def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
+    """Warn when the order-2 terms of a fit are solved in float32.
+
+    The public entry points call this, not the fit, so a bootstrap gives one
+    warning and not one per draw. Irregular outputs give one per output,
+    because each has its own fit. Under a JAX transform it runs once per
+    trace. It reads dtypes and shapes only, so tracers are fine.
+
+    Args:
+        method: Dotted public name of the caller, used in the message.
+        X: Input samples, shape ``(N, D)``.
+        Y: Model outputs.
+        order: Requested expansion order.
+    """
+    if min(order, X.shape[1]) < 2 or _fit_dtype(X, Y, order) != np.float32:
+        return
+    if runs_on_cpu(X, Y):
+        where = "inside a JAX transform (jit, vmap, jacfwd, ...) with jax_enable_x64 off"
+        remedy = "Turn on jax_enable_x64, or call it outside the transform"
+    else:
+        where = "on a device that is not a CPU"
+        remedy = (
+            "Pass float64 arrays"
+            if x64_enabled()
+            else "Turn on jax_enable_x64 and pass float64 arrays"
+        )
+        remedy += ", or run it on the CPU"
+    warnings.warn(
+        f"{method}: this order=2 fit runs in float32, because it runs {where}. Rounding "
+        "errors in the pair terms can make the indices and their gradients clearly wrong. When "
+        "the data fill a small part of the bounds, the indices can be useless, even infinite. "
+        f"{remedy}, to fit in float64. order=1 does not have this problem.",
+        stacklevel=_user_stacklevel() - 1,  # it counts for a helper of this function
+        category=JaxgsaWarning,
+    )
+
+
+def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals: int) -> None:
+    """Refuse a fit whose resamples the compiled kernel does not serve.
+
+    Args:
+        method: Name of the calling method, for the message.
+        X: Input samples, shape ``(N, D)``.
+        Y: Outputs, samples first, in the dtype of ``X``.
+        order: Requested expansion order.
+        n_intervals: B-spline intervals per dimension.
+
+    Raises:
+        ValueError: If the kernel does not serve the fit.
+    """
+    N, D = X.shape
+    if min(order, D) > 1 and not can_resample(
+        N,
+        D,
+        math.prod(Y.shape[1:]),
+        order=order,
+        n_intervals=n_intervals,
+        dtype=_fit_dtype(X, Y, order),
+    ):
+        raise ValueError(
+            f"{method}: engine='blood' does not support this fit. With order=2 it "
+            "needs a fit in float64, at least as many rows as pair coefficients "
+            "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
+            "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
+        )
 
 
 def _resolved_widths(
@@ -526,6 +643,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "blood"] = "jax",
 ) -> HDMRResult | IrregularResult:
     """Compute sensitivity indices via RS-HDMR (public entry point).
 
@@ -579,8 +697,20 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
+            code. ``"blood"`` runs the fit and the bootstrap in compiled CPU
+            kernels. The point values agree to within rounding. The two
+            engines draw different resamples for one key, so the intervals differ
+            by their sampling error. The kernels fit in float64, also for
+            float32 data, so a resample whose variance is too small for
+            float32 keeps its value. An order-2 fit needs the CPU, at least as many
+            rows as pair coefficients, and arrays that fit a quarter of the
+            memory budget. ``"blood"`` does not take ``batch_size`` or
+            ``slice_chunk_size``.
 
     Raises:
+        ImportError: If ``engine="blood"`` and this installation has no
+            compiled engine or it does not load.
         ValueError: If ``X`` or ``Y`` violates the shared shape contract, or
             ``problem`` has categorical parameters. The B-spline component
             functions need an orderable axis, which an unordered level code
@@ -594,8 +724,15 @@ def analyze(
             within rounding error: the fit cannot separate them and would
             split their effect in any proportion. :func:`_analyze_hdmr_core`
             raises for the remaining argument checks.
+
+    Warns:
+        JaxgsaWarning: If an ``order=2`` fit runs in float32, which happens on
+            a device that is not a CPU. See :func:`warn_float32_pairs`. Other
+            warnings report too few rows, a zero-variance output, a pair
+            solve that did not converge, a large ``ridge`` and correlated
+            inputs.
     """
-    key = as_key(key, "hdmr")
+    key = resolve_key(key, "hdmr", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -626,21 +763,44 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
             positive_int("batch_size", batch_size),
+            one_of("engine", engine, ("jax", "blood")),
+            require(
+                engine == "jax" or (batch_size is None and slice_chunk_size is None),
+                "engine='blood' does not support batch_size or slice_chunk_size; it fits all "
+                "rows and outputs at once",
+            ),
         ),
         # An invalid order is refused by the checks above; do not size its floor.
         min_kept=_min_rows(problem.n_params, order, n_intervals) if order in (1, 2) else 0,
         # hdmr warns below, with the variance its fit divides by.
         warn_zero_variance=False,
+        engine=engine,
     )
     # The same gate prepare() applies: no zero-variance scan under "skip".
     # Besides an exactly constant slice, the warning names a slice whose
     # two-pass variance is 0 though its values differ (a variance below the
     # smallest normal float, about 1e-38 in float32). The fit reports NaN
     # for both (see jaxgsa.hdmr._fit._get_finalize).
-    # The fit reuses the mask, so it is computed once.
+    # The fit reuses the mask, so it is computed once. It is computed in the
+    # dtype of the fit: a variance that underflows in float32 does not in float64.
     zero_stats = None
+    assert ctx.X is not None
+    fit_dtype = _fit_dtype(ctx.X, ctx.Y, order)
+    if ctx.blood is not None:
+        columns = ctx.columns
+        if columns is None or fit_dtype != ctx.Y.dtype:
+            columns = Columns.of(ctx.blood, ctx.Y.astype(fit_dtype))
+        zero_mask = columns.zero_variance(centred=True)
+        zero_stats = zero_mask, zero_mask.sum()
+    elif ctx.policy != "skip":
+        constant = ctx.constant_slices()
+        if constant is not None:
+            zero_stats = constant, constant.sum()
+        elif fit_dtype != jnp.result_type(ctx.X, ctx.Y):
+            zero_stats = in_float64(_centred_zero_variance_stats_of, ctx.Y)
+        else:
+            zero_stats = _centred_zero_variance_stats_of(ctx.Y)
     if ctx.policy != "skip":
-        zero_stats = _centred_zero_variance_stats_of(ctx.Y)
         _warn_zero_variance_slices(
             ctx.Y,
             output_names=problem.output_names,
@@ -648,14 +808,21 @@ def analyze(
             method=ctx.method,
             zero_stats=zero_stats,
         )
-    assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
+    if ctx.blood is None:
+        finite_inputs = all_finite(X)
+    else:
+        # The results have one dtype. The JAX fit promotes to the same one.
+        X, Y = (a.astype(jnp.result_type(X, Y, float), copy=False) for a in (X, Y))
+        check_blood_fit(ctx.method, X, Y, order=order, n_intervals=n_intervals)
+        finite_inputs = bool(Columns.of(ctx.blood, X).ok.all())
+    warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
     # proportion with no error. Skipped when non-finite rows were let through
     # (`on_invalid="propagate"`): the check reads the inputs and needs them
     # finite.
-    if bool(jnp.all(jnp.isfinite(X))):
+    if finite_inputs:
         check_degenerate_inputs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, problem.names)
     if X.shape[0] < _RELIABLE_ROWS:
         warnings.warn(
@@ -672,7 +839,7 @@ def analyze(
         static = _get_hdmr_static_data(problem.n_params, 2, n_intervals)
         _warn_large_order2(
             X.shape[0],
-            jnp.dtype(jnp.result_type(X.dtype, Y.dtype)).itemsize,
+            _fit_dtype(X, Y, order).itemsize,
             n1=static.n1,
             n2=static.n2,
             m1=static.m1,
@@ -680,7 +847,7 @@ def analyze(
         )
     t0 = _verbose.tic()
     result = _analyze_hdmr_core(
-        problem,
+        ctx,
         X,
         Y,
         order=order,
@@ -689,7 +856,6 @@ def analyze(
         ridge=ridge,
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
-        invalid=invalid,
         n_bootstrap=n_bootstrap,
         conf_level=conf_level,
         ci_method=ci_method,
@@ -704,7 +870,7 @@ def analyze(
     # routing through the core stays quiet and one analyze call speaks once.
     warn_variance_fit(
         "jaxgsa.hdmr",
-        jnp.sum(jnp.asarray(result.S), axis=-1),
+        ctx.xp.sum(ctx.xp.asarray(result.S), axis=-1),
         quantity="result.S.sum()",
         advice_low=(
             "Li et al. (2010, Eq. 24) require the per-term S values to sum to about 1 "
@@ -721,22 +887,24 @@ def analyze(
     if verbose:
         elapsed = _verbose.stop(t0, result.ST)
         _, T, K = ctx.Y3.shape
-        b, cs = _resolved_widths(
-            problem,
-            int(X.shape[0]),
-            T * K,
-            jnp.result_type(X.dtype, Y.dtype),
-            order=order,
-            n_intervals=n_intervals,
-            batch_size=batch_size,
-            slice_chunk_size=slice_chunk_size,
-        )
-        slice_origin = (
-            "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        )
-        batch_origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-        slice_note = f"slice_chunk_size: {cs} ({slice_origin})"
-        batch_note = f"batch_size: {b} ({batch_origin})"
+        notes = [f"order: {order}", "engine: blood"]
+        if engine == "jax":
+            b, cs = _resolved_widths(
+                problem,
+                int(X.shape[0]),
+                T * K,
+                _fit_dtype(X, Y, order),
+                order=order,
+                n_intervals=n_intervals,
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
+            )
+            resolved = "resolved from the memory budget"
+            notes = [
+                f"order: {order}",
+                f"slice_chunk_size: {cs} ({resolved if slice_chunk_size is None else 'user-set'})",
+                f"batch_size: {b} ({resolved if batch_size is None else 'user-set'})",
+            ]
         _verbose.analysis_summary(
             method="jaxgsa.hdmr.analyze",
             problem=problem,
@@ -745,7 +913,7 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("fit + estimator (includes compile on the first call)", elapsed)],
-            notes=[f"order: {order}", slice_note, batch_note],
+            notes=notes,
             index_name="ST",
             values=result.ST,
             conf=result.ST_conf,
@@ -779,25 +947,28 @@ class _HDMRCore(NamedTuple):
         c3: Parameter index triples, in term order.
         layout: Which rank the caller's ``Y`` had, for the squeeze back.
         pair_rel: Worst relative residual of the joint pair CG, or ``None``.
+        ridge_loss: Share of ``Var(Y)`` the ridge takes from each term, at
+            least, shape ``(T*K, n_terms)``, or ``None`` when not asked for.
     """
 
-    Sa: Array
-    Sb: Array
-    S: Array
-    ST: Array
-    select: Array
-    rmse: Array
-    explained_variance: Array
-    C1: Array
-    C2: Array | None
-    C3: Array | None
-    f0: Array
+    Sa: AnyArray
+    Sb: AnyArray
+    S: AnyArray
+    ST: AnyArray
+    select: AnyArray
+    rmse: AnyArray
+    explained_variance: AnyArray
+    C1: AnyArray
+    C2: AnyArray | None
+    C3: AnyArray | None
+    f0: AnyArray
     order: int
     streamed: bool
     c2: tuple[tuple[int, int], ...]
     c3: tuple[tuple[int, int, int], ...]
     layout: YLayout
-    pair_rel: Array | None = None
+    pair_rel: AnyArray | None = None
+    ridge_loss: AnyArray | None = None
 
 
 def _hdmr_core(
@@ -812,6 +983,7 @@ def _hdmr_core(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
     zero_var: Array | None = None,
+    check_ridge: bool = False,
 ) -> _HDMRCore:
     """Fit RS-HDMR and return the arrays, with no result and no diagnostics.
 
@@ -842,6 +1014,7 @@ def _hdmr_core(
         batch_size: Rows per fit batch, or ``None``.
         zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if the
             caller has it, or ``None`` to compute it in the fit.
+        check_ridge: Also compute ``ridge_loss``.
 
     Returns:
         The :class:`_HDMRCore` bundle.
@@ -854,6 +1027,9 @@ def _hdmr_core(
             :func:`_fit_scalar_checks` for why those bounds.
     """
     N, D = X.shape
+    if not jnp.issubdtype(Y.dtype, jnp.floating):
+        # The fit works on Y - Y[0], which wraps around in an integer dtype.
+        Y = Y.astype(jnp.result_type(X, Y, float))
     if order not in (1, 2):
         raise ValueError(f"jaxgsa.hdmr: {_order_message(order)}")
     check_scalars(
@@ -861,18 +1037,25 @@ def _hdmr_core(
     )
     # Below the 300 rows of `_RELIABLE_ROWS` the fit runs, and `analyze` warns.
     # Below this floor it cannot be computed at all.
-    floor = _min_rows(D, order, n_intervals)
-    if N < floor:
-        raise ValueError(
-            f"jaxgsa.hdmr: N={N} rows is too few to fit order={min(order, D)} "
-            f"with n_intervals={n_intervals}. The largest term has "
-            f"{floor - 1} coefficients and the fit needs more rows than that "
-            f"(at least {floor}). Add rows, lower order, or lower n_intervals."
-        )
+    _check_rows(N, D, order, n_intervals)
     # Clamped silently: there is no more expansion order available than there
     # are parameters. `analyze` warns about it; this is the traceable half,
     # and the clamped value comes back on `_HDMRCore.order`.
     order = min(order, D)
+    if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
+        fit_f64 = partial(
+            _hdmr_core,
+            problem,
+            order=order,
+            max_iter=max_iter,
+            n_intervals=n_intervals,
+            ridge=ridge,
+            slice_chunk_size=slice_chunk_size,
+            batch_size=batch_size,
+            zero_var=zero_var,
+            check_ridge=check_ridge,
+        )
+        return in_float64(fit_f64, X, Y)
     check_scalars(
         (
             positive_int("slice_chunk_size", slice_chunk_size),
@@ -898,10 +1081,9 @@ def _hdmr_core(
     # basis operates on a uniform domain regardless of the original distribution.
     X_n = cdf_to_unit_interval(X, problem)
 
-    # F critical values at alpha=0.95, precomputed outside JIT to avoid
-    # re-running the bisection solver on every vmap lane. The cache returns a
-    # plain tuple (see _compute_f_crits), so the array conversion happens
-    # here, once per call, instead of inside the cached function.
+    # F critical values at alpha=0.95, computed on the host with SciPy. The
+    # cache returns a plain tuple (see _compute_f_crits), so the array
+    # conversion happens here, not inside the cached function.
     f_crits = jnp.asarray(_compute_f_crits(0.95, m1, m2, m3, N))
 
     # Promote Y to canonical (N, T, K) layout; track which dims were singleton
@@ -936,6 +1118,7 @@ def _hdmr_core(
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
         zero_var=zero_var,
+        check_ridge=check_ridge,
     )
     Sa_out, Sb_out, S_out, ST_out, select_sum = _assemble_indices(
         fit.Sa, fit.Sb, fit.S, fit.select, c2_idx, c3_idx, T=T, K=K_out, n=n, n1=n1
@@ -959,6 +1142,7 @@ def _hdmr_core(
         c3=tuple(c3),
         layout=layout,
         pair_rel=fit.pair_rel,
+        ridge_loss=fit.ridge_loss,
     )
 
 
@@ -978,7 +1162,7 @@ def indices(
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
 ) -> HDMRIndices:
-    """Compute HDMR indices as plain arrays, with no diagnostics.
+    """Compute HDMR indices as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     B-spline expansion on the same data and returns the same numbers, but it
@@ -995,6 +1179,10 @@ def indices(
     NaN without a word, and nothing here says that ``ST`` and ``Sa[:D]``
     change meaning under a declared correlation. That reading is in
     :func:`analyze`'s warning and in :class:`jaxgsa.hdmr.HDMRResult`.
+
+    There is one warning, because it needs no array value: an ``order=2`` fit
+    that runs in float32 can give clearly wrong indices. It appears once per
+    trace. See :func:`warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -1055,6 +1243,7 @@ def indices(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
     )
+    warn_float32_pairs("jaxgsa.hdmr.indices", X, Y, order)
     return HDMRIndices(*(core.layout.squeeze(getattr(core, name)) for name in _INDEX_FIELDS))
 
 
@@ -1074,7 +1263,7 @@ def _bootstrap_basis(
 
     Returns:
         ``(B,)``, the bases of the sample, when
-        :func:`jaxgsa.hdmr._resample.refit` serves the fit. Otherwise ``()``:
+        :mod:`jaxgsa.hdmr._resample` serves the fit. Otherwise ``()``:
         each resample is then a fit from the rows, as the point estimate is.
         A caller's own row batch or slice chunk also gives ``()``.
     """
@@ -1089,6 +1278,14 @@ def _bootstrap_basis(
     X_n = cdf_to_unit_interval(X, problem)
     c2, beta2 = jnp.asarray(static.c2, dtype=int), jnp.asarray(static.beta2, dtype=int)
     return (build_basis(X_n, c2, beta2, n_intervals=n_intervals),)
+
+
+def _totals(S: Array, D: int, order: int, n_intervals: int) -> Array:
+    """Return ``ST`` from an ``S`` of order 1 or 2, over any leading axes."""
+    if order == 1:
+        return S
+    c2 = jnp.asarray(_get_hdmr_static_data(D, order, n_intervals).c2, dtype=int)
+    return _compute_ST(S, c2, jnp.zeros((0, 3), dtype=int), D)
 
 
 def _hdmr_replicate(
@@ -1115,7 +1312,7 @@ def _hdmr_replicate(
         N, T, K = Y_3d.shape
         Sa, Sb, S = (
             a.reshape(T, K, -1)
-            for a in refit(
+            for a in (refit_first_order if min(order, D) == 1 else refit)(
                 rows,
                 B,
                 Y_3d.reshape(N, T * K),
@@ -1125,9 +1322,7 @@ def _hdmr_replicate(
                 ridge=float(ridge),
             )
         )
-        c2 = jnp.asarray(_get_hdmr_static_data(D, 2, n_intervals).c2, dtype=int)
-        no_triples = jnp.zeros((0, 3), dtype=int)
-        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _compute_ST(S, c2, no_triples, D)}
+        return {"Sa": Sa, "Sb": Sb, "S": S, "ST": _totals(S, D, min(order, D), n_intervals)}
     core = _hdmr_core(
         problem,
         X[rows],
@@ -1219,9 +1414,9 @@ def _bootstrap_indices(
 
     One replicate is a full refit: the rows are drawn with replacement and
     the expansion is fitted again. The cost is ``n_bootstrap`` fits. An
-    order-2 float64 fit that uses the dense pair solve refits from one
-    weighted Gram matrix per resample (:mod:`jaxgsa.hdmr._resample`), in one
-    jitted ``lax.map``. The rest of this text is about the other fits.
+    order-1 fit, and an order-2 float64 fit that uses the dense pair solve,
+    refit from one Gram matrix per resample (:mod:`jaxgsa.hdmr._resample`), in
+    one jitted ``lax.map``. The rest of this text is about the other fits.
 
     How the replicates run depends on the fit's size; the row draws are the
     same either way (see :func:`_jit_replicates`). A small fit runs all
@@ -1254,6 +1449,20 @@ def _bootstrap_indices(
         length ``n_bootstrap`` followed by the canonical ``(T, K, ...)``
         shape.
     """
+    if _fit_dtype(X, Y, order) != jnp.result_type(X, Y):
+        draws_f64 = partial(
+            _bootstrap_indices,
+            problem,
+            key=key,
+            n_bootstrap=n_bootstrap,
+            order=order,
+            max_iter=max_iter,
+            n_intervals=n_intervals,
+            ridge=ridge,
+            slice_chunk_size=slice_chunk_size,
+            batch_size=batch_size,
+        )
+        return in_float64(draws_f64, X, Y)
     N, D = X.shape
     L = math.prod(Y.shape[1:])
     itemsize = jnp.dtype(jnp.result_type(X.dtype, Y.dtype, float)).itemsize
@@ -1276,27 +1485,33 @@ def _bootstrap_indices(
         slice_chunk_size=slice_chunk_size,
         batch_size=batch_size,
     )
-    return (bootstrap_draws if basis or jit_ok else bootstrap_draws_host)(
+    static: dict[str, Any] = {
+        "problem": problem,
+        "order": order,
+        "max_iter": max_iter,
+        "n_intervals": n_intervals,
+        "ridge": ridge,
+        "slice_chunk_size": slice_chunk_size,
+        "batch_size": batch_size,
+    }
+    operands, options = (X, Y, *basis), tuple(static.items())
+    if not basis and not jit_ok:
+        return bootstrap_draws_host(key, n_bootstrap, _hdmr_replicate, operands, static=options)
+    size = first_order_bytes(N, D, L, n_intervals, Y.dtype) if min(order, D) == 1 else None
+    return bootstrap_draws(
         key,
         n_bootstrap,
         _hdmr_replicate,
-        (X, Y, *basis),
-        static=(
-            ("problem", problem),
-            ("order", order),
-            ("max_iter", max_iter),
-            ("n_intervals", n_intervals),
-            ("ridge", ridge),
-            ("slice_chunk_size", slice_chunk_size),
-            ("batch_size", batch_size),
-        ),
+        operands,
+        static=options,
+        bytes_per_task=size if basis else None,
     )
 
 
 def _analyze_hdmr_core(
-    problem: Problem,
-    X: Array,
-    Y: Array,
+    ctx: Context,
+    X: Any,
+    Y: Any,
     *,
     order: int = 2,
     max_iter: int = 100,
@@ -1304,13 +1519,12 @@ def _analyze_hdmr_core(
     ridge: float = 1e-6,
     slice_chunk_size: int | None = None,
     batch_size: int | None = None,
-    invalid: InvalidReport,
     n_bootstrap: int = 0,
     conf_level: float = 0.95,
     ci_method: Literal["quantile", "gaussian"] = "quantile",
-    key: Array | None = None,
+    key: Any = None,
     keep_replicates: bool = False,
-    zero_var: Array | None = None,
+    zero_var: Any = None,
 ) -> HDMRResult:
     """Fit RS-HDMR on an already-canonical Y (no re-validation, no warn).
 
@@ -1326,7 +1540,8 @@ def _analyze_hdmr_core(
     parts remains meaningful when inputs are correlated.
 
     Args:
-        problem: Parameter names and distributions.
+        ctx: What :func:`analyze` settled: the problem, the engine and the
+            non-finite report, which goes onto the result.
         X: Input samples, shape ``(N, D)``.
         Y: Model outputs, shape ``(N,)`` / ``(N, K)`` / ``(N, T, K)``. A 2-D
             array is read as ``(N, K)`` unless ``problem.output_names`` has
@@ -1375,17 +1590,12 @@ def _analyze_hdmr_core(
             the same Gram matrices and moments, solves the same regressions
             and runs the same F-test, so results differ only at the level of
             float32 summation order.
-        invalid: The non-finite report the public :func:`analyze` wrapper
-            produced, carried onto the result. It is a required argument
-            rather than a default so that no caller can construct an
-            ``HDMRResult`` that silently claims the check ran. The check
-            itself is deliberately not repeated here: applying it twice would
-            warn twice for one user call.
         n_bootstrap: Number of row resamples behind the confidence intervals,
             or ``0`` for none. Each one is a full refit; see :func:`analyze`.
         conf_level: Two-sided confidence level for the intervals.
         ci_method: Endpoint rule, ``"quantile"`` or ``"gaussian"``.
-        key: A ``jax.random`` key. :func:`analyze` has already refused a
+        key: A ``jax.random`` key, or a seed for the compiled engine.
+            :func:`analyze` has already refused a
             missing one when ``n_bootstrap > 0``.
         keep_replicates: Retain the per-replicate arrays on ``result.ci``.
         zero_var: The zero-variance mask of ``Y.reshape(N, -1)``, if
@@ -1435,18 +1645,35 @@ def _analyze_hdmr_core(
         statistics transient, ``batch_size * slice_chunk_size * n_terms``.
         Both default to the whole axis when the memory budget allows it.
     """
-    core = _hdmr_core(
-        problem,
-        X,
-        Y,
-        order=order,
-        max_iter=max_iter,
-        n_intervals=n_intervals,
-        ridge=ridge,
-        slice_chunk_size=slice_chunk_size,
-        batch_size=batch_size,
-        zero_var=zero_var,
-    )
+    problem, blood = ctx.problem, ctx.blood
+    check_ridge = ridge > DEFAULT_RIDGE
+    fit_options: dict[str, Any] = {
+        "order": order,
+        "max_iter": max_iter,
+        "n_intervals": n_intervals,
+        "ridge": ridge,
+    }
+    chunks = {"slice_chunk_size": slice_chunk_size, "batch_size": batch_size}
+    if blood is None:
+        core = _hdmr_core(
+            problem, X, Y, **fit_options, **chunks, zero_var=zero_var, check_ridge=check_ridge
+        )
+    else:
+        from jaxgsa.hdmr import _blood
+
+        Y_3d = Y.reshape(ctx.Y3.shape)
+        B = _blood.bases(blood, problem, X, order=order, n_intervals=n_intervals)
+        core = _blood.fit(
+            blood,
+            problem,
+            X,
+            Y_3d,
+            B,
+            layout=ctx.layout,
+            zero_var=zero_var,
+            check_ridge=check_ridge,
+            **fit_options,
+        )
     if core.order < order:
         # This runs inside _analyze_hdmr_core, one call below the public
         # analyze() the user actually called, so it needs stacklevel=3 (one
@@ -1462,13 +1689,22 @@ def _analyze_hdmr_core(
     layout = core.layout
     T, K_out = core.Sa.shape[:2]
     term_labels = _build_term_labels(problem, tuple(range(problem.n_params)), core.c2, core.c3)
+    if (msg := ridge_loss_warning(core.ridge_loss, ridge, term_labels)) is not None:
+        # Shapley and irregular outputs also come through here, so count the frames.
+        warnings.warn(msg, stacklevel=_user_stacklevel() - 1, category=JaxgsaWarning)
+
+    def flat_field(value: Any) -> Any:
+        """Give a field of one value per output slice the caller's layout."""
+        if value is None:
+            return None
+        return to_device(_reshape_emulator_value(value, T, K_out, layout))
 
     # Bundle all fitted state needed to reconstruct predictions at new points.
     fit_state: _HDMRFit = {
-        "C1": _reshape_emulator_value(core.C1, T, K_out, layout),
-        "C2": None if core.C2 is None else _reshape_emulator_value(core.C2, T, K_out, layout),
-        "C3": None if core.C3 is None else _reshape_emulator_value(core.C3, T, K_out, layout),
-        "f0": _reshape_emulator_value(core.f0, T, K_out, layout),
+        "C1": flat_field(core.C1),
+        "C2": flat_field(core.C2),
+        "C3": flat_field(core.C3),
+        "f0": flat_field(core.f0),
         "n_intervals": n_intervals,
         "order": core.order,
     }
@@ -1477,26 +1713,21 @@ def _analyze_hdmr_core(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked in analyze, before the fit ran
-        draws = _bootstrap_indices(
-            problem,
-            X,
-            Y,
-            key,
-            n_bootstrap=n_bootstrap,
-            order=order,
-            max_iter=max_iter,
-            n_intervals=n_intervals,
-            ridge=ridge,
-            slice_chunk_size=slice_chunk_size,
-            batch_size=batch_size,
-        )
+        if blood is None:
+            draws = _bootstrap_indices(
+                problem, X, Y, key, n_bootstrap=n_bootstrap, **fit_options, **chunks
+            )
+        else:
+            draws = _blood.bootstrap_indices(
+                blood, key, n_bootstrap, problem, X, Y_3d, B, zero_var=zero_var, **fit_options
+            )
         # Squeeze before calling interval(): it reads no shape of its own,
         # so points and draws must already be at the layout the result
         # reports (the leading replicate axis on draws survives the
         # squeeze, which addresses the T/K axes from the end).
         points = {name: layout.squeeze(getattr(core, name)) for name in _INDEX_FIELDS}
         draws_sq = {name: layout.squeeze(draw) for name, draw in draws.items()}
-        field_conf, ci = interval(
+        field_conf, ci = ctx.interval(
             points,
             draws_sq,
             level=conf_level,
@@ -1504,11 +1735,13 @@ def _analyze_hdmr_core(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        report_dropped_draws(_METHOD_ALIAS.get() or "jaxgsa.hdmr.analyze", draws_sq, n_bootstrap)
-        conf = {f"{name}_conf": field_conf[name] for name in _INDEX_FIELDS}
+        ctx.report_dropped_draws(
+            draws_sq, n_bootstrap, method=_METHOD_ALIAS.get() or "jaxgsa.hdmr.analyze"
+        )
+        conf = {f"{name}_conf": to_device(field_conf[name]) for name in _INDEX_FIELDS}
 
     Sa_out, Sb_out, S_out, ST_out = (
-        layout.squeeze(a) for a in (core.Sa, core.Sb, core.S, core.ST)
+        to_device(layout.squeeze(a)) for a in (core.Sa, core.Sb, core.S, core.ST)
     )
 
     return HDMRResult(
@@ -1518,12 +1751,12 @@ def _analyze_hdmr_core(
         ST=ST_out,
         problem=problem,
         terms=term_labels,
-        invalid=invalid,
+        invalid=ctx.invalid,
         _fit=fit_state,
-        select=core.select,
-        rmse=_reshape_emulator_value(core.rmse, T, K_out, layout),
+        select=to_device(core.select),
+        rmse=flat_field(core.rmse),
         cv_rmse=None,
-        explained_variance=_reshape_emulator_value(core.explained_variance, T, K_out, layout),
+        explained_variance=flat_field(core.explained_variance),
         streamed=core.streamed,
         order=core.order,
         _c2=core.c2,

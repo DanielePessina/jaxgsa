@@ -1,0 +1,55 @@
+/// Intervals from the draws of every index.
+namespace gsablood
+
+/// The mean and the sample standard deviation of `x`, each NaN when `x` is too short for it.
+fn mean_and_deviation(x: [f64]) -> (f64, f64) {
+    let n = x.len()
+    if n == 0 { return (std.f64.NAN, std.f64.NAN) }
+    let sum: f64 = 0.0
+    for v in x { sum += v }
+    let mean = sum / n.to_f64()
+    let (shift, square): (f64, f64) = (0.0, 0.0)
+    for v in x {
+        shift += v - mean
+        square += (v - mean) * (v - mean)
+    }
+    let left = square - shift * shift / n.to_f64()
+    (mean, if n > 1 { (std.f64.max(left, 0.0) / (n - 1).to_f64()).sqrt() } else { std.f64.NAN })
+}
+
+/// Summarizes the draws of each index without their NaNs. `draws` is `(r, q)`. `out`, `(q, 4)`, receives
+/// the quantiles `tail` and `1 - tail`, or with `normal` the standard deviation of the draws in both places,
+/// then their mean and the number of NaNs, which is 0 when every draw is NaN. Returns 0, or 1 when a size does
+/// not match.
+@export("gsa_intervals")
+pub fn intervals(draws: [f64], r: u64, tail: f64, normal: u32, mut out: [f64]) -> i32 {
+    if r == 0 || draws.len() % r != 0 || out.len() != 4 * (draws.len() / r) { return 1 }
+    let q = draws.len() / r
+    let per = std.num.max(16384 / r, 1)
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut out, 4 * per, |t: u64, mut part: [f64]| -> () {
+            let own: Vec<f64> = Vec.filled(r, 0.0)
+            for j in 0..part.len() / 4 {
+                let kept: u64 = 0
+                for i in 0..r {
+                    let v = draws[i * q + t * per + j]
+                    if !v.is_nan() {
+                        own[kept] = v
+                        kept += 1
+                    }
+                }
+                let (mean, deviation) = mean_and_deviation(own.view_of()[0..kept])
+                part[4 * j + 2] = mean
+                part[4 * j + 3] = if kept > 0 { (r - kept).to_f64() } else { 0.0 }
+                if normal == 1 {
+                    part[4 * j] = deviation
+                    part[4 * j + 1] = deviation
+                } else {
+                    part[4 * j] = quantile(mut own[0..kept], tail)
+                    part[4 * j + 1] = quantile(mut own[0..kept], 1.0 - tail)
+                }
+            }
+        })
+    }
+    0
+}

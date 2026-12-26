@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import temml from "temml";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+import { BLOOD_LICENCES } from "./src/site/bloodLicences";
 
 /**
  * Read the Python package version from the repository's pyproject.toml.
@@ -23,6 +26,39 @@ function jaxgsaVersion(): string {
   return match[1];
 }
 
+/** Serve the licence texts of the Blood engine beside the page, as its licence asks. */
+function bloodLicences(): Plugin {
+  const files = BLOOD_LICENCES.map(({ source, path }) => ({ path, text: readFileSync(new URL(`../engines/blood/web/wasm/${source}`, import.meta.url)) }));
+
+  return {
+    name: "blood-licences",
+    generateBundle() {
+      for (const { path, text } of files) this.emitFile({ type: "asset", fileName: path, source: text });
+    },
+    configureServer(server) {
+      for (const { path, text } of files) {
+        server.middlewares.use(`/${path}`, (_, answer) => {
+          answer.setHeader("Content-Type", "text/plain; charset=utf-8");
+          answer.end(text);
+        });
+      }
+    },
+  };
+}
+
+/** Turn a LaTeX formula into MathML, so that the page needs no maths library. A formula with a mistake stops the build. */
+function equations(): Plugin {
+  return {
+    name: "equations",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith(".tex")) return null;
+
+      return { code: `export default ${JSON.stringify(temml.renderToString(code, { displayMode: true, throwOnError: true }))}`, map: null };
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   define: {
     __JAXGSA_VERSION__: JSON.stringify(jaxgsaVersion()),
@@ -30,12 +66,16 @@ export default defineConfig(({ command }) => ({
   // The repository is a GitHub Pages project site. Keep dev at `/`, while
   // production assets resolve below `/jaxgsa/` instead of `/assets`.
   base: process.env.VITE_BASE ?? (command === "build" ? "/jaxgsa/" : "/"),
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), equations(), bloodLicences()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // The Blood engine lives next to the web app, in engines/blood/web.
+  server: { fs: { allow: [".."] } },
+  // jax-js loads parts of itself on demand, which the default worker format cannot do.
+  worker: { format: "es" },
   test: {
     environment: "node",
     include: ["src/**/*.spec.ts"],

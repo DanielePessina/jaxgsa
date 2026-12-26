@@ -9,8 +9,6 @@
 // Types
 // ---------------------------------------------------------------------------
 
-import { numpy as np } from "@jax-js/jax";
-
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }
   | {
@@ -274,18 +272,6 @@ export function dedupeDesign(
   const samples = transformSamples(problem, unique);
 
   return { samples, expandedToUnique, nExpanded: expandedUnit.length / D };
-}
-
-/** Wrap a host float64 buffer as a jax-js np array. */
-export function toNp64(arr: Float64Array): np.Array {
-  // SAFETY: arr is a host Float64Array owned by the caller.
-  return np.array(arr as Float64Array<ArrayBuffer>, { dtype: np.float64 });
-}
-
-/** Wrap a host int32 buffer as a jax-js np array. */
-export function toNp32(arr: Int32Array): np.Array {
-  // SAFETY: arr is a host Int32Array owned by the caller.
-  return np.array(arr as Int32Array<ArrayBuffer>, { dtype: np.int32 });
 }
 
 // ---------------------------------------------------------------------------

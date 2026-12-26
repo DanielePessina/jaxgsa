@@ -1,0 +1,241 @@
+/// Sobol indices of a Saltelli design: Sobol'-Mauntz first order, Jansen total order and
+/// Saltelli second order, the `saltelli-jansen` scheme of jaxgsa.
+namespace gsablood
+
+/// A design of `n` groups, `d` inputs and `st` output slices. The outputs are row-major,
+/// `(n * step, st)`, and each group holds the rows A, AB_1.., (BA_1..,) B.
+@derive(Copy)
+struct Design { n: u64, d: u64, st: u64, second: bool }
+
+fn Design.step(g: Design) -> u64 { if g.second { 2 * g.d + 2 } else { g.d + 2 } }
+fn Design.pairs(g: Design) -> u64 { if g.second { g.d * (g.d - 1) / 2 } else { 0 } }
+
+/// Rows of accumulators, each `st` wide: sum A, sum B, sum of squares, sum A*B, then per input
+/// the sum of `AB_j - A`, its product with B and its square, then sum BA_j and the pair sums.
+fn Design.sums(g: Design) -> u64 { 4 + 3 * g.d + if g.second { g.d + g.pairs() } else { 0 } }
+
+fn Design.valid(g: Design, len: u64) -> bool { g.n > 0 && g.d > 0 && g.st > 0 && len == g.n * g.step() * g.st }
+
+/// Below this share of the squared output, a point variance may be rounding alone.
+const TINY_POINT: f64 = 1e-20
+
+/// Outputs per task. The split depends on the data only, so results do not depend on threads.
+const GRAIN: u64 = 65536
+const MAX_TASKS: u64 = 16
+/// Outputs per cache block, about half a megabyte.
+const BLOCK: u64 = 65536
+/// Slices handled together inside a cache block.
+const TILE: u64 = 256
+
+/// A provisional centre for each slice: the mean of up to 64 evenly spaced A outputs. Any centre
+/// gives the same index in exact arithmetic, and one near the mean keeps the digits.
+fn centres(y: [f64], g: Design) -> Vec<f64> {
+    let c: Vec<f64> = Vec.filled(g.st, 0.0)
+    let take = std.num.min(g.n, 64)
+    for i in 0..take {
+        let row = i * (g.n / take) * g.step() * g.st
+        for s in 0..g.st { c[s] += y[row + s] / take.to_f64() }
+    }
+    c
+}
+
+/// Adds the groups `g0..g1` of a design with one output.
+fn sum_one(y: [f64], g: Design, g0: u64, g1: u64, c: f64, mut acc: [f64]) {
+    let d = g.d
+    let step = g.step()
+    let sum: Vec<f64> = Vec.filled(d, 0.0)
+    let cross: Vec<f64> = Vec.filled(d, 0.0)
+    let square: Vec<f64> = Vec.filled(d, 0.0)
+    let sa: f64 = 0.0
+    let sb: f64 = 0.0
+    let sq: f64 = 0.0
+    let sab: f64 = 0.0
+    for i in g0..g1 {
+        let row = y[i * step..(i + 1) * step]
+        let a = row[0] - c
+        let b = row[step - 1] - c
+        sa += a
+        sb += b
+        sq += a * a + b * b
+        sab += a * b
+        add_difference_one(mut sum.view_of_mut(), mut cross.view_of_mut(), mut square.view_of_mut(), row[0], b, row[1..d + 1])
+        if g.second {
+            let ab = row[1..d + 1]
+            let ba = row[d + 1..2 * d + 1]
+            let p = 4 + 4 * d
+            for j in 0..d {
+                let abj = ab[j] - c
+                let baj = ba[j] - c
+                acc[4 + 3 * d + j] += baj
+                let k = j + 1
+                while k < d {
+                    acc[p] += baj * (ab[k] - c) + abj * (ba[k] - c)
+                    p += 1
+                    k += 1
+                }
+            }
+        }
+    }
+    acc[0] = sa
+    acc[1] = sb
+    acc[2] = sq
+    acc[3] = sab
+    for j in 0..d {
+        acc[4 + j] = sum[j]
+        acc[4 + d + j] = cross[j]
+        acc[4 + 2 * d + j] = square[j]
+    }
+}
+
+/// Adds the groups `g0..g1`, for the slices `lo..hi`, to the accumulator rows in `acc`.
+fn sum_tile(y: [f64], g: Design, g0: u64, g1: u64, lo: u64, hi: u64, centre: [f64], mut acc: [f64]) {
+    let d = g.d
+    let st = g.st
+    let step = g.step()
+    let c = centre[lo..hi]
+    for i in g0..g1 {
+        let r = i * step * st
+        let a = y[r + lo..r + hi]
+        let b = y[r + (step - 1) * st + lo..r + (step - 1) * st + hi]
+        add_centred(mut acc[lo..hi], a, c)
+        add_centred(mut acc[st + lo..st + hi], b, c)
+        add_products(mut acc[2 * st + lo..2 * st + hi], a, a, b, b, c)
+        for j in 0..d {
+            let ab = y[r + (j + 1) * st + lo..r + (j + 1) * st + hi]
+            add_difference(mut acc, (4 + j) * st + lo, d * st, a, b, ab, c)
+        }
+        if g.second {
+            for s in lo..hi { acc[3 * st + s] += (y[r + s] - centre[s]) * (y[r + (step - 1) * st + s] - centre[s]) }
+            let p = (4 + 4 * d) * st
+            for j in 0..d {
+                let abj = r + (j + 1) * st
+                let baj = abj + d * st
+                let o = (4 + 3 * d + j) * st
+                add_centred(mut acc[o + lo..o + hi], y[baj + lo..baj + hi], c)
+                let k = j + 1
+                while k < d {
+                    let abk = r + (k + 1) * st
+                    let bak = abk + d * st
+                    add_products(mut acc[p + lo..p + hi], y[baj + lo..baj + hi], y[abk + lo..abk + hi], y[abj + lo..abj + hi], y[bak + lo..bak + hi], c)
+                    p += st
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+fn sum_groups(y: [f64], g: Design, g0: u64, g1: u64, c: [f64], mut acc: [f64]) {
+    if g.st == 1 {
+        sum_one(y, g, g0, g1, c[0], mut acc)
+        return
+    }
+    let block = std.num.max(1, BLOCK / (g.step() * g.st))
+    let i = g0
+    while i < g1 {
+        let e = std.num.min(g1, i + block)
+        let lo: u64 = 0
+        while lo < g.st {
+            let hi = std.num.min(g.st, lo + TILE)
+            sum_tile(y, g, i, e, lo, hi, c, mut acc)
+            lo = hi
+        }
+        i = e
+    }
+}
+
+/// The accumulators of the whole design.
+fn sums(y: [f64], g: Design, c: [f64]) -> Vec<f64> needs { std.tasks.Tasks } {
+    let len = g.sums() * g.st
+    let tasks = std.num.min(g.n, std.num.clamp(y.len() / GRAIN, 1, MAX_TASKS))
+    let acc: Vec<f64> = Vec.filled(tasks * len, 0.0)
+    if tasks == 1 {
+        sum_groups(y, g, 0, g.n, c, mut acc.view_of_mut())
+        return move acc
+    }
+    std.tasks.par_for_chunks_mut(mut acc.view_of_mut(), len, |t: u64, mut part: [f64]| -> () {
+        sum_groups(y, g, g.n * t / tasks, g.n * (t + 1) / tasks, c, mut part)
+    })
+    let total: Vec<f64> = Vec.filled(len, 0.0)
+    for t in 0..tasks {
+        for i in 0..len { total[i] += acc[t * len + i] }
+    }
+    total
+}
+
+/// Whether every A and B output of slice `s` is one value: the exact test for a zero variance.
+fn is_constant(y: [f64], g: Design, s: u64) -> bool {
+    let first = y[s]
+    for i in 0..g.n {
+        let r = i * g.step() * g.st + s
+        if y[r] != first || y[r + (g.step() - 1) * g.st] != first { return false }
+    }
+    true
+}
+
+/// The mean of every design row of slice `s`, measured from the provisional centre.
+fn mean_of(acc: [f64], g: Design, s: u64) -> f64 {
+    let t = acc[s] * (g.d + 1).to_f64() + acc[g.st + s]
+    for j in 0..g.d {
+        t += acc[(4 + j) * g.st + s]
+        if g.second { t += acc[(4 + 3 * g.d + j) * g.st + s] }
+    }
+    t / (g.n * g.step()).to_f64()
+}
+
+/// Turns the accumulators into S1 `(d, st)`, ST `(d, st)` and, for a second-order design, the
+/// symmetric S2 `(d, d, st)` with a NaN diagonal. A slice whose A and B outputs are constant,
+/// that holds a non-finite output, or whose variance is below the normal numbers, is NaN.
+fn finish(y: [f64], g: Design, acc: [f64], mut out: [f64]) {
+    let d = g.d
+    let st = g.st
+    let n = g.n.to_f64()
+    for s in 0..st {
+        let sa = acc[s]
+        let sb = acc[st + s]
+        let m = mean_of(acc, g, s)
+        let pm = (sa + sb) / (2.0 * n)
+        let v = acc[2 * st + s] / (2.0 * n) - pm * pm
+        // A constant slice leaves only rounding here, so the exact scan runs for tiny values only.
+        let tiny = v <= TINY_POINT * y[s] * y[s]
+        // The mean covers every row, so one NaN or infinite output anywhere makes the slice NaN.
+        let inv = if m.is_finite() && v >= std.f64.MIN_POSITIVE && !(tiny && is_constant(y, g, s)) { 1.0 / v } else { std.f64.NAN }
+        for j in 0..d {
+            out[j * st + s] = (acc[(4 + d + j) * st + s] - m * acc[(4 + j) * st + s]) / n * inv
+            out[(d + j) * st + s] = 0.5 * acc[(4 + 2 * d + j) * st + s] / n * inv
+        }
+        if g.second {
+            let cov = (acc[3 * st + s] - m * (sa + sb)) / n + m * m
+            let p = 4 + 4 * d
+            for j in 0..d {
+                out[(2 * d + j * d + j) * st + s] = std.f64.NAN
+                let k = j + 1
+                while k < d {
+                    // AB_j sums to A plus its difference row; BA_j has its own row.
+                    let edge = 2.0 * sa + acc[(4 + j) * st + s] + acc[(4 + k) * st + s] + acc[(4 + 3 * d + j) * st + s] + acc[(4 + 3 * d + k) * st + s]
+                    let both = (acc[p * st + s] - m * edge) / (2.0 * n) + m * m
+                    let v2 = (both - cov) * inv - out[j * st + s] - out[k * st + s]
+                    out[(2 * d + j * d + k) * st + s] = v2
+                    out[(2 * d + k * d + j) * st + s] = v2
+                    p += 1
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+/// Point estimates. `out` holds S1, ST and, when `second` is 1, S2 (see [[finish]]). Returns 0, or
+/// 1 when a size does not match.
+@export("gsa_point")
+pub fn point(y: [f64], n: u64, d: u64, st: u64, second: u32, mut out: [f64]) -> i32 {
+    let g = Design { n, d, st, second: second == 1 }
+    let want = (2 * d + if g.second { d * d } else { 0 }) * st
+    if !g.valid(y.len()) || out.len() != want { return 1 }
+    let c = centres(y, g)
+    provide { std.tasks.PoolTasks } {
+        let acc = sums(y, g, c)
+        finish(y, g, acc, mut out)
+    }
+    0
+}

@@ -1,0 +1,396 @@
+/// HDMR refits of order 1 and 2 on row resamples, and the ANCOVA indices of each refit.
+///
+/// The bases `B` of the rows do not depend on the resample. One that draws row `i` `w[i]` times has the
+/// Gram matrix `H = B' diag(w) B`, and every matrix of the fit is a block of `H`. The equations, the
+/// ridge and the stopping rule are those of jaxgsa's `hdmr._resample.refit`.
+///
+/// An order-1 fit is the same without pairs: it ends after the backfit.
+///
+/// Column `m d + j` of `B` is first-order function `m` of input `j`. Here the functions of one input lie
+/// together, so column `j m1 + m` holds it. The pair columns keep their order, `p + j m2 + m`.
+namespace gsablood
+
+/// `n` rows, `d` inputs, `m1` functions per input, `m2` per pair, `p` first-order columns, `k` pair
+/// columns, `q = p + k`, `pairs` pairs and `m` outputs.
+struct Hdmr { n: u64, d: u64, m1: u64, m2: u64, p: u64, k: u64, q: u64, pairs: u64, m: u64, sweeps: u64, ridge: f64 }
+
+/// Rows per matrix product.
+const HDMR_ROWS: u64 = 256
+/// `sqrt(f64.EPSILON)`: jaxgsa's cut for eigenvalues, dead pairs and the least pair ridge.
+const ROOT_EPS: f64 = 1.4901161193847656e-8
+
+/// Buffers of one task.
+struct Fitter {
+    count: Vec<f64>, a: Vec<f64>, b: Vec<f64>, colsum: Vec<f64>,
+    low: Vec<f64>, high: Vec<f64>, scale: Vec<f64>, mean: Vec<f64>, shift: Vec<f64>, v: Vec<f64>,
+    h: Vec<f64>, z: Vec<f64>, g1: Vec<f64>, factor: Vec<f64>, c1: Vec<f64>, r1: Vec<f64>,
+    c: Vec<f64>, r: Vec<f64>, step: Vec<f64>, energy: Vec<f64>,
+    vectors: Vec<f64>, values: Vec<f64>, work: Vec<f64>, e: Vec<f64>, at: Vec<f64>,
+    gt: Vec<f64>, blocks: Vec<f64>, lam: Vec<f64>, x: Vec<f64>, rhs: Vec<f64>, total: Vec<f64>, ht: Vec<f64>, bx: Vec<f64>,
+}
+
+fn fitter(g: Hdmr) -> Fitter {
+    Fitter {
+        count: Vec.filled(g.n, 0.0), a: Vec.filled(HDMR_ROWS * g.q, 0.0), b: Vec.filled(HDMR_ROWS * g.m, 0.0), colsum: Vec.filled(g.q, 0.0),
+        low: Vec.filled(g.m, 0.0), high: Vec.filled(g.m, 0.0), scale: Vec.filled(g.m, 0.0), mean: Vec.filled(g.m, 0.0), shift: Vec.filled(g.m, 0.0), v: Vec.filled(g.m, 0.0),
+        h: Vec.filled(g.q * g.q, 0.0), z: Vec.filled(g.q * g.m, 0.0), g1: Vec.filled(g.p * g.p, 0.0), factor: Vec.filled(g.d * g.m1 * g.m1, 0.0),
+        c1: Vec.filled(g.p * g.m, 0.0), r1: Vec.filled(g.p * g.m, 0.0),
+        c: Vec.filled(g.p, 0.0), r: Vec.filled(g.p, 0.0), step: Vec.filled(g.m1, 0.0), energy: Vec.filled(g.d, 0.0),
+        vectors: Vec.filled(g.p * g.p, 0.0), values: Vec.filled(g.p, 0.0), work: Vec.filled(34 * g.p, 0.0), e: Vec.filled(g.k * g.p, 0.0), at: Vec.filled(g.k * g.p, 0.0),
+        gt: Vec.filled(g.k * g.k, 0.0), blocks: Vec.filled(g.k * g.m2, 0.0), lam: Vec.filled(g.pairs, 0.0),
+        x: Vec.filled(g.k * g.m, 0.0), rhs: Vec.filled(g.k * g.m, 0.0), total: Vec.filled(g.q * g.m, 0.0), ht: Vec.filled(g.q * g.m, 0.0), bx: Vec.filled(g.m2 * g.m, 0.0),
+    }
+}
+
+/// Counts the rows and fills `w.scale`, `w.mean` and `w.v`: the power of two that brings the spread of an
+/// output into `[0.5, 1)`, and the mean and `n` times the variance of the scaled output. `w.v` is NaN for
+/// an output without variance.
+fn output_moments(y: [f64], rows: [i32], g: Hdmr, mut w: Fitter) {
+    let m = g.m
+    fill(mut w.count.view_of_mut(), 0.0)
+    for r in rows { w.count[r.to_u64()] += 1.0 }
+    fill(mut w.low.view_of_mut(), std.f64.INFINITY)
+    fill(mut w.high.view_of_mut(), std.f64.NEG_INFINITY)
+    for i in 0..g.n {
+        if w.count[i] > 0.0 {
+            for j in 0..m {
+                w.low[j] = std.f64.minimum(w.low[j], y[i * m + j])
+                w.high[j] = std.f64.maximum(w.high[j], y[i * m + j])
+            }
+        }
+    }
+    for j in 0..m {
+        let spread = w.high[j] - w.low[j]
+        w.scale[j] = if spread > 0.0 && spread.is_finite() {
+            std.f64.pow(2.0, std.f64.clamp(-spread.log2().floor() - 1.0, -1022.0, 1023.0))
+        } else { 1.0 }
+    }
+    // The corrected two-pass variance: the second pass also measures the rounding error of the mean.
+    let total = g.n.to_f64()
+    fill(mut w.mean.view_of_mut(), 0.0)
+    fill(mut w.shift.view_of_mut(), 0.0)
+    fill(mut w.v.view_of_mut(), 0.0)
+    for i in 0..g.n {
+        let c = w.count[i]
+        if c > 0.0 { for j in 0..m { w.mean[j] += c * (y[i * m + j] * w.scale[j]) } }
+    }
+    for v in mut w.mean { v = v / total }
+    for i in 0..g.n {
+        let c = w.count[i]
+        if c > 0.0 { for j in 0..m { w.shift[j] += c * (y[i * m + j] * w.scale[j] - w.mean[j]) } }
+    }
+    for j in 0..m { w.mean[j] += w.shift[j] / total }
+    for i in 0..g.n {
+        let c = w.count[i]
+        if c > 0.0 {
+            for j in 0..m {
+                let e = y[i * m + j] * w.scale[j] - w.mean[j]
+                w.v[j] += c * (e * e)
+            }
+        }
+    }
+    for j in 0..m {
+        // jaxgsa also drops an output whose variance is no normal number in its own units.
+        let own = w.v[j] / total / w.scale[j] / w.scale[j]
+        if w.low[j] == w.high[j] || own < std.f64.MIN_POSITIVE { w.v[j] = std.f64.NAN }
+    }
+}
+
+/// Fills the lower triangle of `w.h` with `H`, `w.z` with `B' diag(count) (y - mean)` and `w.colsum` with
+/// the column sums of `diag(count) B`.
+fn weighted_gram(b: [f64], y: [f64], g: Hdmr, mut w: Fitter) needs { Cblas } {
+    fill(mut w.h.view_of_mut(), 0.0)
+    fill(mut w.z.view_of_mut(), 0.0)
+    fill(mut w.colsum.view_of_mut(), 0.0)
+    let (q, m) = (g.q, g.m)
+    let i: u64 = 0
+    while i < g.n {
+        let k: u64 = 0
+        while i < g.n && k < HDMR_ROWS {
+            // A row that was not drawn must not enter, not even as 0 * NaN.
+            if w.count[i] > 0.0 {
+                let s = w.count[i].sqrt()
+                let from = b[i * g.q..(i + 1) * g.q]
+                for j in 0..g.d {
+                    for f in 0..g.m1 { w.a[k * g.q + j * g.m1 + f] = s * from[f * g.d + j] }
+                }
+                copy_scaled(from[g.p..g.q], s, mut w.a[k * g.q + g.p..(k + 1) * g.q])
+                for j in 0..g.q { w.colsum[j] += s * w.a[k * g.q + j] }
+                for j in 0..g.m { w.b[k * g.m + j] = s * (y[i * g.m + j] * w.scale[j] - w.mean[j]) }
+                k += 1
+            }
+            i += 1
+        }
+        if k == 0 { continue }
+        gram(TRANS, q, k, 1.0, w.a, q, 1.0, mut w.h.view_of_mut(), q)
+        multiply(TRANS, NO_TRANS, q, m, k, 1.0, w.a, q, w.b, m, 1.0, mut w.z.view_of_mut(), m)
+    }
+}
+
+/// `b = (l l')^-1 b` for the lower triangular `l`. The blocks are too small for a library call.
+fn solve_small(l: [f64], mut b: [f64]) {
+    let p = b.len()
+    for i in 0..p {
+        let t = b[i]
+        for j in 0..i { t -= l[i * p + j] * b[j] }
+        b[i] = t / l[i * p + i]
+    }
+    for s in 0..p {
+        let i = p - 1 - s
+        let t = b[i]
+        for j in i + 1..p { t -= l[j * p + i] * b[j] }
+        b[i] = t / l[i * p + i]
+    }
+}
+
+/// Fits the inputs in turn to what the others leave, one output at a time, until no input's squared
+/// coefficients move by more than 1e-3 of the largest. Fills `w.c1`, `(p, m)`.
+fn backfit(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
+    let (p, m1) = (g.p, g.m1)
+    for i in 0..p {
+        for j in 0..i + 1 {
+            w.g1[i * p + j] = w.h[i * g.q + j]
+            w.g1[j * p + i] = w.h[i * g.q + j]
+        }
+    }
+    let mm = m1 * m1
+    for j in 0..g.d {
+        let trace: f64 = 0.0
+        for f in 0..m1 { trace += w.g1[(j * m1 + f) * (p + 1)] }
+        for f in 0..m1 {
+            for e in 0..m1 { w.factor[j * mm + f * m1 + e] = w.g1[(j * m1 + f) * p + j * m1 + e] }
+            w.factor[j * mm + f * m1 + f] += g.ridge * trace / m1.to_f64()
+        }
+        if !cholesky(mut w.factor[j * mm..(j + 1) * mm], m1) { return false }
+    }
+    for o in 0..g.m {
+        // `w.r` is always `b - G1 c`.
+        for i in 0..p {
+            w.r[i] = w.z[i * g.m + o]
+            w.c[i] = w.r[i]
+        }
+        for j in 0..g.d { solve_small(w.factor.view_of()[j * mm..(j + 1) * mm], mut w.c[j * m1..(j + 1) * m1]) }
+        for i in 0..p { take(w.g1.view_of()[i * p..(i + 1) * p], w.c[i], mut w.r.view_of_mut()) }
+        for j in 0..g.d { w.energy[j] = sum_squares(w.c.view_of()[j * m1..(j + 1) * m1], 0.0) }
+        for sweep in 0..g.sweeps {
+            let moved: f64 = 0.0
+            let largest: f64 = 0.0
+            for j in 0..g.d {
+                let at = j * m1
+                for f in 0..m1 {
+                    let t = w.r[at + f]
+                    for e in 0..m1 { t += w.g1[(at + f) * p + at + e] * w.c[at + e] }
+                    w.step[f] = t
+                }
+                solve_small(w.factor.view_of()[j * mm..(j + 1) * mm], mut w.step.view_of_mut())
+                for f in 0..m1 {
+                    take(w.g1.view_of()[(at + f) * p..(at + f + 1) * p], w.step[f] - w.c[at + f], mut w.r.view_of_mut())
+                    w.c[at + f] = w.step[f]
+                }
+                let own = sum_squares(w.step, 0.0)
+                moved = std.f64.maximum(moved, (own - w.energy[j]).abs())
+                largest = std.f64.maximum(largest, own)
+                w.energy[j] = own
+            }
+            if !(moved > 1e-3 * largest) { break }
+        }
+        for i in 0..p { w.c1[i * g.m + o] = w.c[i] }
+    }
+    true
+}
+
+/// Fills `w.at` with `A' = G21 G1^+` and the lower triangle of `w.gt` with `G22 - G21 G1^+ G12`, for the
+/// pseudo-inverse without the eigenvalues up to `ROOT_EPS` of the largest. Every input's functions sum to
+/// the same constant, so `G1` has a null space.
+fn project(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
+    let (p, k) = (g.p, g.k)
+    copy(w.g1, mut w.vectors.view_of_mut())
+    if !eigen(mut w.vectors.view_of_mut(), p, mut w.values.view_of_mut(), mut w.work.view_of_mut()) { return false }
+    let cut = ROOT_EPS * w.values[p - 1]
+    for i in 0..p {
+        let s = if w.values[i] > cut { 1.0 / w.values[i].sqrt() } else { 0.0 }
+        for j in 0..p { w.vectors[i * p + j] *= s }
+    }
+    // E = G21 V' with the scaled vectors, so that G21 G1^+ G12 = E E'.
+    multiply(NO_TRANS, TRANS, k, p, p, 1.0, w.h.view_of()[p * g.q..], g.q, w.vectors, p, 0.0, mut w.e.view_of_mut(), p)
+    multiply(NO_TRANS, NO_TRANS, k, p, p, 1.0, w.e, p, w.vectors, p, 0.0, mut w.at.view_of_mut(), p)
+    for i in 0..k {
+        let from = (p + i) * g.q + p
+        copy(w.h.view_of()[from..from + i + 1], mut w.gt[i * k..i * k + i + 1])
+    }
+    gram(NO_TRANS, k, p, -1.0, w.e, p, 1.0, mut w.gt.view_of_mut(), k)
+    true
+}
+
+/// Fills `w.r1`, `(p, m)`, with `z1 - G1 c1`, the first-order moments of what the first order leaves.
+fn take_first_order(g: Hdmr, mut w: Fitter) needs { Cblas } {
+    copy(w.z.view_of()[0..g.p * g.m], mut w.r1.view_of_mut())
+    multiply(NO_TRANS, NO_TRANS, g.p, g.m, g.p, -1.0, w.g1, g.p, w.c1, g.m, 1.0, mut w.r1.view_of_mut(), g.m)
+}
+
+/// Solves all pairs together into `w.x`, `(k, m)`. Keeps the projected block of every pair in `w.blocks`
+/// and the right-hand side in `w.rhs`.
+fn solve_pairs(g: Hdmr, mut w: Fitter) -> bool needs { Cblas } {
+    let (p, k, m, m2) = (g.p, g.k, g.m, g.m2)
+    let ridge = std.f64.max(g.ridge, ROOT_EPS)
+    let most: f64 = 0.0
+    let own: Vec<f64> = Vec.filled(g.pairs, 0.0)
+    for j in 0..g.pairs {
+        let at = j * m2
+        let raw: f64 = 0.0
+        for f in 0..m2 {
+            own[j] += w.gt[(at + f) * (k + 1)] / m2.to_f64()
+            raw += w.h[(p + at + f) * (g.q + 1)] / m2.to_f64()
+            for e in 0..f + 1 {
+                let v = w.gt[(at + f) * k + at + e]
+                w.blocks[(at + f) * m2 + e] = v
+                w.blocks[(at + e) * m2 + f] = v
+            }
+        }
+        w.lam[j] = std.f64.max(ridge * own[j], ROOT_EPS * raw)
+        most = std.f64.max(most, own[j])
+    }
+
+    // x = z2 - G21 c1 - A' (z1 - G1 c1)
+    copy(w.z.view_of()[p * g.m..], mut w.x.view_of_mut())
+    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.h.view_of()[p * g.q..], g.q, w.c1, m, 1.0, mut w.x.view_of_mut(), m)
+    multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.r1, m, 1.0, mut w.x.view_of_mut(), m)
+    copy(w.x, mut w.rhs.view_of_mut())
+
+    for j in 0..g.pairs {
+        let live = own[j] > ROOT_EPS * most
+        for i in j * m2..(j + 1) * m2 {
+            if live {
+                w.gt[i * (k + 1)] += w.lam[j]
+            } else {
+                // A pair without variance beyond the first order gets zero coefficients.
+                for l in 0..i { w.gt[i * k + l] = 0.0 }
+                for l in i + 1..k { w.gt[l * k + i] = 0.0 }
+                w.gt[i * (k + 1)] = 1.0
+                for o in 0..g.m { w.x[i * g.m + o] = 0.0 }
+            }
+        }
+    }
+    if !cholesky(mut w.gt.view_of_mut(), k) { return false }
+    solve(LOWER, NO_TRANS, w.gt, k, mut w.x.view_of_mut(), g.m)
+    solve(LOWER, TRANS, w.gt, k, mut w.x.view_of_mut(), g.m)
+    true
+}
+
+/// `to[o] += sum over i of a[i, o] b[i, o]` for two `(rows, m)` matrices.
+fn add_dots(a: [f64], b: [f64], mut to: [f64]) {
+    let m = to.len()
+    for i in 0..a.len() / m {
+        let (x, y) = (a[i * m..(i + 1) * m], b[i * m..(i + 1) * m])
+        for o in 0..m { to[o] += x[o] * y[o] }
+    }
+}
+
+/// Subtracts `n` times the squared mean of a term, whose values sum to `sums' c`, from `to`.
+fn drop_mean(sums: [f64], c: [f64], n: f64, mut mean: [f64], mut to: [f64]) {
+    let m = to.len()
+    mean.fill(0.0)
+    for i in 0..sums.len() { take(c[i * m..(i + 1) * m], -sums[i], mut mean) }
+    for o in 0..m { to[o] -= mean[o] * mean[o] / n }
+}
+
+/// Writes `Sa` and `S`, each `(m, d + pairs)`. A term's coefficients in `B` are its own, and for a pair
+/// also `-A c` on the first-order columns.
+fn write_ancova(g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
+    let (p, k, m, m1, m2) = (g.p, g.k, g.m, g.m1, g.m2)
+    let n = g.n.to_f64()
+    let terms = g.d + g.pairs
+    copy(w.c1, mut w.total[0..p * m])
+    copy(w.x, mut w.total[p * m..])
+    if k > 0 { multiply(TRANS, NO_TRANS, p, m, k, -1.0, w.at, p, w.x, m, 1.0, mut w.total.view_of_mut(), m) }
+    // ht = B' W (y0 - mean(y0)), with y0 the sum of all terms.
+    symmetric_product(w.h, g.q, w.total, m, mut w.ht.view_of_mut())
+    let mean: Vec<f64> = Vec.filled(m, 0.0)
+    for i in 0..g.q { take(w.total.view_of()[i * m..(i + 1) * m], -w.colsum[i] / n, mut mean.view_of_mut()) }
+    for i in 0..g.q { take(mean, w.colsum[i], mut w.ht[i * m..(i + 1) * m]) }
+    // The rows of a pair in ht, less its first-order part: ht2 - A' ht1. The same for the column sums.
+    let pair_h: Vec<f64> = Vec.filled(k * m, 0.0)
+    let sums: Vec<f64> = Vec.filled(k, 0.0)
+    if k > 0 {
+        copy(w.ht.view_of()[p * m..], mut pair_h.view_of_mut())
+        multiply(NO_TRANS, NO_TRANS, k, m, p, -1.0, w.at, p, w.ht, m, 1.0, mut pair_h.view_of_mut(), m)
+        copy(w.colsum.view_of()[p..], mut sums.view_of_mut())
+        multiply(NO_TRANS, NO_TRANS, k, 1, p, -1.0, w.at, p, w.colsum, 1, 1.0, mut sums.view_of_mut(), 1)
+    }
+
+    let own: Vec<f64> = Vec.filled(m, 0.0)
+    let all: Vec<f64> = Vec.filled(m, 0.0)
+    for t in 0..terms {
+        fill(mut own.view_of_mut(), 0.0)
+        fill(mut all.view_of_mut(), 0.0)
+        if t < g.d {
+            let c = w.c1.view_of()[t * m1 * m..(t + 1) * m1 * m]
+            multiply(NO_TRANS, NO_TRANS, m1, m, m1, 1.0, w.g1.view_of()[t * m1 * (p + 1)..], p, c, m, 0.0, mut w.bx.view_of_mut(), m)
+            add_dots(c, w.bx, mut own.view_of_mut())
+            add_dots(c, w.ht.view_of()[t * m1 * m..], mut all.view_of_mut())
+            drop_mean(w.colsum.view_of()[t * m1..(t + 1) * m1], c, n, mut mean.view_of_mut(), mut own.view_of_mut())
+        } else {
+            let j = t - g.d
+            let c = w.x.view_of()[j * m2 * m..(j + 1) * m2 * m]
+            multiply(NO_TRANS, NO_TRANS, m2, m, m2, 1.0, w.blocks.view_of()[j * m2 * m2..], m2, c, m, 0.0, mut w.bx.view_of_mut(), m)
+            add_dots(c, w.bx, mut own.view_of_mut())
+            add_dots(c, pair_h.view_of()[j * m2 * m..], mut all.view_of_mut())
+            drop_mean(sums.view_of()[j * m2..(j + 1) * m2], c, n, mut mean.view_of_mut(), mut own.view_of_mut())
+        }
+        for o in 0..m {
+            out[o * terms + t] = std.f64.maximum(own[o], 0.0) / w.v[o]
+            out[(m + o) * terms + t] = all[o] / w.v[o]
+        }
+    }
+}
+
+/// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
+fn hdmr_sizes(len: u64, n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64) -> Hdmr {
+    let (p, m2) = (d * m1, m1 * m1)
+    let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 }
+    let k = pairs * m2
+    Hdmr { n, d, m1, m2, p, k, q: p + k, pairs, m, sweeps, ridge }
+}
+
+/// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`. Returns whether every
+/// factorization worked.
+fn fit_sample(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) -> bool needs { Cblas } {
+    output_moments(y, rows, g, mut w)
+    weighted_gram(b, y, g, mut w)
+    if !backfit(g, mut w) { return false }
+    take_first_order(g, mut w)
+    if g.pairs > 0 && !(project(g, mut w) && solve_pairs(g, mut w)) { return false }
+    write_ancova(g, mut w, mut out)
+    true
+}
+
+/// One resample. `out` gets `Sa`, `S` and 1, or NaN and 0 when a factorization failed.
+fn refit_hdmr(b: [f64], y: [f64], rows: [i32], g: Hdmr, mut w: Fitter, mut out: [f64]) needs { Cblas } {
+    let last = out.len() - 1
+    out.fill(std.f64.NAN)
+    out[last] = if fit_sample(b, y, rows, g, mut w, mut out[0..last]) { 1.0 } else { 0.0 }
+}
+
+/// Refits every resample. `b` is `(n, p + k)`, or `(n, p)` for order 1, with jaxgsa's column order, `y` `(n, m)` and `rows`
+/// `(r, n)`, for `d` inputs with `m1` functions each and at most `sweeps` backfitting sweeps. `out` is
+/// `(r, 2 m (d + pairs) + 1)`: `Sa`, `S`, and 1 where the refit worked. The caller has to refit the
+/// others. Returns 0, or 1 when a size does not match.
+@export("gsa_hdmr")
+pub fn hdmr(y: [f64], b: [f64], rows: [i32], n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: f64, mut out: [f64]) -> i32 {
+    if n == 0 || m == 0 || d == 0 || m1 == 0 || rows.len() == 0 || rows.len() % n != 0 { return 1 }
+    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge)
+    let len = 2 * m * (d + g.pairs) + 1
+    if b.len() != n * g.q || y.len() != n * m || out.len() != rows.len() / n * len { return 1 }
+    // A few resamples per task reuse one set of buffers.
+    let per = std.num.clamp(rows.len() / n / 64, 1, 16)
+    provide { std.tasks.PoolTasks, Cblas } {
+        std.tasks.par_for_chunks_mut(mut out, per * len, |t: u64, mut part: [f64]| -> () {
+            let w = fitter(g)
+            for i in 0..part.len() / len {
+                let r = t * per + i
+                refit_hdmr(b, y, rows[r * n..(r + 1) * n], g, mut w, mut part[i * len..(i + 1) * len])
+            }
+        })
+    }
+    0
+}

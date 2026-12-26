@@ -1,0 +1,233 @@
+/// The polynomial chaos fit on the full sample, by QR, with its leave-one-out error.
+///
+/// `Phi = Q R0`, and the ridge `lam` enters through a second, small QR of `[R0; sqrt(lam) I]`.
+namespace gsablood
+
+/// The leverage of a row stays this far below 1.
+const LEVERAGE_GAP: f64 = 1e-13
+
+/// jaxgsa's rule for a row that the default ridge alone keeps off a leverage of 1. Then the
+/// leave-one-out error of the row comes from a fit with at least the ridge `LOO_RIDGE` over the mean
+/// Gram diagonal. The gate is 0 in float32, where the default ridge is larger.
+const LOO_GATE: f64 = 1e-6
+const LOO_RIDGE: f64 = 1e-10
+
+/// Fills `phi`, `(n, p)`, with the products of orthonormal polynomials of `x`, `(n, d)`. Input `j` is
+/// first mapped to `(x - centre[j]) / width[j]`. Its polynomials obey
+/// `t[k+1] = ((x - alpha[k]) t[k] - beta[k] t[k-1]) / beta[k+1]`, with `alpha` and `beta` `(d, q)`.
+/// `degrees`, `(p, d)`, holds the degree of each input in each term, below `q`.
+/// Returns 0, or 1 when a size does not match.
+@export("gsa_basis")
+pub fn basis(x: [f64], centre: [f64], width: [f64], alpha: [f64], beta: [f64], degrees: [i32], mut phi: [f64]) -> i32 {
+    let d = centre.len()
+    if d == 0 || width.len() != d || alpha.len() % d != 0 || beta.len() != alpha.len() || x.len() % d != 0 || degrees.len() % d != 0 { return 1 }
+    let (n, p, q) = (x.len() / d, degrees.len() / d, alpha.len() / d)
+    if q == 0 || n == 0 || p == 0 || phi.len() != n * p { return 1 }
+    // The places in the table of the inputs that each term holds.
+    let places: Vec<u64> = []
+    let ends: Vec<u64> = [0]
+    for k in 0..p {
+        for j in 0..d {
+            let degree = degrees[k * d + j]
+            if degree < 0 || degree.to_u64() >= q { return 1 }
+            if degree > 0 { places.push(j * q + degree.to_u64()) }
+        }
+        ends.push(places.len())
+    }
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut phi, std.num.max(1, 16384 / p) * p, |t: u64, mut part: [f64]| -> () {
+            let table: Vec<f64> = Vec.filled(d * q, 1.0)
+            for i in 0..part.len() / p {
+                let row = t * std.num.max(1, 16384 / p) + i
+                for j in 0..d {
+                    let v = (x[row * d + j] - centre[j]) / width[j]
+                    let before: f64 = 0.0
+                    let now: f64 = 1.0
+                    for k in 0..q - 1 {
+                        let next = ((v - alpha[j * q + k]) * now - beta[j * q + k] * before) / beta[j * q + k + 1]
+                        table[j * q + k + 1] = next
+                        before = now
+                        now = next
+                    }
+                }
+                for k in 0..p {
+                    let v: f64 = 1.0
+                    for at in ends[k]..ends[k + 1] { v *= table[places[at]] }
+                    part[i * p + k] = v
+                }
+            }
+        })
+    }
+    0
+}
+
+/// Writes the transpose of `from`, `(n, m)`, to `to`, whose rows start every `step` values.
+fn transpose(from: [f64], n: u64, m: u64, step: u64, mut to: [f64]) {
+    // Blocks of 32 rows keep the lines of `to` in the cache.
+    for block in 0..(n + 31) / 32 {
+        for j in 0..m {
+            for i in block * 32..std.num.min(n, block * 32 + 32) { to[j * step + i] = from[i * m + j] }
+        }
+    }
+}
+
+/// Replaces the columns of a matrix, given as the rows of `a`, `(p, n)`, by their Householder
+/// vectors, and the columns `b`, `(m, n)`, by `Q' b`. `r`, `(p, p)`, receives the triangular factor and
+/// `z`, `(p, m)`, the first `p` values of each column of `Q' b`. `tau`, `(p,)`, receives the scales of the
+/// vectors.
+fn factor(mut a: [f64], p: u64, n: u64, mut b: [f64], m: u64, mut r: [f64], mut z: [f64], mut tau: [f64]) -> bool needs { Cblas } {
+    if !householder(mut a, p, n, mut tau) { return false }
+    if m > 0 && !apply_householder(a, p, n, tau, mut b, m) { return false }
+    r.fill(0.0)
+    for i in 0..p {
+        for j in i..p { r[i * p + j] = a[j * n + i] }
+        for j in 0..m { z[i * m + j] = b[j * n + i] }
+    }
+    true
+}
+
+/// Adds the ridge `lam` to the normal equations of `r c = z`, both replaced.
+fn fold_ridge(lam: f64, p: u64, m: u64, mut r: [f64], mut z: [f64]) -> bool needs { Cblas } {
+    let a: Vec<f64> = Vec.filled(p * 2 * p, 0.0)
+    let b: Vec<f64> = Vec.filled(m * 2 * p, 0.0)
+    transpose(r, p, p, 2 * p, mut a.view_of_mut())
+    transpose(z, p, m, 2 * p, mut b.view_of_mut())
+    for i in 0..p { a[i * 2 * p + p + i] = lam.sqrt() }
+    let tau: Vec<f64> = Vec.filled(p, 0.0)
+    factor(mut a.view_of_mut(), p, 2 * p, mut b.view_of_mut(), m, mut r, mut z, mut tau.view_of_mut())
+}
+
+/// `z = r c` for an upper triangular `r`, `(p, p)`, and `c`, `(p, m)`.
+fn image(r: [f64], c: [f64], p: u64, m: u64) -> Vec<f64> needs { Cblas } {
+    let z: Vec<f64> = Vec.filled(p * m, 0.0)
+    multiply(NO_TRANS, NO_TRANS, p, m, p, 1.0, r, p, c, m, 0.0, mut z.view_of_mut(), m)
+    z
+}
+
+/// `1 - ` the leverage of each row: the squared length of `r^-T phi[i]`. `columns` is `phi'`, `(p, n)`.
+fn leverage_margins(columns: [f64], r: [f64], p: u64, n: u64) -> Vec<f64> needs { Cblas } {
+    let x = columns.to_vec()
+    solve(UPPER, TRANS, r, p, mut x.view_of_mut(), n)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..p { for i in 0..n { out[i] += x[k * n + i] * x[k * n + i] } }
+    for i in 0..n { out[i] = 1.0 - out[i] }
+    out
+}
+
+/// `y - phi c`, `(n, m)`. The constant term comes off first, so that it does not round the others.
+fn misfit(phi: [f64], y: [f64], c: [f64], n: u64, p: u64, m: u64) -> Vec<f64> needs { Cblas } {
+    let out = y.to_vec()
+    for i in 0..n { for j in 0..m { out[i * m + j] -= c[j] } }
+    let rest = c.to_vec()
+    for j in 0..m { rest[j] = 0.0 }
+    multiply(NO_TRANS, NO_TRANS, n, m, p, -1.0, phi, p, rest, m, 1.0, mut out.view_of_mut(), m)
+    out
+}
+
+/// The share of a row in its own prediction, as the divisor of its residual.
+fn divisor(margin: f64) -> f64 { if margin.is_nan() { margin } else { std.f64.clamp(margin, LEVERAGE_GAP, 1.0) } }
+
+/// Fills `errors`, `(2, m)`, with the root mean square of the leave-one-out residuals and of the residuals.
+fn fit_errors(phi: [f64], columns: [f64], y: [f64], c: [f64], r: [f64], lam: f64, floor: bool, g: Fit, mut errors: [f64]) -> bool needs { Cblas } {
+    let (n, p, m) = (g.n, g.p, g.m)
+    let residual = misfit(phi, y, c, n, p, m)
+    let margins = leverage_margins(columns, r, p, n)
+    let left = residual.view_of().to_vec()
+    let tight = false
+    for i in 0..n {
+        if margins[i] < LOO_GATE { tight = true }
+        for j in 0..m { left[i * m + j] /= divisor(margins[i]) }
+    }
+    if floor && tight {
+        let mean_diagonal = sum_squares(r, 0.0) / p.to_f64() - lam
+        let r2 = r.to_vec()
+        let c2 = image(r, c, p, m)
+        if !fold_ridge(std.f64.max(LOO_RIDGE * mean_diagonal - lam, 0.0), p, m, mut r2.view_of_mut(), mut c2.view_of_mut()) { return false }
+        solve(UPPER, NO_TRANS, r2, p, mut c2.view_of_mut(), m)
+        let doubled = r.to_vec()
+        let none: Vec<f64> = []
+        if !fold_ridge(lam, p, 0, mut doubled.view_of_mut(), mut none.view_of_mut()) { return false }
+        let floored = misfit(phi, y, c2, n, p, m)
+        let floored_margins = leverage_margins(columns, r2, p, n)
+        let doubled_margins = leverage_margins(columns, doubled, p, n)
+        for i in 0..n {
+            // The ridge made this margin: it is rounding, or it grows with the ridge.
+            if margins[i] < 1000.0 * std.f64.EPSILON || margins[i] < doubled_margins[i] / 1.5 {
+                for j in 0..m { left[i * m + j] = floored[i * m + j] / divisor(floored_margins[i]) }
+            }
+        }
+    }
+    errors.fill(0.0)
+    for i in 0..n {
+        for j in 0..m {
+            errors[j] += left[i * m + j] * left[i * m + j]
+            errors[m + j] += residual[i * m + j] * residual[i * m + j]
+        }
+    }
+    for j in 0..2 * m { errors[j] = (errors[j] / n.to_f64()).sqrt() }
+    true
+}
+
+/// Fits the expansion with the design `phi`, `(n, p)`, whose term 0 is 1, to the outputs `y`, `(n, m)`.
+/// `active`, `(p, d)`, is 1 where the term holds the input, and `ridge` is NaN for jaxgsa's default.
+/// `c`, `(p, m)`, receives the coefficients. `out` receives the indices of [[write_indices]], then the
+/// leave-one-out error and the error of the fit per output, and last the pivot share and the largest
+/// change of a total index when the ridge doubles. `q`, `(n, p)`, and `r0`, `(p, p)`, receive the factors
+/// of `phi`; an empty `q` is left out. Returns 0, 1 when a size does not match, or 2 when LAPACK fails.
+@export("gsa_pce_fit")
+pub fn pce_fit(y: [f64], phi: [f64], active: [u8], n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: f64, mut c: [f64], mut out: [f64], mut q: [f64], mut r0: [f64]) -> i32 {
+    let g = Fit { n, p, m, d, ridge, pairs: pairs != 0 }
+    let indices = m * (if g.pairs { 3 * d + d * d } else { 3 * d })
+    if p == 0 || n < p || m == 0 || d == 0 || y.len() != n * m || phi.len() != n * p || active.len() != p * d { return 1 }
+    if c.len() != p * m || out.len() != indices + 2 * m + 2 || r0.len() != p * p || !(q.len() == 0 || q.len() == n * p) { return 1 }
+    let columns: Vec<f64> = Vec.filled(p * n, 0.0)
+    transpose(phi, n, p, n, mut columns.view_of_mut())
+    let a = columns.view_of().to_vec()
+    let mean: Vec<f64> = Vec.filled(m, 0.0)
+    let w = bench(g)
+    fill(mut w.same.view_of_mut(), 1.0)
+    for i in 0..n {
+        for j in 0..m {
+            mean[j] += y[i * m + j] / n.to_f64()
+            if y[i * m + j] != y[j] { w.same[j] = 0.0 }
+        }
+    }
+    let b: Vec<f64> = Vec.filled(m * n, 0.0)
+    transpose(y, n, m, n, mut b.view_of_mut())
+    for j in 0..m { for i in 0..n { b[j * n + i] -= mean[j] } }
+    let r: Vec<f64> = Vec.filled(p * p, 0.0)
+    let z: Vec<f64> = Vec.filled(p * m, 0.0)
+    provide { Cblas } {
+        let tau: Vec<f64> = Vec.filled(p, 0.0)
+        if !factor(mut a.view_of_mut(), p, n, mut b.view_of_mut(), m, mut r.view_of_mut(), mut z.view_of_mut(), mut tau.view_of_mut()) { return 2 }
+        copy(r, mut r0)
+        if q.len() > 0 {
+            if !form_householder(mut a.view_of_mut(), p, n, tau) { return 2 }
+            transpose(a, p, n, p, mut q)
+        }
+        // Term 0 is 1, so `y = mean` has the right-hand side `mean r[:, 0]`.
+        for j in 0..m { z[j] += mean[j] * r[0] }
+
+        let (lam, share) = ridge_of(ridge, r, p)
+        let floor = ridge.is_nan() && !(FIXED_RIDGE > 0.0)
+        if !fold_ridge(lam, p, m, mut r.view_of_mut(), mut z.view_of_mut()) { return 2 }
+        if !floor { share = pivot_share(r, p, std.f64.NAN) }
+        solve(UPPER, NO_TRANS, r, p, mut z.view_of_mut(), m)
+        copy(z, mut c)
+
+        // The total indices with twice the ridge, then those of the fit.
+        let twice = r.view_of().to_vec()
+        w.c = image(r, c, p, m)
+        if !fold_ridge(lam, p, m, mut twice.view_of_mut(), mut w.c.view_of_mut()) { return 2 }
+        solve(UPPER, NO_TRANS, twice, p, mut w.c.view_of_mut(), m)
+        partial_variances(active, g, mut w)
+        for i in 0..w.st.len() { w.st2[i] = w.st[i] / w.total[i % m] }
+        copy(c, mut w.c.view_of_mut())
+        partial_variances(active, g, mut w)
+        out[indices + 2 * m] = share
+        out[indices + 2 * m + 1] = largest_move(g, w)
+        write_indices(active, g, w, mut out[0..indices])
+        if !fit_errors(phi, columns, y, c, r, lam, floor, g, mut out[indices..indices + 2 * m]) { return 2 }
+    }
+    0
+}

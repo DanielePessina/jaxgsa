@@ -1,0 +1,112 @@
+/// The BLAS and LAPACK routines the kernels call: Accelerate on macOS, OpenBLAS on Linux.
+namespace gsablood
+
+/// Workers may call these: both libraries allow calls from several threads.
+shareable extern service Cblas {
+    fn dgemm(order: i32, ta: i32, tb: i32, m: i32, n: i32, k: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr b: [f64], ldb: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dgemm";
+    fn dgemv(order: i32, trans: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr x: [f64], incx: i32, beta: f64, @ptr mut y: [f64], incy: i32) = "cblas_dgemv";
+    fn dsyrk(order: i32, uplo: i32, trans: i32, n: i32, k: i32, alpha: f64, @ptr a: [f64], lda: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dsyrk";
+    fn dtrsm(order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr mut b: [f64], ldb: i32) = "cblas_dtrsm";
+    fn dtrmm(order: i32, side: i32, uplo: i32, trans: i32, diag: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr mut b: [f64], ldb: i32) = "cblas_dtrmm";
+    fn dsymm(order: i32, side: i32, uplo: i32, m: i32, n: i32, alpha: f64, @ptr a: [f64], lda: i32, @ptr b: [f64], ldb: i32, beta: f64, @ptr mut c: [f64], ldc: i32) = "cblas_dsymm";
+    fn dsyev(@ptr job: [u8], @ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut w: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dsyev_";
+    fn dgeqrf(@ptr rows: [i32], @ptr columns: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut tau: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dgeqrf_";
+    fn dormqr(@ptr side: [u8], @ptr trans: [u8], @ptr rows: [i32], @ptr columns: [i32], @ptr k: [i32], @ptr a: [f64], @ptr lda: [i32], @ptr tau: [f64], @ptr mut c: [f64], @ptr ldc: [i32], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dormqr_";
+    fn dorgqr(@ptr rows: [i32], @ptr columns: [i32], @ptr k: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr tau: [f64], @ptr mut work: [f64], @ptr lwork: [i32], @ptr mut info: [i32]) = "dorgqr_";
+    fn dpotrf(@ptr uplo: [u8], @ptr n: [i32], @ptr mut a: [f64], @ptr lda: [i32], @ptr mut info: [i32]) = "dpotrf_";
+}
+
+const ROW_MAJOR: i32 = 101
+const NO_TRANS: i32 = 111
+const TRANS: i32 = 112
+const UPPER: i32 = 121
+const LOWER: i32 = 122
+const NON_UNIT: i32 = 131
+const LEFT: i32 = 141
+
+/// `c = alpha op(a) op(b) + beta c` for row-major matrices. `op(a)` is `(m, k)`, `op(b)` is `(k, n)`,
+/// and a row of `a`, `b` and `c` starts every `lda`, `ldb` and `ldc` values.
+fn multiply(ta: i32, tb: i32, m: u64, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, b: [f64], ldb: u64, beta: f64, mut c: [f64], ldc: u64) needs { Cblas } {
+    Cblas.dgemm(ROW_MAJOR, ta, tb, m.to_i32(), n.to_i32(), k.to_i32(), alpha, a, lda.to_i32(), b, ldb.to_i32(), beta, mut c, ldc.to_i32())
+}
+
+/// `y = a x` for a row-major `(m, n)` matrix `a`.
+fn times_vector(m: u64, n: u64, a: [f64], x: [f64], mut y: [f64]) needs { Cblas } {
+    Cblas.dgemv(ROW_MAJOR, NO_TRANS, m.to_i32(), n.to_i32(), 1.0, a, n.to_i32(), x, 1, 0.0, mut y, 1)
+}
+
+/// `c = alpha op(a) op(a)' + beta c` on and below the diagonal of `c`, `(n, n)`. `op(a)` is `(n, k)`.
+fn gram(trans: i32, n: u64, k: u64, alpha: f64, a: [f64], lda: u64, beta: f64, mut c: [f64], ldc: u64) needs { Cblas } {
+    Cblas.dsyrk(ROW_MAJOR, LOWER, trans, n.to_i32(), k.to_i32(), alpha, a, lda.to_i32(), beta, mut c, ldc.to_i32())
+}
+
+/// `c = a b` for a symmetric `(p, p)` matrix `a`, of which only the lower triangle is read, and `b` and
+/// `c` with `p` rows of length `m`.
+fn symmetric_product(a: [f64], p: u64, b: [f64], m: u64, mut c: [f64]) needs { Cblas } {
+    Cblas.dsymm(ROW_MAJOR, LEFT, LOWER, p.to_i32(), m.to_i32(), 1.0, a, p.to_i32(), b, m.to_i32(), 0.0, mut c, m.to_i32())
+}
+
+/// Replaces the lower triangle of the row-major `(p, p)` matrix `a` by its Cholesky factor. Returns
+/// false when `a` is not positive definite.
+fn cholesky(mut a: [f64], p: u64) -> bool needs { Cblas } {
+    // LAPACK counts by columns, so the lower triangle here is its upper one: 85 is "U".
+    let uplo: Vec<u8> = [85]
+    let size: Vec<i32> = [p.to_i32()]
+    let info: Vec<i32> = [0]
+    Cblas.dpotrf(uplo, size, mut a, size, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// `b = op(a)^-1 b` for a triangular `(p, p)` matrix `a` and `(p, m)` right-hand sides `b`.
+fn solve(uplo: i32, trans: i32, a: [f64], p: u64, mut b: [f64], m: u64) needs { Cblas } {
+    Cblas.dtrsm(ROW_MAJOR, LEFT, uplo, trans, NON_UNIT, p.to_i32(), m.to_i32(), 1.0, a, p.to_i32(), mut b, m.to_i32())
+}
+
+/// `r = l' r` for a lower triangular `l` and an upper triangular `r`, both `(p, p)`.
+fn lift(l: [f64], mut r: [f64], p: u64) needs { Cblas } {
+    Cblas.dtrmm(ROW_MAJOR, LEFT, LOWER, TRANS, NON_UNIT, p.to_i32(), p.to_i32(), 1.0, l, p.to_i32(), mut r, p.to_i32())
+}
+
+/// Replaces the symmetric `(p, p)` matrix `a` by its eigenvectors, one per row, and fills `w` with the
+/// eigenvalues in ascending order. `work` needs `34 p` values. Returns false when LAPACK fails.
+fn eigen(mut a: [f64], p: u64, mut w: [f64], mut work: [f64]) -> bool needs { Cblas } {
+    // 86 is "V", 85 is "U".
+    let job: Vec<u8> = [86]
+    let uplo: Vec<u8> = [85]
+    let size: Vec<i32> = [p.to_i32()]
+    let len: Vec<i32> = [work.len().to_i32()]
+    let info: Vec<i32> = [0]
+    Cblas.dsyev(job, uplo, size, mut a, size, mut w, mut work, len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// Columns per block of the QR routines, which sets the size of their work space.
+const QR_BLOCK: u64 = 32
+
+/// Replaces the `p` columns of length `n` in the rows of `a`, `(p, n)`, by their QR factorization in
+/// LAPACK's form. Returns false when LAPACK fails.
+fn householder(mut a: [f64], p: u64, n: u64, mut tau: [f64]) -> bool needs { Cblas } {
+    let work: Vec<f64> = Vec.filled(p * QR_BLOCK, 0.0)
+    let (rows, columns, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dgeqrf(rows, columns, mut a, rows, mut tau, mut work.view_of_mut(), len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// `b = Q' b` for the `m` columns in the rows of `b`, `(m, n)`, and the `Q` of [[householder]].
+fn apply_householder(a: [f64], p: u64, n: u64, tau: [f64], mut b: [f64], m: u64) -> bool needs { Cblas } {
+    // 76 is "L", 84 is "T".
+    let (side, trans): (Vec<u8>, Vec<u8>) = ([76], [84])
+    // LAPACK also keeps a triangle of 65 by 64 in the work space.
+    let work: Vec<f64> = Vec.filled(m * QR_BLOCK + 65 * QR_BLOCK, 0.0)
+    let (rows, columns, k, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [m.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dormqr(side, trans, rows, columns, k, a, rows, tau, mut b, rows, mut work.view_of_mut(), len, mut info.view_of_mut())
+    info[0] == 0
+}
+
+/// Replaces the result of [[householder]] by the first `p` columns of `Q`, in the rows of `a`.
+fn form_householder(mut a: [f64], p: u64, n: u64, tau: [f64]) -> bool needs { Cblas } {
+    let work: Vec<f64> = Vec.filled(p * QR_BLOCK, 0.0)
+    let (rows, columns, len, info): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([n.to_i32()], [p.to_i32()], [work.len().to_i32()], [0])
+    Cblas.dorgqr(rows, columns, columns, mut a, rows, tau, mut work.view_of_mut(), len, mut info.view_of_mut())
+    info[0] == 0
+}

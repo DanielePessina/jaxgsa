@@ -40,6 +40,17 @@ The input matrix `X` is deliberately not a candidate for that warning. jaxgsa's
 own samplers build every design on the host in `float64`, so warning on `X`
 would fire on every analysis made entirely out of jaxgsa parts.
 
+### The one fit that runs in float64
+
+There is one exception to the rule that jaxgsa computes in the precision of your
+data. On the CPU, an `order=2` fit of `hdmr` runs in `float64` when the data are
+`float32`. This includes `shapley` with `backend="hdmr"`. The results are
+`float32`, and your `jax_enable_x64` setting does not change. Inside a JAX
+transform such as `jax.jit`, the fit keeps `float32` unless that setting is on, and
+the result can differ clearly from a plain call. jaxgsa warns when this happens.
+The size of the difference is in
+[`jaxgsa.hdmr`](/api/hdmr#order-2-in-float32).
+
 ### When single precision is not enough
 
 Variance-based estimators subtract large, nearly equal quantities, a
@@ -121,7 +132,7 @@ around. JAX creates the directory lazily on the first write.
 enable_compilation_cache(
     path,
     *,
-    min_compile_time_secs=1.0,
+    min_compile_time_secs=0.0,
     min_entry_size_bytes=0,
 )
 ```
@@ -129,7 +140,7 @@ enable_compilation_cache(
 | Argument | Meaning |
 | --- | --- |
 | `path` | Cache directory. `~` is expanded, the result is made absolute. |
-| `min_compile_time_secs` | Only persist kernels whose compile took at least this long, so trivially cheap kernels are skipped. Default `1.0`. |
+| `min_compile_time_secs` | Only store kernels whose compile took at least this many seconds. Default `0`, which stores all of them. An analysis compiles many small kernels, and most take less than 1 s, so a high value stores little or nothing. |
 | `min_entry_size_bytes` | Minimum serialized executable size, in bytes. `0` lets the filesystem default decide. Coerced to `int`. |
 
 ::: warning
@@ -138,6 +149,43 @@ make this process load and run arbitrary compiled code. Never point it at a
 world-writable or shared, untrusted location. Keep it somewhere only you
 control, such as `~/.cache/jaxgsa-jax`.
 :::
+
+If JAX warns that it cannot read a cache entry, delete the cache directory. You
+can delete it at any time. A process that is killed while it writes can leave a
+broken entry, and JAX does not repair it. The analysis still finishes, because
+JAX compiles that kernel again. If you turn warnings into errors, the analysis
+raises until you delete the directory.
+
+Processes that start together on an empty cache can also give this warning. One
+process then reads an entry that another process is still writing. The results
+are correct, and the finished entry is good. Fill the cache first to avoid the
+warning.
+
+If the directory exists and this process cannot write to it,
+`enable_compilation_cache` warns once. JAX then loads the kernels that are in the
+cache and stores no new ones, so a cache that you filled before still works.
+
+### Fill the cache before the real runs
+
+This is useful for a container image, a CI job, or a cluster job with many
+processes. Run the analysis once on dummy data, in one process, before you start
+the others. A compiled kernel depends on the shapes and the dtype of the arrays,
+not on their values. So use the number of rows, inputs and outputs of the real
+data, and the same options:
+
+```python
+import numpy as np
+import jaxgsa
+
+jaxgsa.config.enable_compilation_cache("~/.cache/jaxgsa-jax")
+problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(4)})
+X = np.random.default_rng(0).random((400, 4))
+Y = X[:, 0] + X[:, 1] * X[:, 2]
+jaxgsa.pce.analyze(problem, X, Y, n_bootstrap=100, key=0, verbose=False)
+```
+
+The cache also depends on the JAX version and on the machine. Fill it again
+after an upgrade or on a different type of processor.
 
 ## Memory budget
 
@@ -177,15 +225,17 @@ Most of the library, as of 1.0:
   transport, Kucherenko, Morris and rank,
 - the Sobol bootstrap and the Morris resample chunking,
 - the DGSM Jacobian batching,
-- HSIC, which holds as many input kernels at once as the budget allows,
+- HSIC: the bands of kernel rows that run at the same time, or, inside a JAX
+  transform, the input kernels it holds at once,
 - the PCE S2 pair-mask chunking,
 - the PCE and HDMR streaming fits, which engage on their own when the
   single-pass design matrix would not fit.
 
-Borgonovo handles its output columns in batches of at most 16. The budget sets
-the batch width. Each column in a batch holds about three copies of the class
-layout, which is close to `D * N` values. Borgonovo does not tile its output
-grid.
+Borgonovo handles its output columns in batches, and the budget sets the batch
+width. With 20 or more bootstrap resamples on the CPU, a batch has at most 256
+columns. Each column holds `(n_bootstrap + 1) * grid_size` values, two copies of
+its outputs, and about two values for each class of each resample. Otherwise a batch has at most 16 columns, and each column holds
+about three copies of the class layout, which is close to `D * N` values.
 
 ### Units
 
@@ -218,6 +268,23 @@ megabytes. Pass `unit="b"` to get an exact `int` of bytes.
 A new budget applies only to calls made after it. An analysis already running
 keeps the budget it started with.
 
+## CPU threads
+
+On a CPU, JAX runs a program of many small steps on one core. jaxgsa therefore
+runs the bootstrap resamples of `pawn`, `rank`, `pce`, `shapley` and `hdmr`, the
+solves of `optimal_transport`, and the kernel sums and permutations of `hsic`, in
+several threads. The results do not depend on the number of threads.
+
+The number of threads is the smallest of these:
+
+- the CPUs that the process may use (on Linux, `taskset` and similar tools
+  limit this number)
+- the number of blocks of resamples, solves, permutations or kernel rows
+- the number of blocks that fit in the memory budget
+
+Lower the memory budget to use fewer threads. A call inside a JAX transform,
+such as `jax.jit`, and a call on a GPU do not use threads.
+
 ## The batching contract
 
 Four rules, and they hold everywhere the keyword appears.
@@ -235,13 +302,11 @@ everywhere.
 selects a different algorithm, so the indices do not depend on it. Only the
 peak memory and the wall clock do.
 
-**`hsic.analyze` has no `batch_size` at all.** Its estimator works on
-`N x N` kernel matrices, and no row block bounds those. The budget sets how
-many input kernels it holds at once, but it always needs about six. At
-`N = 20000` each is 400 million float32 entries, about 1.6 GB, and no keyword
-makes it smaller. Passing one gets you `TypeError:
-analyze() got an unexpected keyword argument 'batch_size'`, which is the honest
-answer. HSIC's memory is set by `N`, so lower `N`.
+**`hsic.analyze` has no `batch_size` at all.** On the CPU it works through bands
+of kernel rows from `N = 512` on, and chooses the bands itself. In the other
+cases, such as a call inside `jax.jit`, it needs at least about six `N x N`
+matrices, and no keyword makes them smaller. See
+[`jaxgsa.hsic`](/api/hsic#memory-and-time).
 
 ### Which keyword each method takes
 

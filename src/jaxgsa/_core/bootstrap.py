@@ -40,10 +40,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
+from scipy.special import ndtri
 
+from jaxgsa._core import cpu
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.fit_quality import PACKAGE_DIR
 from jaxgsa._core.result import CIInfo
+from jaxgsa._core.threads import map_blocks
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 _T = TypeVar("_T")
@@ -57,8 +60,16 @@ DROPPED_DRAW_CAUSE = (
 )
 
 
-def resample_keys(key: Array, n_bootstrap: int) -> Array:
-    """Return one PRNG key per bootstrap draw.
+def split_key(key: Array, n: int) -> list[Array]:
+    """Return the ``n`` keys of ``jax.random.split(key, n)``."""
+    words = cpu.threefry_data(key)
+    if words is None:
+        return list(jax.random.split(key, n))
+    return [jax.random.wrap_key_data(k, impl="threefry2x32") for k in cpu.children(words, n)]
+
+
+def resample_keys(key: Array, n_bootstrap: int) -> Any:
+    """Return one key per bootstrap draw, for :func:`draw_rows`.
 
     Draw ``r`` depends only on ``keys[r]``. Changing the chunk width or the
     memory budget therefore changes no draw. The array of keys costs almost
@@ -69,30 +80,92 @@ def resample_keys(key: Array, n_bootstrap: int) -> Array:
         n_bootstrap: Number of draws, ``R``.
 
     Returns:
-        A key array of shape ``(R,)``.
+        For JAX's default generator, a NumPy array of shape ``(R, 2, 2)``: the
+        two sub-keys that each draw reads its bits from. They are computed
+        without a compiled program, see :mod:`jaxgsa._core.cpu`. For another
+        generator, or under a trace, a key array of shape ``(R,)``.
     """
-    return jax.random.split(key, n_bootstrap)
+    words = cpu.threefry_data(key)
+    if words is None:
+        return jax.random.split(key, n_bootstrap)
+    return cpu.split_keys(words, n_bootstrap)
 
 
-def draw_rows(key: Array, n: int) -> Array:
+def draw_rows(key: Any, n: int) -> Array:
     """Draw ``n`` row indices in ``[0, n)`` with replacement, from one draw key.
 
     The dtype is ``int32`` on purpose. The default is ``int64`` under x64,
-    which doubles the memory of the draw.
+    which doubles the memory of the draw, and gives other rows.
 
     Args:
-        key: One key from :func:`resample_keys`.
+        key: One entry of :func:`resample_keys` or :func:`chain_keys`.
         n: Number of rows, ``N``.
 
     Returns:
-        An ``int32`` array of shape ``(n,)``.
+        ``jax.random.randint(k, (n,), 0, n, int32)`` for the key ``k`` of the
+        draw, shape ``(n,)``.
     """
-    return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
+    if jax.dtypes.issubdtype(key.dtype, jax.dtypes.prng_key) or key.shape != (2, 2):
+        return jax.random.randint(key, (n,), 0, n, dtype=jnp.int32)
+    # What randint does after it has split its key into these two. The split is
+    # most of its compile time, 65 of 110 ms.
+    high, low = (
+        jax.random.bits(jax.random.wrap_key_data(key[i], impl="threefry2x32"), (n,), jnp.uint32)
+        for i in range(2)
+    )
+    span = jnp.uint32(n)
+    shift = jnp.uint32((((2**16 % n) ** 2) % 2**32) % n)  # 2**32 mod n, as randint has it
+    return (((high % span) * shift + low % span) % span).astype(jnp.int32)
+
+
+def _shuffle_rounds(n: int) -> int:
+    """Return how many sorts ``jax.random.permutation`` uses for ``n`` items."""
+    return int(np.ceil(3 * np.log(max(1, n)) / np.log(2**32 - 1)))
+
+
+def shuffle_keys(key: Array, count: int, n: int) -> Any:
+    """Return one key per permutation of ``n`` items, for :func:`draw_order`.
+
+    Args:
+        key: The caller's PRNG key.
+        count: Number of permutations.
+        n: Number of items.
+
+    Returns:
+        A NumPy array of shape ``(count, rounds, 2)`` for JAX's default
+        generator, or a key array of shape ``(count,)``, as in
+        :func:`resample_keys`.
+    """
+    words = cpu.threefry_data(key)
+    if words is None:
+        return jax.random.split(key, count)
+    return cpu.shuffle_keys(words, count, _shuffle_rounds(n))
+
+
+def draw_order(key: Any, n: int) -> Array:
+    """Draw a permutation of ``range(n)`` from one entry of :func:`shuffle_keys`.
+
+    Returns:
+        ``jax.random.permutation(k, n)`` for the key ``k`` of the draw,
+        shape ``(n,)``.
+    """
+    if key.dtype != jnp.uint32 or key.ndim != 2:
+        return jax.random.permutation(key, n)
+    # The same sorts by random bits. The splits between them are already made. The items
+    # have JAX's default integer type: under x64, int32 makes `rank` 40% slower.
+    items = jnp.arange(n)
+    for i in range(_shuffle_rounds(n)):
+        word = jax.random.wrap_key_data(key[i], impl="threefry2x32")
+        _, items = jax.lax.sort_key_val(jax.random.bits(word, (n,), jnp.uint32), items)
+    return items
 
 
 # Compiled temporary bytes per index while a block of rows is drawn together:
-# measured 12 for a full block (65 MB of indices use 197 MB), rounded up.
-_DRAW_BYTES_PER_INDEX = 16
+# measured 12 for a full block (65 MB of indices use 197 MB) and 22 for a small one.
+_DRAW_BYTES_PER_INDEX = 24
+
+# Copies of its operands that one replicate of bootstrap_draws may hold.
+_REPLICATE_COPIES = 3
 
 
 def draw_width(key: Array, n_bootstrap: int, n: int) -> int:
@@ -119,7 +192,7 @@ def draw_width(key: Array, n_bootstrap: int, n: int) -> int:
     return max(1, int(min(n_bootstrap, width)))
 
 
-def map_draws(draw: Callable[[Array], Array], keys: Array, width: int) -> Array:
+def map_draws(draw: Callable[[Array], Array], keys: Any, width: int) -> Array:
     """Run ``draw`` on every key, ``width`` keys at a time.
 
     A width of 1 uses no ``vmap``, so the numbers are those of ``draw(key)``
@@ -127,7 +200,7 @@ def map_draws(draw: Callable[[Array], Array], keys: Array, width: int) -> Array:
 
     Args:
         draw: Function of one key.
-        keys: Keys, shape ``(R,)``.
+        keys: Keys, from :func:`resample_keys`.
         width: Keys per batch, from :func:`draw_width`.
 
     Returns:
@@ -153,35 +226,32 @@ def draw_row_matrix(key: Array, n_bootstrap: int, n: int) -> Array:
     Returns:
         An ``int32`` array of shape ``(R, n)``.
     """
-    return _draw_row_matrix(key, n_bootstrap, n, draw_width(key, n_bootstrap, n))
+    return _draw_row_matrix(resample_keys(key, n_bootstrap), n, draw_width(key, n_bootstrap, n))
 
 
-@partial(jax.jit, static_argnames=("n_bootstrap", "n", "width"))
-def _draw_row_matrix(key: Array, n_bootstrap: int, n: int, width: int) -> Array:
+@partial(jax.jit, static_argnames=("n", "width"))
+def _draw_row_matrix(keys: Any, n: int, width: int) -> Array:
     """Draw the rows of :func:`draw_row_matrix`, ``width`` resamples at a time."""
-    keys = resample_keys(key, n_bootstrap)
     return map_draws(lambda k: draw_rows(k, n), keys, width)
 
 
-@partial(jax.jit, static_argnames=("replicate_fn", "static", "n_bootstrap", "budget"))
+@partial(jax.jit, static_argnames=("replicate_fn", "static", "budget"))
 def _mapped_draws(
-    key: Array,
     operands: tuple[Array, ...],
+    subkeys: Any,
     *,
     replicate_fn: Callable[..., _T],
     static: tuple[tuple[str, Any], ...],
-    n_bootstrap: int,
     budget: int | float,
 ) -> _T:
     """Run the replicates under one cached ``jit`` with a sequential ``lax.map``.
 
     Args:
-        key: PRNG key the split chain starts from.
         operands: Arrays passed to ``replicate_fn``. The first one sets the
             row count.
+        subkeys: One key per replicate, from :func:`chain_keys`.
         replicate_fn: Module-level per-replicate fit.
         static: Hashable keyword arguments for ``replicate_fn``.
-        n_bootstrap: Number of replicates.
         budget: Memory budget in bytes at call time. The fits read it while
             tracing (streamed-versus-single-pass, batch widths), so it is part
             of the cache key and a budget change rebuilds the program. The
@@ -193,15 +263,14 @@ def _mapped_draws(
     del budget
     N = operands[0].shape[0]
     kwargs = dict(static)
-    subkeys = _split_chain(key, n_bootstrap)
 
     def _one(sub: Array) -> _T:
-        return replicate_fn(_replicate_rows(sub, N), *operands, **kwargs)
+        return replicate_fn(draw_rows(sub, N), *operands, **kwargs)
 
     return jax.lax.map(_one, subkeys)
 
 
-def _split_chain(key: Array, n_bootstrap: int) -> Array:
+def chain_keys(key: Array, n_bootstrap: int) -> Any:
     """Return the replicate keys: ``key`` split once per replicate, in order.
 
     Args:
@@ -209,8 +278,18 @@ def _split_chain(key: Array, n_bootstrap: int) -> Array:
         n_bootstrap: Number of replicates.
 
     Returns:
-        A key array of shape ``(n_bootstrap,)``.
+        One entry per replicate for :func:`draw_rows`, in the two forms of
+        :func:`resample_keys`.
     """
+    words = cpu.threefry_data(key)
+    if words is None:
+        return _split_chain(key, n_bootstrap)
+    return cpu.chain_keys(words, n_bootstrap)
+
+
+@partial(jax.jit, static_argnames=("n_bootstrap",))
+def _split_chain(key: Array, n_bootstrap: int) -> Array:
+    """Return the keys of :func:`chain_keys` as a key array of shape ``(R,)``."""
 
     def _next(k: Array, _: None) -> tuple[Array, Array]:
         k, sub = jax.random.split(k)
@@ -220,23 +299,7 @@ def _split_chain(key: Array, n_bootstrap: int) -> Array:
     return subkeys
 
 
-def _replicate_rows(sub: Array, n: int) -> Array:
-    """Draw one replicate's ``n`` row indices with replacement.
-
-    Args:
-        sub: The replicate's key from :func:`_split_chain`.
-        n: Number of rows, ``N``.
-
-    Returns:
-        An ``int32`` array of shape ``(n,)``. The dtype is fixed so the same
-        key draws the same rows with x64 on and off; with x64 off this is the
-        stream ``jax.random.choice(sub, n, shape=(n,), replace=True)`` draws.
-    """
-    return jax.random.randint(sub, (n,), 0, n, dtype=jnp.int32)
-
-
-_split_chain_jit = jax.jit(_split_chain, static_argnames=("n_bootstrap",))
-_replicate_rows_jit = jax.jit(_replicate_rows, static_argnames=("n",))
+_draw_rows_jit = jax.jit(draw_rows, static_argnames=("n",))
 
 
 def bootstrap_draws(
@@ -246,6 +309,7 @@ def bootstrap_draws(
     operands: tuple[Array, ...],
     *,
     static: tuple[tuple[str, Any], ...] = (),
+    bytes_per_task: int | None = None,
 ) -> _T:
     """Run ``replicate_fn`` on ``n_bootstrap`` row-resamples and stack the results.
 
@@ -253,7 +317,8 @@ def bootstrap_draws(
     sequential ``lax.map`` over the replicates, so the program compiles once
     and a repeat call compiles nothing. Each replicate draws ``N`` row
     indices with replacement from its own key, split from ``key`` in order.
-    Only one replicate runs at a time. Peak memory is still higher than in a
+    On the CPU, blocks of replicates run in several threads (see
+    :func:`~jaxgsa._core.threads.map_blocks`). Peak memory is still higher than in a
     Python loop, because the streamed fit's row batches unroll under one jit.
     :func:`bootstrap_draws_host` runs the same draws as a host loop.
 
@@ -268,18 +333,26 @@ def bootstrap_draws(
             rows.
         static: Hashable keyword arguments for ``replicate_fn``, as a tuple
             of ``(name, value)`` pairs, for example ``tuple(sorted(d.items()))``.
+        bytes_per_task: Working memory of one replicate. The default is three
+            times the size of the operands.
 
     Returns:
         The pytree ``replicate_fn`` returns, with every leaf array gaining a
         new leading axis of length ``n_bootstrap``.
     """
-    return _mapped_draws(
-        key,
-        tuple(operands),
+    if bytes_per_task is None:
+        bytes_per_task = _REPLICATE_COPIES * sum(a.nbytes for a in operands)
+    draws = partial(
+        _mapped_draws,
         replicate_fn=replicate_fn,
         static=_hashable_static(static),
-        n_bootstrap=n_bootstrap,
         budget=get_memory_budget(),
+    )
+    return map_blocks(
+        draws,
+        (tuple(operands),),
+        chain_keys(key, n_bootstrap),
+        bytes_per_task=bytes_per_task,
     )
 
 
@@ -327,10 +400,10 @@ def bootstrap_draws_host(
     """
     N = operands[0].shape[0]
     kwargs = dict(static)
-    subkeys = _split_chain_jit(key, n_bootstrap=n_bootstrap)
+    subkeys = chain_keys(key, n_bootstrap)
     outs = []
     for r in range(n_bootstrap):
-        out = replicate_fn(_replicate_rows_jit(subkeys[r], n=N), *operands, **kwargs)
+        out = replicate_fn(_draw_rows_jit(subkeys[r], n=N), *operands, **kwargs)
         # Eager dispatch is asynchronous: without this wait the host would
         # queue the next fits and their buffers would all be live at once.
         outs.append(jax.block_until_ready(out))
@@ -380,24 +453,78 @@ def _bootstrap_ci_endpoints(
     Returns:
         A tuple ``(lower, upper)``, each shaped like ``estimate``.
     """
-    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
-    alpha = (1.0 - conf_level) / 2.0
+    ends = ci_array(estimate, draws, conf_level=conf_level, ci_method=ci_method)
+    return ends[0], ends[1]
 
+
+@partial(jax.jit, static_argnames=("ci_method",))
+def _ci_kernel(
+    estimate: Array,
+    draws: Array,
+    level: Array,
+    *,
+    ci_method: Literal["quantile", "gaussian"],
+) -> Array:
+    """Return the ``[lower, upper]`` array of one field, in one compiled program.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        level: The two percentiles for ``"quantile"``, the z-score for
+            ``"gaussian"``. It is not static, so a new confidence level
+            compiles nothing.
+        ci_method: Endpoint rule (static).
+
+    Returns:
+        Shape ``(2, *estimate.shape)``.
+    """
     if ci_method == "quantile":
         # Non-parametric: read endpoints directly from the empirical bootstrap
         # distribution.  No normality assumption, but needs enough resamples.
-        percentiles = jnp.array([alpha * 100, (1.0 - alpha) * 100])
-        endpoints = jnp.nanpercentile(draws, percentiles, axis=0)
-        return endpoints[0], endpoints[1]
-
+        return jnp.nanpercentile(draws, level, axis=0)
     # Parametric (Gaussian) CI: assumes the bootstrap distribution is normal.
-    # ndtri is the inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
     # CI = estimate +/- z * sigma_boot.  nanstd tolerates degenerate bootstrap
     # resamples that collapse to a single unique value and produce NaN.
-    z_score = jax.scipy.special.ndtri(1.0 - alpha)
-    bootstrap_sd = jnp.nanstd(draws, axis=0, ddof=1)
-    half_width = z_score * bootstrap_sd
-    return estimate - half_width, estimate + half_width
+    half_width = level * jnp.nanstd(draws, axis=0, ddof=1)
+    return jnp.stack([estimate - half_width, estimate + half_width])
+
+
+def ci_array(
+    estimate: Array,
+    draws: Array,
+    *,
+    conf_level: float,
+    ci_method: Literal["quantile", "gaussian"],
+    like: Any = None,
+) -> Array:
+    """Return the interval of :func:`_bootstrap_ci_endpoints` as one array.
+
+    Draws in the CPU's memory go through NumPy, the others through one compiled
+    program. The two agree to rounding.
+
+    Args:
+        estimate: Point estimate the interval is centred on.
+        draws: Draws with the resample axis first.
+        conf_level: Two-sided confidence level.
+        ci_method: Endpoint rule.
+        like: An array whose device the interval of NumPy draws goes to, see
+            :func:`jaxgsa._core.cpu.put`.
+
+    Returns:
+        ``[lower, upper]``, shape ``(2, *estimate.shape)``.
+    """
+    found = cpu.views(estimate, draws)
+    if found is not None:
+        ends = cpu.interval_ends(*found, conf_level=conf_level, ci_method=ci_method)
+        return cpu.put(ends, like=cpu.placed(draws, like))
+    # Split the two-tailed CI: e.g. conf_level=0.95 -> alpha=0.025 per tail.
+    alpha = (1.0 - conf_level) / 2.0
+    if ci_method == "quantile":
+        level = jnp.asarray([alpha * 100, (1.0 - alpha) * 100])
+    else:
+        # The inverse normal CDF (quantile function): z = Phi^-1(1-alpha/2).
+        level = jnp.asarray(ndtri(1.0 - alpha), dtype=draws.dtype)
+    return _ci_kernel(estimate, draws, level, ci_method=ci_method)
 
 
 def interval(
@@ -408,6 +535,7 @@ def interval(
     method: Literal["quantile", "gaussian"],
     n_bootstrap: int,
     keep_replicates: bool,
+    like: Any = None,
 ) -> tuple[dict[str, Array], CIInfo]:
     """Turn named point estimates and bootstrap draws into ``*_conf`` arrays and a ``CIInfo``.
 
@@ -437,7 +565,7 @@ def interval(
       asked for (a degenerate resample dropped, say) still reports the count
       it asked for, matching every existing ``CIInfo(n_bootstrap=n_bootstrap,
       ...)`` construction.
-    * ``ci.replicates`` is ``dict(draws)`` when ``keep_replicates`` is
+    * ``ci.replicates`` holds the draws, as JAX arrays, when ``keep_replicates`` is
       ``True``, ``None`` otherwise — the same ``if keep_replicates else
       None`` every call site wrote by hand.
 
@@ -450,6 +578,8 @@ def interval(
         n_bootstrap: Number of bootstrap resamples drawn, as recorded on the
             returned ``CIInfo`` (see the contract above).
         keep_replicates: Whether ``ci.replicates`` carries ``draws``.
+        like: An array whose device NumPy draws go to, see
+            :func:`jaxgsa._core.cpu.put`.
 
     Returns:
         ``(conf, ci)``. ``conf`` maps each name in ``points`` to a
@@ -458,18 +588,26 @@ def interval(
         :class:`~jaxgsa._core.result.CIInfo` to store on the result.
     """
     conf = {
-        name: jnp.stack(
-            _bootstrap_ci_endpoints(points[name], draws[name], conf_level=level, ci_method=method)
-        )
+        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method, like=like)
         for name in points
     }
     ci = CIInfo(
         level=level,
         method=method,
         n_bootstrap=n_bootstrap,
-        replicates=dict(draws) if keep_replicates else None,
+        replicates={n: cpu.put(v, like=like) for n, v in draws.items()}
+        if keep_replicates
+        else None,
     )
     return conf, ci
+
+
+def mean_of_draws(draws: Array) -> Array:
+    """Return the mean over the resamples, the first axis, without the NaN draws."""
+    host = cpu.view(draws)
+    if host is None:
+        return jnp.nanmean(draws, axis=0)
+    return cpu.put(cpu.nan_mean(host), like=draws)
 
 
 @partial(jax.jit, static_argnames=("pairs",))
@@ -497,6 +635,15 @@ def dropped_draws(draws: Array, *, pairs: bool = False) -> tuple[Array, Array]:
         dropped = dropped & jnp.triu(jnp.ones((D, D), dtype=bool), 1)
     flat = dropped.reshape(dropped.shape[0], -1)
     return jnp.sum(flat), jnp.any(flat, axis=1)
+
+
+def count_dropped_draws(draws: Any, *, pairs: bool = False) -> tuple[int, np.ndarray]:
+    """Return :func:`dropped_draws` as host values, from NumPy where it can read the draws."""
+    host = cpu.view(draws)
+    if host is not None:
+        return cpu.dropped_draws(host, pairs=pairs)
+    count, hit = jax.device_get(dropped_draws(draws, pairs=pairs))
+    return int(count), np.asarray(hit)
 
 
 def warn_dropped_draws(
@@ -552,9 +699,8 @@ def report_dropped_draws(
     :func:`interval`. The counts are those of :func:`dropped_draws`, so they
     equal the NaN draws in ``result.ci.replicates`` outside the indices whose
     draws are all NaN, and outside the lower triangle and the diagonal of a
-    field named in ``pairs``. The counting runs on the device, one compiled
-    program per field, and one host read fetches all the counts. Nothing
-    reads the outputs.
+    field named in ``pairs``. NumPy counts draws in the CPU's memory. For the
+    others there is one compiled program per field. Nothing reads the outputs.
 
     Args:
         method: The public function the message speaks for.
@@ -567,14 +713,10 @@ def report_dropped_draws(
     Warns:
         JaxgsaWarning: If any draw was dropped.
     """
-    found = jax.device_get(
-        {name: dropped_draws(value, pairs=name in pairs) for name, value in draws.items()}
-    )
-    # device_get sorts the keys; the message keeps the caller's field order.
-    counts = {name: int(found[name][0]) for name in draws}
-    hit = np.zeros(n_bootstrap, dtype=bool)
-    for name in draws:
-        hit |= np.asarray(found[name][1], dtype=bool)
+    counts, hit = {}, np.zeros(n_bootstrap, dtype=bool)
+    for name, value in draws.items():
+        counts[name], found = count_dropped_draws(value, pairs=name in pairs)
+        hit |= found
     warn_dropped_draws(method, counts, int(hit.sum()), n_bootstrap, cause=cause)
 
 

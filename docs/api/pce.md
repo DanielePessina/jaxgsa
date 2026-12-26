@@ -14,6 +14,7 @@ jaxgsa.pce.analyze(
     on_invalid="raise",
     verbose=True,
     keep_replicates=False,
+    engine="jax",
 ) -> PCEResult | IrregularResult
 ```
 
@@ -96,13 +97,14 @@ silent run.
 | Argument | Default | What it changes |
 | --- | --- | --- |
 | `order` | `3` | Maximum total polynomial degree. Higher orders capture sharper nonlinearity and larger interactions, but the term count `C(D+order, order)` grows fast and needs more rows to fit. It is reduced automatically, with a warning, when the term count would exceed `fit_ratio * N`. |
-| `ridge` | `None` | Tikhonov regularization on the least-squares fit, as an absolute number. `None` picks it from the working dtype. In float32 it is `1e-8`. In float64 it is machine epsilon times the mean diagonal of the Gram matrix, so it does not bias a direction the data resolves, also when the inputs do not fill their declared bounds. A float64 design that is singular to round-off (for example a two-level input) gets `1e-12` times the mean diagonal instead, which gives the minimum-norm fit, and a design a tiny jitter away from singular gets a ridge that grows smoothly with that jitter. For this default the rank check reads the pivot share of the design without the ridge. With this default, a row the fit interpolates takes its leave-one-out residual from a fit with a ridge of `1e-10` times the mean diagonal, so a fit with as many rows as terms still gets an honest `cv_rmse`. In float64, a ridge whose doubling moves `ST` by more than 1e-3 warns. Raise it when coefficients look unstable, which happens with noisy `Y` or near-duplicate rows. A ridge of about 1e-3 or more hides a singular design from the rank check. Constant, duplicate and linearly dependent inputs still raise. |
+| `ridge` | `None` | Tikhonov regularization on the least-squares fit, as an absolute number. `None` picks it from the working dtype. In float32 it is `1e-8`. In float64 it is machine epsilon times the mean diagonal of the Gram matrix, so it does not bias a direction the data resolves, also when the inputs do not fill their declared bounds. A float64 design that is singular to round-off (for example a two-level input) gets `1e-12` times the mean diagonal instead, which gives the minimum-norm fit, and a design a tiny jitter away from singular gets a ridge that grows smoothly with that jitter. For this default the rank check reads the pivot share of the design without the ridge. With this default, a row the fit interpolates takes its leave-one-out residual from a fit with a ridge of `1e-10` times the mean diagonal, so a fit with as many rows as terms still gets an honest `cv_rmse`. In float64, a ridge whose doubling moves `ST` by more than 1e-3 warns. Raise it when coefficients look unstable, which happens with noisy `Y` or near-duplicate rows. The ridge also shrinks the constant term. With few rows and an output whose mean is large compared with its spread, this moves the indices, most of all in float32. Subtract the mean from `Y` first to avoid it; the exact indices do not depend on the mean. A ridge of about 1e-3 or more hides a singular design from the rank check. Constant, duplicate and linearly dependent inputs still raise. |
 | `fit_ratio` | `0.5` | The terms-to-samples ceiling that triggers the `order` reduction. Lower it to demand more samples per term, which gives a more conservative fit that is harder to overfit. Must be `<= 1`: a value above 1 asks for more terms than one row per term can support. `order` is never reduced below 1 (`D + 1` terms), so a row count too small even for that raises `ValueError` instead of fitting an underdetermined system. |
 | `batch_size` | `None` | Rows per batch during the fit. See below. |
 | `n_bootstrap` | `0` | Row resamples. See below. |
 | `key` | `None` | A `jax.random` key for the resampling. Required when `n_bootstrap > 0`. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. One row is one unit, so `"drop"` removes the `(X, Y)` pair. This check matters more here than for a reduction-only method: one NaN reaches the QR factorisation and poisons every coefficient, every leave-one-out RMSE and every index. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Retains the per-replicate index arrays on `result.ci`. |
 
 `conf_level` and `ci_method` behave as on every other method.

@@ -18,13 +18,13 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 
 const SQRT_2PI = Math.sqrt(2 * Math.PI);
 
-const DEGENERATE_BW_TOL = 1e-2;
+export const DEGENERATE_BW_TOL = 1e-2;
 
-const DEGENERATE_BW_FRACTION = 0.1;
+export const DEGENERATE_BW_FRACTION = 0.1;
 
 const MAX_CLASSES = 48;
 
-const DEFAULT_GRID_SIZE = 100;
+export const DEFAULT_GRID_SIZE = 100;
 
 export interface BorgonovoOptions {
   /** Number of output-grid points for the KDE (default 100). */
@@ -42,8 +42,20 @@ export interface BorgonovoIndices {
   S1: Float64Array;
 }
 
+/** An output with at most this many values, each repeated five times or more on average, is discrete. */
+const MAX_DISCRETE = 20;
+
+/** The number of different values, or MAX_DISCRETE + 1 when there are more. */
+function countDifferent(values: Float64Array): number {
+  const seen = new Set<number>();
+
+  for (const v of values) if (seen.add(v).size > MAX_DISCRETE) break;
+
+  return seen.size;
+}
+
 /** Silverman rule `(0.75 * counts)**(-0.2) * std` (`_kde_bandwidths`). */
-function kdeBandwidth(counts: number, std: number, factor: number | null): number {
+export function kdeBandwidth(counts: number, std: number, factor: number | null): number {
   const f = factor ?? Math.pow(0.75 * counts, -0.2);
 
   return f * std;
@@ -115,7 +127,7 @@ function trapezoid(f: Float64Array, grid: Float64Array): number {
 }
 
 /** Plischke heuristic class count (`_plischke_n_classes`). */
-function plischkeNClasses(N: number): number {
+export function plischkeNClasses(N: number): number {
   const exponent = 2 / (7 + Math.tanh((1500 - N) / 500));
 
   return Math.min(Math.ceil(Math.pow(N, exponent)), MAX_CLASSES);
@@ -206,6 +218,13 @@ export function analyzeBorgonovo(
 
   if (yf.length !== N) {
     throw new Error(`borgonovo: x has ${N} rows but y has ${yf.length} values`);
+  }
+
+  if (problem.marginals.some((m) => m.kind === "categorical")) throw new Error("borgonovo: categorical inputs are not supported");
+  const different = countDifferent(yf);
+
+  if (different > 1 && different <= MAX_DISCRETE && different * 5 <= N) {
+    throw new Error(`borgonovo: the output takes only ${different} distinct values, and delta needs a continuous output`);
   }
 
   const gridSize = options.gridSize ?? DEFAULT_GRID_SIZE;

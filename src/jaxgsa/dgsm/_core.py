@@ -17,9 +17,10 @@ the two is picked from those two numbers, both of which are shapes.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import KW_ONLY, dataclass
 from functools import lru_cache, partial
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -29,6 +30,8 @@ from jax import Array
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import draw_rows, draw_width, map_draws, resample_keys
 from jaxgsa._core.invalid import _row_finite
+from jaxgsa._core.moments import overflow_scale, undo_scale
+from jaxgsa._core.precision import is_traced
 from jaxgsa.dgsm._poincare import axis_constants
 from jaxgsa.problem import Problem
 
@@ -366,6 +369,10 @@ class _JacobianSums:
         sum_jac2_kept: Sum of the squared Jacobian over those same rows.
         resample: The four bootstrap sums of :func:`resample_moment_sums` over
             every row, or ``None`` when no ``idx`` was given.
+        jac_scale: The Jacobian sums are of the Jacobian times this, shape of
+            ``sum_jac``. From :func:`jaxgsa._core.moments.overflow_scale`.
+        y_scale: The same for the output sums in ``resample``, shape of one
+            row of ``Y``. ``Y`` itself is not scaled.
     """
 
     Y: Array
@@ -376,6 +383,42 @@ class _JacobianSums:
     sum_jac_kept: Array
     sum_jac2_kept: Array
     resample: tuple[Array, Array, Array, Array] | None = None
+    _: KW_ONLY
+    jac_scale: Array
+    y_scale: Array
+
+
+def _merge_scale(old: Array | None, values: Array) -> tuple[Array, Array | None]:
+    """Update the scale of a running sum for one more batch.
+
+    Args:
+        old: Scale of the sum so far, or ``None`` before the first batch.
+        values: The batch, sample axis first.
+
+    Returns:
+        ``(scale, shrink)``. The scale fits the batch and all earlier ones.
+        Divide the sum so far by ``shrink`` to bring it to that scale;
+        ``None`` means that nothing has to change.
+    """
+    new = overflow_scale(values)
+    if old is None:
+        return new, None
+    new = jnp.minimum(old, new)
+    shrink = old / new
+    if not is_traced(shrink) and bool((shrink == 1).all()):
+        return new, None
+    return new, shrink
+
+
+def _shrink_sums(
+    sums: Iterable[Array], jac_shrink: Array | None, y_shrink: Array | None
+) -> list[Array]:
+    """Bring running sums ``(jac, jac**2[, y, y**2])`` to a new scale."""
+    shrinks = ((jac_shrink, 1), (jac_shrink, 2), (y_shrink, 1), (y_shrink, 2))
+    return [
+        total if shrink is None else undo_scale(total, shrink, power)
+        for total, (shrink, power) in zip(sums, shrinks, strict=False)
+    ]
 
 
 def jacobian_sums(
@@ -426,13 +469,30 @@ def jacobian_sums(
     resample: list[Array] | None = None
     offset = 0
     shift: Array | None = None
+    jac_scale: Array | None = None
+    y_scale: Array | None = None
 
     for jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
         Y_parts.append(Y_chunk)
+        # The squares of very large values overflow, so the sums are of scaled
+        # values. For ordinary values both scales are 1.
+        jac_scale, jac_shrink = _merge_scale(jac_scale, jac)
+        y_scale, y_shrink = _merge_scale(y_scale, Y_chunk)
+        jac = jac * jac_scale
+        if sum_jac is not None and jac_shrink is not None:
+            assert sum_jac2 is not None and sum_jac_kept is not None and sum_jac2_kept is not None
+            sum_jac, sum_jac2 = _shrink_sums((sum_jac, sum_jac2), jac_shrink, None)
+            sum_jac_kept, sum_jac2_kept = _shrink_sums(
+                (sum_jac_kept, sum_jac2_kept), jac_shrink, None
+            )
         if counts is not None:
+            if resample is not None:
+                resample = _shrink_sums(resample, jac_shrink, y_shrink)
             if shift is None:
-                shift = _output_shift(Y_chunk)
-            parts = _resample_batch_sums(jac, Y_chunk, counts, offset, shift)
+                shift = _output_shift(Y_chunk * y_scale)
+            elif y_shrink is not None:
+                shift = shift / y_shrink.reshape(-1)
+            parts = _resample_batch_sums(jac, Y_chunk * y_scale, counts, offset, shift)
             resample = (
                 parts
                 if resample is None
@@ -458,6 +518,7 @@ def jacobian_sums(
 
     if sum_jac is None or sum_jac2 is None or sum_jac_kept is None or sum_jac2_kept is None:
         raise ValueError("X has no sample rows, so there is no derivative to average")
+    assert jac_scale is not None and y_scale is not None
 
     return _JacobianSums(
         Y=_join(Y_parts),
@@ -470,6 +531,8 @@ def jacobian_sums(
         resample=None
         if resample is None
         else (resample[0], resample[1], resample[2], resample[3]),
+        jac_scale=jac_scale,
+        y_scale=y_scale,
     )
 
 
@@ -479,7 +542,7 @@ def moment_sums(
     batch_size: int | None,
     *,
     n_outputs: int | None = None,
-) -> tuple[Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array]:
     """Sum the Jacobian and its square over every sample row.
 
     No masking read: this is the pure-core reduction, and it reports what the
@@ -496,11 +559,12 @@ def moment_sums(
             caller that already knows it.
 
     Returns:
-        ``(sum_jac, sum_jac2, Y)``. The two sums carry ``fn``'s own slice axes
-        with a trailing ``(D,)``; ``Y`` is the stacked forward output.
+        ``(sum_jac, sum_jac2, Y, jac_scale)``. The two sums carry ``fn``'s own
+        slice axes with a trailing ``(D,)``, and are of the Jacobian times
+        ``jac_scale``, which has their shape; ``Y`` is the stacked forward output.
     """
     sums = jacobian_sums(fn, X, batch_size, n_outputs=n_outputs)
-    return sums.sum_jac, sums.sum_jac2, sums.Y
+    return sums.sum_jac, sums.sum_jac2, sums.Y, sums.jac_scale
 
 
 def resample_moment_sums(
@@ -562,11 +626,13 @@ def draw_counts(key: Array, n_bootstrap: int, n_rows: int) -> Array:
         Integer array of shape ``(n_bootstrap, n_rows)``: how often each
         replicate drew each row.
     """
-    return _draw_counts(key, n_bootstrap, n_rows, draw_width(key, n_bootstrap, n_rows))
+    return _draw_counts(
+        resample_keys(key, n_bootstrap), n_rows, draw_width(key, n_bootstrap, n_rows)
+    )
 
 
-@partial(jax.jit, static_argnames=("n_bootstrap", "n_rows", "width"))
-def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array:
+@partial(jax.jit, static_argnames=("n_rows", "width"))
+def _draw_counts(keys: Any, n_rows: int, width: int) -> Array:
     """Count each replicate's draws, ``width`` replicates at a time.
 
     Replicate ``r`` uses its own key, so no draw depends on the width.
@@ -575,7 +641,7 @@ def _draw_counts(key: Array, n_bootstrap: int, n_rows: int, width: int) -> Array
     def one(k: Array) -> Array:
         return jnp.bincount(draw_rows(k, n_rows), length=n_rows).astype(jnp.int32)
 
-    return map_draws(one, resample_keys(key, n_bootstrap), width)
+    return map_draws(one, keys, width)
 
 
 # A replicate variance below this fraction of the mean square it comes from has
@@ -733,6 +799,8 @@ def bounds_from_moments(
     mu: Array,
     variance: Array,
     standardize_outputs: bool,
+    jac_scale: Array,
+    y_scale: Array,
     zero_variance: Array | None = None,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Turn the derivative moments into the two Sobol-index bounds.
@@ -742,11 +810,8 @@ def bounds_from_moments(
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
       which holds for every marginal this package supports, for a model that
-      is differentiable in ``x_i`` and whose derivative is square-integrable
-      (the hypotheses of the Lean theorems named below). With these ``C_i``
-      it is proved in Lean for uniform and Gaussian marginals
-      (``JaxgsaLean.totalOrder_le_of_uniformIcc`` and
-      ``JaxgsaLean.totalOrder_le_of_gaussianReal``). A truncated Gaussian's
+      is differentiable in ``x_i`` and whose derivative is square-integrable.
+      With these ``C_i`` it is proved for uniform and Gaussian marginals. A truncated Gaussian's
       ``C_i`` is a finite-element value; see
       :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),
@@ -769,12 +834,17 @@ def bounds_from_moments(
         problem: Problem definition, read for the per-axis Poincare constants
             and the marginal variances. Not an array, so reading it is a host
             operation on static data and stays traceable.
-        nu: ``E[(df/dx_i)^2]``, shape ``(T, K, D)``.
-        mu: ``E[df/dx_i]``, shape ``(T, K, D)``.
-        variance: Output variance per slice, shape ``(T, K)``.
+        nu: ``E[(df/dx_i)^2]``, shape ``(T, K, D)``, of the derivative times
+            ``jac_scale``.
+        mu: ``E[df/dx_i]``, shape ``(T, K, D)``, of the same.
+        variance: Output variance per slice, shape ``(T, K)``, of the output
+            times ``y_scale``.
         standardize_outputs: Whether to report the moments for the
             standardized output ``(Y - mean) / std``. The map is affine, so
             the standardized moments are the ones already computed, rescaled.
+        jac_scale: Scale of the derivative, shape ``(T, K, D)``. The results are
+            scaled back, so only a value that does not fit the dtype is infinite.
+        y_scale: Scale of the output, shape ``(T, K)``.
         zero_variance: Boolean mask broadcastable to ``variance``, ``True``
             for a slice the zero-variance warning flags (see
             :func:`jaxgsa._core.validation._zero_variance_mask`). ``None``
@@ -817,4 +887,12 @@ def bounds_from_moments(
     # The (D,) constants broadcast against (T, K, D) on the trailing axis.
     upper = jnp.where(zero_b, jnp.nan, C_jnp * nu / safe_var)
     lower = jnp.where(zero_b, jnp.nan, Var_jnp * mu**2 / safe_var)
+    # The bounds are ratios, so they need only the ratio of the two scales.
+    ratio = jac_scale / y_scale[..., None]
+    upper, lower = undo_scale(upper, ratio, 2), undo_scale(lower, ratio, 2)
+    if standardize_outputs:
+        nu, mu = undo_scale(nu, ratio, 2), undo_scale(mu, ratio)
+    else:
+        nu, mu = undo_scale(nu, jac_scale, 2), undo_scale(mu, jac_scale)
+        variance = undo_scale(variance, y_scale, 2)
     return nu, mu, upper, lower, variance

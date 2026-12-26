@@ -315,6 +315,7 @@ def _finite_by_unit(
     unit_of_row: npt.NDArray[np.intp] | None,
     unit_stride: int | None = None,
     row_ok_device: Array | None = None,
+    finite_rows: Callable[[np.ndarray], npt.NDArray[np.bool_]] | None = None,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.bool_] | None]:
     """Return per-unit and per-row masks, False where a bad value sits.
 
@@ -333,6 +334,7 @@ def _finite_by_unit(
             already computed it together with other arrays' verdicts, see
             :func:`_rows_finite_many`. Read only when ``unit_of_row`` is
             ``None``.
+        finite_rows: Which rows of a NumPy array are finite, instead of JAX.
 
     Returns:
         A tuple ``(unit_ok, row_ok)``. ``unit_ok`` has shape ``(n_units,)`` and
@@ -363,6 +365,12 @@ def _finite_by_unit(
     if unit_of_row is None:
         row_ok = np.asarray(_row_finite(array) if row_ok_device is None else row_ok_device)
         return row_ok, row_ok
+
+    if finite_rows is not None:
+        row_ok = finite_rows(np.asarray(array))
+        if unit_stride is not None and _is_contiguous_blocks(unit_of_row, n_units, unit_stride):
+            return row_ok.reshape(n_units, unit_stride).all(axis=1), row_ok
+        return np.bincount(unit_of_row, weights=~row_ok, minlength=n_units) == 0, row_ok
 
     if unit_stride is not None and _is_contiguous_blocks(unit_of_row, n_units, unit_stride):
         # The units are equal contiguous blocks of rows, so the verdict can
@@ -458,6 +466,8 @@ def check_invalid(
     row_labels: npt.NDArray[np.intp] | None = None,
     min_kept: int = 1,
     source_names: tuple[str, str] = ("X", "Y"),
+    finite_rows: Callable[[np.ndarray], npt.NDArray[np.bool_]] | None = None,
+    known_finite: bool = False,
 ) -> tuple[npt.NDArray[np.bool_], InvalidReport]:
     """Apply the non-finite policy and describe what was found.
 
@@ -511,6 +521,10 @@ def check_invalid(
             carries the model output **and** its derivative, so a report
             saying ``"Y"`` would send a user to look at an output array that
             is entirely finite.
+        finite_rows: Which rows of a NumPy array are finite. With it, the
+            arrays must be NumPy arrays, and nothing here runs in JAX.
+        known_finite: Whether the caller has already found that every value of
+            all the arrays is finite. Then there is no scan here.
 
     Returns:
         A tuple ``(keep, report)``. ``keep`` is a boolean array of shape
@@ -521,13 +535,14 @@ def check_invalid(
         ValueError: Under ``"raise"`` when anything was found, and under
             ``"drop"`` when fewer than ``min_kept`` units would remain.
     """
-    y_array = _as_array(Y)
-    x_array = _as_array(X)
-    extra_arrays = tuple(_as_array(array) for array in extras)
+    convert = _as_array if finite_rows is None else (lambda array: array)
+    y_array = convert(Y)
+    x_array = convert(X)
+    extra_arrays = tuple(convert(array) for array in extras)
     _check_extra_row_counts(y_array, x_array, extra_arrays, unit_of_row=unit_of_row)
 
-    if policy == "skip":
-        # No scan: the caller has asserted the data is clean. The keep mask is
+    if policy == "skip" or known_finite:
+        # No scan here: under "skip" the caller has asserted the data is clean. The keep mask is
         # all-True and the report is the clean one, so the estimator's book-
         # keeping sees exactly what it sees under "propagate" on a clean
         # sample, without a single pass over the expanded rows. The contract
@@ -540,7 +555,8 @@ def check_invalid(
     verdicts: dict[int, Array] = {}
     if unit_of_row is None:
         scanned = [a for a in (y_array, *extra_arrays, x_array) if a is not None]
-        verdicts = dict(zip((id(a) for a in scanned), _rows_finite_many(tuple(scanned))))
+        many = _rows_finite_many if finite_rows is None else partial(map, finite_rows)
+        verdicts = dict(zip((id(a) for a in scanned), many(tuple(scanned))))
 
     y_ok, y_rows = _finite_by_unit(
         y_array,
@@ -548,6 +564,7 @@ def check_invalid(
         unit_of_row=unit_of_row,
         unit_stride=unit_stride,
         row_ok_device=verdicts.get(id(y_array)),
+        finite_rows=finite_rows,
     )
     for extra_array in extra_arrays:
         extra_ok, extra_rows = _finite_by_unit(
@@ -556,6 +573,7 @@ def check_invalid(
             unit_of_row=unit_of_row,
             unit_stride=unit_stride,
             row_ok_device=verdicts.get(id(extra_array)),
+            finite_rows=finite_rows,
         )
         y_ok = y_ok & extra_ok
         if y_rows is None:
@@ -568,6 +586,7 @@ def check_invalid(
         unit_of_row=unit_of_row,
         unit_stride=unit_stride,
         row_ok_device=verdicts.get(id(x_array)),
+        finite_rows=finite_rows,
     )
     clean = y_ok & x_ok
 

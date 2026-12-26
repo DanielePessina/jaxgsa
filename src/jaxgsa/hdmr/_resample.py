@@ -1,4 +1,4 @@
-"""The order-2 refit of a bootstrap resample from one weighted Gram matrix.
+"""The refit of a bootstrap resample from one Gram matrix, for orders 1 and 2.
 
 A resample repeats rows of the sample, and the B-spline bases are functions of
 a row alone. So the bases are built once, for the sample. With ``W`` the
@@ -7,9 +7,9 @@ number of times each row was drawn, every matrix of the fit is a block of
 are quadratic forms in that matrix, so the refit needs no pass over the rows
 after it.
 
-It covers the fits that :func:`jaxgsa.hdmr._fit._pair_solver` solves by one
-dense system, which only float64 fits do. The equations, the ridge and the
-stopping rules are those of :func:`jaxgsa.hdmr._fit._fit_hdmr`.
+At order 2 it covers the fits that :func:`jaxgsa.hdmr._fit._pair_solver` solves
+by one dense system, which only float64 fits do. The equations, the ridge and
+the stopping rules are those of :func:`jaxgsa.hdmr._fit._fit_hdmr`.
 """
 
 from __future__ import annotations
@@ -34,11 +34,15 @@ from jaxgsa.hdmr._fit import (
 # Largest part of the memory budget the bases and the matrices may take.
 _BUDGET_SHARE = 4
 
+# Outputs that :func:`refit_first_order` fits at a time. A thread then keeps the drawn rows
+# in its cache, and its memory does not grow with the number of outputs.
+_SLICES = 128
+
 
 def can_resample(
     N: int, D: int, L: int, *, order: int, n_intervals: int, dtype: jnp.dtype
 ) -> bool:
-    """Say whether :func:`refit` serves this fit.
+    """Say whether :func:`refit` or :func:`refit_first_order` serves this fit.
 
     Args:
         N: Number of rows.
@@ -49,12 +53,15 @@ def can_resample(
         dtype: Dtype of the fit.
 
     Returns:
-        ``True`` for an order-2 float64 fit that uses the dense pair solve and
-        whose arrays fit a quarter of the memory budget.
+        ``True`` for an order-1 fit, and for an order-2 float64 fit that uses the
+        dense pair solve, if the arrays fit a quarter of the memory budget.
     """
+    m1 = n_intervals + 3
+    if order == 1:
+        size = N * m1 * D * dtype.itemsize + first_order_bytes(N, D, L, n_intervals, dtype)
+        return size * _BUDGET_SHARE <= get_memory_budget()
     if order != 2 or dtype != jnp.float64:
         return False
-    m1 = n_intervals + 3
     n2 = D * (D - 1) // 2
     if _pair_solver(N, L, n2, m1**2, 8) != "dense":
         return False
@@ -65,13 +72,30 @@ def can_resample(
     return 8 * size * _BUDGET_SHARE <= get_memory_budget()
 
 
+def first_order_bytes(N: int, D: int, L: int, n_intervals: int, dtype: jnp.dtype) -> int:
+    """Return the working memory of one :func:`refit_first_order`, in bytes.
+
+    Args:
+        N: Number of rows.
+        D: Number of inputs.
+        L: Number of flattened output slices.
+        n_intervals: B-spline intervals per dimension.
+        dtype: Dtype of the fit.
+    """
+    P = (n_intervals + 3) * D
+    # The drawn bases, the Gram matrix in two layouts, and the outputs of a block with
+    # their scaled and centred copies.
+    return dtype.itemsize * (N * P + 2 * P**2 + 5 * N * min(L, _SLICES))
+
+
 @partial(jax.jit, static_argnames=("n_intervals",))
 def build_basis(X_n: Array, c2: Array, beta2: Array, *, n_intervals: int) -> Array:
     """Return the first-order and the pair bases of every row as one matrix.
 
     Args:
         X_n: Inputs in [0, 1], shape ``(N, D)``.
-        c2: Parameter index pairs, shape ``(n2, 2)``.
+        c2: Parameter index pairs, shape ``(n2, 2)``. No pairs give the
+            first-order bases only.
         beta2: Tensor-product basis index table, shape ``(m2, 2)``.
         n_intervals: B-spline intervals per dimension.
 
@@ -82,6 +106,8 @@ def build_basis(X_n: Array, c2: Array, beta2: Array, *, n_intervals: int) -> Arr
     """
     N = X_n.shape[0]
     B1 = _build_B1(X_n, n_intervals)
+    if c2.shape[0] == 0:
+        return B1.reshape(N, -1)
     B2 = _build_B2(B1, c2, beta2)
     return jnp.concatenate([B1.reshape(N, -1), B2.transpose(0, 2, 1).reshape(N, -1)], axis=1)
 
@@ -169,4 +195,60 @@ def refit(
     V = jnp.where(zero_var, jnp.nan, V_Y)[:, None] * N
     Sa = jnp.maximum(jnp.concatenate([var1, var2], axis=1), 0.0) / V
     S = jnp.concatenate([cov1, cov2], axis=1) / V
+    return Sa, S - Sa, S
+
+
+def refit_first_order(
+    rows: Array,
+    B: Array,
+    Y_nl: Array,
+    *,
+    D: int,
+    n_intervals: int,
+    max_iter: int,
+    ridge: float,
+) -> tuple[Array, Array, Array]:
+    """Refit the order-1 expansion on the rows ``rows`` and return its indices.
+
+    The arguments are those of :func:`refit`. ``B`` holds the first-order bases only.
+
+    Returns:
+        ``(Sa, Sb, S)``, each of shape ``(L, D)``.
+    """
+    N, L = Y_nl.shape
+    m1 = n_intervals + 3
+    drawn = B[rows]
+    H = drawn.T @ drawn
+    colsum = jnp.sum(drawn, axis=0)
+    G1 = H.reshape(m1, D, m1, D).transpose(1, 0, 3, 2)
+    diag = jnp.arange(D)
+    G1_diag = G1[diag, :, diag, :]
+    backfit = _get_gram_backfit(m1, D, max_iter, ridge)
+    width = min(L, _SLICES)
+
+    def per_input(a: Array) -> Array:
+        return jnp.sum(a.reshape(width, m1, D), axis=1)
+
+    def block(start: Array) -> tuple[Array, Array]:
+        Y = jax.lax.dynamic_slice_in_dim(Y_nl, start, width, axis=1)[rows]
+        scale, V_Y, zero_var, shift = _lane_setup(Y, None, B.dtype, 0)
+        Z = Y * scale - shift
+        moments = (Z - jnp.mean(Z, axis=0)).T @ drawn  # (width, m1 * D)
+        C1 = backfit(G1, G1_diag, moments.reshape(width, m1, D).transpose(0, 2, 1))
+        c1 = C1.reshape(width, -1)
+        # B^T (y0 - mean(y0)), with y0 the sum of all terms.
+        Ht = c1 @ H - (c1 @ colsum)[:, None] * colsum / N
+        mean = per_input(c1 * colsum) / N
+        var = jnp.einsum("lmj,jmn,lnj->lj", C1, G1_diag, C1) - N * mean**2
+        # NaN on the slices the zero-variance test flags, as in _get_finalize.
+        V = jnp.where(zero_var, jnp.nan, V_Y)[:, None] * N
+        return jnp.maximum(var, 0.0) / V, per_input(c1 * Ht) / V
+
+    # All blocks have one width. The last one ends at the last output, so it can repeat
+    # outputs of the block before it.
+    starts = jnp.minimum(jnp.arange(0, L, width), L - width)
+    blocks = jax.lax.map(block, starts)
+    Sa, S = (
+        jnp.concatenate([a[:-1].reshape(-1, D), a[-1, len(starts) * width - L :]]) for a in blocks
+    )
     return Sa, S - Sa, S
