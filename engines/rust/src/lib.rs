@@ -28,7 +28,7 @@ mod rng;
 mod rows;
 mod scan;
 mod series;
-mod stubs;
+mod vkoga;
 mod vector;
 
 use std::cell::Cell;
@@ -630,6 +630,119 @@ pub extern "C" fn gsa_near_ties(
             n as usize,
             ratio,
             as_slice_mut(out, out_len),
+        )
+    })
+}
+
+
+/// The held-out squared errors of the VKOGA grid.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_vkoga_cv(
+    x: *const f64,
+    x_len: usize,
+    y: *const f64,
+    y_len: usize,
+    fold: *const i32,
+    fold_len: usize,
+    gammas: *const f64,
+    gammas_len: usize,
+    ridges: *const f64,
+    ridges_len: usize,
+    folds: u64,
+    cap: u64,
+    workers: u64,
+    tol_power: f64,
+    tol_residual: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        vkoga::vkoga_cv(
+            as_slice(x, x_len),
+            as_slice(y, y_len),
+            as_slice(fold, fold_len),
+            as_slice(gammas, gammas_len),
+            as_slice(ridges, ridges_len),
+            folds as usize,
+            workers as usize,
+            vkoga::Rule {
+                gamma: 0.0,
+                cap: cap as usize,
+                tol_power,
+                tol_residual,
+            },
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+
+/// The VKOGA surrogate at the rows of `u`, or its means over groups of rows.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_vkoga_eval(
+    u: *const f64,
+    u_len: usize,
+    centres: *const f64,
+    centres_len: usize,
+    coef: *const f64,
+    coef_len: usize,
+    mean: *const f64,
+    mean_len: usize,
+    d: u64,
+    group: u64,
+    gamma: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        vkoga::vkoga_eval(
+            as_slice(u, u_len),
+            as_slice(centres, centres_len),
+            as_slice(coef, coef_len),
+            as_slice(mean, mean_len),
+            d as usize,
+            group as usize,
+            gamma,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+
+/// Fits the VKOGA surrogate: its centres and their coefficients.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_vkoga_fit(
+    x: *const f64,
+    x_len: usize,
+    y: *const f64,
+    y_len: usize,
+    n: u64,
+    gamma: f64,
+    ridge: f64,
+    tol_power: f64,
+    tol_residual: f64,
+    picks: *mut i32,
+    picks_len: usize,
+    coef: *mut f64,
+    coef_len: usize,
+) -> i32 {
+    guard(|| {
+        vkoga::vkoga_fit(
+            as_slice(x, x_len),
+            as_slice(y, y_len),
+            n as usize,
+            ridge,
+            vkoga::Rule {
+                gamma,
+                cap: picks_len,
+                tol_power,
+                tol_residual,
+            },
+            as_slice_mut(picks, picks_len),
+            as_slice_mut(coef, coef_len),
         )
     })
 }

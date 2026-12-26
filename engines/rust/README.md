@@ -15,10 +15,10 @@ Status: work in progress, branch `feat/rust-engine`. Ported:
 - Rank: `rank`.
 - eFAST: `efast`.
 - HSIC: `hsic` and `near_ties`.
+- VKOGA: `vkoga_cv`, `vkoga_fit` and `vkoga_eval`.
 - Optimal transport: `ot` and `ot1d`.
 - Shared: `classes` and `bins`.
 
-Not ported yet (stubs that return code 1): VKOGA.
 
 ## Build and test
 
@@ -58,10 +58,10 @@ wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its fo
 | `src/ot1d.rs` | Optimal transport of one output by joining equal quantiles |
 | `src/efast.rs` | The eFAST indices: power of the search curves at a few frequencies |
 | `src/hsic.rs` | HSIC values, their permutation counts, and the near-tie check |
+| `src/vkoga.rs` | The VKOGA surrogate: cross-validation, fit and evaluation |
 | `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |
 | `src/series.rs` | Densities of many resamples as Fourier series |
 | `src/vector.rs` | Short vectors for SIMD loops |
 | `src/order.rs` | Sorts by value with NaN last and ties in place order |
 | `src/classes.rs` | Classes by input rank, and bins by edges |
 | `src/lib.rs` | C ABI exports and the panic guard |
-| `src/stubs.rs` | Unported kernels as stubs that return code 1 |
