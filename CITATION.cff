@@ -2,14 +2,16 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata."
 title: "jaxgsa: Global Sensitivity Analysis in JAX"
 abstract: >-
-  jaxgsa computes global sensitivity indices entirely in JAX. It provides
+  jaxgsa computes global sensitivity indices in JAX by default. It provides
   fourteen methods, covering variance-based indices (Sobol, eFAST, Kucherenko),
   screening (Morris, DGSM), moment-independent and given-data measures
   (Borgonovo delta, PAWN, HSIC, optimal transport, rank-based first-order
   indices), and surrogate-based
   analysis (PCE, RS-HDMR, Shapley effects, VKOGA). Twelve of the fourteen
   methods export a traceable core that runs under jit, vmap and grad, on CPU,
-  GPU or TPU. Kucherenko and VKOGA are host NumPy and SciPy by design.
+  GPU or TPU. Kucherenko and VKOGA are host NumPy and SciPy by design. An
+  experimental compiled CPU engine called Blood is also included in the wheels
+  for macOS 15 or later on Apple silicon and Linux (x86-64 and arm64).
 type: software
 version: 1.3.1
 date-released: "2026-10-26"
