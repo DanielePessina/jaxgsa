@@ -172,3 +172,25 @@ test("sampling design: normal inputs with limits, and the methods that cannot us
   await studio.about();
   await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });
+
+for (const method of ["Sobol", "eFAST", "Morris"] as const) {
+  test(`sampling design: a plain ${method} CSV in a new browser asks before it runs as a sample`, async ({ studio, browser }) => {
+    await makeStudy(studio, method);
+    const filled = fill(await takeCsv(studio));
+
+    const context = await browser.newContext({ baseURL: studio.page.url(), acceptDownloads: true });
+    const other = new Studio(await context.newPage());
+    await other.page.goto("/");
+    await other.open(file("back.csv", toText(filled)));
+    await expect(other.alerts).toContainText("This file comes from a sampling design.");
+    await expect(other.alerts).toContainText("Excel file of the design brings the study back");
+    await expect(other.grid).toHaveCount(0);
+
+    await other.button("Read it as an ordinary table").click();
+    await expect(other.counts).toContainText("3 inputs, 1 output");
+    await expect(other.alerts).toHaveCount(0);
+    await expect(other.grid).toBeVisible();
+    other.expectClean();
+    await context.close();
+  });
+}

@@ -23,7 +23,7 @@ import {
 import { openFile, openText } from "@/tables/openFile";
 import { readText } from "@/tables/readText";
 import {
-  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
+  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, looksLikeDesignCsv, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
 import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample, type Example } from "./examples";
@@ -41,6 +41,8 @@ interface View {
   /** Counts the opened tables, so results never move from one to the next. */
   opened: number;
   raw: RawTable | null;
+  /** A design CSV without its study waits for the user to continue. */
+  designCsv: boolean;
   /** The example whose table this is. The studio itself made that table. */
   example: Example | null;
   /** The model of the example fills the design as soon as it is there. */
@@ -59,7 +61,7 @@ interface View {
 
 const FRESH = {
   headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(),
-  leaveOut: false, orderAccepted: false, filling: false,
+  leaveOut: false, orderAccepted: false, filling: false, designCsv: false,
 } satisfies Partial<View>;
 
 const BLANK: View = { ...FRESH, opened: 0, raw: null, example: null, recipe: null, sheet: 0 };
@@ -78,8 +80,8 @@ function belongsTo(table: Interpretation, { problem, outputs }: DesignRecipe): b
 
 const columnKey = (t: Interpretation) => JSON.stringify(t.columns.map((c) => [c.index, c.name]));
 
-const open = (raw: RawTable, recipe: DesignRecipe | null, example: Example | null = null): View => ({
-  ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw),
+const open = (raw: RawTable, recipe: DesignRecipe | null, example: Example | null = null, designCsv = false): View => ({
+  ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw), designCsv,
 });
 
 /** Pick `ids` from row-major inputs and from every output. */
@@ -167,11 +169,11 @@ export function useStudy(engine: EngineKey) {
 
   /** Rows of an ordinary table that can be used. */
   const data = useMemo(() => {
-    if (!sheet || !table || recipe || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
+    if (!sheet || !table || recipe || view.designCsv || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
     const d = readData(sheet, table, roles, new Set(rowProblems.map((p) => p.row)));
 
     return d.rows.length > 0 ? d : null;
-  }, [sheet, table, roles, recipe, columnProblems, rowProblems, view.leaveOut]);
+  }, [sheet, table, roles, recipe, view.designCsv, columnProblems, rowProblems, view.leaveOut]);
 
   /** Every input column with its range: the user's, or the lowest and highest value seen. */
   const inputRanges = useMemo(
@@ -299,7 +301,8 @@ export function useStudy(engine: EngineKey) {
         setOpening({ name: "", pending: false, error: null });
         const found = findRecipe(next);
         const remembered = loadRecipe();
-        const seen = interpretSheet(next.sheets[guessSheet(next)]);
+        const seenSheet = next.sheets[guessSheet(next)];
+        const seen = interpretSheet(seenSheet);
         const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
 
         setView((v) => {
@@ -309,10 +312,12 @@ export function useStudy(engine: EngineKey) {
             (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
             (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
 
+          const promptDesign = study === null && looksLikeDesignCsv(seenSheet, seen);
+
           const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
 
           return {
-            ...open(next, study),
+            ...open(next, study, null, promptDesign),
             opened: v.opened + 1,
             // A corrected copy of the same table keeps the choices made on it.
             roles: same ? v.roles : FRESH.roles,
@@ -394,6 +399,7 @@ export function useStudy(engine: EngineKey) {
     startStudy: (next: DesignRecipe) => show({ ...BLANK, recipe: next }),
     /** Read a returned table without its study. */
     leaveStudy: () => raw && show(open(raw, null)),
+    continueDesignCsv: () => patch({ designCsv: false }),
     /** Back to the empty design. */
     emptyRuns: () => recipe && show({ ...BLANK, recipe }),
     fillExample: () => {

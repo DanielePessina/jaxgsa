@@ -11,7 +11,7 @@ import { guessRoles, interpretSheet, matchName, readNumber, roundOutward, type R
 import { openTable, refuseFile } from "./openTable";
 import { findRecipe } from "@/studio/recipe";
 import { detectDelimiter, readText } from "./readText";
-import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs } from "./study";
+import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, looksLikeDesignCsv, matchRuns, readData, readRunOutputs } from "./study";
 import { checkZip } from "./zipGuard";
 
 
@@ -288,6 +288,22 @@ describe("exports", () => {
     const blob = await toWorkbook([{ name: "a/b", rows: [["=1+1", "@x"], ["-2+3", 1]] }]);
     const t = await openTable(await blob.arrayBuffer(), "x.xlsx");
     expect(t.sheets[0]).toMatchObject({ name: "a b", rows: [["=1+1", "@x"], ["-2+3", 1]] });
+  });
+});
+
+describe("a design CSV without its study", () => {
+  it("is recognised by run_id and the runs 0 to N-1", () => {
+    const t = readText("run_id,x1,y\n0,1,2\n1,3,4\n2,5,6\n", "runs.csv");
+    expect(looksLikeDesignCsv(t.sheets[0], interpretSheet(t.sheets[0]))).toBe(true);
+
+    const sorted = readText("run_id,x1,y\n2,5,6\n0,1,2\n1,3,4\n", "runs.csv");
+    expect(looksLikeDesignCsv(sorted.sheets[0], interpretSheet(sorted.sheets[0]))).toBe(true);
+
+    const ordinary = readText("run_id,x1,y\n0,1,2\n2,3,4\n", "other.csv");
+    expect(looksLikeDesignCsv(ordinary.sheets[0], interpretSheet(ordinary.sheets[0]))).toBe(false);
+
+    const noId = readText("a,x1,y\n0,1,2\n1,3,4\n", "other.csv");
+    expect(looksLikeDesignCsv(noId.sheets[0], interpretSheet(noId.sheets[0]))).toBe(false);
   });
 });
 
