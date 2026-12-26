@@ -197,9 +197,18 @@ def test_a_correlated_problem_agrees():
 
 @needs_blood
 @pytest.mark.verbose_output
-def test_the_summary_names_the_engine(capsys):
+@pytest.mark.parametrize("backend", ["pce", "hdmr"])
+def test_the_summary_names_the_engine(backend, capsys):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="blood")
+    shapley.analyze(
+        problem,
+        *_data(dtype="float32"),
+        backend=backend,
+        order=1,
+        n_bootstrap=3,
+        key=0,
+        engine="blood",
+    )
     assert "engine: blood" in capsys.readouterr().out
 
 
@@ -276,6 +285,7 @@ def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance():
         keep_replicates=True,
         verbose=False,
     )
+    assert isinstance(result, shapley.ShapleyResult)
     assert np.isfinite(np.asarray(result.Sh)).all()
     assert result.ci is not None and result.ci.replicates is not None
     assert np.isfinite(np.asarray(result.Sh_conf)).all()
@@ -294,4 +304,5 @@ def test_verbose_blood_does_not_build_chunk_notes(monkeypatch):
     X, Y = _data(dtype="float32")
     with jax.enable_x64(False):
         result = shapley.analyze(problem, X, Y, backend="pce", engine="blood", verbose=True)
+    assert isinstance(result, shapley.ShapleyResult)
     assert np.asarray(result.Sh).shape == (3,)

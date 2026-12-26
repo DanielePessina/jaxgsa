@@ -292,7 +292,9 @@ def _indices_3d(
         # way (verified on the benchmark shape).
         # Fit on a scaled copy: the squares of very large outputs overflow in
         # the fit, and the allocation below does not depend on the scale.
-        Y_3d = Y_3d * overflow_scale(Y_3d)
+        scale = overflow_scale(Y_3d)
+        if not (isinstance(scale, np.ndarray) and bool((scale == 1).all())):
+            Y_3d = Y_3d * scale
         fit = _fit_pce_core(problem, X, Y_3d, diagnostics=False, **backend_kwargs)
         # Orthonormality makes each squared non-constant coefficient a
         # partial variance; multi_index[1:] > 0 IS the membership matrix.
@@ -443,6 +445,7 @@ def _shapley_replicate(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: tuple[tuple[str, Any], ...],
+    scale_resamples: bool = True,
 ) -> tuple[Array, Array, Array]:
     """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``.
 
@@ -455,7 +458,15 @@ def _shapley_replicate(
         from jaxgsa.pce._engine import build_multi_index
 
         kwargs = dict(backend_kwargs)
-        coefficients = _resampled_fit(rows, X, Y_3d, *factors, problem=problem, **kwargs)[0]
+        coefficients = _resampled_fit(
+            rows,
+            X,
+            Y_3d,
+            *factors,
+            problem=problem,
+            scale_resamples=scale_resamples,
+            **kwargs,
+        )[0]
         N, D = X.shape
         order = _auto_order(D, N, kwargs.get("order", 3), kwargs.get("fit_ratio", 0.5))
         membership = np.asarray(build_multi_index(D, order)[1:] > 0)
@@ -538,9 +549,11 @@ def _bootstrap_indices(
             return in_float64(draws_f64, X, Y_3d)
     run = bootstrap_draws
     operands: tuple[Array, ...] = (X, Y_3d)
+    scale_resamples = False
     if backend == "pce":
-        from jaxgsa.pce._analyze import _bootstrap_operands
+        from jaxgsa.pce._analyze import _bootstrap_operands, _needs_resample_scale
 
+        scale_resamples = _needs_resample_scale(Y_3d)
         fit_kwargs = {k: v for k, v in backend_kwargs.items() if k != "ridge"}
         operands = _bootstrap_operands(problem, X, Y_3d, **fit_kwargs)
     else:
@@ -575,6 +588,7 @@ def _bootstrap_indices(
             ("backend", backend),
             ("include_correlative", include_correlative),
             ("backend_kwargs", tuple(sorted(backend_kwargs.items()))),
+            ("scale_resamples", scale_resamples),
         ),
     )
     return dict(zip(_INDEX_FIELDS, draws, strict=True))
@@ -913,9 +927,10 @@ def analyze(
         notes = [
             f"backend: {backend}",
             f"order: {result.order}",
-            "engine: blood",
         ]
-        if engine != "blood":
+        if engine == "blood":
+            notes.append("engine: blood")
+        else:
             notes.extend(
                 _chunk_notes(
                     backend,
