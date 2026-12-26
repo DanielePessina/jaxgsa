@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from jaxgsa._core.host import _BloodSeed
+
 # What the compiled code needs, by the names of /proc/cpuinfo: Haswell, Zen or Armv8.2 with dot
 # product.
 _CPU_NEEDS = {
@@ -226,7 +228,7 @@ def split_seed(seed, count):
     """Return the seeds of ``count`` independent streams, as integers."""
     out = np.empty(count, np.uint64)
     _call("seeds", seed, out)
-    return [int(s) for s in out]
+    return [_BloodSeed(s) for s in out]
 
 
 def classes(X, rows, n_classes):
