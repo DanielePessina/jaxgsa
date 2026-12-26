@@ -140,18 +140,20 @@ def refit(
     m1 = n_intervals + 3
     m2, n2, P = m1**2, D * (D - 1) // 2, m1 * D
     weights = jnp.zeros(N, B.dtype).at[rows].add(1.0)[:, None]
+    drawn = weights > 0
+    masked_B = jnp.where(drawn, B, 0.0)
     scale, V_Y, zero_var, shift = _lane_setup(Y_nl[rows], None, B.dtype, 0)
 
-    H = B.T @ (weights * B)
+    H = masked_B.T @ (weights * masked_B)
     G1 = H[:P, :P]
     G12 = H[:P, P:].reshape(P, n2, m2).transpose(0, 2, 1)  # (P, m2, n2)
     G22 = H[P:, P:]
-    colsum = weights[:, 0] @ B
+    colsum = weights[:, 0] @ masked_B
 
     # A row that was not drawn must not enter, not even as 0 * NaN.
-    Z = jnp.where(weights > 0, Y_nl * scale - shift, 0.0)
+    Z = jnp.where(drawn, Y_nl * scale - shift, 0.0)
     mean_z = weights[:, 0] @ Z / N
-    moments = (weights * (Z - mean_z)).T @ B  # (L, P + n2 * m2)
+    moments = (weights * (Z - mean_z)).T @ masked_B  # (L, P + n2 * m2)
 
     # First order: the backfit of _fit_hdmr on its Gram blocks.
     G1_blocks = G1.reshape(m1, D, m1, D).transpose(1, 0, 3, 2)

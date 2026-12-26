@@ -163,9 +163,9 @@ def bootstrap_indices(
     (N, T, K), D = Y_3d.shape, X.shape[1]
     values = Y_3d.reshape(N, -1)
     options = {"max_iter": max_iter, "n_intervals": n_intervals, "ridge": float(ridge)}
-    # With a non-finite basis every draw is NaN, also one without its row, as in the JAX engine.
-    # (There, ``Sa`` of the other inputs is the state of the sweep that met the NaN.) An infinite
-    # value of an unbounded input has a finite basis, because its CDF is 0 or 1.
+    # With a non-finite basis every draw is NaN, also one without that row: the
+    # compiled path checks the whole basis up front. An infinite value of an
+    # unbounded input has a finite basis, because its CDF is 0 or 1.
     no_index = zero_var | (not np.isfinite(B).all())
 
     def refit(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
