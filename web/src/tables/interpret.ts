@@ -48,6 +48,8 @@ export interface TableColumn {
 export interface Interpretation {
   /** 0-based header row, or null when the table has no header. */
   headerRow: number | null;
+  /** Why the header row cannot be used with the data rows, or null. */
+  headerProblem: string | null;
   decimalMark: DecimalMark;
   /** True when the cells do not settle which decimal mark is meant. */
   decimalUnclear: boolean;
@@ -173,10 +175,24 @@ export function guessHeaderRow(rows: Cell[][]): number | null {
   for (let r = 0; r < Math.min(rows.length, 60); r++) {
     const n = filled(rows[r]);
 
-    if (n < enough) continue;
+    if (n === 0) continue;
     const numeric = rows[r].filter(looksNumeric).length;
 
-    return numeric <= n / 2 ? r : null;
+    if (n >= enough) return numeric <= n / 2 ? r : null;
+
+    // A header narrower than the rows, with data right below it.
+    if (numeric <= n / 2) {
+      let next = r + 1;
+
+      while (next < rows.length && filled(rows[next]) === 0) next++;
+
+      if (next < rows.length) {
+        const below = filled(rows[next]);
+        const belowNumeric = rows[next].filter(looksNumeric).length;
+
+        if (below > n && belowNumeric > below / 2) return r;
+      }
+    }
   }
 
   return 0;
@@ -210,6 +226,31 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     width = Math.max(width, rows[r].length);
   }
 
+  // A header one cell shorter than every data row is R's write.table layout:
+  // the first cell of the header is missing and names the unnamed first column.
+  let headerProblem: string | null = null;
+  let headerCells: Cell[] = [];
+
+  if (headerRow !== null) {
+    const headerWidth = rows[headerRow].length;
+    const dataWidth = dataRows.reduce((most, r) => Math.max(most, rows[r].length), 0);
+    const sameRows = dataRows.every((r) => rows[r].length === dataWidth);
+
+    if (sameRows && headerWidth === dataWidth - 1) {
+      headerCells = [null, ...rows[headerRow]];
+      notes.push(
+        `The header row has one cell fewer than the rows. It is read as R's write.table layout: the first column has no name.`,
+      );
+    } else if (headerWidth !== dataWidth || !sameRows) {
+      headerProblem =
+        `The header row has ${headerWidth} ${headerWidth === 1 ? "cell" : "cells"} and the rows hold ${dataWidth} columns. ` +
+        `Put the names on a row with one cell per column, or choose another row under Reading options.`;
+      headerCells = rows[headerRow];
+    } else {
+      headerCells = rows[headerRow];
+    }
+  }
+
   // Blank rows after the last data row are not worth a note.
   const inner = blankRows - (rows.length - 1 - lastFilled);
 
@@ -226,7 +267,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
   const columns: TableColumn[] = [];
 
   for (let c = 0; c < width; c++) {
-    const header = headerRow === null ? "" : cellText(rows[headerRow][c]).replace(/\s+/g, " ").trim();
+    const header = headerRow === null ? "" : cellText(headerCells[c]).replace(/\s+/g, " ").trim();
     let numbers = 0;
     let dates = 0;
     let filled = 0;
@@ -291,6 +332,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   return {
     headerRow,
+    headerProblem,
     decimalMark,
     decimalUnclear: options.decimalMark === undefined && guess.unclear,
     columns,

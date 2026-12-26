@@ -116,6 +116,37 @@ describe("text tables", () => {
     expect(table.columns[0].min).toBe(1.234);
   });
 
+  it("reads a header with one cell fewer as R write.table, with an unnamed first column", () => {
+    const r = rolesOf(readText("x1,x2,y\n1,0.5,1.2,2.3\n2,0.3,2.4,3.1\n3,0.7,3.1,4.2\n", "r.csv"));
+    expect(r.table.headerRow).toBe(0);
+    expect(r.table.headerProblem).toBeNull();
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "x1", "x2", "y"]);
+    expect(r.inputs).toEqual(["x1", "x2"]);
+    expect(r.outputs).toEqual(["y"]);
+    expect(r.table.notes.join(" ")).toContain("R's write.table layout");
+    expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+  });
+
+  it("reads a two-column R write.table table", () => {
+    const r = rolesOf(readText("value\n1,2.5\n2,3.5\n3,4.5\n", "r.csv"));
+    expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "value"]);
+    expect(r.table.notes.join(" ")).toContain("first column has no name");
+  });
+
+  it("refuses other header mismatches with a clear message", () => {
+    const long = rolesOf(readText("a,b,c,d\n1,2,3\n4,5,6\n", "x.csv"));
+    expect(long.table.headerProblem).toContain("header row has 4 cells and the rows hold 3 columns");
+    expect(findColumnProblems(long.table, long.roles)[0]).toContain("header row has 4 cells");
+
+    const short = rolesOf(readText("a,b\n1,2,3,4\n5,6,7,8\n", "x.csv"));
+    expect(short.table.headerProblem).toContain("header row has 2 cells and the rows hold 4 columns");
+    expect(findColumnProblems(short.table, short.roles)[0]).toContain("header row has 2 cells");
+
+    const ragged = rolesOf(readText("a,b\n1,2,3\n4,5\n6,7,8\n", "x.csv"));
+    expect(ragged.table.headerProblem).not.toBeNull();
+    expect(findColumnProblems(ragged.table, ragged.roles)[0]).toContain("header row");
+  });
+
   it("finds the header below title rows and keeps spreadsheet row numbers", () => {
     const t = readText(`Campaign 2026\nExported by LIMS\n\n${LAB.replace("75.25", "n/a")}`, "t.csv");
     const r = rolesOf(t);
