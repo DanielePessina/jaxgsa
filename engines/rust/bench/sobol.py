@@ -40,8 +40,9 @@ def main() -> None:
 
     import jax
     import jax.numpy as jnp
-    import jaxgsa
     import numpy as np
+
+    import jaxgsa
 
     jax.config.update("jax_enable_x64", True)
     engine = "blood" if args.engine in ("blood", "rust") else "jax"
