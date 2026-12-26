@@ -512,32 +512,11 @@ describe("exports", () => {
 });
 
 describe("a design CSV without its study", () => {
-  it("is recognised by run_id and the runs 0 to N-1", () => {
-    const t = readText("run_id,x1,y\n0,1,2\n1,3,4\n2,5,6\n", "runs.csv");
-    expect(looksLikeDesignCsv(t.sheets[0], interpretSheet(t.sheets[0]))).toBe(true);
-
-    const sorted = readText("run_id,x1,y\n2,5,6\n0,1,2\n1,3,4\n", "runs.csv");
-    expect(looksLikeDesignCsv(sorted.sheets[0], interpretSheet(sorted.sheets[0]))).toBe(true);
-  });
-
-  it("accepts missing runs and run_id at any position, but not ordinary tables", () => {
-    const missing = readText("run_id,x1,y\n0,1,2\n2,3,4\n", "runs.csv");
-    expect(looksLikeDesignCsv(missing.sheets[0], interpretSheet(missing.sheets[0]))).toBe(true);
-
-    const gap = readText("run_id,x1,y\n0,1,2\n1,3,4\n3,5,6\n4,7,8\n", "runs.csv");
-    expect(looksLikeDesignCsv(gap.sheets[0], interpretSheet(gap.sheets[0]))).toBe(true);
-
-    const moved = readText("note,run_id,x1,y\nok,0,1,2\nok,1,3,4\nok,2,5,6\n", "runs.csv");
-    expect(looksLikeDesignCsv(moved.sheets[0], interpretSheet(moved.sheets[0]))).toBe(true);
-
-    const high = readText("run_id,x1,y\n10,1,2\n20,3,4\n", "other.csv");
-    expect(looksLikeDesignCsv(high.sheets[0], interpretSheet(high.sheets[0]))).toBe(false);
-
-    const noId = readText("a,x1,y\n0,1,2\n1,3,4\n", "other.csv");
-    expect(looksLikeDesignCsv(noId.sheets[0], interpretSheet(noId.sheets[0]))).toBe(false);
-
-    const repeated = readText("run_id,x1,y\n0,1,2\n0,3,4\n1,5,6\n", "other.csv");
-    expect(looksLikeDesignCsv(repeated.sheets[0], interpretSheet(repeated.sheets[0]))).toBe(false);
+  it("is recognised by a run_id column at any position", () => {
+    const recognised = (text: string) => looksLikeDesignCsv(interpretSheet(readText(text, "runs.csv").sheets[0]));
+    expect(recognised("run_id,x1,y\n0,1,2\n1,3,4\n3,5,6\n")).toBe(true);
+    expect(recognised("note,run_id,x1,y\nok,2,1,2\nok,0,3,4\n")).toBe(true);
+    expect(recognised("a,x1,y\n0,1,2\n1,3,4\n")).toBe(false);
   });
 });
 
@@ -759,22 +738,21 @@ describe("tables that are easy to misread", () => {
   it("names a percent column and does not use another column as output", () => {
     const r = rolesOf(readText("T,c,Yield\n87,2.42,43.2%\n68,1.06,17.4%\n73,0.81,20.8%\n", "x.csv"));
     expect(r.outputs).toEqual([]);
-    expect(r.guess.get(2)?.doubt).toBe('"Yield" is ignored, because its cells hold numbers with a % sign. Remove the % sign to use the column.');
+    expect(r.guess.get(2)?.doubt).toBe('"Yield" is ignored, because its cells are not plain numbers, such as "43.2%". To use the column, write plain numbers in your file.');
     expect(findColumnProblems(r.table, r.roles)).toContain("Choose at least one output column.");
   });
 
   it.each([
-    ["thousands commas", 'P,c,yield\n"106,256.95",1.591,37.84\n"106,710.43",0.959,47.54\n"108,403.82",0.874,82.25\n', "P", "thousands marks"],
-    ["thousands points", "P;c;yield\n106.256,95;1,591;37,84\n106.710,43;0,959;47,54\n108.403,82;0,874;82,25\n", "P", "thousands marks"],
-    ["units", "T,c,Yield\n87 °C,2.42,43.2\n68 °C,1.06,17.4\n73 °C,0.81,20.8\n", "T", "units"],
-    ["apostrophe thousands", "P;c;Yield\n8'127;2,42;43,18\n1'195;1,06;17,38\n4'917;0,81;20,76\n", "P", "thousands marks"],
-    ["narrow space thousands", "P;c;Rendement\n8\u202f127;2,42;43,18\n1\u202f195;1,06;17,38\n4\u202f917;0,81;20,76\n", "P", "thousands marks"],
-    ["D exponent", "T,c,Yield\n87,2.4159D+00,43.18\n68,1.0639D+00,17.38\n73,8.0856D-01,20.76\n", "c", "D exponent"],
-  ])("names a %s column and its reason", (_name, text, column, reason) => {
+    ["thousands commas", 'P,c,yield\n"106,256.95",1.591,37.84\n"106,710.43",0.959,47.54\n"108,403.82",0.874,82.25\n', "P"],
+    ["thousands points", "P;c;yield\n106.256,95;1,591;37,84\n106.710,43;0,959;47,54\n108.403,82;0,874;82,25\n", "P"],
+    ["units", "T,c,Yield\n87 °C,2.42,43.2\n68 °C,1.06,17.4\n73 °C,0.81,20.8\n", "T"],
+    ["apostrophe thousands", "P;c;Yield\n8'127;2,42;43,18\n1'195;1,06;17,38\n4'917;0,81;20,76\n", "P"],
+    ["narrow space thousands", "P;c;Rendement\n8\u202f127;2,42;43,18\n1\u202f195;1,06;17,38\n4\u202f917;0,81;20,76\n", "P"],
+    ["D exponent", "T,c,Yield\n87,2.4159D+00,43.18\n68,1.0639D+00,17.38\n73,8.0856D-01,20.76\n", "c"],
+  ])("names a %s column", (_name, text, column) => {
     const r = rolesOf(readText(text, "x.csv"));
     const doubt = [...r.guess.values()].find((g) => g.doubt?.startsWith(`"${column}"`))?.doubt;
-    expect(doubt).toContain(`"${column}"`);
-    expect(doubt).toContain(reason);
+    expect(doubt).toContain("its cells are not plain numbers");
   });
 
   it("names formula cells without saved results and does not use another column as output", async () => {
@@ -793,7 +771,7 @@ describe("tables that are easy to misread", () => {
 
     const r = rolesOf(await openTable(new Uint8Array(bytes).buffer, "formula.xlsx"));
     expect(r.outputs).toEqual([]);
-    expect(r.guess.get(3)?.doubt).toContain('"Yield" is ignored, because its cells hold formulas without a saved result.');
+    expect(r.guess.get(3)?.doubt).toContain('"Yield" is ignored, because its cells are not plain numbers, such as "=B3*2".');
   });
 
   it("does not name Reading options for an Excel table with grouped text", async () => {
@@ -811,15 +789,19 @@ describe("tables that are easy to misread", () => {
     expect(findColumnProblems(r.table, r.roles)[0]).toContain("Set Decimals under Reading options");
   });
 
-  it("stops when every data row has at least two cells more than the header", () => {
-    const wide = readText("T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n", "x.csv");
-    expect(interpretSheet(wide.sheets[0]).error).toContain("at least two cells more than the header row");
+  it("stops when the last two columns have no name, but not for trailing separators", () => {
+    const problems = (text: string) => {
+      const t = read(text);
 
-    const oneMore = readText("a,b,y\n1,2,3,4\n5,6,7,8\n", "x.csv");
-    expect(interpretSheet(oneMore.sheets[0]).error).toBeNull();
+      return findColumnProblems(t.table, t.roles);
+    };
 
-    const mixedWidth = readText("a,b,y\n1,2,3,4,5\n1,2,3\n", "x.csv");
-    expect(interpretSheet(mixedWidth.sheets[0]).error).toBeNull();
+    expect(problems("T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n")[0]).toContain("The last two columns have no name");
+    expect(problems("a,b,y\n1,2,3,,\n5,6,7,,\n8,1,2,,\n")).toEqual([]);
+  });
+
+  it("ignores a row counter without a name, also with a label below it or a failed run", () => {
+    expect(read(",T,Yield\n1,60,4\n2,70,failed\n3,65,6\nAverage,65,5\n").inputs).toEqual(["T"]);
   });
 
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {

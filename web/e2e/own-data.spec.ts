@@ -120,18 +120,25 @@ test("own data: left-out rows no longer set the input ranges", async ({ studio }
   }
 });
 
-test("own data: roles use the rows in use after leaving rows out", async ({ studio }) => {
-  const rows = Array.from({ length: 30 }, (_, i) => [i + 1, 7, i % 5]);
-  await studio.open(file("constant.csv", toText([["T", "pH", "Yield"], ...rows, ["Max", 9, 2]])));
-  await studio.button("Leave it out").click();
-  await expect(studio.counts).toHaveText("31 rows, 1 input, 1 output");
-  await studio.done();
+test("own data: ranges can be set only after rows are left out, and a row counter stays ignored", async ({ studio, page }) => {
+  await studio.open("e2e/fixtures/sd.csv");
+  await studio.button("Settings of pH").click();
+  await expect(page.getByText("Use this column as")).toBeVisible();
+  await expect(page.getByLabel("Highest value")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await studio.button("Leave them out").click();
+  await studio.button("Settings of pH").click();
+  await expect(page.getByLabel("Highest value")).toHaveValue("7.995");
+  await page.keyboard.press("Escape");
 
-  const counter = Array.from({ length: 30 }, (_, i) => [i, 60 + i, i % 5]);
-  await studio.open(file("counter.csv", toText([["", "T", "Yield"], ...counter, ["Max", 89, 2]])));
-  await expect(studio.alerts).toContainText('looks like a summary ("Max")');
+  const rows = Array.from({ length: 30 }, (_, i) => [i + 1, 60 + i, i === 12 ? "failed" : i % 5]);
+  await studio.open(file("counter.csv", toText([["", "T", "Yield"], ...rows])));
   await studio.button("Leave it out").click();
-  await expect(studio.counts).toHaveText("31 rows, 1 input, 1 output");
+  await expect(studio.counts).toContainText("1 input, 1 output");
+
+  await studio.open(file("constant.csv", toText([["T", "pH", "Yield"], ...rows.map((r, i) => [r[1], 7, i % 5]), ["Max", 9, 2]])));
+  await studio.button("Leave it out").click();
+  await expect(studio.alerts).toContainText('"pH" has the same value in every row');
 });
 
 test("own data: an Excel workbook with several sheets and title rows", async ({ studio, page }) => {
@@ -451,7 +458,7 @@ test("own data: a percent column that sounds like a result is not replaced by an
   await expect(studio.alerts).toContainText("Choose at least one output column.");
   await expect(studio.grid).toHaveCount(0);
   await studio.button(/note/).click();
-  await expect(page.getByText('"Yield" is ignored, because its cells hold numbers with a % sign. Remove the % sign to use the column.')).toBeVisible();
+  await expect(page.getByText('"Yield" is ignored, because its cells are not plain numbers, such as "43.2%". To use the column, write plain numbers in your file.')).toBeVisible();
 });
 
 test("own data: an Excel table with grouped text does not name Reading options", async ({ studio }) => {
@@ -467,9 +474,9 @@ test("own data: an Excel table with grouped text does not name Reading options",
   await expect(studio.alerts).not.toContainText("Reading options");
 });
 
-test("own data: rows two cells wider than the header stop the page", async ({ studio, page }) => {
+test("own data: two columns without a name at the end stop the page", async ({ studio, page }) => {
   await page.getByLabel("Table file").setInputFiles(file("dkomma.csv", "T,c,Ausbeute\n87,2,42,43,18\n68,1,06,17,38\n73,0,81,20,76\n"));
-  await expect(studio.alerts).toContainText("at least two cells more than the header row");
+  await expect(studio.alerts).toContainText("The last two columns have no name");
   await expect(studio.grid).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("dkomma.csv");
 });

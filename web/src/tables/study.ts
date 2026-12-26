@@ -22,30 +22,8 @@ export interface RowProblem {
   problems: string[];
 }
 
-/**
- * True when a table looks like the CSV that the studio writes for a sampling
- * design: a `run_id` column anywhere holds distinct non-negative run numbers,
- * in any order, with some runs possibly missing. The Excel file of the design
- * also holds the study settings; a plain CSV does not.
- */
-export function looksLikeDesignCsv(sheet: RawSheet, table: Interpretation): boolean {
-  const id = table.columns.find((c) => matchName(c.name) === RUN_ID);
-  const n = table.dataRows.length;
-
-  if (!id || n === 0) return false;
-  const seen = new Set<number>();
-  let highest = 0;
-
-  for (const row of table.dataRows) {
-    const value = readNumber(sheet.rows[row][id.index], table.decimalMark);
-
-    if (!isNumber(value) || !Number.isInteger(value) || value < 0 || seen.has(value)) return false;
-    seen.add(value);
-    highest = Math.max(highest, value);
-  }
-
-  return highest < 2 * n;
-}
+/** True when a table may be the CSV of a sampling design: it has a `run_id` column. */
+export const looksLikeDesignCsv = (table: Interpretation): boolean => table.columns.some((c) => matchName(c.name) === RUN_ID);
 
 const columnsWith = (roles: Map<number, Role>, table: Interpretation, role: Role): TableColumn[] =>
   table.columns.filter((c) => roles.get(c.index) === role);
@@ -146,6 +124,12 @@ export function findColumnProblems(
     return ["The result column is still empty. Run your model once per row, write each result in that column, and add the table again."];
   }
 
+  const unnamed = table.columns.slice(-2).filter((c) => c.name === `Column ${c.letter}` && ["input", "output"].includes(roles.get(c.index) ?? ""));
+
+  if (table.headerRow !== null && unnamed.length === 2) {
+    out.push("The last two columns have no name, so values may be in the wrong columns. Check the separators and the decimal mark in your file, or ignore these columns.");
+  }
+
   const slices = new Map<string, string>();
 
   for (const c of outputs) {
@@ -168,35 +152,14 @@ export function findColumnProblems(
   return out;
 }
 
-/** Problems that show only over the rows in use, such as a column that is now constant. */
-export function findUsedColumnProblems(table: Interpretation, roles: Map<number, Role>, data: TableData): string[] {
-  const out: string[] = [];
-  const D = data.inputNames.length;
+/** Columns that hold one value in all rows in use. */
+export function findConstantColumns({ inputNames, x, outputs, rows }: TableData): string[] {
+  const D = inputNames.length;
 
-  for (let j = 0; j < D; j++) {
-    const constant = data.rows.every((_, i) => data.x[i * D + j] === data.x[j]);
-
-    if (constant) out.push(`"${data.inputNames[j]}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
-  }
-
-  const outputName = (output: string, time: number) => {
-    const column = table.columns.find((c) => {
-      if (roles.get(c.index) !== "output") return false;
-      const parsed = classifyYColumn(c.name);
-
-      return parsed.output === output && parsed.time === time;
-    });
-
-    return column?.name ?? yColumnLabel(output, time);
-  };
-
-  for (const c of data.outputs) {
-    const constant = c.values.every((v) => v === c.values[0]);
-
-    if (constant) out.push(`"${outputName(c.output, c.time)}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
-  }
-
-  return out;
+  return [
+    ...inputNames.filter((_, j) => rows.every((_row, i) => x[i * D + j] === x[j])),
+    ...outputs.filter((c) => c.values.every((v) => v === c.values[0])).map((c) => yColumnLabel(c.output, c.time)),
+  ].map((name) => `"${name}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
 }
 
 /** Read the chosen columns, leaving out `skip`. Throws on any unusable cell. */
