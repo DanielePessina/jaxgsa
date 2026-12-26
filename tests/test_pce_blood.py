@@ -168,6 +168,21 @@ def test_a_fit_over_the_memory_budget_is_refused():
         jaxgsa.config.set_memory_budget(old)
 
 
+@needs_blood
+@pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
+def test_one_very_large_value_leaves_the_other_resamples_alone(dtype, outlier):
+    with jax.enable_x64(dtype == "float64"):
+        X, Y = _data((2,), dtype)
+        Y = Y.at[7, 0].set(outlier)
+        got, _ = _compare(
+            X,
+            Y,
+            tol=1e-9 if dtype == "float64" else 1e-4,
+            n_bootstrap=20,
+        )
+    assert np.isfinite(got.ci.replicates["S1"]).all()
+
+
 def test_the_engine_argument_is_checked(monkeypatch):
     X, Y = _data((), "float32")
     boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
