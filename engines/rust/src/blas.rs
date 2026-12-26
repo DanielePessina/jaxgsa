@@ -2,6 +2,7 @@
 //! The parameter conventions are those of the CBLAS interface and Fortran LAPACK.
 
 extern "C" {
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dgemm")]
     pub fn cblas_dgemm(
         order: i32,
         ta: i32,
@@ -18,6 +19,7 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_sgemm")]
     pub fn cblas_sgemm(
         order: i32,
         ta: i32,
@@ -34,6 +36,7 @@ extern "C" {
         c: *mut f32,
         ldc: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dgemv")]
     pub fn cblas_dgemv(
         order: i32,
         trans: i32,
@@ -48,20 +51,7 @@ extern "C" {
         y: *mut f64,
         incy: i32,
     );
-    pub fn cblas_sgemv(
-        order: i32,
-        trans: i32,
-        m: i32,
-        n: i32,
-        alpha: f32,
-        a: *const f32,
-        lda: i32,
-        x: *const f32,
-        incx: i32,
-        beta: f32,
-        y: *mut f32,
-        incy: i32,
-    );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dsyrk")]
     pub fn cblas_dsyrk(
         order: i32,
         uplo: i32,
@@ -75,6 +65,7 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_ssyrk")]
     pub fn cblas_ssyrk(
         order: i32,
         uplo: i32,
@@ -88,6 +79,7 @@ extern "C" {
         c: *mut f32,
         ldc: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dtrsm")]
     pub fn cblas_dtrsm(
         order: i32,
         side: i32,
@@ -102,6 +94,7 @@ extern "C" {
         b: *mut f64,
         ldb: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_strsm")]
     pub fn cblas_strsm(
         order: i32,
         side: i32,
@@ -116,6 +109,7 @@ extern "C" {
         b: *mut f32,
         ldb: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dtrmm")]
     pub fn cblas_dtrmm(
         order: i32,
         side: i32,
@@ -130,6 +124,7 @@ extern "C" {
         b: *mut f64,
         ldb: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_strmm")]
     pub fn cblas_strmm(
         order: i32,
         side: i32,
@@ -144,6 +139,7 @@ extern "C" {
         b: *mut f32,
         ldb: i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_cblas_dsymm")]
     pub fn cblas_dsymm(
         order: i32,
         side: i32,
@@ -159,23 +155,11 @@ extern "C" {
         c: *mut f64,
         ldc: i32,
     );
-    pub fn cblas_ssymm(
-        order: i32,
-        side: i32,
-        uplo: i32,
-        m: i32,
-        n: i32,
-        alpha: f32,
-        a: *const f32,
-        lda: i32,
-        b: *const f32,
-        ldb: i32,
-        beta: f32,
-        c: *mut f32,
-        ldc: i32,
-    );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_dpotrf_")]
     pub fn dpotrf_(uplo: *const u8, n: *const i32, a: *mut f64, lda: *const i32, info: *mut i32);
+    #[cfg_attr(target_os = "linux", link_name = "scipy_spotrf_")]
     pub fn spotrf_(uplo: *const u8, n: *const i32, a: *mut f32, lda: *const i32, info: *mut i32);
+    #[cfg_attr(target_os = "linux", link_name = "scipy_dsyev_")]
     pub fn dsyev_(
         job: *const u8,
         uplo: *const u8,
@@ -187,17 +171,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
-    pub fn ssyev_(
-        job: *const u8,
-        uplo: *const u8,
-        n: *const i32,
-        a: *mut f32,
-        lda: *const i32,
-        w: *mut f32,
-        work: *mut f32,
-        lwork: *const i32,
-        info: *mut i32,
-    );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_dgeqrf_")]
     pub fn dgeqrf_(
         rows: *const i32,
         cols: *const i32,
@@ -208,6 +182,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_sgeqrf_")]
     pub fn sgeqrf_(
         rows: *const i32,
         cols: *const i32,
@@ -218,6 +193,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_dormqr_")]
     pub fn dormqr_(
         side: *const u8,
         trans: *const u8,
@@ -233,6 +209,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_sormqr_")]
     pub fn sormqr_(
         side: *const u8,
         trans: *const u8,
@@ -248,6 +225,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_dorgqr_")]
     pub fn dorgqr_(
         rows: *const i32,
         cols: *const i32,
@@ -259,6 +237,7 @@ extern "C" {
         lwork: *const i32,
         info: *mut i32,
     );
+    #[cfg_attr(target_os = "linux", link_name = "scipy_sorgqr_")]
     pub fn sorgqr_(
         rows: *const i32,
         cols: *const i32,
@@ -281,7 +260,31 @@ pub const NON_UNIT: i32 = 131;
 pub const LEFT: i32 = 141;
 pub const QR_BLOCK: usize = 32;
 
+use crate::alloc::filled;
 use crate::real::Real;
+
+/// Converts a matrix dimension to the 32-bit size BLAS and LAPACK take.
+#[inline]
+fn int(n: usize) -> i32 {
+    i32::try_from(n).expect("matrix dimension exceeds BLAS")
+}
+
+/// Asserts that a row-major matrix of `rows` rows and `cols` columns with leading dimension `ld`
+/// fits its slice.
+fn need<T>(slice: &[T], rows: usize, cols: usize, ld: usize) {
+    if rows == 0 || cols == 0 {
+        return;
+    }
+    assert!(
+        ld >= cols,
+        "leading dimension is smaller than the column count"
+    );
+    let len = (rows - 1)
+        .checked_mul(ld)
+        .and_then(|v| v.checked_add(cols))
+        .expect("matrix size overflows");
+    assert!(slice.len() >= len, "matrix slice is too short");
+}
 
 /// `c = alpha op(a) op(b) + beta c` for row-major matrices.
 #[allow(clippy::too_many_arguments)]
@@ -300,40 +303,49 @@ pub fn multiply<T: Real>(
     c: &mut [T],
     ldc: usize,
 ) {
+    let (ar, ac) = if ta == NO_TRANS { (m, k) } else { (k, m) };
+    let (br, bc) = if tb == NO_TRANS { (k, n) } else { (n, k) };
+    need(a, ar, ac, lda);
+    need(b, br, bc, ldb);
+    need(c, m, n, ldc);
+    // SAFETY: need() checked that every matrix fits its slice, and int() checked the dimensions.
     unsafe {
         T::cblas_gemm(
             ROW_MAJOR,
             ta,
             tb,
-            m as i32,
-            n as i32,
-            k as i32,
+            int(m),
+            int(n),
+            int(k),
             alpha,
             a.as_ptr(),
-            lda as i32,
+            int(lda),
             b.as_ptr(),
-            ldb as i32,
+            int(ldb),
             beta,
             c.as_mut_ptr(),
-            ldc as i32,
+            int(ldc),
         );
     }
 }
 
 /// `y = a x` for a row-major `(m, n)` matrix `a`.
-pub fn times_vector<T: Real>(m: usize, n: usize, a: &[T], x: &[T], y: &mut [T]) {
+pub fn times_vector(m: usize, n: usize, a: &[f64], x: &[f64], y: &mut [f64]) {
+    need(a, m, n, n);
+    assert!(x.len() >= n && y.len() >= m, "vector slice is too short");
+    // SAFETY: need() checked a, and the vector lengths were checked.
     unsafe {
-        T::cblas_gemv(
+        cblas_dgemv(
             ROW_MAJOR,
             NO_TRANS,
-            m as i32,
-            n as i32,
-            T::ONE,
+            int(m),
+            int(n),
+            1.0,
             a.as_ptr(),
-            n as i32,
+            int(n),
             x.as_ptr(),
             1,
-            T::ZERO,
+            0.0,
             y.as_mut_ptr(),
             1,
         );
@@ -353,49 +365,59 @@ pub fn gram<T: Real>(
     c: &mut [T],
     ldc: usize,
 ) {
+    let (ar, ac) = if trans == NO_TRANS { (n, k) } else { (k, n) };
+    need(a, ar, ac, lda);
+    need(c, n, n, ldc);
+    // SAFETY: need() checked that a and c fit their slices.
     unsafe {
         T::cblas_syrk(
             ROW_MAJOR,
             LOWER,
             trans,
-            n as i32,
-            k as i32,
+            int(n),
+            int(k),
             alpha,
             a.as_ptr(),
-            lda as i32,
+            int(lda),
             beta,
             c.as_mut_ptr(),
-            ldc as i32,
+            int(ldc),
         );
     }
 }
 
 /// `c = a b` for a symmetric `(p, p)` matrix `a` and `b`, `c` with `p` rows of length `m`.
-pub fn symmetric_product<T: Real>(a: &[T], p: usize, b: &[T], m: usize, c: &mut [T]) {
+pub fn symmetric_product(a: &[f64], p: usize, b: &[f64], m: usize, c: &mut [f64]) {
+    need(a, p, p, p);
+    need(b, p, m, m);
+    need(c, p, m, m);
+    // SAFETY: need() checked that every matrix fits its slice.
     unsafe {
-        T::cblas_symm(
+        cblas_dsymm(
             ROW_MAJOR,
             LEFT,
             LOWER,
-            p as i32,
-            m as i32,
-            T::ONE,
+            int(p),
+            int(m),
+            1.0,
             a.as_ptr(),
-            p as i32,
+            int(p),
             b.as_ptr(),
-            m as i32,
-            T::ZERO,
+            int(m),
+            0.0,
             c.as_mut_ptr(),
-            m as i32,
+            int(m),
         );
     }
 }
 
 /// Replaces the lower triangle of the row-major `(p, p)` matrix `a` by its Cholesky factor.
 pub fn cholesky<T: Real>(a: &mut [T], p: usize) -> bool {
+    need(a, p, p, p);
     let uplo = [85u8];
-    let size = [p as i32];
+    let size = [int(p)];
     let mut info = [0i32];
+    // SAFETY: need() checked that a fits its slice.
     unsafe {
         T::lapack_potrf(
             uplo.as_ptr(),
@@ -410,6 +432,9 @@ pub fn cholesky<T: Real>(a: &mut [T], p: usize) -> bool {
 
 /// `b = op(a)^-1 b` for a triangular `(p, p)` matrix `a` and `(p, m)` right-hand sides `b`.
 pub fn solve<T: Real>(uplo: i32, trans: i32, a: &[T], p: usize, b: &mut [T], m: usize) {
+    need(a, p, p, p);
+    need(b, p, m, m);
+    // SAFETY: need() checked that a and b fit their slices.
     unsafe {
         T::cblas_trsm(
             ROW_MAJOR,
@@ -417,19 +442,22 @@ pub fn solve<T: Real>(uplo: i32, trans: i32, a: &[T], p: usize, b: &mut [T], m: 
             uplo,
             trans,
             NON_UNIT,
-            p as i32,
-            m as i32,
+            int(p),
+            int(m),
             T::ONE,
             a.as_ptr(),
-            p as i32,
+            int(p),
             b.as_mut_ptr(),
-            m as i32,
+            int(m),
         );
     }
 }
 
 /// `r = l' r` for a lower triangular `l` and an upper triangular `r`, both `(p, p)`.
 pub fn lift<T: Real>(l: &[T], r: &mut [T], p: usize) {
+    need(l, p, p, p);
+    need(r, p, p, p);
+    // SAFETY: need() checked that l and r fit their slices.
     unsafe {
         T::cblas_trmm(
             ROW_MAJOR,
@@ -437,26 +465,30 @@ pub fn lift<T: Real>(l: &[T], r: &mut [T], p: usize) {
             LOWER,
             TRANS,
             NON_UNIT,
-            p as i32,
-            p as i32,
+            int(p),
+            int(p),
             T::ONE,
             l.as_ptr(),
-            p as i32,
+            int(p),
             r.as_mut_ptr(),
-            p as i32,
+            int(p),
         );
     }
 }
 
 /// Eigenvalues and eigenvectors of a symmetric `(p, p)` matrix `a` (rows of eigenvectors).
-pub fn eigen<T: Real>(a: &mut [T], p: usize, w: &mut [T], work: &mut [T]) -> bool {
+pub fn eigen(a: &mut [f64], p: usize, w: &mut [f64], work: &mut [f64]) -> bool {
+    need(a, p, p, p);
+    assert!(w.len() >= p, "eigenvalue slice is too short");
+    assert!(work.len() >= 34 * p, "eigenvalue workspace is too short");
     let job = [86u8];
     let uplo = [85u8];
-    let size = [p as i32];
-    let len = [work.len() as i32];
+    let size = [int(p)];
+    let len = [int(work.len())];
     let mut info = [0i32];
+    // SAFETY: need() checked a; w and work lengths were checked.
     unsafe {
-        T::lapack_syev(
+        dsyev_(
             job.as_ptr(),
             uplo.as_ptr(),
             size.as_ptr(),
@@ -473,11 +505,14 @@ pub fn eigen<T: Real>(a: &mut [T], p: usize, w: &mut [T], work: &mut [T]) -> boo
 
 /// Replaces the `p` columns of length `n` in the rows of `a`, `(p, n)`, by their QR factorization.
 pub fn householder<T: Real>(a: &mut [T], p: usize, n: usize, tau: &mut [T]) -> bool {
-    let mut work = crate::alloc::filled(p * QR_BLOCK, T::ZERO);
-    let rows = [n as i32];
-    let cols = [p as i32];
-    let len = [work.len() as i32];
+    need(a, p, n, n);
+    assert!(tau.len() >= p, "QR scale slice is too short");
+    let mut work = filled(p * QR_BLOCK, T::ZERO);
+    let rows = [int(n)];
+    let cols = [int(p)];
+    let len = [int(work.len())];
     let mut info = [0i32];
+    // SAFETY: need() checked a; tau and work lengths were checked.
     unsafe {
         T::lapack_geqrf(
             rows.as_ptr(),
@@ -503,14 +538,18 @@ pub fn apply_householder<T: Real>(
     b: &mut [T],
     m: usize,
 ) -> bool {
+    need(a, p, n, n);
+    need(b, m, n, n);
+    assert!(tau.len() >= p, "QR scale slice is too short");
     let side = [76u8];
     let trans = [84u8];
-    let mut work = crate::alloc::filled(m * QR_BLOCK + 65 * QR_BLOCK, T::ZERO);
-    let rows = [n as i32];
-    let cols = [m as i32];
-    let k = [p as i32];
-    let len = [work.len() as i32];
+    let mut work = filled(m * QR_BLOCK + 65 * QR_BLOCK, T::ZERO);
+    let rows = [int(n)];
+    let cols = [int(m)];
+    let k = [int(p)];
+    let len = [int(work.len())];
     let mut info = [0i32];
+    // SAFETY: need() checked a and b; tau and work lengths were checked.
     unsafe {
         T::lapack_ormqr(
             side.as_ptr(),
@@ -533,11 +572,14 @@ pub fn apply_householder<T: Real>(
 
 /// Replaces the result of [`householder`] by the first `p` columns of `Q`, in the rows of `a`.
 pub fn form_householder<T: Real>(a: &mut [T], p: usize, n: usize, tau: &[T]) -> bool {
-    let mut work = crate::alloc::filled(p * QR_BLOCK, T::ZERO);
-    let rows = [n as i32];
-    let cols = [p as i32];
-    let len = [work.len() as i32];
+    need(a, p, n, n);
+    assert!(tau.len() >= p, "QR scale slice is too short");
+    let mut work = filled(p * QR_BLOCK, T::ZERO);
+    let rows = [int(n)];
+    let cols = [int(p)];
+    let len = [int(work.len())];
     let mut info = [0i32];
+    // SAFETY: need() checked a; tau and work lengths were checked.
     unsafe {
         T::lapack_orgqr(
             rows.as_ptr(),

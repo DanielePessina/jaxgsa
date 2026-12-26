@@ -407,7 +407,7 @@ fn solve_pairs(g: &Hdmr, w: &mut Fitter) -> bool {
             }
         }
         w.lam[j] = (ridge * own[j]).max_num(ROOT_EPS * raw);
-        most = most.max_nan(own[j]);
+        most = most.max_num(own[j]);
     }
 
     // x = z2 - G21 c1 - A' (z1 - G1 c1)
@@ -595,7 +595,7 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
             drop_mean(&sums[j * m2..(j + 1) * m2], c, n, &mut mean, &mut own);
         }
         for o in 0..m {
-            out[o * terms + t] = own[o].max_num(0.0) / w.v[o];
+            out[o * terms + t] = own[o].max_nan(0.0) / w.v[o];
             out[(m + o) * terms + t] = all[o] / w.v[o];
         }
     }
@@ -774,7 +774,7 @@ fn ridge_loss(
     out: &mut [f64],
 ) -> bool {
     let m = out.len();
-    let mut vectors = block.to_vec();
+    let mut vectors = crate::alloc::copied(block);
     let mut values = crate::alloc::filled(q, 0.0f64);
     let mut work = crate::alloc::filled(34 * q, 0.0f64);
     let mut scale = 0.0f64;
@@ -822,7 +822,7 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
     let (p, m, m1, m2) = (g.p, g.m, g.m1, g.m2);
     let terms = g.d + g.pairs;
     // What the first-order fit leaves: |y|^2 - 2 c' z + c' G c = |y|^2 - c' (z + r).
-    let mut noise = w.v.clone();
+    let mut noise = crate::alloc::copied(&w.v);
     for i in 0..p {
         for (o, value) in noise.iter_mut().enumerate() {
             *value -= w.c1[i * m + o] * (w.z[i * m + o] + w.r1[i * m + o]);
@@ -830,7 +830,7 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
     }
     let free = g.n as f64 - (g.d * (m1 - 1)) as f64;
     for value in noise.iter_mut() {
-        *value = value.max_num(0.0) / free.max_num(1.0);
+        *value = value.max_nan(0.0) / free.max_num(1.0);
     }
     for t in 0..terms {
         let mut lost = crate::alloc::filled(m, 0.0f64);
@@ -842,7 +842,7 @@ fn ridge_losses(g: &Hdmr, w: &Fitter, out: &mut [f64]) -> bool {
                 block[f * m1..(f + 1) * m1].copy_from_slice(&w.g1[from..from + m1]);
                 trace += block[f * (m1 + 1)];
             }
-            let mut own = w.r1[t * m1 * m..(t + 1) * m1 * m].to_vec();
+            let mut own = crate::alloc::copied(&w.r1[t * m1 * m..(t + 1) * m1 * m]);
             multiply(
                 NO_TRANS,
                 NO_TRANS,
@@ -1040,7 +1040,7 @@ pub fn hdmr_fit(
     {
         return 1;
     }
-    let rows: Vec<i32> = (0..n).map(|i| i as i32).collect();
+    let rows = crate::alloc::i32_indexes(n);
     let mut w = fitter(&g);
     if !fit_sample(b, y, &rows, &g, &mut w, &mut out[..2 * m * terms]) {
         return 2;

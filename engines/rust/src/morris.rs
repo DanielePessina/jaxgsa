@@ -3,6 +3,7 @@
 
 use crate::blas::{multiply, NO_TRANS, TRANS};
 use crate::par;
+use crate::real::Real;
 use crate::rows::{sum_of, sum_squares};
 
 /// From this many resamples on, one matrix product gives the sums of all of them.
@@ -14,8 +15,8 @@ const SCREEN: usize = 65536;
 const CANCELLED: f64 = 1e-2;
 /// Most values in one count or feature matrix (64 MB in float64).
 const MATRIX: usize = 8388608;
-const VERY_LARGE: f64 = 3.940200619639448e115;
-const SCALE_DOWN: f64 = 2.191809349008403e-193;
+const VERY_LARGE: f64 = <f64 as Real>::VERY_LARGE;
+const SCALE_DOWN: f64 = <f64 as Real>::SCALE_DOWN;
 
 /// Fills the rows of `e`, one column of the result each, from column `first` on. Column `j s + k`
 /// holds the effects of input `j` on output `k`, one per trajectory, times `factor[k]`.

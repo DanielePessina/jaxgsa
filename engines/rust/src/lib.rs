@@ -1,6 +1,10 @@
 //! The compiled engine of jaxgsa, ported to Rust. The kernels export the C ABI of the Blood
 //! kernels (`gsa_*` and `gsa32_*`), so the Python and TypeScript glue stay unchanged.
 
+//! Each C export is `unsafe` because it reads raw caller pointers; the Python loader passes NumPy
+//! buffers valid for the stated lengths, and all other callers must do the same.
+#![allow(clippy::missing_safety_doc)]
+
 mod alloc;
 mod blas;
 mod boot;
@@ -32,7 +36,7 @@ mod vkoga;
 
 use std::cell::Cell;
 
-use crate::rng::{draw_row, random_word, row_seed, shuffle_row};
+use crate::rng::random_word;
 
 thread_local! {
     static LAST_TRAP: Cell<i32> = const { Cell::new(0) };
@@ -55,18 +59,32 @@ fn guard(f: impl FnOnce() -> i32) -> i32 {
     }
 }
 
-fn as_slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+/// Forms a slice from a C pointer and length.
+///
+/// # Safety
+/// `ptr` must be valid for `len` reads and aligned; when `len > 0` it must not be null.
+unsafe fn as_slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
     if len == 0 {
         &[]
     } else {
+        assert!(!ptr.is_null(), "null pointer with non-zero length");
+        // SAFETY: the caller states that ptr is valid for len reads and aligned.
         unsafe { std::slice::from_raw_parts(ptr, len) }
     }
 }
 
-fn as_slice_mut<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
+/// Forms a mutable slice from a C pointer and length.
+///
+/// # Safety
+/// `ptr` must be valid for `len` writes and aligned; when `len > 0` it must not be null. The range
+/// must not overlap any other reference the call reads or writes.
+unsafe fn as_slice_mut<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
     if len == 0 {
+        // SAFETY: a zero-length slice fits a dangling, aligned pointer.
         unsafe { std::slice::from_raw_parts_mut(std::ptr::NonNull::<T>::dangling().as_ptr(), 0) }
     } else {
+        assert!(!ptr.is_null(), "null pointer with non-zero length");
+        // SAFETY: the caller states that ptr is valid for len writes, aligned and unaliased.
         unsafe { std::slice::from_raw_parts_mut(ptr, len) }
     }
 }
@@ -74,7 +92,7 @@ fn as_slice_mut<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
 macro_rules! scan_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             n: u64,
@@ -83,7 +101,7 @@ macro_rules! scan_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 scan::scan(
                     as_slice(y, y_len),
                     n as usize,
@@ -101,7 +119,7 @@ scan_export!(gsa32_scan, f32);
 macro_rules! point_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             n: u64,
@@ -111,7 +129,7 @@ macro_rules! point_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 point::point(
                     as_slice(y, y_len),
                     n as usize,
@@ -132,7 +150,7 @@ macro_rules! bootstrap_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             n: u64,
@@ -147,7 +165,7 @@ macro_rules! bootstrap_export {
             stats: *mut $t,
             stats_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 boot::bootstrap(
                     as_slice(y, y_len),
                     n as usize,
@@ -172,7 +190,7 @@ macro_rules! draws_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             n: u64,
@@ -184,7 +202,7 @@ macro_rules! draws_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 boot::draws_of(
                     as_slice(y, y_len),
                     n as usize,
@@ -205,7 +223,7 @@ draws_export!(gsa32_draws, f32);
 macro_rules! intervals_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             draws: *const $t,
             draws_len: usize,
             r: u64,
@@ -214,7 +232,7 @@ macro_rules! intervals_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 intervals::intervals(
                     as_slice(draws, draws_len),
                     r as usize,
@@ -233,7 +251,7 @@ intervals_export!(gsa32_intervals, f32);
 /// Draws the resamples `first..first + r`, `keep` rows out of `n` each, into `out`, `(r, keep)`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_rows(
+pub unsafe extern "C" fn gsa_rows(
     seed: u64,
     first: u64,
     n: u64,
@@ -242,7 +260,7 @@ pub extern "C" fn gsa_rows(
     out: *mut i32,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         if n == 0
             || n > 0x7FFF_FFFF
             || keep == 0
@@ -251,23 +269,15 @@ pub extern "C" fn gsa_rows(
         {
             return 1;
         }
-        let out = as_slice_mut(out, out_len);
-        par::for_each_chunk(out, keep as usize, |t, row| {
-            let own = row_seed(seed, first + t as u64);
-            if shuffled == 1 {
-                shuffle_row(own, n, row);
-            } else {
-                draw_row(own, n, row);
-            }
-        });
+        rng::draw_rows(seed, first, n, keep, shuffled, as_slice_mut(out, out_len));
         0
     })
 }
 
 /// Writes the seed of an independent stream for each number from 0.
 #[no_mangle]
-pub extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
-    guard(|| {
+pub unsafe extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
+    guard(|| unsafe {
         let out = as_slice_mut(out, out_len);
         for (i, value) in out.iter_mut().enumerate() {
             *value = random_word(seed, i as u64);
@@ -279,7 +289,7 @@ pub extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
 /// Splits each resample into classes of equal size by each input.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_classes(
+pub unsafe extern "C" fn gsa_classes(
     x: *const f64,
     x_len: usize,
     n: u64,
@@ -290,7 +300,7 @@ pub extern "C" fn gsa_classes(
     out: *mut i32,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         classes::classes(
             as_slice(x, x_len),
             n as usize,
@@ -304,7 +314,7 @@ pub extern "C" fn gsa_classes(
 
 /// Puts each value in the class between two of the ascending edges.
 #[no_mangle]
-pub extern "C" fn gsa_bins(
+pub unsafe extern "C" fn gsa_bins(
     u: *const f64,
     u_len: usize,
     n: u64,
@@ -313,7 +323,7 @@ pub extern "C" fn gsa_bins(
     out: *mut i32,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         classes::bins(
             as_slice(u, u_len),
             n as usize,
@@ -327,7 +337,7 @@ macro_rules! borgonovo_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             n: u64,
@@ -349,7 +359,7 @@ macro_rules! borgonovo_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 borgonovo::borgonovo(
                     as_slice(y, y_len),
                     borgonovo::Delta {
@@ -379,7 +389,7 @@ borgonovo_export!(gsa32_borgonovo, f32);
 /// The Morris measures on resamples of the trajectories.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_morris(
+pub unsafe extern "C" fn gsa_morris(
     y: *const f64,
     y_len: usize,
     after: *const i32,
@@ -397,7 +407,7 @@ pub extern "C" fn gsa_morris(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         morris::morris(
             as_slice(y, y_len),
             as_slice(after, after_len),
@@ -415,7 +425,7 @@ pub extern "C" fn gsa_morris(
 /// The PAWN indices on resamples of the rows.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_pawn(
+pub unsafe extern "C" fn gsa_pawn(
     y: *const f64,
     y_len: usize,
     class: *const i32,
@@ -428,7 +438,7 @@ pub extern "C" fn gsa_pawn(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         pawn::pawn(
             as_slice(y, y_len),
             as_slice(class, class_len),
@@ -444,7 +454,7 @@ pub extern "C" fn gsa_pawn(
 /// The rank estimates of the first-order indices on samples of rows.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_rank(
+pub unsafe extern "C" fn gsa_rank(
     y: *const f64,
     y_len: usize,
     x: *const f64,
@@ -457,7 +467,7 @@ pub extern "C" fn gsa_rank(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         rank::rank(
             as_slice(y, y_len),
             as_slice(x, x_len),
@@ -473,7 +483,7 @@ pub extern "C" fn gsa_rank(
 /// The entropic transport cost of a point cloud onto each class, by Sinkhorn's iteration.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_ot(
+pub unsafe extern "C" fn gsa_ot(
     z: *const f64,
     z_len: usize,
     factors: *const f64,
@@ -496,7 +506,7 @@ pub extern "C" fn gsa_ot(
     scale: *mut f64,
     scale_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         ot::ot(
             as_slice(z, z_len),
             as_slice(factors, factors_len),
@@ -521,7 +531,7 @@ pub extern "C" fn gsa_ot(
 /// The transport indices of each output, by joining equal quantiles.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_ot1d(
+pub unsafe extern "C" fn gsa_ot1d(
     y: *const f64,
     y_len: usize,
     rows: *const i32,
@@ -536,7 +546,7 @@ pub extern "C" fn gsa_ot1d(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         ot1d::ot1d(
             as_slice(y, y_len),
             as_slice(rows, rows_len),
@@ -553,7 +563,7 @@ pub extern "C" fn gsa_ot1d(
 /// The eFAST indices of every search curve.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_efast(
+pub unsafe extern "C" fn gsa_efast(
     y: *const f64,
     y_len: usize,
     n: u64,
@@ -565,7 +575,7 @@ pub extern "C" fn gsa_efast(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         efast::efast(
             as_slice(y, y_len),
             n as usize,
@@ -582,7 +592,7 @@ pub extern "C" fn gsa_efast(
 /// The HSIC of each output with each input, the permutation counts and the total-index values.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_hsic(
+pub unsafe extern "C" fn gsa_hsic(
     y: *const f64,
     y_len: usize,
     x: *const f64,
@@ -597,7 +607,7 @@ pub extern "C" fn gsa_hsic(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         hsic::hsic(
             as_slice(y, y_len),
             as_slice(x, x_len),
@@ -614,7 +624,7 @@ pub extern "C" fn gsa_hsic(
 
 /// Which variables hold mostly near-equal values.
 #[no_mangle]
-pub extern "C" fn gsa_near_ties(
+pub unsafe extern "C" fn gsa_near_ties(
     x: *const f64,
     x_len: usize,
     n: u64,
@@ -622,7 +632,7 @@ pub extern "C" fn gsa_near_ties(
     out: *mut i32,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         hsic::near_ties(
             as_slice(x, x_len),
             n as usize,
@@ -635,7 +645,7 @@ pub extern "C" fn gsa_near_ties(
 /// The held-out squared errors of the VKOGA grid.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_vkoga_cv(
+pub unsafe extern "C" fn gsa_vkoga_cv(
     x: *const f64,
     x_len: usize,
     y: *const f64,
@@ -654,7 +664,7 @@ pub extern "C" fn gsa_vkoga_cv(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         vkoga::vkoga_cv(
             as_slice(x, x_len),
             as_slice(y, y_len),
@@ -677,7 +687,7 @@ pub extern "C" fn gsa_vkoga_cv(
 /// The VKOGA surrogate at the rows of `u`, or its means over groups of rows.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_vkoga_eval(
+pub unsafe extern "C" fn gsa_vkoga_eval(
     u: *const f64,
     u_len: usize,
     centres: *const f64,
@@ -692,7 +702,7 @@ pub extern "C" fn gsa_vkoga_eval(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         vkoga::vkoga_eval(
             as_slice(u, u_len),
             as_slice(centres, centres_len),
@@ -709,7 +719,7 @@ pub extern "C" fn gsa_vkoga_eval(
 /// Fits the VKOGA surrogate: its centres and their coefficients.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_vkoga_fit(
+pub unsafe extern "C" fn gsa_vkoga_fit(
     x: *const f64,
     x_len: usize,
     y: *const f64,
@@ -724,7 +734,7 @@ pub extern "C" fn gsa_vkoga_fit(
     coef: *mut f64,
     coef_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         vkoga::vkoga_fit(
             as_slice(x, x_len),
             as_slice(y, y_len),
@@ -746,7 +756,7 @@ macro_rules! basis_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             x: *const $t,
             x_len: usize,
             centre: *const $t,
@@ -762,7 +772,7 @@ macro_rules! basis_export {
             phi: *mut $t,
             phi_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 pce::basis(
                     as_slice(x, x_len),
                     as_slice(centre, centre_len),
@@ -784,7 +794,7 @@ macro_rules! pce_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             q: *const $t,
@@ -804,7 +814,7 @@ macro_rules! pce_export {
             out: *mut $t,
             out_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 pce::pce(
                     as_slice(y, y_len),
                     as_slice(q, q_len),
@@ -831,7 +841,7 @@ macro_rules! pce_fit_export {
     ($name:ident, $t:ty) => {
         #[no_mangle]
         #[allow(clippy::too_many_arguments)]
-        pub extern "C" fn $name(
+        pub unsafe extern "C" fn $name(
             y: *const $t,
             y_len: usize,
             phi: *const $t,
@@ -853,7 +863,7 @@ macro_rules! pce_fit_export {
             r0: *mut $t,
             r0_len: usize,
         ) -> i32 {
-            guard(|| {
+            guard(|| unsafe {
                 pce::pce_fit(
                     as_slice(y, y_len),
                     as_slice(phi, phi_len),
@@ -880,7 +890,7 @@ pce_fit_export!(gsa32_pce_fit, f32);
 /// Fits an HDMR expansion of order 1 or 2 on row resamples.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_hdmr(
+pub unsafe extern "C" fn gsa_hdmr(
     y: *const f64,
     y_len: usize,
     b: *const f64,
@@ -896,7 +906,7 @@ pub extern "C" fn gsa_hdmr(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         hdmr::hdmr(
             as_slice(y, y_len),
             as_slice(b, b_len),
@@ -915,7 +925,7 @@ pub extern "C" fn gsa_hdmr(
 /// The B-spline bases of every row.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_hdmr_basis(
+pub unsafe extern "C" fn gsa_hdmr_basis(
     x: *const f64,
     x_len: usize,
     n: u64,
@@ -924,7 +934,7 @@ pub extern "C" fn gsa_hdmr_basis(
     b: *mut f64,
     b_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         hdmr::hdmr_basis(
             as_slice(x, x_len),
             n as usize,
@@ -938,7 +948,7 @@ pub extern "C" fn gsa_hdmr_basis(
 /// Fits an HDMR expansion on the full sample.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_hdmr_fit(
+pub unsafe extern "C" fn gsa_hdmr_fit(
     y: *const f64,
     y_len: usize,
     b: *const f64,
@@ -955,7 +965,7 @@ pub extern "C" fn gsa_hdmr_fit(
     out: *mut f64,
     out_len: usize,
 ) -> i32 {
-    guard(|| {
+    guard(|| unsafe {
         hdmr::hdmr_fit(
             as_slice(y, y_len),
             as_slice(b, b_len),

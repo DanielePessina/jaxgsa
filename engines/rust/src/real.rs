@@ -73,21 +73,6 @@ pub trait Real:
         ldc: i32,
     );
     #[allow(clippy::too_many_arguments)]
-    unsafe fn cblas_gemv(
-        order: i32,
-        trans: i32,
-        m: i32,
-        n: i32,
-        alpha: Self,
-        a: *const Self,
-        lda: i32,
-        x: *const Self,
-        incx: i32,
-        beta: Self,
-        y: *mut Self,
-        incy: i32,
-    );
-    #[allow(clippy::too_many_arguments)]
     unsafe fn cblas_syrk(
         order: i32,
         uplo: i32,
@@ -131,39 +116,11 @@ pub trait Real:
         b: *mut Self,
         ldb: i32,
     );
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn cblas_symm(
-        order: i32,
-        side: i32,
-        uplo: i32,
-        m: i32,
-        n: i32,
-        alpha: Self,
-        a: *const Self,
-        lda: i32,
-        b: *const Self,
-        ldb: i32,
-        beta: Self,
-        c: *mut Self,
-        ldc: i32,
-    );
     unsafe fn lapack_potrf(
         uplo: *const u8,
         n: *const i32,
         a: *mut Self,
         lda: *const i32,
-        info: *mut i32,
-    );
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn lapack_syev(
-        job: *const u8,
-        uplo: *const u8,
-        n: *const i32,
-        a: *mut Self,
-        lda: *const i32,
-        w: *mut Self,
-        work: *mut Self,
-        lwork: *const i32,
         info: *mut i32,
     );
     #[allow(clippy::too_many_arguments)]
@@ -212,8 +169,7 @@ macro_rules! impl_real {
         $t:ty, $zero:expr, $one:expr, $nan:expr, $inf:expr, $neginf:expr, $minpos:expr,
         $eps:expr, $tiny_point:expr, $tiny_draw:expr, $very_large:expr, $scale_down:expr,
         $refine:expr, $loo_gate:expr, $fixed_ridge:expr, $ridge_limit:expr, $leverage_gap:expr,
-        $gemm:ident, $gemv:ident, $syrk:ident, $trsm:ident, $trmm:ident, $symm:ident,
-        $potrf:ident, $syev:ident, $geqrf:ident, $ormqr:ident, $orgqr:ident
+        $gemm:ident, $syrk:ident, $trsm:ident, $trmm:ident, $potrf:ident, $geqrf:ident, $ormqr:ident, $orgqr:ident
     ) => {
         impl Real for $t {
             const ZERO: Self = $zero;
@@ -364,26 +320,6 @@ macro_rules! impl_real {
             }
 
             #[allow(clippy::too_many_arguments)]
-            unsafe fn cblas_gemv(
-                order: i32,
-                trans: i32,
-                m: i32,
-                n: i32,
-                alpha: Self,
-                a: *const Self,
-                lda: i32,
-                x: *const Self,
-                incx: i32,
-                beta: Self,
-                y: *mut Self,
-                incy: i32,
-            ) {
-                unsafe {
-                    crate::blas::$gemv(order, trans, m, n, alpha, a, lda, x, incx, beta, y, incy)
-                }
-            }
-
-            #[allow(clippy::too_many_arguments)]
             unsafe fn cblas_syrk(
                 order: i32,
                 uplo: i32,
@@ -440,27 +376,6 @@ macro_rules! impl_real {
                 }
             }
 
-            #[allow(clippy::too_many_arguments)]
-            unsafe fn cblas_symm(
-                order: i32,
-                side: i32,
-                uplo: i32,
-                m: i32,
-                n: i32,
-                alpha: Self,
-                a: *const Self,
-                lda: i32,
-                b: *const Self,
-                ldb: i32,
-                beta: Self,
-                c: *mut Self,
-                ldc: i32,
-            ) {
-                unsafe {
-                    crate::blas::$symm(order, side, uplo, m, n, alpha, a, lda, b, ldb, beta, c, ldc)
-                }
-            }
-
             unsafe fn lapack_potrf(
                 uplo: *const u8,
                 n: *const i32,
@@ -469,21 +384,6 @@ macro_rules! impl_real {
                 info: *mut i32,
             ) {
                 unsafe { crate::blas::$potrf(uplo, n, a, lda, info) }
-            }
-
-            #[allow(clippy::too_many_arguments)]
-            unsafe fn lapack_syev(
-                job: *const u8,
-                uplo: *const u8,
-                n: *const i32,
-                a: *mut Self,
-                lda: *const i32,
-                w: *mut Self,
-                work: *mut Self,
-                lwork: *const i32,
-                info: *mut i32,
-            ) {
-                unsafe { crate::blas::$syev(job, uplo, n, a, lda, w, work, lwork, info) }
             }
 
             #[allow(clippy::too_many_arguments)]
@@ -560,13 +460,10 @@ impl_real!(
     1e5f64,
     1e-13f64,
     cblas_dgemm,
-    cblas_dgemv,
     cblas_dsyrk,
     cblas_dtrsm,
     cblas_dtrmm,
-    cblas_dsymm,
     dpotrf_,
-    dsyev_,
     dgeqrf_,
     dormqr_,
     dorgqr_
@@ -591,13 +488,10 @@ impl_real!(
     100.0f32,
     5.9604645e-8f32,
     cblas_sgemm,
-    cblas_sgemv,
     cblas_ssyrk,
     cblas_strsm,
     cblas_strmm,
-    cblas_ssymm,
     spotrf_,
-    ssyev_,
     sgeqrf_,
     sormqr_,
     sorgqr_

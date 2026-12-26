@@ -702,9 +702,9 @@ fn image<T: Real>(r: &[T], c: &[T], p: usize, m: usize) -> Vec<T> {
     z
 }
 
-/// `1 - the leverage of each row: the squared length of `r^-T phi[i]`.
+/// The margin of each row: `1` minus the squared length of `r^-T phi[i]`.
 fn leverage_margins<T: Real>(columns: &[T], r: &[T], p: usize, n: usize) -> Vec<T> {
-    let mut x = columns.to_vec();
+    let mut x = crate::alloc::copied(columns);
     solve(UPPER, TRANS, r, p, &mut x, n);
     let mut out = crate::alloc::filled(n, T::ZERO);
     for k in 0..p {
@@ -720,13 +720,13 @@ fn leverage_margins<T: Real>(columns: &[T], r: &[T], p: usize, n: usize) -> Vec<
 
 /// `y - phi c`, `(n, m)`. The constant term comes off first, so that it does not round the others.
 fn misfit<T: Real>(phi: &[T], y: &[T], c: &[T], n: usize, p: usize, m: usize) -> Vec<T> {
-    let mut out = y.to_vec();
+    let mut out = crate::alloc::copied(y);
     for i in 0..n {
         for j in 0..m {
             out[i * m + j] = out[i * m + j] - c[j];
         }
     }
-    let mut rest = c.to_vec();
+    let mut rest = crate::alloc::copied(c);
     rest[..m].fill(T::ZERO);
     multiply(
         NO_TRANS,
@@ -772,7 +772,7 @@ fn fit_errors<T: Real>(
     let (n, p, m) = (g.n, g.p, g.m);
     let residual = misfit(phi, y, c, n, p, m);
     let margins = leverage_margins(columns, r, p, n);
-    let mut left = residual.clone();
+    let mut left = crate::alloc::copied(&residual);
     let mut tight = false;
     for i in 0..n {
         if margins[i] < T::LOO_GATE {
@@ -784,7 +784,7 @@ fn fit_errors<T: Real>(
     }
     if floor && tight {
         let mean_diagonal = sum_squares(r, T::ZERO) / T::usz(p) - lam;
-        let mut r2 = r.to_vec();
+        let mut r2 = crate::alloc::copied(r);
         let mut c2 = image(r, c, p, m);
         if !fold_ridge(
             (T::f(LOO_RIDGE) * mean_diagonal - lam).max_num(T::ZERO),
@@ -796,7 +796,7 @@ fn fit_errors<T: Real>(
             return false;
         }
         solve(UPPER, NO_TRANS, &r2, p, &mut c2, m);
-        let mut doubled = r.to_vec();
+        let mut doubled = crate::alloc::copied(r);
         let mut none: Vec<T> = Vec::new();
         if !fold_ridge(lam, p, 0, &mut doubled, &mut none) {
             return false;
@@ -872,7 +872,7 @@ pub fn pce_fit<T: Real>(
     }
     let mut columns = crate::alloc::filled(p * n, T::ZERO);
     transpose(phi, n, p, n, &mut columns);
-    let mut a = columns.clone();
+    let mut a = crate::alloc::copied(&columns);
     let mut mean = crate::alloc::filled(m, T::ZERO);
     let mut w = bench(&g);
     w.same.fill(T::ONE);
@@ -920,7 +920,7 @@ pub fn pce_fit<T: Real>(
     c.copy_from_slice(&z);
 
     // The total indices with twice the ridge, then those of the fit.
-    let mut twice = r.clone();
+    let mut twice = crate::alloc::copied(&r);
     w.c = image(&r, c, p, m);
     if !fold_ridge(lam, p, m, &mut twice, &mut w.c) {
         return 2;

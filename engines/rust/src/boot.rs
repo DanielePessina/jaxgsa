@@ -357,7 +357,7 @@ pub fn bootstrap<T: Real>(
         let mut ends = crate::alloc::filled(q * w * 4, T::ZERO);
         let draws_ro: &[T] = &draws;
         par::for_each_chunk(&mut ends, 4, |t, part| {
-            let mut mine = draws_ro[t * r..(t + 1) * r].to_vec();
+            let mut mine = crate::alloc::copied(&draws_ro[t * r..(t + 1) * r]);
             interval(&mut mine, level, part);
         });
         for t in 0..q * w {
@@ -405,7 +405,7 @@ pub fn draws_of<T: Real>(
     if !g.valid(y.len()) || r == 0 || out.len() != g.indices() * st * r {
         return 1;
     }
-    let mut own = counts.to_vec();
+    let mut own = crate::alloc::copied(counts);
     let mut inv = crate::alloc::filled(st * r, T::ZERO);
     let mean = means(y, g);
     draw_slices(

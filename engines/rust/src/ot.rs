@@ -302,7 +302,7 @@ fn iterate(
             continue;
         }
         let stop = ((done / CHECK_EVERY + 1) * CHECK_EVERY).min(last);
-        let (u, v) = (w.u.clone(), w.v.clone());
+        let (u, v) = (crate::alloc::copied(&w.u), crate::alloc::copied(&w.v));
         for _ in done..stop {
             for (v, y) in w.v.iter_mut().zip(&w.y) {
                 *v = b / y;
@@ -408,7 +408,7 @@ fn sinkhorn(t: &Transport, max_iter: usize, tol: f64) -> (f64, f64) {
         error = last;
         if last > tol && done < max_iter {
             absorb(&mut w);
-            let (f, g) = (w.f.clone(), w.g.clone());
+            let (f, g) = (crate::alloc::copied(&w.f), crate::alloc::copied(&w.g));
             let again = shrink(t, &mut w, done, max_iter, tol);
             if again < last {
                 error = again;

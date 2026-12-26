@@ -1,5 +1,7 @@
 //! The random stream the kernels draw from: splitmix64, and the seeds of the resamples.
 
+use crate::par;
+
 /// Number `i` of the splitmix64 stream that starts at `seed`.
 pub fn random_word(seed: u64, i: u64) -> u64 {
     let x = seed.wrapping_add((i.wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -34,10 +36,22 @@ pub fn draw_row(seed: u64, n: u64, row: &mut [i32]) {
 
 /// Fills `row` with the first numbers of a random order of `0..n`, by Fisher and Yates.
 pub fn shuffle_row(seed: u64, n: u64, row: &mut [i32]) {
-    let mut all: Vec<i32> = (0..n).map(|i| i as i32).collect();
+    let mut all = crate::alloc::i32_indexes(usize::try_from(n).expect("row too long"));
     for i in 0..row.len() {
         let j = i as u64 + place(random_word(seed, i as u64) >> 32, n - i as u64);
         row[i] = all[j as usize];
         all[j as usize] = all[i];
     }
+}
+
+/// Draws the resamples `first..first + r`, `keep` rows out of `n` each, into `out`, `(r, keep)`.
+pub fn draw_rows(seed: u64, first: u64, n: u64, keep: u64, shuffled: u32, out: &mut [i32]) {
+    par::for_each_chunk(out, keep as usize, |t, row| {
+        let own = row_seed(seed, first + t as u64);
+        if shuffled == 1 {
+            shuffle_row(own, n, row);
+        } else {
+            draw_row(own, n, row);
+        }
+    });
 }

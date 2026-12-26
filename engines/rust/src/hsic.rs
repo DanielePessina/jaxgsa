@@ -150,7 +150,7 @@ impl Kernel {
     /// small. `G` is only the small part, so factoring `G` keeps its digits.
     fn new(x: &[f64], scale: f64, cap: usize) -> Self {
         let n = x.len();
-        let mut column = x.to_vec();
+        let mut column = crate::alloc::copied(x);
         column.sort_unstable_by(f64::total_cmp);
         // Two roots, because the product under one can be too small for a number.
         let c = 1.0 / ((2.0 * scale).sqrt() * median_distance(&column).sqrt());

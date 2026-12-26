@@ -118,7 +118,7 @@ fn shortlist(points: &Points) -> (Vec<usize>, f64) {
 /// slice, whose residual replaces `r`.
 fn worst_slice(g: &Data, basis: &Basis, m: usize, scale: &[f64], r: &mut [f64]) -> (f64, usize) {
     let (n, s) = (g.n, g.s);
-    let mut all = g.y.to_vec();
+    let mut all = crate::alloc::copied(g.y);
     multiply(
         TRANS, NO_TRANS, s, g.train, m, -1.0, &basis.c, s, &basis.v, n, 1.0, &mut all, n,
     );
@@ -309,7 +309,7 @@ fn greedy(g: &Data, rule: Rule) -> Basis {
     basis.v = crate::alloc::filled(cap * n, 0.0);
     basis.c = crate::alloc::filled(cap * s, 0.0);
     // The residual of the slice `w`.
-    let mut r = g.y[w * n..w * n + nt].to_vec();
+    let mut r = crate::alloc::copied(&g.y[w * n..w * n + nt]);
     let mut points = Points {
         used: crate::alloc::filled(nt, 0.0),
         power: crate::alloc::filled(nt, 1.0),
