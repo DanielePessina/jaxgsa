@@ -18,6 +18,7 @@ mod pawn;
 mod pce;
 mod point;
 mod quant;
+mod rank;
 mod real;
 mod rng;
 mod rows;
@@ -432,6 +433,34 @@ pub extern "C" fn gsa_pawn(
             n as usize,
             classes as usize,
             statistic,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_rank(
+    y: *const f64,
+    y_len: usize,
+    x: *const f64,
+    x_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    n: u64,
+    m: u64,
+    least: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        rank::rank(
+            as_slice(y, y_len),
+            as_slice(x, x_len),
+            as_slice(rows, rows_len),
+            n as usize,
+            m as usize,
+            least,
             as_slice_mut(out, out_len),
         )
     })

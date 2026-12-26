@@ -108,24 +108,6 @@ pub extern "C" fn gsa_ot1d(
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "C" fn gsa_rank(
-    y: P<F>,
-    y_len: usize,
-    x: P<F>,
-    x_len: usize,
-    rows: P<i32>,
-    rows_len: usize,
-    n: u64,
-    m: u64,
-    least: F,
-    out: Pm<F>,
-    out_len: usize,
-) -> i32 {
-    guard(|| 1)
-}
-
-#[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub extern "C" fn gsa_vkoga_cv(
     x: P<F>,
     x_len: usize,

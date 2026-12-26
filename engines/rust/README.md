@@ -12,10 +12,10 @@ Status: work in progress, branch `feat/rust-engine`. Ported:
 - Morris: `morris`.
 - Borgonovo: `borgonovo`.
 - PAWN: `pawn`.
+- Rank: `rank`.
 - Shared: `classes` and `bins`.
 
-Not ported yet (stubs that return code 1): eFAST, HSIC, rank, optimal transport
-and VKOGA.
+Not ported yet (stubs that return code 1): eFAST, HSIC, optimal transport and VKOGA.
 
 ## Build and test
 
@@ -50,6 +50,7 @@ wheel that `engines/blood/build.py` fetches; set `JAXGSA_OPENBLAS_DIR` to its fo
 | `src/morris.rs` | Morris elementary effects and their measures |
 | `src/borgonovo.rs` | Borgonovo's delta and the given-data S1 |
 | `src/pawn.rs` | The PAWN indices: gaps between the output distributions |
+| `src/rank.rs` | The rank estimates: lag-one autocovariance along each input |
 | `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |
 | `src/series.rs` | Densities of many resamples as Fourier series |
 | `src/vector.rs` | Short vectors for SIMD loops |
