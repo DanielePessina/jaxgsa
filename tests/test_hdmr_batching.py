@@ -457,16 +457,43 @@ def test_jit_replicates_only_for_small_one_batch_fits():
 
 
 def test_streamed_bootstrap_draws_match_the_jitted_loop():
-    """The host loop makes the jitted loop's draws, to float noise.
+    """The host loop and the jitted loop agree when they read the same draws.
 
-    Both loops split the key the same way and draw the same rows, so every
-    replicate refits the same resample. Only the order of the reductions can
-    differ.
+    Order 1 fits float32 in both loops. Order 2 on the CPU fits the eager host
+    loop in float64 and the traced loop in float32; each is checked against
+    the same float64 draws, to its own precision.
     """
     from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
     from jaxgsa.hdmr._analyze import _hdmr_replicate
 
-    X, Y = _bootstrap_data()
+    key = jax.random.key(3)
+
+    # Order 1: smooth response, both routes in float32.
+    X1 = np.random.default_rng(0).uniform(0.0, 1.0, size=(400, 3))
+    Y1 = np.sin(0.5 * X1[:, 0]) + 0.25 * X1[:, 1] - 0.2 * X1[:, 2]
+    smooth = (jnp.asarray(X1, jnp.float32), jnp.asarray(Y1, jnp.float32))
+    static1 = (
+        ("problem", PROBLEM),
+        ("order", 1),
+        ("max_iter", 50),
+        ("n_intervals", 2),
+        ("ridge", 1e-6),
+        ("slice_chunk_size", None),
+        ("batch_size", 100),
+    )
+    with jax.enable_x64(False):
+        host1 = bootstrap_draws_host(key, 3, _hdmr_replicate, smooth, static=static1)
+        mapped1 = bootstrap_draws(key, 3, _hdmr_replicate, smooth, static=static1)
+    for name in ("Sa", "Sb", "S", "ST"):
+        assert host1[name].shape == mapped1[name].shape
+        np.testing.assert_allclose(
+            np.asarray(host1[name]), np.asarray(mapped1[name]), rtol=0, atol=1e-5
+        )
+
+    # Order 2, N=1000: both float32 routes against the float64 draws.
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-np.pi, np.pi, size=(1000, 3))
+    Y = np.sin(X[:, 0]) + 0.5 * X[:, 1] ** 2 + 0.3 * X[:, 1] * X[:, 2]
     static = (
         ("problem", PROBLEM),
         ("order", 2),
@@ -476,22 +503,26 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
         ("slice_chunk_size", None),
         ("batch_size", 100),
     )
-    key = jax.random.key(3)
-    # analyze runs both loops in float64 (see _fit_dtype).
     with jax.enable_x64(True):
         wide = (jnp.asarray(X, jnp.float64), jnp.asarray(Y, jnp.float64))
-        host = bootstrap_draws_host(key, 3, _hdmr_replicate, wide, static=static)
-        mapped = bootstrap_draws(key, 3, _hdmr_replicate, wide, static=static)
+        reference = bootstrap_draws_host(key, 3, _hdmr_replicate, wide, static=static)
+    with jax.enable_x64(False):
+        narrow = (jnp.asarray(X, jnp.float32), jnp.asarray(Y, jnp.float32))
+        host = bootstrap_draws_host(key, 3, _hdmr_replicate, narrow, static=static)
+        mapped = bootstrap_draws(key, 3, _hdmr_replicate, narrow, static=static)
     for name in ("Sa", "Sb", "S", "ST"):
-        assert host[name].shape == mapped[name].shape
+        assert host[name].shape == mapped[name].shape == reference[name].shape
         np.testing.assert_allclose(
-            np.asarray(host[name]), np.asarray(mapped[name]), rtol=RTOL, atol=PAIR_ATOL
+            np.asarray(host[name]), np.asarray(reference[name]), rtol=0, atol=1e-6
+        )
+        np.testing.assert_allclose(
+            np.asarray(mapped[name]), np.asarray(reference[name]), rtol=0, atol=5e-3
         )
 
     result = analyze_hdmr(
         PROBLEM,
-        X,
-        Y,
+        narrow[0],
+        narrow[1],
         order=2,
         max_iter=50,
         batch_size=100,
@@ -504,7 +535,7 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
     assert result.ci is not None and result.ci.replicates is not None
     np.testing.assert_allclose(
         np.asarray(result.ci.replicates["ST"]).reshape(3, -1),
-        np.asarray(host["ST"]).reshape(3, -1),
+        np.asarray(reference["ST"]).reshape(3, -1),
         rtol=1e-6,
         atol=1e-6,
     )
