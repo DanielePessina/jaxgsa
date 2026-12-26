@@ -415,8 +415,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
         late: running.includes("late"),
         start: () => {
           const again = own.filter((p) => p.query.isError || p.query.data?.some((r) => (r.failed ?? []).length > 0));
+          const waiting = done + failures.size < task.columns.length;
 
-          if (again.length > 0) for (const p of again) void p.query.refetch();
+          if (!waiting && again.length > 0) for (const p of again) void p.query.refetch();
           else choose(task.methods[0], "started");
         },
         canStop: pending && (choice(task.methods[0]) === "started" || running.length > 0),

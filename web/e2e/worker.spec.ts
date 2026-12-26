@@ -49,6 +49,64 @@ test("worker: a slow method waits for a click, the page stays usable, and Stop e
   studio.expectClean();
 });
 
+/** A table whose 25 outputs together need more than 60 s, so only the on-screen chunk starts. */
+function manyOutputs(): Grid {
+  const random = seededRandom(5);
+  const inputs = 15;
+  const outputs = 25;
+
+  const rows = Array.from({ length: 1700 }, () => {
+    const x = Array.from({ length: inputs }, () => Number(random().toFixed(4)));
+    const y = Array.from({ length: outputs }, (_, i) => Number((Math.sin((i + 1) * x[0]) + (i + 1) * x[1] ** 2 + x[2] ** (2 + (i % 2))).toFixed(6)));
+
+    return [...x, ...y];
+  });
+
+  return [[...Array.from({ length: inputs }, (_, i) => `p${i + 1}`), ...Array.from({ length: outputs }, (_, i) => `y${i + 1}`)], ...rows];
+}
+
+declare global {
+  interface Window {
+    pceRuns: string[][];
+  }
+}
+
+test("worker: Compute all outputs goes on to the outputs that wait when a computed part has a failed output", async ({ studio, page }) => {
+  await page.evaluate(() => {
+    const Real = window.Worker;
+    const runs: string[][] = [];
+    window.pceRuns = runs;
+    window.Worker = class extends Real {
+      override postMessage(message: { kind: string; job?: { methods?: string[]; y?: { columns: { output: string; values: Float64Array }[] } } }, ...rest: Transferable[]) {
+        if (message.kind === "run" && message.job?.methods?.includes("pce") && message.job.y) {
+          const columns = message.job.y.columns;
+          runs.push(columns.map((c) => c.output));
+          message = {
+            ...message,
+            job: { ...message.job, y: { ...message.job.y, columns: columns.map((c) => (c.output === "y2" ? { ...c, values: c.values.slice(1) } : c)) } },
+          };
+        }
+
+        super.postMessage(message, ...rest);
+      }
+    };
+  });
+
+  await studio.open(file("many.csv", toText(manyOutputs())));
+  await studio.done();
+  await studio.method("PCE");
+  await expect(page.getByText("1 of 25 outputs are computed")).toBeVisible();
+
+  await page.evaluate(() => {
+    window.pceRuns.length = 0;
+  });
+  await studio.button("Compute all outputs").click();
+  await expect.poll(() => page.evaluate(() => window.pceRuns.flat())).toContain("y3");
+  const asked = await page.evaluate(() => window.pceRuns.flat());
+  expect(asked).not.toContain("y1");
+  expect(asked).not.toContain("y2");
+});
+
 test("worker: a crash is reported, and trying again works", async ({ studio, page }) => {
   await studio.done();
   await page.route(WORKER, (r) => r.abort());
