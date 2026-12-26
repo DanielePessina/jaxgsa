@@ -12,9 +12,6 @@ export function useEngine() {
   const [engine, setEngine] = useState<EngineKey>(() => {
     const saved = load("engine");
 
-    // The Rust engine took the place of the Blood engine.
-    if (saved === "blood") return "rust";
-
     return isEngine(saved) ? saved : "jax";
   });
 

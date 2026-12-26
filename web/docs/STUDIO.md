@@ -113,7 +113,7 @@ Regenerate with `uv run python web/scripts/shared_problems.py`. CI runs the same
 
 ## Engines
 
-The user switches between JAX and Rust in the header. JAX is the default. The Rust kernels come from `engines/rust/web`, and load only when Rust is first used. A browser that saved the earlier Blood engine opens with Rust. The build also holds the licence texts of the Rust module (`vite.config.ts`), and the footer links them when Rust is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The sampling designs do not depend on the engine.
+The user switches between JAX and Rust in the header. JAX is the default. The Rust kernels come from `engines/rust/web`, and load only when Rust is first used. The build also holds the licence texts of the Rust module (`vite.config.ts`), and the footer links them when Rust is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The sampling designs do not depend on the engine.
 
 If an engine module cannot load, the results pane shows one short message with the technical reason, and when WebAssembly is available it offers `Use JAX` and `Try again`; the table and existing results stay. When WebAssembly itself is missing, the message says that neither engine can compute.
 
