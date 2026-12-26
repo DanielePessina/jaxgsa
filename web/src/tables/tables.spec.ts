@@ -784,6 +784,21 @@ describe("tables that are easy to misread", () => {
     expect(r.guess.get(3)?.doubt).toContain('"Yield" is ignored, because its cells hold formulas without a saved result.');
   });
 
+  it("does not name Reading options for an Excel table with grouped text", async () => {
+    const bytes = await writeXlsx({
+      sheets: [{
+        name: "Sheet1",
+        rows: [["P", "Q", "Yield"], ["662", "1.451", 4], ["859", "8.352", 5], ["1.048", "1.195", 6]],
+      }],
+    });
+
+    const r = rolesOf(await openTable(new Uint8Array(bytes).buffer, "mixed.xlsx"));
+    expect(findColumnProblems(r.table, r.roles, false, false)[0]).toContain(
+      '"P" mixes whole numbers such as "662" with numbers such as "1.048", so the point can mean decimals or thousands. Ignore the column to continue.',
+    );
+    expect(findColumnProblems(r.table, r.roles)[0]).toContain("Set Decimals under Reading options");
+  });
+
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
     const known = { inputs: ["Temperature (°C)", "Catalyst (g/L)"], outputs: ["Yield (%)", "Purity"] };
     const t = read("run_id,Temperature...C.,Catalyst..g.L.,Yield....,elapsed\n0,60,1,4,9\n1,70,2,5,7\n2,80,3,7,8\n", known);
