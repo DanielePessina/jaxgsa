@@ -197,9 +197,18 @@ def test_a_correlated_problem_agrees():
 
 @needs_blood
 @pytest.mark.verbose_output
-def test_the_summary_names_the_engine(capsys):
+@pytest.mark.parametrize("backend", ["pce", "hdmr"])
+def test_the_summary_names_the_engine(backend, capsys):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="blood")
+    shapley.analyze(
+        problem,
+        *_data(dtype="float32"),
+        backend=backend,
+        order=1,
+        n_bootstrap=3,
+        key=0,
+        engine="blood",
+    )
     assert "engine: blood" in capsys.readouterr().out
 
 
@@ -243,3 +252,57 @@ def test_a_missing_module_is_reported(monkeypatch):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ImportError):
         shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="blood")
+
+
+def _tiny_variance_data(n: int = 400, d: int = 3):
+    """Data whose first output slice has a float32 variance below its tiny value."""
+    rng = np.random.default_rng(0)
+    X = rng.uniform(0.0, 1.0, size=(n, d)).astype(np.float32)
+    values = [np.float32(6.15e-13)]
+    for _ in range(3):
+        values.append(np.nextafter(values[-1], np.float32(1.0)))
+    level = np.zeros(n, dtype=int)
+    order = np.argsort(X[:, 0], kind="stable")
+    level[order[276:337]], level[order[337:379]], level[order[379:]] = 1, 2, 3
+    y = np.asarray(values, dtype=np.float32)[level]
+    Y = np.stack([y, X[:, 0] + 2.0 * X[:, 1]], axis=1).astype(np.float32)
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
+    return problem, jnp.asarray(X), jnp.asarray(Y)
+
+
+@needs_blood
+def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance():
+    problem, X, Y = _tiny_variance_data()
+    result = shapley.analyze(
+        problem,
+        X,
+        Y,
+        backend="hdmr",
+        engine="blood",
+        order=2,
+        n_bootstrap=4,
+        key=0,
+        keep_replicates=True,
+        verbose=False,
+    )
+    assert isinstance(result, shapley.ShapleyResult)
+    assert np.isfinite(np.asarray(result.Sh)).all()
+    assert result.ci is not None and result.ci.replicates is not None
+    assert np.isfinite(np.asarray(result.Sh_conf)).all()
+    assert np.isfinite(np.asarray(result.ci.replicates["Sh"])).all()
+
+
+@needs_blood
+def test_verbose_blood_does_not_build_chunk_notes(monkeypatch):
+    import jaxgsa.shapley._analyze as shapley_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("chunk notes built JAX arrays for the Blood engine")
+
+    monkeypatch.setattr(shapley_module, "_chunk_notes", fail)
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    X, Y = _data(dtype="float32")
+    with jax.enable_x64(False):
+        result = shapley.analyze(problem, X, Y, backend="pce", engine="blood", verbose=True)
+    assert isinstance(result, shapley.ShapleyResult)
+    assert np.asarray(result.Sh).shape == (3,)

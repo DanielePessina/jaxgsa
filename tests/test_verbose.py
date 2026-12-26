@@ -156,3 +156,17 @@ def test_multi_output_summary_says_it_averaged_over_slices(capsys):
     out = capsys.readouterr().out
     assert "T=1 x K=2" in out
     assert "mean over 2 output slices" in out
+
+
+# ---------------------------------------------------------------------------
+# Shapley summary: the Blood note appears only with the Blood engine
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("backend", ["pce", "hdmr"])
+def test_shapley_jax_summary_does_not_name_the_blood_engine(backend, capsys):
+    X, Y = _given_data()
+    jaxgsa.shapley.analyze(PROBLEM, X, Y, backend=backend, order=1)
+    out = capsys.readouterr().out
+    assert "jaxgsa.shapley.analyze" in out
+    assert "engine: blood" not in out

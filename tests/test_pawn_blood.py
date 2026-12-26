@@ -65,6 +65,26 @@ def test_the_engines_agree(shape, statistic, kwargs):
 
 
 @needs_blood
+def test_whole_number_inputs_on_class_edges_agree_for_every_width():
+    """Both engines put a whole number on a class edge in the upper class."""
+    from types import SimpleNamespace
+
+    from jaxgsa._core.engines import load_engine
+    from jaxgsa.pawn import _analyze, _blood
+
+    blood = load_engine("blood", "test")
+    with jax.enable_x64(True):
+        for width in range(1, 200):
+            problem = jaxgsa.Problem.from_dict({"x": (0.0, float(width))})
+            X = np.arange(width + 1, dtype=np.float64)[:, None]
+            want = np.minimum(np.arange(width + 1) * 10 // width, 9)[:, None]
+            got, _ = _blood.bin_indices(SimpleNamespace(problem=problem, X=X, blood=blood), 10)
+            np.testing.assert_array_equal(got, want, err_msg=f"width {width}")
+            jax_bins = np.asarray(_analyze._bin_indices(problem, jnp.asarray(X), 10)[0])
+            np.testing.assert_array_equal(jax_bins, want, err_msg=f"width {width}")
+
+
+@needs_blood
 def test_tied_outputs_and_a_constant_output_agree():
     X, Y = _data((3,))
     Y = Y.at[:, 0].set(jnp.round(Y[:, 0])).at[:, 1].set(0.1)

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import jaxgsa
-from jaxgsa._core.transforms import _truncnorm_cdf, cdf_to_unit_interval
+from jaxgsa._core.transforms import _truncnorm_cdf, cdf_to_unit_interval, host_unit_interval
 
 TRUNCATED = jaxgsa.Problem.from_dict(
     {
@@ -75,6 +75,24 @@ def test_an_integer_sample_maps_like_the_same_floats(dtype, x64):
         of_integers = cdf_to_unit_interval(jnp.asarray(X, dtype=dtype), problem)
     np.testing.assert_allclose(np.asarray(of_integers), X / [3.5, 0.5, 300.0], rtol=1e-6)
     np.testing.assert_allclose(np.asarray(of_integers), np.asarray(of_floats), rtol=1e-6)
+
+
+@pytest.mark.parametrize("dims", [3, 17], ids=["column", "group"])
+def test_host_uniform_transform_matches_the_jax_path_in_float32(dims):
+    """The NumPy and JAX paths map uniform columns to the same float32 bits.
+
+    XLA divides by the width as multiplication by its reciprocal. A division
+    on the host differs in the last bit for a non-unit width. The comparison
+    is exact on purpose: a last-bit difference is the defect this pins, and a
+    tolerance would hide it.
+    """
+    bounds = [(2.3 + 0.1 * i, 5.1 + 0.3 * i) for i in range(dims)]
+    problem = jaxgsa.Problem([f"x{i}" for i in range(dims)], bounds)
+    rng = np.random.default_rng(0)
+    X = np.stack([rng.uniform(low, high, 64) for low, high in bounds], axis=1).astype(np.float32)
+    want = np.asarray(cdf_to_unit_interval(jnp.asarray(X), problem))
+    got = host_unit_interval(X, problem.input_specs)
+    np.testing.assert_array_equal(got, want)
 
 
 def test_truncnorm_cdf_is_monotone_and_normalized():

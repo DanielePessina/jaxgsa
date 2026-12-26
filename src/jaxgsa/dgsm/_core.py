@@ -373,6 +373,9 @@ class _JacobianSums:
             ``sum_jac``. From :func:`jaxgsa._core.moments.overflow_scale`.
         y_scale: The same for the output sums in ``resample``, shape of one
             row of ``Y``. ``Y`` itself is not scaled.
+        jac_scale_kept: The same for ``sum_jac_kept`` and ``sum_jac2_kept``,
+            built from the rows in ``row_ok`` only.
+        y_scale_kept: The same for the outputs of those rows.
     """
 
     Y: Array
@@ -386,6 +389,8 @@ class _JacobianSums:
     _: KW_ONLY
     jac_scale: Array
     y_scale: Array
+    jac_scale_kept: Array
+    y_scale_kept: Array
 
 
 def _merge_scale(old: Array | None, values: Array) -> tuple[Array, Array | None]:
@@ -428,16 +433,17 @@ def jacobian_sums(
     *,
     n_outputs: int | None = None,
     counts: Array | None = None,
+    need_kept: bool,
 ) -> _JacobianSums:
     """Sum the Jacobian and its square over every sample row, masked and not.
 
     Both :func:`moment_sums`, the pure core, and
     :func:`jaxgsa.dgsm.analyze` reduce the same batches of
     :func:`jac_batches` the same way; this is that one shared loop. Every
-    batch is reduced twice: once over all of its rows, and once over the rows
-    where ``X``, the output and the Jacobian are all finite. Producing both
-    totals is mechanical arithmetic over already-computed batches, not a
-    policy choice — the choice of which total to read is made by the caller.
+    batch is reduced over all of its rows and, where the caller asks for it,
+    over the rows where ``X``, the output and the Jacobian are all finite.
+    Until a batch holds a rejected row the two totals are equal, so the kept
+    totals are only built once the first rejected row appears.
 
     Args:
         fn: One-sample model, ``(D,) -> ()`` / ``(K,)`` / ``(T, K)``.
@@ -450,6 +456,8 @@ def jacobian_sums(
             ``(n_bootstrap, N)``. When given, the bootstrap sums of
             :func:`resample_moment_sums` over every row are accumulated in
             the same sweep.
+        need_kept: Whether the caller will read the kept sums. When ``False``
+            they share the totals over every row.
 
     Returns:
         A :class:`_JacobianSums` holding both pairs of sums, the stacked
@@ -471,20 +479,22 @@ def jacobian_sums(
     shift: Array | None = None
     jac_scale: Array | None = None
     y_scale: Array | None = None
+    jac_scale_kept: Array | None = None
+    y_scale_kept: Array | None = None
+    kept_is_all = True
 
-    for jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
+    for raw_jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
         Y_parts.append(Y_chunk)
+        prev_sum_jac, prev_sum_jac2 = sum_jac, sum_jac2
+        prev_jac_scale, prev_y_scale = jac_scale, y_scale
         # The squares of very large values overflow, so the sums are of scaled
         # values. For ordinary values both scales are 1.
-        jac_scale, jac_shrink = _merge_scale(jac_scale, jac)
+        jac_scale, jac_shrink = _merge_scale(jac_scale, raw_jac)
         y_scale, y_shrink = _merge_scale(y_scale, Y_chunk)
-        jac = jac * jac_scale
+        jac = raw_jac * jac_scale
         if sum_jac is not None and jac_shrink is not None:
-            assert sum_jac2 is not None and sum_jac_kept is not None and sum_jac2_kept is not None
+            assert sum_jac2 is not None
             sum_jac, sum_jac2 = _shrink_sums((sum_jac, sum_jac2), jac_shrink, None)
-            sum_jac_kept, sum_jac2_kept = _shrink_sums(
-                (sum_jac_kept, sum_jac2_kept), jac_shrink, None
-            )
         if counts is not None:
             if resample is not None:
                 resample = _shrink_sums(resample, jac_shrink, y_shrink)
@@ -501,24 +511,54 @@ def jacobian_sums(
             offset += int(jac.shape[0])
         # The mask is built and applied here, before the sums below fold this
         # batch into the running totals. After that point the batch is gone.
-        chunk_jac_finite = _row_finite(jac)
+        chunk_jac_finite = _row_finite(raw_jac)
         chunk_row_ok = chunk_jac_finite & _row_finite(Y_chunk) & _row_finite(X_chunk)
         jac_finite_parts.append(chunk_jac_finite)
         row_ok_parts.append(chunk_row_ok)
-        jac_kept = _mask_rows(jac, chunk_row_ok)
+        if need_kept:
+            # The kept sums get scales of their own, built from the kept rows
+            # only. A dropped row with a huge finite value must not shrink the
+            # kept rows until their variances underflow to zero. Until the
+            # first bad row the kept sums equal the full sums, so they are
+            # only separated at that batch.
+            if kept_is_all and not bool(chunk_row_ok.all()):
+                kept_is_all = False
+            if not kept_is_all:
+                raw_jac_kept = _mask_rows(raw_jac, chunk_row_ok)
+                raw_y_kept = _mask_rows(Y_chunk, chunk_row_ok)
+                if sum_jac_kept is None and prev_sum_jac is not None:
+                    assert prev_sum_jac2 is not None
+                    assert prev_jac_scale is not None and prev_y_scale is not None
+                    jac_scale_kept, y_scale_kept = prev_jac_scale, prev_y_scale
+                    sum_jac_kept, sum_jac2_kept = prev_sum_jac, prev_sum_jac2
+                jac_scale_kept, jac_shrink_kept = _merge_scale(jac_scale_kept, raw_jac_kept)
+                y_scale_kept, _ = _merge_scale(y_scale_kept, raw_y_kept)
+                if sum_jac_kept is not None and jac_shrink_kept is not None:
+                    assert sum_jac2_kept is not None
+                    sum_jac_kept, sum_jac2_kept = _shrink_sums(
+                        (sum_jac_kept, sum_jac2_kept), jac_shrink_kept, None
+                    )
+                jac_kept = raw_jac_kept * jac_scale_kept
+                sjk = jnp.sum(jac_kept, axis=0)
+                sjk2 = jnp.sum(jac_kept**2, axis=0)
+                sum_jac_kept = sjk if sum_jac_kept is None else sum_jac_kept + sjk
+                sum_jac2_kept = sjk2 if sum_jac2_kept is None else sum_jac2_kept + sjk2
 
         sj = jnp.sum(jac, axis=0)
         sj2 = jnp.sum(jac**2, axis=0)
-        sjk = jnp.sum(jac_kept, axis=0)
-        sjk2 = jnp.sum(jac_kept**2, axis=0)
         sum_jac = sj if sum_jac is None else sum_jac + sj
         sum_jac2 = sj2 if sum_jac2 is None else sum_jac2 + sj2
-        sum_jac_kept = sjk if sum_jac_kept is None else sum_jac_kept + sjk
-        sum_jac2_kept = sjk2 if sum_jac2_kept is None else sum_jac2_kept + sjk2
 
-    if sum_jac is None or sum_jac2 is None or sum_jac_kept is None or sum_jac2_kept is None:
+    if sum_jac is None or sum_jac2 is None:
         raise ValueError("X has no sample rows, so there is no derivative to average")
     assert jac_scale is not None and y_scale is not None
+    if not need_kept or kept_is_all:
+        sum_jac_kept = sum_jac
+        sum_jac2_kept = sum_jac2
+        jac_scale_kept = jac_scale
+        y_scale_kept = y_scale
+    assert sum_jac_kept is not None and sum_jac2_kept is not None
+    assert jac_scale_kept is not None and y_scale_kept is not None
 
     return _JacobianSums(
         Y=_join(Y_parts),
@@ -533,6 +573,8 @@ def jacobian_sums(
         else (resample[0], resample[1], resample[2], resample[3]),
         jac_scale=jac_scale,
         y_scale=y_scale,
+        jac_scale_kept=jac_scale_kept,
+        y_scale_kept=y_scale_kept,
     )
 
 
@@ -563,7 +605,7 @@ def moment_sums(
         slice axes with a trailing ``(D,)``, and are of the Jacobian times
         ``jac_scale``, which has their shape; ``Y`` is the stacked forward output.
     """
-    sums = jacobian_sums(fn, X, batch_size, n_outputs=n_outputs)
+    sums = jacobian_sums(fn, X, batch_size, n_outputs=n_outputs, need_kept=False)
     return sums.sum_jac, sums.sum_jac2, sums.Y, sums.jac_scale
 
 
@@ -809,10 +851,10 @@ def bounds_from_moments(
     run this one copy of it:
 
     - upper (Poincare / Sobol-Kucherenko): ``ST_i <= C_i * nu_i / Var(Y)``,
-      which holds for every marginal this package supports, for a model that
-      is differentiable in ``x_i`` and whose derivative is square-integrable.
-      With these ``C_i`` it is proved for uniform and Gaussian marginals. A truncated Gaussian's
-      ``C_i`` is a finite-element value; see
+      for a model that is differentiable in ``x_i`` and whose derivative is
+      square-integrable. With jaxgsa's constants it is proved for uniform and
+      Gaussian marginals. A truncated Gaussian's ``C_i`` is a finite-element
+      value that approximates the constant and is not a proven bound; see
       :func:`jaxgsa.dgsm._poincare._truncnorm_poincare`.
     - lower: ``Var(x_i) * mu_i^2 / Var(Y)``. Kucherenko & Song (2016),
       Theorem 6 (Section 4.1, eq. 31), prove ``ST_i >=`` this for a Gaussian

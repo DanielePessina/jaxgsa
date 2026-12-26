@@ -32,7 +32,7 @@ import jaxgsa
 from jaxgsa import JaxgsaWarning
 from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa._core.validation import as_key
-from jaxgsa.kucherenko import KucherenkoResult, _analyze
+from jaxgsa.kucherenko import KucherenkoResult, KucherenkoSamples, _analyze
 from jaxgsa.kucherenko._analyze import _bootstrap_estimates, _estimate, _estimate_subsets
 from jaxgsa.problem import Problem
 
@@ -451,3 +451,88 @@ def test_ordinary_data_matches_the_written_out_estimators(x64, subsets):
         ref_first, ref_second = _reference(F[:, row], subsets == "all")
         np.testing.assert_allclose(draws_first[k], ref_first.T, rtol=rtol, atol=atol)
         np.testing.assert_allclose(draws_second[k], ref_second.T, rtol=rtol, atol=atol)
+
+
+def _kept_design(design: KucherenkoSamples, keep: np.ndarray) -> KucherenkoSamples:
+    """Return the same design with the base points in ``keep`` only."""
+    n_blocks, n_base = design.n_blocks, design.base_n
+    samples = np.asarray(design.samples).reshape(n_blocks, n_base, -1)[:, keep, :]
+    samples = samples.reshape(n_blocks * int(keep.sum()), -1)
+    return KucherenkoSamples(
+        samples=samples,
+        n_expanded=samples.shape[0],
+        expanded_to_unique=np.arange(samples.shape[0]),
+        base_n=int(keep.sum()),
+        n_params=design.n_params,
+        problem=design.problem,
+        subsets=design.subsets,
+    )
+
+
+def _ordinary_multi_output(x: np.ndarray) -> np.ndarray:
+    a = np.sin(2.0 * x[:, 0]) + x[:, 1] ** 2
+    b = np.cos(3.0 * x[:, 2]) + 0.5 * x[:, 0]
+    return np.stack([a, 1.5 * a - b, a + b], axis=1)
+
+
+@pytest.mark.parametrize("subsets", ["singletons", "all"], ids=["first-total", "subsets-all"])
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+def test_drop_matches_analysis_of_kept_base_points(subsets, x64):
+    """Ordinary multi-output results after a drop equal the kept-point analysis."""
+    problem = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
+    with jax.enable_x64(x64):
+        design = _sample(problem, 32, seed=4, subsets=subsets)
+        Y = _ordinary_multi_output(np.asarray(design.samples)).astype(_dtype(x64))
+        keep = np.ones(design.base_n, dtype=bool)
+        keep[7] = False
+        poisoned = Y.copy()
+        poisoned[design.n_runs // design.n_blocks + 7] = np.nan
+        kwargs = {"on_invalid": "drop", "n_bootstrap": 5, "key": 0, "verbose": False}
+        result = jaxgsa.kucherenko.analyze(design, jnp.asarray(poisoned), **kwargs)
+        kept = jaxgsa.kucherenko.analyze(
+            _kept_design(design, keep), jnp.asarray(Y[np.tile(keep, design.n_blocks)]), **kwargs
+        )
+    rtol = 1e-10 if x64 else 1e-4
+    atol = 1e-10 if x64 else 1e-4
+    for name in ("S1", "ST", "variance"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=rtol,
+            atol=atol,
+        )
+    for name in ("S1_conf", "ST_conf"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=rtol,
+            atol=atol,
+        )
+
+
+def test_kucherenko_drop_scales_from_kept_base_points_only():
+    """A dropped base point with 1e200 must not shrink the kept points to zero."""
+    with jax.enable_x64(True):
+        problem = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
+        design = _sample(problem, 64, seed=0)
+        Y = np.abs(np.random.default_rng(0).normal(size=(design.n_runs,))) + 1.0
+        rows = np.arange(design.n_runs)
+        # Base point 0 holds a huge finite value in one block and an infinite
+        # one in another, so the whole base point is dropped.
+        Y[(rows % design.base_n == 0) & (rows < design.base_n)] = 1e200
+        in_second_block = (rows >= design.base_n) & (rows < 2 * design.base_n)
+        Y[(rows % design.base_n == 0) & in_second_block] = np.inf
+        keep = np.ones(design.base_n, dtype=bool)
+        keep[0] = False
+        kwargs = {"on_invalid": "drop", "n_bootstrap": 6, "key": 0, "verbose": False}
+        result = jaxgsa.kucherenko.analyze(design, jnp.asarray(Y), **kwargs)
+        kept = jaxgsa.kucherenko.analyze(
+            _kept_design(design, keep), jnp.asarray(Y[np.tile(keep, design.n_blocks)]), **kwargs
+        )
+    for name in ("S1", "ST", "variance", "S1_conf", "ST_conf"):
+        np.testing.assert_allclose(
+            np.asarray(getattr(result, name)),
+            np.asarray(getattr(kept, name)),
+            rtol=1e-9,
+            atol=1e-12,
+        )

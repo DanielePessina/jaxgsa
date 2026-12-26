@@ -6,8 +6,8 @@
  * a sampling design made here (`recipe`), empty or filled in.
  */
 
-import { useEffect, useMemo, useState } from "react";
-import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { parseOrder, parseResamples } from "@/site/analysisGuards";
 import { downloadBlob, downloadText } from "@/site/download";
@@ -111,6 +111,9 @@ export function useStudy(engine: EngineKey) {
   const [picked, setPicked] = useState<string | null>(null);
   const [rowOrder, setRowOrder] = useState<RowOrder | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [opening, setOpening] = useState<{ name: string; pending: boolean; error: string | null }>({ name: "", pending: false, error: null });
+  const openingId = useRef(0);
+  const openingReader = useRef<AbortController | null>(null);
   const { raw, recipe } = view;
   const patch = (next: Partial<View>) => setView((v) => ({ ...v, ...next }));
 
@@ -250,7 +253,7 @@ export function useStudy(engine: EngineKey) {
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
-  const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
+  const { methods, left, startError, retryStart } = useAnalyses(engine, job, output?.label ?? null);
   const inputs = problem?.names ?? [];
   // The first method with a result sorts the rows. One that still runs is waited for, unless it is late.
   const lead = methods.find((m) => (m.status === "computing" && !m.late) || sliceOf(m, output?.label));
@@ -278,47 +281,62 @@ export function useStudy(engine: EngineKey) {
 
   // ------------------------------------------------------------------ opening
 
-  const opening = useMutation({
-    mutationFn: async ({ read }: { name: string; read: () => Promise<RawTable> }) => {
-      const [next, { findRecipe, loadRecipe }] = await Promise.all([read(), import("./recipe")]);
-
-      return { next, found: findRecipe(next), remembered: loadRecipe() };
-    },
-  });
-
-  const startOpening = (name: string, read: () => Promise<RawTable>) =>
+  const startOpening = (name: string, read: (signal: AbortSignal) => Promise<RawTable>) => {
     // Only the last call gets its answer back, so an older file never lands on top of a newer one.
-    opening.mutate(
-      { name, read },
-      {
-        onSuccess: ({ next, found, remembered }) => {
-          const seen = interpretSheet(next.sheets[guessSheet(next)]);
-          const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
+    openingReader.current?.abort();
+    const controller = new AbortController();
+    openingReader.current = controller;
+    const id = ++openingId.current;
+    const current = () => openingId.current === id;
+    setOpening({ name, pending: true, error: null });
 
-          setView((v) => {
-            // A workbook made here names its study. A table with run numbers belongs to the last one.
-            const study =
-              found ??
-              (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
-              (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
+    void (async () => {
+      try {
+        const [next, { findRecipe, loadRecipe }] = await Promise.all([read(controller.signal), import("./recipe")]);
 
-            const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
+        if (!current()) return;
+        openingReader.current = null;
+        setOpening({ name: "", pending: false, error: null });
+        const found = findRecipe(next);
+        const remembered = loadRecipe();
+        const seen = interpretSheet(next.sheets[guessSheet(next)]);
+        const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
 
-            return {
-              ...open(next, study),
-              opened: v.opened + 1,
-              // A corrected copy of the same table keeps the choices made on it.
-              roles: same ? v.roles : FRESH.roles,
-              ranges: same ? v.ranges : FRESH.ranges,
-            };
-          });
-        },
-      },
-    );
+        setView((v) => {
+          // A workbook made here names its study. A table with run numbers belongs to the last one.
+          const study =
+            found ??
+            (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
+            (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
+
+          const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
+
+          return {
+            ...open(next, study),
+            opened: v.opened + 1,
+            // A corrected copy of the same table keeps the choices made on it.
+            roles: same ? v.roles : FRESH.roles,
+            ranges: same ? v.ranges : FRESH.ranges,
+          };
+        });
+      } catch (err) {
+        if (!current() || controller.signal.aborted) return;
+        openingReader.current = null;
+        setOpening({ name: "", pending: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+  };
+
+  const cancelOpening = () => {
+    openingId.current += 1;
+    openingReader.current?.abort();
+    openingReader.current = null;
+    setOpening((old) => (old.pending || old.error !== null ? { name: "", pending: false, error: null } : old));
+  };
 
   /** Put something else on the page. A file that is still opening no longer counts. */
   const show = (next: View) => {
-    opening.reset();
+    cancelOpening();
     setSaveError(null);
     setView((v) => ({ ...next, opened: v.opened + 1 }));
   };
@@ -356,12 +374,12 @@ export function useStudy(engine: EngineKey) {
     engine: ENGINES[engine].title,
     view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
     making: recipe !== null && (making.isPending || (view.filling && !making.isError)),
-    error: saveError ?? opening.error?.message ?? making.error?.message ?? null,
-    opening: opening.isPending ? opening.variables.name : null,
+    error: saveError ?? opening.error ?? making.error?.message ?? null,
+    opening: opening.pending ? opening.name : null,
     columnProblems, rowProblems, notes, inputRanges, badRange, problem, orderError: parsedOrder.ok ? null : parsedOrder.message,
 
-    openFile: (file: File) => startOpening(file.name, () => openFile(file)),
-    openText: (text: string) => startOpening("Pasted table", () => openText(text, "Pasted table")),
+    openFile: (file: File) => startOpening(file.name, (signal) => openFile(file, signal)),
+    openText: (text: string) => startOpening("Pasted table", (signal) => openText(text, "Pasted table", signal)),
     /** An example with its outputs. The reactor is an ordinary table. The others fill a Sobol design. */
     loadExample: (id: string) => {
       const found = EXAMPLES.find((e) => e.id === id);
@@ -415,7 +433,7 @@ export function useStudy(engine: EngineKey) {
 
     /** Null while something stands between the table and a result. */
     ready: job !== null,
-    outputs, output, showOutput: setShown, methods, left,
+    outputs, output, showOutput: setShown, methods, left, startError, retryStart,
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(engine, inputs.length, inputs.indexOf(name), name === input),

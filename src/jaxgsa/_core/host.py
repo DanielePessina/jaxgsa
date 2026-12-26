@@ -28,6 +28,7 @@ from scipy.special import ndtri
 
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.moments import scale_down
+from jaxgsa._core.precision import x64_enabled
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
 
@@ -160,6 +161,10 @@ def scaled_outputs(
     return values if (scale == 1).all() else values * scale.astype(values.dtype)
 
 
+class _BloodSeed(int):
+    """A 64-bit seed that Blood has already split from a key."""
+
+
 def resolve_key(key: object, method: str, engine: str) -> Any:
     """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
 
@@ -172,9 +177,21 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
 
     Raises:
         TypeError: As :func:`~jaxgsa._core.validation.as_key`.
+        OverflowError: If an integer key is outside the signed 64-bit range,
+            as :func:`jax.random.key`.
     """
-    if engine == "blood" and isinstance(key, int | np.integer) and not isinstance(key, bool):
-        return int(key) & (2**64 - 1)
+    if isinstance(key, _BloodSeed):
+        return int(key)
+    if (
+        engine == "blood"
+        and isinstance(key, int | np.integer)
+        and not isinstance(key, bool | np.bool_)
+    ):
+        # Match jax.random.key: a Python int goes through int64, and without
+        # x64 JAX keeps the low 32 bits of the seed in a two-word key.
+        value = int(np.int64(key)) if isinstance(key, int) else int(key)
+        bits = 64 if x64_enabled() else 32
+        return value & (2**bits - 1)
     checked = as_key(key, method)
     if engine != "blood" or checked is None:
         return checked

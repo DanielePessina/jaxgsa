@@ -25,7 +25,7 @@ from jaxgsa._core.batching import get_memory_budget
 
 # Shared recurrence in _core.legendre; the VKOGA component fit uses it too.
 from jaxgsa._core.legendre import legendre_orthonormal as _legendre_1d
-from jaxgsa._core.moments import overflow_scale
+from jaxgsa._core.moments import shrink_scale
 from jaxgsa._core.precision import default_float_dtype, unit_clip_bounds
 
 # Nominal gap the leverage clip keeps between h_i and 1. The value the clip
@@ -495,13 +495,16 @@ def sobol_from_coefficients(
     D = mi.shape[1]
     # Orthonormality ensures each c_alpha^2 equals the partial variance
     # contributed by the basis function Psi_alpha (Parseval's identity).
-    # The scale cancels in every index. It keeps the squares of large values finite.
+    # The scale cancels in every index. It keeps the squares of large values
+    # finite and the division in the reverse pass out of underflow.
     coefficients = jnp.asarray(coefficients)
-    c2 = (coefficients * overflow_scale(coefficients, axis=-1)[..., None]) ** 2
+    rest = coefficients[..., 1:]
+    scale = shrink_scale(rest, axis=-1)
+    c2 = (rest * scale[..., None]) ** 2
 
     # Total variance = sum of all c_alpha^2 excluding the constant term
     # (alpha=0), per output slice.
-    total_var = jnp.sum(c2[..., 1:], axis=-1)
+    total_var = jnp.sum(c2, axis=-1)
     zero = total_var == 0
     if is_constant is not None:
         zero = zero | is_constant
@@ -509,7 +512,7 @@ def sobol_from_coefficients(
     inv_var = jnp.where(zero, jnp.nan, 1.0 / total_var)
 
     # "Active" means variable d has nonzero degree in multi-index alpha.
-    active = mi > 0  # (n_terms, D) bool
+    active = mi[1:] > 0  # (n_terms, D) bool
     active_count = np.sum(active, axis=1)  # (n_terms,)
 
     # Sobol indices from PCE coefficients (Sudret, 2008):
@@ -544,7 +547,7 @@ def sobol_from_coefficients(
     iu, ju = np.triu_indices(D, k=1)  # (n_pairs,) each
     n_pairs = iu.shape[0]
     pair2 = (active_count == 2)[:, None]  # (n_terms, 1)
-    n_terms = mi.shape[0]
+    n_terms = active.shape[0]
     n_slices = int(np.prod(c2.shape[:-1], dtype=np.int64))
     itemsize = jnp.dtype(c2.dtype).itemsize
     bytes_per_pair = itemsize * (2 * n_terms + n_slices)

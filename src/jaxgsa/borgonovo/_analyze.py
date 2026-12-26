@@ -736,6 +736,12 @@ def _run_delta_kernel(
     return d, s1, degen, floored.any(axis=0)
 
 
+def _most_classes(n_params: int, n_classes: int, dims_levels: tuple[tuple[int, int], ...]) -> int:
+    """Return the largest class count any input column uses."""
+    levels = [n for _, n in dims_levels]
+    return max(levels if len(levels) == n_params else [n_classes, *levels])
+
+
 def _run_on_host(
     X: Array,
     Y_cols: Array,
@@ -763,8 +769,7 @@ def _run_on_host(
     for a delta above 1. Here such a class has no spread, and the error would be lost.
     """
     found = cpu.views(X, Y_cols, all_idx)
-    levels = [n for _, n in dims_levels]
-    most = max(levels if len(levels) == X.shape[1] else [n_classes, *levels])
+    most = _most_classes(X.shape[1], n_classes, dims_levels)
     small = most > _MANY_CLASSES and X.shape[0] < _MIN_HOST_CLASS * most
     few = all_idx.shape[0] < _MIN_HOST_REPLICATES
     narrow = bw_factor is not None and bw_factor < _MIN_HOST_BANDWIDTH
@@ -1579,8 +1584,9 @@ def analyze(
             if on_host is None:
                 cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
             else:
+                most = _most_classes(X.shape[1], M, dims_levels)
                 cs = slice_chunk_size or _host.column_block(
-                    N, R, grid_size, d_all.dtype.itemsize, max([M, *(n for _, n in dims_levels)])
+                    N, R, grid_size, d_all.dtype.itemsize, most
                 )
                 cs = min(cs, T * K)
             origin = (
