@@ -10,21 +10,26 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
 
   // `_standardize_outputs`: over the full sample, once for all resamples.
   let mean = 0;
-  let lowest = expanded[0];
-  let highest = expanded[0];
 
-  for (const v of expanded) {
-    mean += v / expanded.length;
-
-    if (v < lowest) lowest = v;
-
-    if (v > highest) highest = v;
-  }
+  for (const v of expanded) mean += v / expanded.length;
 
   let variance = 0;
 
   for (const v of expanded) variance += (v - mean) ** 2 / expanded.length;
-  const scale = lowest === highest || !(variance > 0) ? 1 : Math.sqrt(variance);
+  let scale = variance > 0 ? Math.sqrt(variance) : 1;
+
+  if (variance > 0 && variance <= 1e-20 * mean * mean) {
+    let lowest = expanded[0];
+    let highest = expanded[0];
+
+    for (const v of expanded) {
+      if (v < lowest) lowest = v;
+
+      if (v > highest) highest = v;
+    }
+
+    if (lowest === highest) scale = 1;
+  }
 
   const a = new Float64Array(n);
   const b = new Float64Array(n);
@@ -48,16 +53,12 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
     const S1 = new Float64Array(D);
     const ST = new Float64Array(D);
     let center = 0;
-    let least = Infinity;
-    let most = -Infinity;
 
     for (let i = 0; i < n; i++) {
       const c = counts[i];
 
       if (c === 0) continue;
       center += (c * (a[i] + b[i])) / (2 * n);
-      least = Math.min(least, a[i], b[i]);
-      most = Math.max(most, a[i], b[i]);
 
       for (let d = 0; d < D; d++) {
         S1[d] += c * first[i * D + d];
@@ -70,7 +71,20 @@ export function bootstrapSobol(y: Float64Array, nParams: number, expandedToUniqu
     for (let i = 0; i < n; i++) pooled += counts[i] * ((a[i] - center) ** 2 + (b[i] - center) ** 2);
 
     // Equal outputs have no variance to share out. A tiny rounding error must not hide that.
-    const perPoint = least === most || !(pooled > 0) ? NaN : 2 / pooled;
+    let perPoint = pooled > 0 ? 2 / pooled : NaN;
+
+    if (pooled > 0 && pooled <= 1e-20) {
+      let least = Infinity;
+      let most = -Infinity;
+
+      for (let i = 0; i < n; i++) {
+        if (counts[i] === 0) continue;
+        least = Math.min(least, a[i], b[i]);
+        most = Math.max(most, a[i], b[i]);
+      }
+
+      if (least === most) perPoint = NaN;
+    }
 
     for (let d = 0; d < D; d++) {
       S1[d] *= perPoint;

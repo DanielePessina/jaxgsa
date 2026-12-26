@@ -63,10 +63,27 @@ export const jaxKernels: Kernels = {
   efast: (design, y) => analyzeEfast(design, small(y)),
   kucherenko: (samples, y, nParams) => {
     // The variance of the port has the squared unit of the scaled output, so it stays here.
+    const n = y.length / (2 * nParams + 1);
+    let constantJoint = false;
+
+    if (Number.isInteger(n) && n > 0) {
+      const first = y[0];
+
+      constantJoint = true;
+
+      for (let i = 1; i < n; i++) {
+        if (y[i] !== first) {
+          constantJoint = false;
+          break;
+        }
+      }
+    }
+
     // SAFETY: the samples and the outputs are host arrays, never shared memory.
     const { S1, ST } = analyzeKucherenko(
       np.array(samples as Float64Array<ArrayBuffer>, { dtype: np.float64 }).reshape([samples.length / nParams, nParams]),
       np.array(small(y) as Float64Array<ArrayBuffer>, { dtype: np.float64 }),
+      { constantJoint },
     );
 
     return { S1, ST };

@@ -8,17 +8,27 @@ export function estimateKucherenko(
   fJoint: np.Array,
   fFirst: np.Array,
   fTotal: np.Array,
+  constantJoint?: boolean,
 ) {
   const variance = np.var_(fJoint.ref, 0); // (S,)
-  const head = fJoint.ref.slice(0);
-  const constant = np.all(np.equal(fJoint.ref, head), 0);
+  let safe: np.Array;
 
-  // A constant joint block has a rounded variance that is tiny and positive,
-  // so the exact test is needed, as in `_safe_variance`.
-  const safe = np.logicalAnd(
-    np.logicalNot(constant),
-    np.greater(variance.ref, 0),
-  );
+  if (constantJoint === undefined) {
+    const head = fJoint.ref.slice(0);
+    const constant = np.all(np.equal(fJoint.ref, head), 0);
+
+    // A constant joint block has a rounded variance that is tiny and positive,
+    // so the exact test is needed, as in `_safe_variance`.
+    safe = np.logicalAnd(
+      np.logicalNot(constant),
+      np.greater(variance.ref, 0),
+    );
+  } else if (constantJoint) {
+    // The host already found every joint value equal; no device scan is needed.
+    safe = np.less(variance.ref, 0);
+  } else {
+    safe = np.greater(variance.ref, 0);
+  }
 
   const safeVariance = np.where(
     safe.ref,
@@ -70,6 +80,7 @@ export function estimateKucherenko(
 export function analyzeKucherenko(
   x: np.Array,
   y: np.Array,
+  options: { constantJoint?: boolean } = {},
 ) {
   const D = x.shape[1];
   const n = x.shape[0];
@@ -89,7 +100,7 @@ export function analyzeKucherenko(
   const fFirst = F.ref.slice([1, D + 1], [], []); // (D, N, 1) — z redrawn given x_i
   const fTotal = F.slice([D + 1, blocks], [], []); // (D, N, 1) — x_i redrawn given z
 
-  const { S1, ST, variance } = estimateKucherenko(fJoint, fFirst, fTotal);
+  const { S1, ST, variance } = estimateKucherenko(fJoint, fFirst, fTotal, options.constantJoint);
 
   // SAFETY: jax-js dataSync returns float64 host buffers after the explicit reshapes.
   const s1 = np.reshape(S1, [D]).dataSync() as Float64Array;

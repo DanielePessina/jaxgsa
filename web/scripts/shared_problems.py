@@ -316,6 +316,14 @@ def _design_efast(
     samples = np.asarray(design.samples, dtype=float)
     ys = _model(samples)
     _add_variants(ys)
+    n = int(design.n_per_curve)
+    constant_curve = ys["base"].copy()
+    constant_curve[:n] = 0.1
+    ys["constant_curve"] = constant_curve
+    tiny_curve = ys["base"].copy()
+    tiny_curve[:n] *= 1e-200
+    ys["tiny_curve"] = tiny_curve
+    ys["underflow_slice"] = ys["base"] * 1e-154
     return {
         "design": design,
         "samples": samples,
@@ -473,6 +481,8 @@ def build() -> dict[str, Any]:
     ordinary_x = _uniform_rows(120, 3, seed=11)
     ordinary_ys = _model(ordinary_x)
     _add_variants(ordinary_ys)
+    noise = np.random.default_rng(15).standard_normal(ordinary_x.shape[0])
+    ordinary_ys["noisy"] = ordinary_ys["base"] + 0.5 * noise
     add_given("given_ordinary", "uniform3", ordinary_x, ordinary_ys)
 
     repeated_x = np.tile(_uniform_rows(24, 3, seed=12), (5, 1))
@@ -668,6 +678,13 @@ def build() -> dict[str, Any]:
     )
 
     add_design(
+        "morris_many",
+        "uniform3",
+        _design_morris(problems["uniform3"], trajectories=20, seed=5),
+        "morris",
+    )
+
+    add_design(
         "kucherenko_ordinary",
         "uniform3",
         _design_kucherenko(problems["uniform3"], base_n=8, seed=5),
@@ -781,6 +798,10 @@ def build() -> dict[str, Any]:
         add_case(method, "small-n", small, ["base"])
 
     add_case("sobol", "equal-a-b-runs", "sobol_ordinary", ["equal_ab"])
+    add_case("sobol", "constant-beside-varying", "sobol_ordinary", ["base", "const_0.1"])
+    add_case("efast", "constant-curve", "efast_ordinary", ["constant_curve"])
+    add_case("efast", "tiny-curve", "efast_ordinary", ["tiny_curve"])
+    add_case("efast", "underflow-slice", "efast_ordinary", ["underflow_slice"])
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
@@ -799,10 +820,21 @@ def build() -> dict[str, Any]:
             "input": "sobol_ordinary",
             "ys": ["base"],
             "keys": ["S1", "ST"],
-            "resamples": 300,
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "1000 draws on 32 base points; endpoints are quantiles of a noisy sample",
+        },
+        {
+            "id": "sobol-equal-interval",
+            "method": "sobol",
+            "input": "sobol_ordinary",
+            "ys": ["equal_ab"],
+            "keys": ["S1", "ST"],
+            "resamples": 1000,
             "seed": 0,
             "share": 0.3,
-            "reason": "300 draws on 32 base points; endpoints are quantiles of a noisy sample",
+            "reason": "some resamples draw only equal A and B outputs, so their draws are NaN",
         },
         {
             "id": "morris-interval",
@@ -810,10 +842,21 @@ def build() -> dict[str, Any]:
             "input": "morris_ordinary",
             "ys": ["base"],
             "keys": ["mu", "mu_star", "sigma"],
-            "resamples": 300,
+            "resamples": 1000,
             "seed": 0,
-            "share": 0.45,
+            "share": 0.4,
             "reason": "8 trajectories give few distinct resampled values, so the ends jump",
+        },
+        {
+            "id": "morris-sigma-interval",
+            "method": "morris",
+            "input": "morris_many",
+            "ys": ["base"],
+            "keys": ["sigma"],
+            "resamples": 2000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "20 trajectories make sigma smooth enough to see the r-1 divisor",
         },
         {
             "id": "kucherenko-interval",
@@ -821,10 +864,21 @@ def build() -> dict[str, Any]:
             "input": "kucherenko_ordinary",
             "ys": ["base"],
             "keys": ["S1", "ST"],
-            "resamples": 300,
+            "resamples": 2000,
             "seed": 0,
-            "share": 0.4,
-            "reason": "8 base points give a discrete bootstrap; 300 draws and a 40% share",
+            "share": 0.12,
+            "reason": "8 base points give a discrete bootstrap; 2000 draws and a 12% share",
+        },
+        {
+            "id": "kucherenko-equal-interval",
+            "method": "kucherenko",
+            "input": "kucherenko_ordinary",
+            "ys": ["constant_joint"],
+            "keys": ["S1", "ST"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.3,
+            "reason": "every resample draws equal joint outputs, so every draw is NaN",
         },
         {
             "id": "borgonovo-interval",
@@ -832,10 +886,10 @@ def build() -> dict[str, Any]:
             "input": "given_ordinary",
             "ys": ["base"],
             "keys": ["delta", "S1"],
-            "resamples": 200,
+            "resamples": 1000,
             "seed": 0,
-            "share": 0.3,
-            "reason": "row bootstrap with 200 draws and a KDE grid",
+            "share": 0.12,
+            "reason": "row bootstrap with 1000 draws and a KDE grid",
         },
         {
             "id": "pawn-interval",
@@ -843,34 +897,34 @@ def build() -> dict[str, Any]:
             "input": "given_ordinary",
             "ys": ["base"],
             "keys": ["pawn"],
-            "resamples": 300,
+            "resamples": 1000,
             "seed": 0,
-            "share": 0.3,
-            "reason": "row bootstrap with 300 draws and a KS maximum",
+            "share": 0.12,
+            "reason": "row bootstrap with 1000 draws and a KS maximum",
         },
         {
             "id": "pce-interval",
             "method": "pce",
             "input": "given_ordinary",
-            "ys": ["base"],
+            "ys": ["noisy"],
             "order": 3,
             "keys": ["S1", "ST"],
-            "resamples": 100,
+            "resamples": 1000,
             "seed": 0,
-            "share": 0.35,
-            "reason": "100 refits of the PCE expansion; fewer keep the test fast",
+            "share": 0.12,
+            "reason": "1000 refits of the PCE expansion on a noisy output",
         },
         {
             "id": "shapley-interval",
             "method": "shapley",
             "input": "given_ordinary",
-            "ys": ["base"],
+            "ys": ["noisy"],
             "order": 3,
             "keys": ["Sh", "S1", "ST"],
-            "resamples": 100,
+            "resamples": 1000,
             "seed": 0,
-            "share": 0.35,
-            "reason": "100 refits of the PCE expansion; fewer keep the test fast",
+            "share": 0.12,
+            "reason": "1000 refits of the PCE expansion on a noisy output",
         },
     ]
 
@@ -889,8 +943,21 @@ def build() -> dict[str, Any]:
     }
 
 
-def _diff(got: Any, want: Any, path: str, out: list[str]) -> None:
-    """Collect differences between generated and committed JSON, with tolerance."""
+def _diff(
+    got: Any,
+    want: Any,
+    path: str,
+    out: list[str],
+    rtol: float = CHECK_RTOL,
+    atol: float = CHECK_ATOL,
+    scale: float | None = None,
+) -> None:
+    """Collect differences between generated and committed JSON, with tolerance.
+
+    ``atol`` is a fraction of the largest finite answer in the same list, so a
+    small answer is not accepted as 0. A stored ``rtol`` or ``atol`` on an
+    expected outcome replaces the defaults for its values.
+    """
     if len(out) >= 12:
         return
     if isinstance(want, dict):
@@ -900,15 +967,29 @@ def _diff(got: Any, want: Any, path: str, out: list[str]) -> None:
         if set(got) != set(want):
             out.append(f"{path}: keys differ {sorted(got)} != {sorted(want)}")
             return
+        local_rtol = rtol
+        local_atol = atol
+        if isinstance(want.get("rtol"), (int, float)) and not isinstance(want.get("rtol"), bool):
+            local_rtol = float(want["rtol"])
+        if isinstance(want.get("atol"), (int, float)) and not isinstance(want.get("atol"), bool):
+            local_atol = float(want["atol"])
         for key in want:
-            _diff(got[key], want[key], f"{path}.{key}", out)
+            _diff(got[key], want[key], f"{path}.{key}", out, local_rtol, local_atol)
         return
     if isinstance(want, list):
         if not isinstance(got, list) or len(got) != len(want):
             out.append(f"{path}: list length differs")
             return
+        numbers = [
+            abs(float(value))
+            for value in want
+            if isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(float(value))
+        ]
+        scale = max(numbers, default=0.0)
         for index, (left, right) in enumerate(zip(got, want, strict=True)):
-            _diff(left, right, f"{path}[{index}]", out)
+            _diff(left, right, f"{path}[{index}]", out, rtol, atol, scale)
         return
     if isinstance(want, bool) or isinstance(want, str) or want is None:
         if got != want:
@@ -929,7 +1010,8 @@ def _diff(got: Any, want: Any, path: str, out: list[str]) -> None:
             if left != right:
                 out.append(f"{path}: {left} != {right}")
             return
-        if abs(left - right) > CHECK_ATOL + CHECK_RTOL * abs(right):
+        local_scale = abs(right) if scale is None else scale
+        if abs(left - right) > atol * local_scale + rtol * abs(right):
             out.append(f"{path}: {left} != {right}")
         return
     if got != want:

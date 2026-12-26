@@ -182,7 +182,7 @@ export async function analyzeEfast(
 
   for (const v of yf) variance += (v - mean) ** 2 / yf.length;
 
-  if (constant || variance === 0) {
+  if (constant || variance < 2 ** -1022) {
     S1.fill(Number.NaN);
     ST.fill(Number.NaN);
   }

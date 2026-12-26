@@ -202,7 +202,10 @@ test("engine: a Blood start failure shows its message once beside methods that d
   await expect(message).toBeVisible();
   await expect.poll(() => studio.grid.getByRole("meter").count()).toBeGreaterThan(0);
   await expect(message).toHaveCount(1);
-  await expect(studio.grid.getByText("the engine did not start").first()).toBeVisible();
+  const failed = studio.grid.getByText("the engine did not start");
+
+  if ((await failed.count()) === 0) await page.getByRole("button", { name: /^Plot Purity/ }).click();
+  await expect(failed.first()).toBeVisible();
 });
 
 test("engine: a start failure in the interval worker shows the message once and keeps the results", async ({ studio, page }) => {

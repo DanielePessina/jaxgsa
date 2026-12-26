@@ -12,21 +12,30 @@ export function bootstrapKucherenko(y: Float64Array, nParams: number, options: B
     const S1 = new Float64Array(D);
     const ST = new Float64Array(D);
     let mean = 0;
-    let least = Infinity;
-    let most = -Infinity;
 
     for (let i = 0; i < n; i++) {
       if (counts[i] === 0) continue;
       mean += (counts[i] * joint[i]) / n;
-      least = Math.min(least, joint[i]);
-      most = Math.max(most, joint[i]);
     }
 
     let variance = 0;
 
     for (let i = 0; i < n; i++) variance += (counts[i] * (joint[i] - mean) ** 2) / n;
 
-    if (least === most || !(variance > 0)) variance = NaN;
+    if (!(variance > 0)) {
+      variance = NaN;
+    } else if (variance <= 1e-20 * mean * mean) {
+      let least = Infinity;
+      let most = -Infinity;
+
+      for (let i = 0; i < n; i++) {
+        if (counts[i] === 0) continue;
+        least = Math.min(least, joint[i]);
+        most = Math.max(most, joint[i]);
+      }
+
+      if (least === most) variance = NaN;
+    }
 
     for (let d = 0; d < D; d++) {
       const first = (1 + d) * n;

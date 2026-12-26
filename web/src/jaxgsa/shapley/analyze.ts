@@ -62,10 +62,12 @@ export function shapleyFromPceCoefficients(
       ? coeffs
       : np.array(coeffs as Float64Array<ArrayBuffer>, { dtype: np.float64 });
 
-  // partial = coeffs[1:]**2; V = partial / sum(partial)
+  // partial = coeffs[1:]**2; V = partial / sum(partial), NaN when the total is below the normal numbers.
   const nonConst = coeffsNp.slice([1]); // (n_terms-1,) — coeffs consumed
   const partial = np.square(nonConst); // (n_terms-1,) — nonConst consumed
-  const V = np.divide(partial, np.sum(partial.ref, 0)); // partial consumed
+  const total = np.sum(partial.ref, 0); // 0-d — partial ref'd (two uses)
+  const isZero = np.less(total.ref, 2 ** -1022); // total ref'd (two uses)
+  const V = np.where(isZero, np.nan, np.divide(partial, total)); // isZero, partial, total consumed
 
   // membership = mi[1:] > 0 as 0/1 float64; card = |u| per term.
   const membership = new Float64Array((nTerms - 1) * D);

@@ -179,7 +179,7 @@ function varianceState(values: Float64Array): "constant" | "tiny" | null {
 
   for (const v of values) variance += (v - mean) ** 2 / values.length;
 
-  return variance === 0 ? "tiny" : null;
+  return variance < 2 ** -1022 ? "tiny" : null;
 }
 
 function varianceWarning(label: string, state: "constant" | "tiny", outcome: string): string {
@@ -285,13 +285,14 @@ export async function analyzeGenerated(
     if (state) {
       const label = yColumnLabel(col.output, col.time);
 
-      warnings.push(
-        varianceWarning(
-          label,
-          state,
-          gen.method === "morris" ? "the screening measures are 0." : "every index is NaN.",
-        ),
-      );
+      const outcome =
+        gen.method === "morris"
+          ? state === "constant"
+            ? "the screening measures are 0."
+            : "mu and mu* are very small and sigma is 0."
+          : "every index is NaN.";
+
+      warnings.push(varianceWarning(label, state, outcome));
     }
   }
 

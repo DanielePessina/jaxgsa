@@ -253,6 +253,42 @@ describe("zero-variance warnings", () => {
     }
   });
 
+  it("treats a variance below the normal numbers as too small for PCE and Shapley", () => {
+    const demo = demoById("linear");
+    const design = generateDesign("sobol", demo.problem, { baseN: 64, calcSecondOrder: false, seed: 0 });
+    const values = Float64Array.from(demo.evaluate(design), (v) => v * 1e-160);
+    const y = single(values);
+
+    for (const method of ["pce", "shapley"] as const) {
+      const res = analyzeCloud(jaxKernels, method, demo.problem, design.samples, y, 3);
+      expect(res.slices[0].columns.every((c) => Array.from(c.values).every(Number.isNaN))).toBe(true);
+      expect(res.warnings?.some((w) => /variance of y is too small/.test(w))).toBe(true);
+    }
+  });
+
+  it("says mu and mu* are small and sigma is 0 for a Morris output near 1e-160", async () => {
+    const demo = demoById("linear");
+    const gen = generateDesign("morris", demo.problem, { nTrajectories: 20, nLevels: 4, seed: 0 });
+    const values = Float64Array.from(demo.evaluate(gen), (v) => v * 1e-160);
+    const y = single(values);
+    const res = await analyzeGenerated(jaxKernels, gen, y);
+    const [mu, muStar, sigma] = res.slices[0].columns;
+
+    expect(Array.from(mu.values).every((v) => v !== 0 && Math.abs(v) < 1e-150)).toBe(true);
+    expect(Array.from(muStar.values).every((v) => v !== 0 && Math.abs(v) < 1e-150)).toBe(true);
+    expect(Array.from(sigma.values).every((v) => v === 0)).toBe(true);
+    expect(res.warnings).toContain("The variance of y is too small to compute in these rows, so mu and mu* are very small and sigma is 0.");
+  });
+
+  it("keeps the constant Morris message", async () => {
+    const demo = demoById("linear");
+    const gen = generateDesign("morris", demo.problem, { nTrajectories: 20, nLevels: 4, seed: 0 });
+    const y: YData = { columns: [{ output: "y", time: 0, values: new Float64Array(gen.nRuns).fill(2) }], rowCount: gen.nRuns, label: "constant" };
+    const res = await analyzeGenerated(jaxKernels, gen, y);
+
+    expect(res.warnings).toContain("y has zero variance in these rows, so the screening measures are 0.");
+  });
+
   it("warns for a constant output in a Sobol design", async () => {
     const demo = demoById("linear");
     const gen = generateDesign("sobol", demo.problem, { baseN: 64, calcSecondOrder: false, seed: 0 });

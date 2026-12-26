@@ -182,7 +182,7 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
     const other = new Studio(await context.newPage());
     await other.page.goto("/");
     await other.open(file("back.csv", toText(filled)));
-    await expect(other.alerts).toContainText("This file comes from a sampling design.");
+    await expect(other.alerts).toContainText("This file may come from a sampling design.");
     await expect(other.alerts).toContainText("Excel file of the design brings the study back");
     await expect(other.grid).toHaveCount(0);
 

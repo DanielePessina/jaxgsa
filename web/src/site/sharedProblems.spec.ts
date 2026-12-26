@@ -292,7 +292,8 @@ function expectOutcome(got: Record<string, Float64Array>, expected: Expected, wh
     expect(actual, `${where}: no index ${key}`).toBeDefined();
     expect(actual.length, `${where}: ${key} length`).toBe(want.length);
     const rtol = expected.rtol ?? 1e-9;
-    const atol = expected.atol ?? 1e-12;
+    const scale = Math.max(0, ...want.map(decode).filter(Number.isFinite).map(Math.abs));
+    const atol = (expected.atol ?? 1e-12) * scale;
 
     want.forEach((number, index) => {
       const target = decode(number);
@@ -395,10 +396,24 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
 
         wantLow.forEach((low, index) => {
           const high = wantHigh[index];
-          const width = high - low;
-          const allowance = spec.share * Math.abs(width) + 1e-9;
-          expect(Math.abs(interval.low[index] - low), `${spec.id}: ${key} low ${index} got ${interval.low[index]}, Python ${low}`).toBeLessThanOrEqual(allowance);
-          expect(Math.abs(interval.high[index] - high), `${spec.id}: ${key} high ${index} got ${interval.high[index]}, Python ${high}`).toBeLessThanOrEqual(allowance);
+          const gotLow = interval.low[index];
+          const gotHigh = interval.high[index];
+
+          if (Number.isNaN(low)) {
+            expect(Number.isNaN(gotLow), `${spec.id}: ${key} low ${index} should be NaN, got ${gotLow}`).toBe(true);
+          } else {
+            const scale = Math.max(Math.abs(low), Number.isFinite(high) ? Math.abs(high) : 0);
+            const allowance = spec.share * Math.abs(high - low) + 1e-12 * scale;
+            expect(Math.abs(gotLow - low), `${spec.id}: ${key} low ${index} got ${gotLow}, Python ${low}`).toBeLessThanOrEqual(allowance);
+          }
+
+          if (Number.isNaN(high)) {
+            expect(Number.isNaN(gotHigh), `${spec.id}: ${key} high ${index} should be NaN, got ${gotHigh}`).toBe(true);
+          } else {
+            const scale = Math.max(Number.isFinite(low) ? Math.abs(low) : 0, Math.abs(high));
+            const allowance = spec.share * Math.abs(high - low) + 1e-12 * scale;
+            expect(Math.abs(gotHigh - high), `${spec.id}: ${key} high ${index} got ${gotHigh}, Python ${high}`).toBeLessThanOrEqual(allowance);
+          }
         });
       }
     });
