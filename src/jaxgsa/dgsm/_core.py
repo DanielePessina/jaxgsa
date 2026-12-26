@@ -433,7 +433,7 @@ def jacobian_sums(
     *,
     n_outputs: int | None = None,
     counts: Array | None = None,
-    need_kept: bool = True,
+    need_kept: bool,
 ) -> _JacobianSums:
     """Sum the Jacobian and its square over every sample row, masked and not.
 
@@ -482,7 +482,6 @@ def jacobian_sums(
     jac_scale_kept: Array | None = None
     y_scale_kept: Array | None = None
     kept_is_all = True
-    eager = not is_traced(X)
 
     for raw_jac, Y_chunk, X_chunk in jac_batches(fn, X, batch_size, n_outputs=n_outputs):
         Y_parts.append(Y_chunk)
@@ -522,7 +521,7 @@ def jacobian_sums(
             # kept rows until their variances underflow to zero. Until the
             # first bad row the kept sums equal the full sums, so they are
             # only separated at that batch.
-            if kept_is_all and (not eager or not bool(chunk_row_ok.all())):
+            if kept_is_all and not bool(chunk_row_ok.all()):
                 kept_is_all = False
             if not kept_is_all:
                 raw_jac_kept = _mask_rows(raw_jac, chunk_row_ok)
