@@ -88,6 +88,29 @@ def test_same_result(shape, rho):
 
 
 @needs_blood
+def test_float32_inputs_with_non_unit_bounds_use_the_jax_mapping():
+    """Both engines map float32 uniform inputs with the same reciprocal multiply."""
+    bounds = [(2.3, 5.1), (-3.0, -1.5), (0.2, 1.7)]
+    problem = jaxgsa.Problem([f"x{i}" for i in range(3)], bounds)
+    rng = np.random.default_rng(0)
+    X = np.stack([rng.uniform(low, high, 240) for low, high in bounds], axis=1)
+    c = np.arange(1, 4)[None, :]
+    Y = np.sin(6 * (X[:, :1] - 2.3) / 2.8) * c + (X[:, 1:2] + 3) * X[:, 2:3] + 5
+    kwargs = _SMALL | {"key": 0, "verbose": False, "gamma": 5.0, "ridge": 1e-6}
+    with recorded_warnings():
+        jax_result = vkoga.analyze(
+            problem, jnp.asarray(X, dtype="float32"), jnp.asarray(Y), engine="jax", **kwargs
+        )
+        blood_result = vkoga.analyze(
+            problem, jnp.asarray(X, dtype="float32"), jnp.asarray(Y), engine="blood", **kwargs
+        )
+    assert jax_result.n_centers == blood_result.n_centers
+    np.testing.assert_allclose(
+        np.asarray(blood_result.S_TC), np.asarray(jax_result.S_TC), rtol=0, atol=1e-10
+    )
+
+
+@needs_blood
 def test_same_grid_choice():
     X, Y = _data((2,))
     (ref, _), (got, _) = (_run(X, Y, engine) for engine in ("jax", "blood"))

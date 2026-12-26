@@ -82,6 +82,25 @@ def _truncnorm_cdf(
     return jnp.clip(u, 0.0, 1.0) if clip else u
 
 
+def _uniform_to_unit(x: np.ndarray, low: float, high: float) -> np.ndarray:
+    """Map values on ``[low, high]`` to ``[0, 1]`` with the arithmetic XLA uses.
+
+    XLA divides by the width as multiplication by its reciprocal. Doing the
+    same on the host keeps the NumPy and JAX paths bit-identical in float32
+    and float64, where a division can differ in the last bit.
+
+    Args:
+        x: The column to map, float dtype.
+        low: Lower bound.
+        high: Upper bound.
+
+    Returns:
+        The mapped column in the dtype of ``x``.
+    """
+    dtype = x.dtype
+    return (x - dtype.type(low)) * (dtype.type(1) / dtype.type(high - low))
+
+
 def host_unit_interval(X: np.ndarray, specs: Sequence[Any]) -> np.ndarray:
     """Do the work of :func:`cdf_to_unit_interval` with NumPy and SciPy.
 
@@ -103,7 +122,7 @@ def host_unit_interval(X: np.ndarray, specs: Sequence[Any]) -> np.ndarray:
     for d, spec in enumerate(specs):
         x = X[:, d]
         if isinstance(spec, UniformSpec):
-            out[:, d] = (x - spec.low) / (spec.high - spec.low)
+            out[:, d] = _uniform_to_unit(x, spec.low, spec.high)
             continue
         if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             low, high = spec.support()
@@ -228,12 +247,8 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
                 and isinstance(spec.low, float)
                 and isinstance(spec.high, float)
             ):
-                # The digits of the line below, without a program for each step. XLA
-                # multiplies by the reciprocal. A division differs in the last bit, and an
-                # ill-conditioned float32 fit of vkoga then moves by 4e-3.
-                one = float_host.dtype.type(1)
-                scale = one / float_host.dtype.type(spec.high - spec.low)
-                cols.append((float_host[:, d] - spec.low) * scale)
+                # The digits of the line below, without a program for each step.
+                cols.append(_uniform_to_unit(float_host[:, d], spec.low, spec.high))
             else:
                 cols.append((X[:, d] - spec.low) / (spec.high - spec.low))
             continue
