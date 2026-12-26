@@ -38,7 +38,7 @@ once. Methods that do not fit are listed under "About these results" with one
 short reason each. The grid shows every input in every method; a method name
 opens its detail page, and the plot follows the chosen input/output. Help and
 the walkthrough stay in the header. The engine radio group
-(`web/src/studio/EngineSwitch.tsx`) switches between JAX and Blood; the choice
+(`web/src/studio/EngineSwitch.tsx`) switches between JAX and Rust; the choice
 is saved and never switched silently. If an engine cannot start, the results
 pane shows one short message with the technical reason, and offers "Use JAX"
 and "Try again" when WebAssembly is available; results stay.
@@ -106,8 +106,8 @@ reading and exports in `web/src/tables/`, and engine adapters in
 - **Borgonovo scaling**: delta and S1 are scale-free. The JAX port scales and
   centres the raw output with an exact power of two, and returns 0 when the raw
   variance is below the smallest normal float64, 2**-1022 (as Python does).
-  `web/src/site/bloodKernels.ts` passes raw outputs; the Blood engine itself
-  scales large outputs first (`engines/blood/web/src/index.ts`). Expected
+  `web/src/site/rustKernels.ts` passes raw outputs; the Rust engine itself
+  scales large outputs first (`engines/rust/web/src/index.ts`). Expected
   values are checked against Python in the method specs.
 
 ## Tests and checks

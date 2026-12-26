@@ -101,8 +101,8 @@ and [irregular-output](https://danielepessina.github.io/jaxgsa/examples/irregula
 examples.
 
 An experimental compiled engine is available for twelve methods. Pass
-`engine="blood"` to `analyze`; it runs compiled CPU kernels on macOS on Apple
-silicon and on Linux (x86-64 and arm64). The engine is experimental and its
+`engine="rust"` to `analyze`; it runs compiled CPU kernels on macOS on Apple
+silicon, on Linux (x86-64 and arm64) and on Windows (x86-64). The engine is experimental and its
 keyword can still change; see the
 [engine guide](https://danielepessina.github.io/jaxgsa/guide/engines).
 

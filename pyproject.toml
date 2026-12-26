@@ -66,7 +66,7 @@ examples = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-# Adds the compiled engines to a wheel, but only when a build script sets JAXGSA_ENGINE_TAG.
+# Adds the compiled engine to a wheel, but only when a build script sets JAXGSA_ENGINE_TAG.
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "engines/hatch_build.py"
 
@@ -114,7 +114,7 @@ dev = []
 extra-paths = ["scripts", "tests", "engines/rust"]
 
 [tool.pytest.ini_options]
-# engines/blood has its own pytest.ini and needs the engine installed.
+# engines/rust has its own pytest.ini and needs the engine installed.
 testpaths = ["tests"]
 # Surface deprecations early: promote every DeprecationWarning/FutureWarning to
 # a test failure so upcoming API removals (JAX especially) are caught in CI

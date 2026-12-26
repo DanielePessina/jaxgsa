@@ -1,14 +1,10 @@
 # The compiled engine of jaxgsa, in Rust
 
-This folder is a port of the Blood kernels to Rust, for `engine="rust"`. It exports the same C ABI
-as Blood (`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so both engines share their Python
-code: `src/jaxgsa/_engines/_loader.py` loads a library and `src/jaxgsa/_engines/_adapters.py` calls
-its kernels. Each engine has its own folder and library, and one process can use both.
+This folder holds the source of `engine="rust"`. The library exports a C ABI (`gsa_*` and `gsa32_*`
+plus `jaxgsa_last_trap_code`). `src/jaxgsa/_engines/_loader.py` loads it and
+`src/jaxgsa/_engines/_adapters.py` calls its kernels.
 
-`engine="rust"` is experimental. The wheels on PyPI for the platforms below have it. One `key` gives
-the same random draws in both compiled engines.
-
-Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
+`engine="rust"` is experimental. The wheels on PyPI for the platforms below have it. The kernels:
 
 - Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
 - PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
@@ -30,14 +26,16 @@ and rustup installs it at the first build.
 
 ```sh
 uv run --script engines/rust/build.py                 # library into src/jaxgsa/_engines/rust
-uv run python -c "from jaxgsa._core.engines import load_engine; print(load_engine('rust', 'test'))"
+uv run python -c "from jaxgsa._core.engines import load_engine; print(load_engine('test'))"
+uv run pytest -n auto -c engines/rust/pytest.ini engines/rust/tests   # the kernels
+uv run pytest -n auto tests/test_engine_*.py tests/test_*_engine.py   # the keyword of jaxgsa
 ```
 
 ## Platforms
 
 | Target | BLAS | Oldest processor |
 |---|---|---|
-| macOS arm64 | Accelerate, part of macOS | Every Apple silicon Mac |
+| macOS 11 or later, arm64 | Accelerate, part of macOS | Every Apple silicon Mac |
 | `x86_64-unknown-linux-gnu` | `libscipy_openblas.so` | Haswell or Zen: AVX2, FMA, F16C, BMI1, BMI2 |
 | `aarch64-unknown-linux-gnu` | `libscipy_openblas.so` | Armv8.2 with dot product and LSE atomics |
 | `x86_64-pc-windows-msvc` | `scipy_openblas.dll` | Haswell or Zen, as on Linux |
@@ -69,7 +67,7 @@ and every wheel with the engine has them:
 | File | Contents |
 |---|---|
 | `Rust-NOTICE.txt` | What the library holds, the version of Rust, and which file belongs to what |
-| `Rust-engine-LICENSE.txt` | The licence of the engine |
+| `Rust-engine-LICENSE.txt` | The licence of the engine, which is the one of jaxgsa (BSD-3-Clause) |
 | `Rust-std-*` | The full licences and notices of the Rust standard library, from the toolchain |
 | `crates/<name>-<version>/` | The licence files of each crate that the library links |
 | `OpenBLAS-LICENSE.txt` | The licence of the OpenBLAS copy, on Linux and Windows |
@@ -80,37 +78,32 @@ version of Rust thus needs no change here. A crate without a licence file stops 
 
 ## Wheel
 
-To build a wheel with the engine, set the platform tag. The wheel then gets every
-engine that is built for that system:
+To build a wheel with the engine, set the platform tag:
 
 ```sh
-JAXGSA_ENGINE_TAG=macosx_15_0_arm64 uv build --wheel --out-dir dist
-python engines/rust/check_wheel.py dist macosx_15_0_arm64 rust       # files and sizes
+JAXGSA_ENGINE_TAG=macosx_11_0_arm64 uv build --wheel --out-dir dist
+python engines/rust/check_wheel.py dist macosx_11_0_arm64       # files and sizes
 ```
 
-The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`. If the Blood
-engine is built too, name both engines: `blood rust`. `engines/hatch_build.py` selects the
-files. `check_wheel.py` needs Rust, because it takes the licences that the wheel must have from
-`Cargo.lock` too. `wheel_smoke.py` runs the engines of an installed wheel, and
-`scripts/check_dist.py` checks all files of a release.
+The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`.
+`engines/hatch_build.py` selects the files. `check_wheel.py` needs Rust, because it takes the
+licences that the wheel must have from `Cargo.lock` too. `wheel_smoke.py` runs the engine of an
+installed wheel, and `scripts/check_dist.py` checks all files of a release.
 
 ## WebAssembly module for the studio
 
 `web/` holds the kernels that the jaxgsa studio calls, as one WebAssembly file, and the TypeScript
-functions around it. The file has the same exports as the module of the Blood engine, and
-`web/src/index.ts` has the same functions as `engines/blood/web/src/index.ts`, with `initRust` in
-place of `initBlood`. The module works in float64 on one thread and imports nothing. Nothing in
-`web/` needs `engines/blood`, except one part of the check.
+functions around it. The module works in float64 on one thread and imports nothing.
 
 ```bash
 uv run --script engines/rust/web/build.py     # writes web/wasm/
 node engines/rust/web/test/check.mjs          # Node 24 or newer
 ```
 
-The check compares the module with pinned results of Python and with the Blood module. The part with
-Blood stands on its own at the end of the file. `web/test/expected.py` writes the results for the
-fits that are hard to get right. The unit tests of the studio in `web/` run the module on the shared
-Python problems.
+The check compares the module with pinned results of Python, and with its own earlier results in
+`web/test/pinned.json`. After a change that must give other results, `check.mjs --pin` writes that
+file again. `web/test/expected.py` writes the results for the fits that are hard to get right. The
+unit tests of the studio in `web/` run the module on the shared Python problems.
 
 There is no BLAS or LAPACK for WebAssembly, so `src/dense.rs` does that work there in plain Rust.
 `cargo test --release` compares it with the libraries of the platform. On Linux and Windows, run
