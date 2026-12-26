@@ -12,6 +12,7 @@ import { Separator } from "@/components/ui/separator";
 import { BLOOD_LICENCES } from "@/site/bloodLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
+import { ExampleInfo, TABLE_SIDE } from "@/studio/ExampleInfo";
 import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
 import { EXAMPLES } from "@/studio/examples";
@@ -97,7 +98,15 @@ function Page() {
   const [engine, setEngine] = useEngine();
   const study = useStudy(engine);
   const [asking, setAsking] = useState(false);
-  const { visit, start: startTour } = useTour(study);
+  const [about, setAbout] = useState(false);
+  const { visit, start } = useTour(study);
+  // Behind the panel of the example, the table takes no clicks and no focus.
+  const covered = about && study.view.example !== null && !study.opening;
+
+  const startTour = () => {
+    setAbout(false);
+    start();
+  };
 
   const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
     noClick: true, noKeyboard: true, multiple: false, disabled: asking,
@@ -113,13 +122,18 @@ function Page() {
     <HelpProvider onTour={startTour}>
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
-        <span className="font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
+        <span className="shrink-0 font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
         {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
           <span className="flex min-w-0 items-center gap-2 text-sm">
             <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             {blank ? <span role="status" className="truncate font-medium">{name}</span> : <h1 className="truncate font-medium">{name}</h1>}
-            {study.view.example && !study.opening && <Badge variant="secondary">Example</Badge>}
+            {study.view.example && !study.opening && (
+              <>
+                <Badge variant="secondary">Example</Badge>
+                <ExampleInfo study={study} example={study.view.example} open={about} onOpen={setAbout} />
+              </>
+            )}
           </span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -139,7 +153,11 @@ function Page() {
       </header>
       <main className="min-h-0 flex-1">
         {blank ? <StartPane study={study} onOpen={open} onGenerate={() => setAsking(true)} /> : <ResizablePanelGroup orientation="horizontal">
-          <ResizablePanel defaultSize="46%" minSize="25%"><TablePane study={study} /></ResizablePanel>
+          <ResizablePanel defaultSize="46%" minSize="25%">
+            <div id={TABLE_SIDE} className="relative h-full">
+              <div inert={covered} className="isolate h-full"><TablePane study={study} /></div>
+            </div>
+          </ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
           <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
         </ResizablePanelGroup>}

@@ -263,3 +263,23 @@
     .driver-popover-arrow-side-top { border-top-color: var(--popover); }
     .driver-popover-arrow-side-bottom { border-bottom-color: var(--popover); }
 }
+
+/* The equations of the examples are MathML. Safari and Firefox need the block and the alignment from here. */
+.equation math {
+  display: block;
+  width: 100%;
+  font-size: 1.0625rem;
+  line-height: normal;
+}
+
+.equation .tml-right {
+  text-align: right;
+}
+
+.equation .tml-left {
+  text-align: left;
+}
+
+.equation mtd {
+  padding-block: 0.4em;
+}

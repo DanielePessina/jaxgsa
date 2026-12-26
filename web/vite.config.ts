@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import temml from "temml";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 import { BLOOD_LICENCES } from "./src/site/bloodLicences";
@@ -45,6 +46,19 @@ function bloodLicences(): Plugin {
   };
 }
 
+/** Turn a LaTeX formula into MathML, so that the page needs no maths library. A formula with a mistake stops the build. */
+function equations(): Plugin {
+  return {
+    name: "equations",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith(".tex")) return null;
+
+      return { code: `export default ${JSON.stringify(temml.renderToString(code, { displayMode: true, throwOnError: true }))}`, map: null };
+    },
+  };
+}
+
 export default defineConfig(({ command }) => ({
   define: {
     __JAXGSA_VERSION__: JSON.stringify(jaxgsaVersion()),
@@ -52,7 +66,7 @@ export default defineConfig(({ command }) => ({
   // The repository is a GitHub Pages project site. Keep dev at `/`, while
   // production assets resolve below `/jaxgsa/` instead of `/assets`.
   base: process.env.VITE_BASE ?? (command === "build" ? "/jaxgsa/" : "/"),
-  plugins: [react(), tailwindcss(), bloodLicences()],
+  plugins: [react(), tailwindcss(), equations(), bloodLicences()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
