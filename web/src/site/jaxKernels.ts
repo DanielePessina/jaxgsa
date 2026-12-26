@@ -22,6 +22,7 @@ import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
 import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
+import { EngineStartError } from "./engineStart";
 import type { Kernels } from "./kernels";
 
 let started: Promise<void> | null = null;
@@ -32,9 +33,14 @@ let started: Promise<void> | null = null;
  * graphics card is never asked for.
  */
 export function initJax(): Promise<void> {
-  started ??= init("wasm").then(() => {
-    defaultDevice("wasm");
-  });
+  started ??= init("wasm")
+    .then(() => {
+      defaultDevice("wasm");
+    })
+    .catch((err) => {
+      started = null;
+      throw err;
+    });
 
   return started;
 }
@@ -101,7 +107,11 @@ export const jaxKernels: Kernels = {
 };
 
 export async function loadJax(): Promise<Kernels> {
-  await initJax();
+  try {
+    await initJax();
+  } catch (err) {
+    throw new EngineStartError("jax", err instanceof Error ? err.message : String(err), Boolean(globalThis.WebAssembly));
+  }
 
   return jaxKernels;
 }

@@ -4,6 +4,7 @@ import {
   analyzeBorgonovo, analyzeEfast, analyzeKucherenko, analyzeMorris, analyzePawn, analyzePceOutputs, analyzeSobol, initBlood,
 } from "../../../engines/blood/web/src/index";
 import url from "../../../engines/blood/web/wasm/jaxgsa_blood.wasm?url";
+import { EngineStartError } from "./engineStart";
 import type { Kernels } from "./kernels";
 
 /** Only the intervals of a call that asked for them. */
@@ -32,7 +33,11 @@ export const bloodKernels: Kernels = {
 };
 
 export async function loadBlood(): Promise<Kernels> {
-  await initBlood(url);
+  try {
+    await initBlood(url);
+  } catch (err) {
+    throw new EngineStartError("blood", err instanceof Error ? err.message : String(err), Boolean(globalThis.WebAssembly));
+  }
 
   return bloodKernels;
 }

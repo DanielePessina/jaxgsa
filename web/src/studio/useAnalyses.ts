@@ -9,6 +9,7 @@ import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
+import { EngineStartError } from "@/site/engineStart";
 import { ENGINES, type EngineKey } from "./engines";
 import { METHOD_FACTS, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
@@ -183,6 +184,18 @@ function merge(parts: TimedResult[], drawn: TimedIntervals[], rows: number, give
   };
 }
 
+/** The first query that could not load its engine, if any. */
+function startFailure(queries: readonly { error: Error | null; isFetching: boolean }[], draws: readonly { error: Error | null; isFetching: boolean }[]): EngineStartError | null {
+  for (const query of [...queries, ...draws]) {
+    if (!query.isFetching && query.error instanceof EngineStartError) return query.error;
+  }
+
+  return null;
+}
+
+/** The reason kept on a method or its intervals. The engine message stands once, above the results. */
+const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
+
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
   const client = useQueryClient();
@@ -349,7 +362,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const mine = draws.filter((_, i) => drawParts[i].t === t);
     const at = drawParts.findIndex((p) => p.t === t && p.columns.some((c) => yColumnLabel(c.output, c.time) === shown));
     const query = at < 0 ? null : draws[at];
-    const error = query?.error?.message ?? query?.data?.failed.find((f) => f.output === shown)?.reason ?? null;
+    const error = query?.error ? queryReason(query.error) : (query?.data?.failed.find((f) => f.output === shown)?.reason ?? null);
     const failed = mine.filter((q) => q.isError || (q.data?.failed.length ?? 0) > 0);
     const running = marksOf(drawParts, t);
 
@@ -381,7 +394,11 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
       // A part fails as a whole when its worker stops. Otherwise the engine names the outputs.
       const failures = new Map([
-        ...own.flatMap((p) => (p.query.error ? p.columns.map((c): [string, string] => [yColumnLabel(c.output, c.time), p.query.error?.message ?? ""]) : [])),
+        ...own.flatMap((p) => {
+          const error = p.query.error;
+
+          return error ? p.columns.map((c): [string, string] => [yColumnLabel(c.output, c.time), queryReason(error)]) : [];
+        }),
         ...ready.flatMap((r) => (r.failed ?? []).map((f): [string, string] => [f.output, f.reason])),
       ]);
 
@@ -408,5 +425,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     });
   });
 
-  return { methods, left: plan.left };
+  const retryStart = () => {
+    for (const query of [...queries, ...draws]) if (query.error instanceof EngineStartError) void query.refetch();
+  };
+
+  return { methods, left: plan.left, startError: startFailure(queries, draws), retryStart };
 }

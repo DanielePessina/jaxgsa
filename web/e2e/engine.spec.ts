@@ -90,6 +90,119 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("engine: a blocked Blood file shows one message and offers JAX, keeping results", async ({ studio, page }) => {
+  await studio.done();
+  const before = await studio.results();
+  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await page.getByRole("radio", { name: "Blood" }).click();
+
+  const message = page.getByText("The Blood engine could not start in this browser.");
+  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(alert.getByRole("button", { name: "Use JAX" })).toBeVisible();
+  await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "JAX" })).not.toBeChecked();
+
+  await alert.getByRole("button", { name: "Use JAX" }).click();
+  await expect(page.getByRole("radio", { name: "JAX" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "JAX" })).toBeFocused();
+  await studio.done();
+  expect(await studio.results()).toEqual(before);
+});
+
+test("engine: Try again loads Blood after a temporary network fault", async ({ studio, page }) => {
+  await studio.done();
+  const before = await studio.results();
+  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await page.getByRole("radio", { name: "Blood" }).click();
+  await expect(page.getByText("The Blood engine could not start in this browser.")).toBeVisible();
+  await page.unroute(BLOOD_FILE);
+  const alert = page.getByRole("alert").filter({ hasText: "The Blood engine could not start in this browser." });
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await studio.done();
+  await studio.method("Borgonovo");
+  await expect(page.getByText(/Blood computed this in/)).toBeVisible();
+  expectSame(await studio.results(), before);
+});
+
+test("engine: without WebAssembly the default JAX engine shows the single message", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(globalThis, "WebAssembly", { value: undefined, configurable: true, writable: true });
+  });
+  await page.route(/analysis\.worker/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    await route.fulfill({ response, body: `Object.defineProperty(globalThis, "WebAssembly", { value: undefined, configurable: true, writable: true });\n${body}` });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load an example" }).click();
+  await page.getByRole("menuitem", { name: /^Reactor/ }).click();
+
+  const message = page.getByText("This browser cannot run WebAssembly, so neither engine can compute.");
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Use JAX" })).toHaveCount(0);
+  await expect(page.getByText(/Backend not initialized: wasm/)).toHaveCount(1);
+});
+
+test("engine: a Blood start failure shows its message once beside methods that did start", async ({ studio, page }) => {
+  await studio.done();
+  let refused = false;
+  await page.route(BLOOD_FILE, (route) => {
+    if (/[?&]import/.test(route.request().url()) || refused) return route.continue();
+    refused = true;
+
+    return route.abort();
+  });
+  await page.getByRole("radio", { name: "Blood" }).click();
+  const message = page.getByText("The Blood engine could not start in this browser.");
+  await expect(message).toBeVisible();
+  await expect.poll(() => studio.grid.getByRole("meter").count()).toBeGreaterThan(0);
+  await expect(message).toHaveCount(1);
+  await expect(studio.grid.getByText("the engine did not start").first()).toBeVisible();
+});
+
+test("engine: a start failure in the interval worker shows the message once and keeps the results", async ({ studio, page }) => {
+  await studio.done();
+  await page.getByRole("radio", { name: "Blood" }).click();
+  await studio.done();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Polynomial order").fill("6");
+  await page.getByLabel("Resamples for the intervals").fill("10000");
+  await studio.closePopover();
+  await studio.done();
+  await studio.method("PCE");
+  await expect(studio.button("Compute the intervals")).toBeVisible();
+
+  await page.route(BLOOD_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  await studio.button("Compute the intervals").click();
+  const message = page.getByText("The Blood engine could not start in this browser.");
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(page.getByText("the engine did not start")).toBeVisible();
+});
+
+test("engine: a Blood file that WebAssembly rejects with a CompileError shows the message, with the reason", async ({ studio, page }) => {
+  await studio.done();
+  const before = await studio.results();
+  await page.route(BLOOD_FILE, (route) => (
+    /[?&]import/.test(route.request().url())
+      ? route.continue()
+      : route.fulfill({ status: 200, contentType: "application/wasm", body: "not a wasm module" })
+  ));
+  await page.getByRole("radio", { name: "Blood" }).click();
+
+  const message = page.getByText("The Blood engine could not start in this browser.");
+  await expect(message).toBeVisible();
+  await expect(message).toHaveCount(1);
+  await expect(page.getByRole("alert")).toContainText(/CompileError|expected magic word/);
+
+  await studio.button("Use JAX").click();
+  await studio.done();
+  expect(await studio.results()).toEqual(before);
+});
+
 test("engine: Blood is called experimental, and its licences are there to read", async ({ studio, page }) => {
   const note = page.getByText("The Blood engine is experimental.");
   await expect(note).toHaveCount(0);

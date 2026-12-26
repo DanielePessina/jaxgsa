@@ -253,7 +253,7 @@ export function useStudy(engine: EngineKey) {
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
-  const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
+  const { methods, left, startError, retryStart } = useAnalyses(engine, job, output?.label ?? null);
   const inputs = problem?.names ?? [];
   // The first method with a result sorts the rows. One that still runs is waited for, unless it is late.
   const lead = methods.find((m) => (m.status === "computing" && !m.late) || sliceOf(m, output?.label));
@@ -433,7 +433,7 @@ export function useStudy(engine: EngineKey) {
 
     /** Null while something stands between the table and a result. */
     ready: job !== null,
-    outputs, output, showOutput: setShown, methods, left,
+    outputs, output, showOutput: setShown, methods, left, startError, retryStart,
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(engine, inputs.length, inputs.indexOf(name), name === input),
