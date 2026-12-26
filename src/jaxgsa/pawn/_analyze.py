@@ -205,11 +205,12 @@ def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
     passes inputs beyond the declared bounds of a ``uniform`` parameter. A
     value of exactly ``0.0`` maps to the first bin and ``1.0`` maps to the
     last bin. Bin ``k`` is ``[k / n_classes, (k + 1) / n_classes)``, so a value
-    of exactly ``k / n_classes`` maps to bin ``k``. The edges are the
-    correctly rounded quotients ``k / n_classes``, not ``linspace(0, 1, ...)``:
-    ``linspace`` can put an interior edge one ulp high, and a sample that sits
-    exactly on that edge (a lattice design, for example) then falls into the
-    bin below.
+    of exactly ``k / n_classes`` maps to bin ``k``. The interior edges are
+    the correctly rounded quotients ``k / n_classes`` lowered by one ulp, not
+    ``linspace(0, 1, ...)``: ``linspace`` can put an edge one ulp high, and
+    the unit map multiplies by the reciprocal width, which can land one ulp
+    below an edge that the quotient ``x / width`` reaches exactly. Both then
+    send a sample on the edge into the bin below.
 
     A non-finite input takes the same sentinel. Under the two policies that
     remove or refuse it, ``"raise"`` and ``"drop"``, :func:`analyze` settles
@@ -227,7 +228,11 @@ def _equal_width_bins(X_u01: Array, n_classes: int) -> Array:
         Integer bin indices, shape ``(N, D)``, in ``[0, n_classes)``, or ``-1``
         for out-of-range or ``NaN`` samples.
     """
-    bin_edges = jnp.asarray(np.arange(n_classes + 1) / n_classes, dtype=X_u01.dtype)
+    dtype = np.dtype(X_u01.dtype)
+    edges = (np.arange(n_classes + 1) / n_classes).astype(dtype)
+    if n_classes > 1:
+        edges[1:n_classes] = np.nextafter(edges[1:n_classes], dtype.type(0))
+    bin_edges = jnp.asarray(edges, dtype=X_u01.dtype)
     if n_classes <= _MAX_COMPARED_CLASSES:
         # The interior edges at or below a value are its bin.
         idx = jnp.zeros(X_u01.shape, dtype=jnp.int32)

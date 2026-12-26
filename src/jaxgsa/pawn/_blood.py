@@ -26,6 +26,8 @@ def bin_indices(ctx: Context, n_classes: int) -> tuple[np.ndarray, int]:
         specs = [problem.input_specs[d] for d in cont]
         unit = host_unit_interval(X[:, cont], specs)
         edges = (np.arange(n_classes + 1) / n_classes).astype(unit.dtype)
+        if n_classes > 1:
+            edges[1:n_classes] = np.nextafter(edges[1:n_classes], unit.dtype.type(0))
         out[:, cont] = ctx.blood.bins(unit, edges)
     for d, n_levels in levels.items():
         column = X[:, d]

@@ -302,6 +302,24 @@ class TestPAWNOutOfBounds:
             idx = np.asarray(_equal_width_bins(X, M)).ravel()
             np.testing.assert_array_equal(idx, np.minimum(np.arange(M + 1), M - 1))
 
+    def test_whole_number_inputs_on_class_edges_in_float64(self):
+        """Whole-number samples on ``(0, w)`` reach the upper class for every width.
+
+        The reciprocal-width unit map can land one ulp below an edge that the
+        quotient reaches exactly. Including both bounds in the inputs checks
+        that a sample on the lower bound stays in the first class and one on
+        the upper bound stays in the last.
+        """
+        from jaxgsa.pawn._analyze import _bin_indices
+
+        with jax.enable_x64(True):
+            for width in range(1, 200):
+                problem = Problem.from_dict({"x": (0.0, float(width))})
+                X = jnp.asarray(np.arange(width + 1, dtype=np.float64)[:, None])
+                bins = np.asarray(_bin_indices(problem, X, 10)[0])[:, 0]
+                want = np.minimum(np.arange(width + 1) * 10 // width, 9)
+                np.testing.assert_array_equal(bins, want, err_msg=f"width {width}")
+
 
 class TestPAWNEmptyBinWarning:
     def test_warns_once_not_per_bootstrap(self):
