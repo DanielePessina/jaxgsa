@@ -9,6 +9,7 @@ import { address, columnLetter, isNote, type Cell, type RawTable } from "./cells
 import { csvCell, resultsTable, resultsWorkbook, runTable, runWorkbook, toCsv, toWorkbook, type DesignRecipe } from "./exportTable";
 import { guessRoles, interpretSheet, matchName, readNumber, roundOutward, type Role } from "./interpret";
 import { openTable, refuseFile } from "./openTable";
+import { rowsFromPaste } from "@/studio/pasteInputs";
 import { findRecipe } from "@/studio/recipe";
 import { detectDelimiter, readText } from "./readText";
 import { countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, looksLikeDesignCsv, matchRuns, readData, readRunOutputs } from "./study";
@@ -89,22 +90,73 @@ describe("text tables", () => {
     expect(interpretSheet(t.sheets[0], { decimalMark: "comma" }).columns[0].min).toBe(1.234);
   });
 
-  it("does not guess the meaning of 1.234 beside whole numbers in a semicolon file", () => {
+  it("asks when one column mixes short whole numbers with 1.234, and names the column", () => {
     const t = readText("a;y\n987;1\n1.234;2\n1.500;3\n", "x.csv");
     const table = interpretSheet(t.sheets[0]);
+    const roles = new Map([...guessRoles(t.sheets[0], table)].map(([k, v]): [number, Role] => [k, v.role]));
+
+    expect(table.decimalMark).toBe("point");
     expect(table.decimalUnclear).toBe(true);
-    expect(table.columns[0].bad[0]).toMatchObject({ address: "A3" });
-    expect(table.columns[0].bad[0].problem).toContain("decimals or thousands");
-    expect(interpretSheet(t.sheets[0], { decimalMark: "point" }).columns[0].min).toBe(1.234);
+    expect(table.columns[0].kind).toBe("number");
+    expect(table.columns[0].decimalAmbiguous).toEqual({ whole: "987", point: "1.234" });
+    expect(roles.get(0)).toBe("input");
+    expect(findColumnProblems(table, roles)).toContain(
+      '"a" mixes whole numbers such as "987" with numbers such as "1.234", so the point can mean decimals or thousands. Set Decimals under Reading options, or ignore the column.',
+    );
+
+    const answered = interpretSheet(t.sheets[0], { decimalMark: "point" });
+    expect(answered.decimalUnclear).toBe(false);
+    expect(answered.columns[0].decimalAmbiguous).toBeNull();
+    expect(answered.columns[0].min).toBe(1.234);
+    expect(findColumnProblems(answered, roles)).toEqual([]);
   });
 
-  it("reads ordinary decimals in a semicolon file without a warning", () => {
-    const t = readText("a;y\n987;1.5\n2;0.123\n3;4\n", "x.csv");
-    const table = interpretSheet(t.sheets[0]);
-    expect(table.decimalMark).toBe("point");
-    expect(table.decimalUnclear).toBe(false);
-    expect(table.columns[0].bad).toEqual([]);
-    expect(table.columns[1].bad).toEqual([]);
+  it("does not ask when another column settles the point, or for ordinary decimals", () => {
+    const ordinary = readText("a;y\n987;1.5\n2;0.123\n3;4\n", "x.csv");
+    const ot = interpretSheet(ordinary.sheets[0]);
+    expect(ot.decimalMark).toBe("point");
+    expect(ot.decimalUnclear).toBe(false);
+    expect(ot.columns[0].decimalAmbiguous).toBeNull();
+
+    const settled = readText("a;b\n987;1.5\n1.234;2.5\n3;4.5\n", "x.csv");
+    expect(interpretSheet(settled.sheets[0]).decimalUnclear).toBe(false);
+    expect(interpretSheet(settled.sheets[0]).columns[0].decimalAmbiguous).toBeNull();
+  });
+
+  it.each([
+    ["tab", "a\tb\n1.234\t7.451\n2.345\t8.562\n"],
+    ["semicolon", "a;b\n1.234;7.451\n2.345;8.562\n"],
+    ["comma", "a,b\n1.234,7.451\n2.345,8.562\n"],
+  ])("reads a column of 3 decimals in a %s file without a question", (_name, text) => {
+    const r = rolesOf(readText(text, "x.csv"));
+    expect(r.table.decimalMark).toBe("point");
+    expect(r.table.decimalUnclear).toBe(false);
+    expect(r.table.columns.every((c) => c.kind === "number" && c.decimalAmbiguous === null && c.bad.length === 0)).toBe(true);
+    const data = readData(r.sheet, r.table, r.roles);
+    expect([...data.x]).toEqual([1.234, 2.345]);
+    expect([...data.outputs[0].values]).toEqual([7.451, 8.562]);
+  });
+
+  it("reads 3 decimals pasted from Excel without a question", () => {
+    const rows = rowsFromPaste("Name\tLow\tHigh\nFlow\t1.234\t7.451\nPressure\t2.345\t8.562\n");
+    expect(rows.map((r) => [r.name, r.low, r.high])).toEqual([
+      ["Flow", "1.234", "7.451"],
+      ["Pressure", "2.345", "8.562"],
+    ]);
+  });
+
+  it("reads a 3-decimal column beside whole numbers in another column without a question", () => {
+    const r = rolesOf(readText("a;b;y\n1.234;987;1\n7.451;5;2\n2.345;12;3\n", "x.csv"));
+    expect(r.table.decimalUnclear).toBe(false);
+    expect(r.table.columns.every((c) => c.decimalAmbiguous === null)).toBe(true);
+    expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([1.234, 987, 7.451, 5, 2.345, 12]);
+  });
+
+  it("reads decimal comma files without a question", () => {
+    const r = rolesOf(readText("a;b;y\n1,5;2;3,25\n1,234;4;2,5\n", "x.csv"));
+    expect(r.table.decimalMark).toBe("comma");
+    expect(r.table.decimalUnclear).toBe(false);
+    expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([1.5, 2, 1.234, 4]);
   });
 
   it("reads 1.234 as a decimal in a comma file without a warning", () => {
@@ -114,6 +166,24 @@ describe("text tables", () => {
     expect(table.decimalUnclear).toBe(false);
     expect(table.columns[0].bad).toEqual([]);
     expect(table.columns[0].min).toBe(1.234);
+  });
+
+  it("reads trailing commas in rows, in the header and in both as on dev", () => {
+    const cases = [
+      "x1,x2,y\n0.37,2.5,2.75,\n0.41,2.6,2.85,\n0.43,2.7,2.95,\n",
+      "x1,x2,y,\n0.37,2.5,2.75\n0.41,2.6,2.85\n0.43,2.7,2.95\n",
+      "x1,x2,y,\n0.37,2.5,2.75,\n0.41,2.6,2.85,\n0.43,2.7,2.95,\n",
+    ];
+
+    for (const text of cases) {
+      const r = rolesOf(readText(text, "x.csv"));
+      expect(r.table.headerProblem).toBeNull();
+      expect(r.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
+      expect(r.inputs).toEqual(["x1", "x2"]);
+      expect(r.outputs).toEqual(["y"]);
+      expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+      expect([...readData(r.sheet, r.table, r.roles).x]).toEqual([0.37, 2.5, 0.41, 2.6, 0.43, 2.7]);
+    }
   });
 
   it("reads a header with one cell fewer as R write.table, with an unnamed first column", () => {
@@ -127,13 +197,32 @@ describe("text tables", () => {
     expect(findColumnProblems(r.table, r.roles)).toEqual([]);
   });
 
+  it("reads an R table with text row names and one without row names", () => {
+    const named = rolesOf(readText("x1,x2,y\nr1,0.5,1.2,2.3\nr2,0.3,2.4,3.1\nr3,0.7,3.1,4.2\n", "r.csv"));
+    expect(named.table.columns.map((c) => c.name)).toEqual(["Column A", "x1", "x2", "y"]);
+    expect(named.table.notes.join(" ")).toContain("first column has no name");
+    expect(named.inputs).toEqual(["x1", "x2"]);
+    expect(named.outputs).toEqual(["y"]);
+
+    const plain = rolesOf(readText("x1,x2,y\n0.5,1.2,2.3\n0.3,2.4,3.1\n0.7,3.1,4.2\n", "r.csv"));
+    expect(plain.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
+    expect(plain.inputs).toEqual(["x1", "x2"]);
+    expect(plain.outputs).toEqual(["y"]);
+  });
+
   it("reads a two-column R write.table table", () => {
     const r = rolesOf(readText("value\n1,2.5\n2,3.5\n3,4.5\n", "r.csv"));
     expect(r.table.columns.map((c) => c.name)).toEqual(["Column A", "value"]);
     expect(r.table.notes.join(" ")).toContain("first column has no name");
   });
 
-  it("refuses other header mismatches with a clear message", () => {
+  it("does not treat a trailing comma file as R layout when the last column is empty", () => {
+    const r = rolesOf(readText("x1,x2,y\n0.37,2.5,2.75,\n0.41,2.6,2.85,\n", "r.csv"));
+    expect(r.table.columns.map((c) => c.name)).toEqual(["x1", "x2", "y"]);
+    expect(r.table.headerProblem).toBeNull();
+  });
+
+  it("refuses a header shorter or longer than every data row, but not one ragged row", () => {
     const long = rolesOf(readText("a,b,c,d\n1,2,3\n4,5,6\n", "x.csv"));
     expect(long.table.headerProblem).toContain("header row has 4 cells and the rows hold 3 columns");
     expect(findColumnProblems(long.table, long.roles)[0]).toContain("header row has 4 cells");
@@ -142,9 +231,21 @@ describe("text tables", () => {
     expect(short.table.headerProblem).toContain("header row has 2 cells and the rows hold 4 columns");
     expect(findColumnProblems(short.table, short.roles)[0]).toContain("header row has 2 cells");
 
-    const ragged = rolesOf(readText("a,b\n1,2,3\n4,5\n6,7,8\n", "x.csv"));
-    expect(ragged.table.headerProblem).not.toBeNull();
-    expect(findColumnProblems(ragged.table, ragged.roles)[0]).toContain("header row");
+    const ragged = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,4\n4,5,6\n", "x.csv"));
+    expect(ragged.table.headerProblem).toBeNull();
+    expect(findColumnProblems(ragged.table, ragged.roles)).toEqual([]);
+    expect(findRowProblems(ragged.sheet, ragged.table, ragged.roles)).toEqual([
+      { row: 2, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
+    ]);
+  });
+
+  it("restores one ragged row with a note in an extra cell as on dev", () => {
+    const r = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,note\n4,5,6\n", "x.csv"));
+    expect(r.table.headerProblem).toBeNull();
+    expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+    expect(findRowProblems(r.sheet, r.table, r.roles).map((p) => p.row)).toEqual([2]);
+    const data = readData(r.sheet, r.table, r.roles, new Set([2]));
+    expect([...data.x]).toEqual([1, 2, 4, 5]);
   });
 
   it("finds the header below title rows and keeps spreadsheet row numbers", () => {
@@ -384,6 +485,15 @@ describe("the sampling design comes back", () => {
     expect(match(filled((rows) => rows.map((r, i) => (i === 0 ? [9999, ...r.slice(1)] : r)))).match.errors[0]).toContain("run_id 9999");
     const gaps = match(filled((rows) => rows.slice(2).map((r, i) => (i === 0 ? [...r.slice(0, 3), null] : r))));
     expect(gaps.match).toMatchObject({ errors: [], missing: [0, 1, 2] });
+  });
+
+  it("keeps one returned row with an extra note cell as on dev", () => {
+    const t = filled((rows) => rows.map((r, i) => (i === 3 ? [...r, "note"] : r)));
+    const r = rolesOf(t, { inputs: problem.names });
+    expect(r.table.headerProblem).toBeNull();
+    expect(findColumnProblems(r.table, r.roles)).toEqual([]);
+    const m = matchRuns(r.sheet, r.table, r.roles, design);
+    expect(m.errors).toContain("Row 5 has a different number of cells from the other rows, so values may be in the wrong column.");
   });
 
   it("falls back to row order only when the count fits", () => {

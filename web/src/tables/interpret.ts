@@ -43,6 +43,8 @@ export interface TableColumn {
   constant: boolean;
   /** Up to four different values, to recognise a column by eye. */
   examples: string[];
+  /** Mixed short whole numbers and 3-digit point groups, while the file settles no decimal mark. */
+  decimalAmbiguous: { whole: string; point: string } | null;
 }
 
 export interface Interpretation {
@@ -116,17 +118,11 @@ export function readNumber(cell: Cell | undefined, mark: DecimalMark): number | 
   return `holds ${quoted}, not a number`;
 }
 
-/**
- * Choose the decimal mark from all text cells of the sheet. On a text table
- * with a delimiter other than a comma, a point in threes ("1.234") can be
- * thousands or decimals, as a comma in threes can in any table.
- */
-export function guessDecimalMark(rows: Cell[][], delimiter?: string) {
+/** Choose the decimal mark from all text cells of the sheet. */
+export function guessDecimalMark(rows: Cell[][]) {
   let points = 0;
   let commas = 0;
   let grouped = 0;
-  let pointGroups = 0;
-  const pointsCanGroup = delimiter !== undefined && delimiter !== ",";
 
   for (const row of rows) {
     for (const cell of row) {
@@ -134,21 +130,14 @@ export function guessDecimalMark(rows: Cell[][], delimiter?: string) {
       const text = cell.trim();
 
       if (GROUPED_RE.test(text)) grouped++;
-      else if (pointsCanGroup && POINT_GROUPED_RE.test(text)) pointGroups++;
       else if (text.includes(",") && COMMA_RE.test(text)) commas++;
       else if (text.includes(".") && POINT_RE.test(text)) points++;
     }
   }
 
-  // A point in threes alone asks for the other mark, so the cell is shown as
-  // ambiguous until the user chooses. An ordinary point decimal settles it.
-  const ambiguousPoints = pointGroups > 0 && points === 0;
-  const mark: DecimalMark = ambiguousPoints || commas > points ? "comma" : "point";
+  const mark: DecimalMark = commas > points ? "comma" : "point";
 
-  return {
-    mark,
-    unclear: (points > 0 && commas > 0) || (grouped > 0 && commas === 0) || ambiguousPoints,
-  };
+  return { mark, unclear: (points > 0 && commas > 0) || (grouped > 0 && commas === 0) };
 }
 
 const looksNumeric = (cell: Cell | undefined): boolean =>
@@ -226,28 +215,52 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     width = Math.max(width, rows[r].length);
   }
 
-  // A header one cell shorter than every data row is R's write.table layout:
-  // the first cell of the header is missing and names the unnamed first column.
+  // A header one cell shorter than every data row is R's write.table layout
+  // only when the last column holds data and the first column is unique row
+  // names. Trailing empty cells are read as on dev.
+  const used = (row: Cell[]) => {
+    let end = row.length;
+
+    while (end > 0 && isBlank(row[end - 1])) end--;
+
+    return end;
+  };
+
   let headerProblem: string | null = null;
   let headerCells: Cell[] = [];
 
   if (headerRow !== null) {
-    const headerWidth = rows[headerRow].length;
-    const dataWidth = dataRows.reduce((most, r) => Math.max(most, rows[r].length), 0);
-    const sameRows = dataRows.every((r) => rows[r].length === dataWidth);
+    const headerRaw = rows[headerRow];
+    const headerContent = used(headerRaw);
+    const headerSpan = headerRaw.length;
+    const dataContent = dataRows.map((r) => used(rows[r]));
+    const dataRaw = dataRows.map((r) => rows[r].length);
+    const dataWidth = dataContent.length > 0 ? Math.max(...dataContent) : headerContent;
+    const uniformRows = dataContent.length > 0 && dataContent.every((w) => w === dataWidth);
+    const rawMatches = dataRaw.every((w) => w === dataWidth);
+    const firstNames = dataRows.map((r) => cellText(rows[r][0]).trim());
+    const uniqueFirst = firstNames.every((name) => name !== "") && new Set(firstNames).size === firstNames.length;
+    const lastHasData = dataRows.some((r) => !isBlank(rows[r][dataWidth - 1]));
 
-    if (sameRows && headerWidth === dataWidth - 1) {
-      headerCells = [null, ...rows[headerRow]];
+    const isR =
+      uniformRows && rawMatches && headerSpan === headerContent &&
+      headerSpan === dataWidth - 1 && dataWidth >= 2 && lastHasData && uniqueFirst;
+
+    if (isR) {
+      headerCells = [null, ...headerRaw.slice(0, headerContent)];
       notes.push(
         `The header row has one cell fewer than the rows. It is read as R's write.table layout: the first column has no name.`,
       );
-    } else if (headerWidth !== dataWidth || !sameRows) {
-      headerProblem =
-        `The header row has ${headerWidth} ${headerWidth === 1 ? "cell" : "cells"} and the rows hold ${dataWidth} columns. ` +
-        `Put the names on a row with one cell per column, or choose another row under Reading options.`;
-      headerCells = rows[headerRow];
     } else {
-      headerCells = rows[headerRow];
+      const mismatch = dataRows.length > 0 && dataRows.every((_, i) => dataContent[i] !== headerContent && dataRaw[i] !== headerSpan);
+
+      if (mismatch) {
+        headerProblem =
+          `The header row has ${headerContent} ${headerContent === 1 ? "cell" : "cells"} and the rows hold ${dataWidth} columns. ` +
+          `Put the names on a row with one cell per column, or choose another row under Reading options.`;
+      }
+
+      headerCells = headerRaw;
     }
   }
 
@@ -258,13 +271,26 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
 
   if (inner > 0) notes.push(`${inner} blank row${inner === 1 ? " was" : "s were"} skipped.`);
 
-  const guess = guessDecimalMark(dataRows.map((r) => rows[r]), sheet.delimiter);
+  const guess = guessDecimalMark(dataRows.map((r) => rows[r]));
   const decimalMark = options.decimalMark ?? guess.mark;
 
   if (decimalMark === "comma") notes.push('Decimals use a comma, so "1,5" was read as 1.5.');
 
+  // On a text table that can use a comma as decimal mark, a column that mixes
+  // short whole numbers with 3-digit point groups is ambiguous only when no
+  // ordinary decimal elsewhere in the file settles the mark.
+  const dataCells = dataRows.flatMap((r) => rows[r]);
+  const texts = dataCells.flatMap((cell) => (isText(cell) ? [cell.trim()] : []));
+  const settledPoint = texts.some((text) => text.includes(".") && POINT_RE.test(text) && !POINT_GROUPED_RE.test(text));
+  const settledComma = texts.some((text) => text.includes(",") && COMMA_RE.test(text) && !GROUPED_RE.test(text));
+
+  const mayBePoint =
+    options.decimalMark === undefined && sheet.delimiter !== undefined && sheet.delimiter !== "," &&
+    !settledPoint && !settledComma;
+
   const taken = new Set<string>();
   const columns: TableColumn[] = [];
+  let ambiguousColumns = false;
 
   for (let c = 0; c < width; c++) {
     const header = headerRow === null ? "" : cellText(headerCells[c]).replace(/\s+/g, " ").trim();
@@ -275,6 +301,8 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     let max = -Infinity;
     const bad: BadCell[] = [];
     const examples = new Set<string>();
+    let wholeExample: string | null = null;
+    let pointExample: string | null = null;
 
     for (const r of dataRows) {
       const cell = rows[r][c];
@@ -285,6 +313,13 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
         if (examples.size < 4) examples.add(shorten(cellText(cell)));
 
         if (cell !== null && cell !== undefined && isNote(cell) && cell.note === "date") dates++;
+      }
+
+      if (isText(cell)) {
+        const text = cell.trim();
+
+        if (wholeExample === null && /^[+-]?\d{1,3}$/.test(text)) wholeExample = text;
+        else if (pointExample === null && POINT_GROUPED_RE.test(text)) pointExample = text;
       }
 
       const value = readNumber(cell, decimalMark);
@@ -313,7 +348,16 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
       notes.push(`Column ${columnLetter(c)} has no name in the header row.`);
     }
 
-    const kind = filled === 0 ? "empty" : numbers >= filled / 2 ? "number" : dates >= filled / 2 ? "date" : "text";
+    const decimalAmbiguous =
+      mayBePoint && wholeExample !== null && pointExample !== null
+        ? { whole: wholeExample, point: pointExample }
+        : null;
+
+    if (decimalAmbiguous) ambiguousColumns = true;
+
+    const kind = decimalAmbiguous
+      ? "number"
+      : filled === 0 ? "empty" : numbers >= filled / 2 ? "number" : dates >= filled / 2 ? "date" : "text";
 
     columns.push({
       index: c,
@@ -327,6 +371,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
       max,
       constant: numbers > 0 && min === max,
       examples: [...examples],
+      decimalAmbiguous,
     });
   }
 
@@ -334,7 +379,7 @@ export function interpretSheet(sheet: RawSheet, options: InterpretOptions = {}):
     headerRow,
     headerProblem,
     decimalMark,
-    decimalUnclear: options.decimalMark === undefined && guess.unclear,
+    decimalUnclear: options.decimalMark === undefined && (guess.unclear || ambiguousColumns),
     columns,
     dataRows,
     notes,
@@ -410,16 +455,6 @@ export function guessRoles(
           reason: "numbers with a comma that can mean two things",
           doubt: `"${c.name}" is ignored, because "${grouped[0]}" can mean two different numbers. Remove the thousands commas in your file, or set Decimals to 1,5.`,
         });
-      } else {
-        const pointed = table.dataRows.map((r) => cellText(sheet.rows[r][c.index]).trim()).filter((t) => POINT_GROUPED_RE.test(t));
-
-        if (pointed.length > table.dataRows.length / 4) {
-          roles.set(c.index, {
-            role: "ignore",
-            reason: "numbers with a point that can mean two things",
-            doubt: `"${c.name}" is ignored, because "${pointed[0]}" can mean two different numbers. Remove the thousands points in your file, or set Decimals to 1.5.`,
-          });
-        }
       }
     }
     else if (ID_RE.test(c.name)) ignore("looks like a row number or ID");

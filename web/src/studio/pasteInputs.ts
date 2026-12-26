@@ -8,8 +8,8 @@ import { readText } from "@/tables/readText";
 /** Empty when the text is not a small table. A header row is skipped. */
 export function rowsFromPaste(text: string): ProblemRow[] {
   if (!/\t/.test(text) && !/\n/.test(text.trim())) return [];
-  const { rows, delimiter } = readText(text, "paste").sheets[0];
-  const { mark } = guessDecimalMark(rows, delimiter);
+  const { rows } = readText(text, "paste").sheets[0];
+  const { mark } = guessDecimalMark(rows);
 
   const read = rows.flatMap((r): (ProblemRow & { numeric: boolean })[] => {
     const name = cellText(r[0]).trim();

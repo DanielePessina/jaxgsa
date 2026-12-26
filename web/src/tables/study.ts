@@ -127,6 +127,15 @@ export function findColumnProblems(
   const inputs = columnsWith(roles, table, "input");
   const outputs = columnsWith(roles, table, "output");
 
+  for (const c of [...inputs, ...outputs]) {
+    if (c.decimalAmbiguous) {
+      out.push(
+        `"${c.name}" mixes whole numbers such as "${c.decimalAmbiguous.whole}" with numbers such as "${c.decimalAmbiguous.point}", ` +
+          `so the point can mean decimals or thousands. Set Decimals under Reading options, or ignore the column.`,
+      );
+    }
+  }
+
   if (!returned && inputs.length === 0) out.push("Choose at least one input column.");
 
   if (outputs.length === 0) out.push("Choose at least one output column.");
