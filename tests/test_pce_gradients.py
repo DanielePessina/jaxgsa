@@ -286,3 +286,80 @@ class TestIndicesSharesTheCapabilityGates:
         np.testing.assert_allclose(
             np.asarray(jitted[0]), np.asarray(eager[0]), rtol=1e-5, atol=1e-7
         )
+
+
+_SCALED = 2.0**120
+
+
+def _scaled_case(n: int = 256, d: int = 3):
+    """A uniform problem and float32 data with a smooth response."""
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.uniform(0.0, 1.0, size=(n, d)).astype(np.float32))
+    Y = (jnp.sin(3.0 * X[:, 0]) + X[:, 0] * X[:, 1] + 2.0 * X[:, -1] ** 2 + 0.5 * X[:, 1]).astype(
+        jnp.float32
+    )
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
+    return problem, X, Y
+
+
+def _scale_output(Y):
+    return (Y * jnp.asarray(_SCALED, jnp.float32)).astype(jnp.float32)
+
+
+def test_indices_scaled_output_matches_analyze():
+    problem, X, Y = _scaled_case()
+    large = _scale_output(Y)
+    result = pce.analyze(problem, X, large, order=2, verbose=False)
+    S1, ST, S2 = pce.indices(problem, X, large, order=2)
+    assert np.isfinite(np.asarray(S1)).all()
+    np.testing.assert_allclose(S1, result.S1, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(ST, result.ST, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(S2, result.S2, rtol=1e-4, atol=1e-5, equal_nan=True)
+
+
+def test_indices_scaled_output_matches_the_ordinary_one():
+    problem, X, Y = _scaled_case()
+    S1, ST, S2 = pce.indices(problem, X, Y, order=2)
+    S1_l, ST_l, S2_l = pce.indices(problem, X, _scale_output(Y), order=2)
+    np.testing.assert_allclose(S1_l, S1, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(ST_l, ST, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(S2_l, S2, rtol=1e-3, atol=1e-4, equal_nan=True)
+
+
+@pytest.mark.parametrize("scaled", [False, True], ids=["ordinary", "scaled"])
+def test_indices_jit_vmap_and_grad_work_on_scaled_output(scaled):
+    problem, X, Y = _scaled_case(n=128, d=2)
+    ordinary = Y
+    if scaled:
+        Y = _scale_output(Y)
+
+    def compute(X_, Y_):
+        return pce.indices(problem, X_, Y_, order=2)
+
+    eager = compute(X, Y)
+    eager_values = tuple(np.asarray(a) for a in eager)
+
+    jitted = jax.jit(compute)
+    vmapped = jax.vmap(lambda y: compute(X, y))(jnp.stack([Y, 2.0 * Y]))
+    for got, want in zip(jitted(X, Y), eager_values, strict=True):
+        np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
+    for field, want in zip(vmapped, eager_values, strict=True):
+        for lane in range(2):
+            np.testing.assert_allclose(field[lane], want, rtol=1e-3, atol=1e-3)
+
+    def total_st(X_, Y_):
+        return compute(X_, Y_)[1].sum()
+
+    grad_x = jax.jit(jax.grad(total_st, argnums=0))(X, Y)
+    assert np.isfinite(np.asarray(grad_x)).all()
+    assert np.abs(np.asarray(grad_x)).max() > 0.0
+
+    factor = jnp.asarray(_SCALED if scaled else 1.0, jnp.float32)
+    grad_y = jax.jit(jax.grad(lambda y: total_st(X, y) * factor))(Y)
+    assert np.isfinite(np.asarray(grad_y)).all()
+    assert np.abs(np.asarray(grad_y)).max() > 0.0
+
+    grad_x_ordinary = jax.jit(jax.grad(total_st, argnums=0))(X, ordinary)
+    grad_y_ordinary = jax.jit(jax.grad(lambda y: total_st(X, y)))(ordinary)
+    np.testing.assert_allclose(grad_x, grad_x_ordinary, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(grad_y, grad_y_ordinary, rtol=1e-4, atol=1e-5)

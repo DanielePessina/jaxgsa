@@ -99,3 +99,23 @@ def test_factors_are_left_out_when_the_fit_streams():
     problem, X, Y = _data(300)
     assert len(_analyze._bootstrap_operands(problem, X, Y[:, None, :])) == 4
     assert len(_analyze._bootstrap_operands(problem, X, Y[:, None, :], batch_size=100)) == 2
+
+
+@pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
+def test_one_large_value_leaves_the_other_resamples_finite(dtype, outlier):
+    """A resample without the outlier must not take its global scale."""
+    with jax.enable_x64(dtype == "float64"):
+        problem, X, Y = _data(300)
+        Y = Y.astype(dtype).at[7, 0].set(outlier)
+        result = jaxgsa.pce.analyze(
+            problem,
+            X,
+            Y,
+            order=2,
+            n_bootstrap=20,
+            key=0,
+            keep_replicates=True,
+            verbose=False,
+        )
+        assert result.ci is not None and result.ci.replicates is not None
+        assert np.isfinite(np.asarray(result.ci.replicates["S1"])).all()

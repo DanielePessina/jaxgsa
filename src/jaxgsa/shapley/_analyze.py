@@ -48,7 +48,7 @@ from jaxgsa._core.irregular import (
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.moments import overflow_scale
+from jaxgsa._core.moments import overflow_scale, shrink_scale
 from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
@@ -161,10 +161,12 @@ def _pce_allocation(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(T, K, D)``.
     """
-    # One scale for the outputs and their coefficients keeps the squares of very
-    # large values finite, and cancels in every share.
-    scale = overflow_scale(Y_3d)
-    partial = (coefficients[..., 1:] * scale[..., None]) ** 2
+    # Scale the non-constant coefficients and the outputs by one power of two.
+    # The scale cancels in every share, keeps the squares of very large values
+    # finite and keeps the reverse pass out of underflow.
+    rest = coefficients[..., 1:]
+    scale = shrink_scale(rest, axis=-1)
+    partial = (rest * scale[..., None]) ** 2
     total = partial.sum(axis=-1)
     total_var = jnp.var(Y_3d * scale, axis=0)
     # A constant slice's sample variance is almost never bit-exact zero
@@ -288,6 +290,9 @@ def _indices_3d(
         # coefficient extraction never touches. See _fit_pce_core's
         # diagnostics docstring; the coefficients are bit-identical either
         # way (verified on the benchmark shape).
+        # Fit on a scaled copy: the squares of very large outputs overflow in
+        # the fit, and the allocation below does not depend on the scale.
+        Y_3d = Y_3d * overflow_scale(Y_3d)
         fit = _fit_pce_core(problem, X, Y_3d, diagnostics=False, **backend_kwargs)
         # Orthonormality makes each squared non-constant coefficient a
         # partial variance; multi_index[1:] > 0 IS the membership matrix.

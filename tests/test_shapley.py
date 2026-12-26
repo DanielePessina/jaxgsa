@@ -116,3 +116,115 @@ def test_invalid_policy_drop_is_applied_once(linear_data):
         )
     assert result.invalid.n_invalid == 1
     assert sum("non-finite" in str(w.message) for w in caught) == 1
+
+
+_SCALED = 2.0**120
+
+
+def _scaled_case(n: int = 256, d: int = 3):
+    """A uniform problem and float32 data with a smooth response."""
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.uniform(0.0, 1.0, size=(n, d)).astype(np.float32))
+    Y = (jnp.sin(3.0 * X[:, 0]) + X[:, 0] * X[:, 1] + 2.0 * X[:, -1] ** 2 + 0.5 * X[:, 1]).astype(
+        jnp.float32
+    )
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
+    return problem, X, Y
+
+
+def _scale_output(Y):
+    return (Y * jnp.asarray(_SCALED, jnp.float32)).astype(jnp.float32)
+
+
+def test_pce_backend_indices_handle_scaled_output():
+    problem, X, Y = _scaled_case()
+    base = jaxgsa.shapley.indices(problem, X, Y, backend="pce", order=2)
+    large = jaxgsa.shapley.indices(problem, X, _scale_output(Y), backend="pce", order=2)
+    for name in ("Sh", "S1", "ST"):
+        assert np.isfinite(np.asarray(getattr(large, name))).all()
+        np.testing.assert_allclose(getattr(large, name), getattr(base, name), rtol=1e-3, atol=1e-4)
+
+
+def test_pce_backend_bootstrap_handles_scaled_output():
+    problem, X, Y = _scaled_case()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = jaxgsa.shapley.analyze(
+            problem,
+            X,
+            _scale_output(Y),
+            backend="pce",
+            order=2,
+            n_bootstrap=4,
+            key=jax.random.key(0),
+            keep_replicates=True,
+            verbose=False,
+        )
+    assert np.isfinite(np.asarray(result.Sh)).all()
+    assert result.ci is not None and result.ci.replicates is not None
+    for name in ("Sh", "S1", "ST"):
+        assert np.isfinite(np.asarray(result.ci.replicates[name])).all()
+
+
+@pytest.mark.parametrize("scaled", [False, True], ids=["ordinary", "scaled"])
+def test_pce_backend_indices_jit_vmap_and_grad_work_on_scaled_output(scaled):
+    problem, X, Y = _scaled_case(n=128, d=2)
+    ordinary = Y
+    if scaled:
+        Y = _scale_output(Y)
+
+    def compute(X_, Y_):
+        return jaxgsa.shapley.indices(problem, X_, Y_, backend="pce", order=2)
+
+    eager = compute(X, Y)
+    eager_values = tuple(np.asarray(a) for a in eager)
+
+    jitted = jax.jit(compute)
+    vmapped = jax.vmap(lambda y: compute(X, y))(jnp.stack([Y, 2.0 * Y]))
+    for got, want in zip(jitted(X, Y), eager_values, strict=True):
+        np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
+    for field, want in zip(vmapped, eager_values, strict=True):
+        for lane in range(2):
+            np.testing.assert_allclose(field[lane], want, rtol=1e-3, atol=1e-3)
+
+    def total_st(X_, Y_):
+        return compute(X_, Y_)[1].sum()
+
+    grad_x = jax.jit(jax.grad(total_st, argnums=0))(X, Y)
+    assert np.isfinite(np.asarray(grad_x)).all()
+    assert np.abs(np.asarray(grad_x)).max() > 0.0
+
+    factor = jnp.asarray(_SCALED if scaled else 1.0, jnp.float32)
+    grad_y = jax.jit(jax.grad(lambda y: total_st(X, y) * factor))(Y)
+    assert np.isfinite(np.asarray(grad_y)).all()
+    assert np.abs(np.asarray(grad_y)).max() > 0.0
+
+    grad_x_ordinary = jax.jit(jax.grad(total_st, argnums=0))(X, ordinary)
+    grad_y_ordinary = jax.jit(jax.grad(lambda y: total_st(X, y)))(ordinary)
+    np.testing.assert_allclose(grad_x, grad_x_ordinary, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(grad_y, grad_y_ordinary, rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize(("dtype", "outlier"), [("float32", 1e15), ("float64", 1e130)])
+def test_pce_bootstrap_one_large_value_leaves_other_resamples_finite(dtype, outlier):
+    """A resample without the outlier must not take its scale."""
+    rng = np.random.default_rng(0)
+    X = rng.uniform(0.0, 1.0, size=(300, 3)).astype(dtype)
+    y = np.sin(3.0 * X[:, 0]) + X[:, 1] * X[:, 2]
+    Y = np.stack([y, X[:, 2] - X[:, 0]], axis=1).astype(dtype)
+    Y[7, 0] = outlier
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    with jax.enable_x64(dtype == "float64"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = jaxgsa.shapley.analyze(
+            problem,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            backend="pce",
+            order=2,
+            n_bootstrap=20,
+            key=0,
+            keep_replicates=True,
+            verbose=False,
+        )
+    assert np.isfinite(np.asarray(result.ci.replicates["Sh"])).all()

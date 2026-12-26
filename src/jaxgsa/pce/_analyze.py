@@ -1217,6 +1217,9 @@ def _resampled_fit(
         ``(coefficients, R, lam, pivot_share)`` of the fit, with coefficients
         of shape ``(T, K, n_terms)``.
     """
+    # Fit the resample at its own scale: a large value in a row it did not
+    # draw must not underflow the outputs it did draw.
+    Y_3d = Y_3d * _moments.overflow_scale(Y_3d[rows])
 
     def by_qr() -> tuple[Array, Array, Array, Array]:
         fit = _fit_pce_core(
@@ -1258,6 +1261,11 @@ def _indices_3d(
     rank share, which :func:`indices` cannot act on: it traces, so it cannot
     raise.
     """
+    # The squares of very large outputs overflow in the fit. Indices do not
+    # depend on the scale of the output, so fit on a scaled copy.
+    scale = _moments.overflow_scale(Y_3d)
+    if not (isinstance(scale, np.ndarray) and bool((scale == 1).all())):
+        Y_3d = Y_3d * scale
     fit = _fit_pce_core(
         problem,
         X,
@@ -1875,7 +1883,7 @@ def analyze(
             draws = _bootstrap_indices(
                 problem,
                 X,
-                Y3,
+                ctx.Y3,
                 key,
                 n_bootstrap=n_bootstrap,
                 order=order,
@@ -1884,7 +1892,7 @@ def analyze(
                 batch_size=batch_size,
             )
         else:
-            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit)
+            draws = _blood.bootstrap_indices(blood, key, n_bootstrap, fit, values=ctx.Y3)
         S1_draws, ST_draws, S2_draws, share_draws, ratio_draws = draws
         # Every resample is its own fit, and its rank is not the point
         # estimate's. Resampling repeats rows, which can only lose rank.

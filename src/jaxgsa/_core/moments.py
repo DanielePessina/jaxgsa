@@ -67,6 +67,7 @@ __all__ = [
     "overflow_scale",
     "power_of_two_scale",
     "shrink_large",
+    "shrink_scale",
     "undo_scale",
     "variance",
 ]
@@ -167,6 +168,25 @@ def shrink_large(x: Array, axis: int = 0) -> Array:
         ``x`` times the smaller of 1 and :func:`power_of_two_scale`.
     """
     return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)
+
+
+def shrink_scale(x: Array, axis: int = 0) -> Array:
+    """Return a power of 2 that shrinks large magnitudes along ``axis``, or 1.
+
+    Unlike :func:`power_of_two_scale`, the scale follows the largest magnitude
+    rather than the spread, so a slice whose values all have one sign is not
+    missed. It only shrinks: a slice of small values keeps its scale, so a
+    variance that underflows stays zero. No gradient flows through it.
+
+    Args:
+        x: Values, any shape, of a float dtype.
+        axis: The axis to reduce over.
+
+    Returns:
+        The scale in the dtype of ``x``, with ``axis`` removed.
+    """
+    both = jnp.concatenate([x, -x], axis=axis)
+    return jnp.minimum(power_of_two_scale(both, axis=axis), 1.0)
 
 
 def scale_down(xp: Any, largest: Any) -> Any:
