@@ -1,7 +1,7 @@
 """Check public workflows against an installed wheel, outside the checkout.
 
 With the argument ``engine``, the compiled engine must also work. With ``pure``, it must be absent
-and ``engine="blood"`` must give the clear error.
+and ``engine="rust"`` must give the clear error.
 """
 
 import sys
@@ -16,7 +16,7 @@ import jaxgsa
 
 
 def check_engine(expected: str) -> None:
-    """Run ``engine="blood"``, or check that this installation refuses it.
+    """Run ``engine="rust"``, or check that this installation refuses it.
 
     Args:
         expected: ``"engine"`` or ``"pure"``.
@@ -25,17 +25,17 @@ def check_engine(expected: str) -> None:
     X = jnp.asarray(jaxgsa.sampling.monte_carlo(problem, 512, seed=3))
     Y = X[:, 0] + 2 * X[:, 1]
     # The import of jaxgsa loads the engine, or stays silent without it.
-    assert ("jaxgsa._engines.blood" in sys.modules) == (expected == "engine")
+    assert ("jaxgsa._engines.rust" in sys.modules) == (expected == "engine")
     want = jaxgsa.borgonovo.analyze(problem, X, Y, engine="jax", verbose=False)
     if expected == "pure":
         try:
-            jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood", verbose=False)
+            jaxgsa.borgonovo.analyze(problem, X, Y, engine="rust", verbose=False)
         except ImportError as err:
-            assert "no compiled engine 'blood'" in str(err) and "Linux with glibc" in str(err), err
+            assert "no compiled engine 'rust'" in str(err) and "Linux with glibc" in str(err), err
             print(f"The pure wheel refuses the engine: {err}")
             return
         raise AssertionError("the pure wheel has an engine")
-    got = jaxgsa.borgonovo.analyze(problem, X, Y, engine="blood", verbose=False)
+    got = jaxgsa.borgonovo.analyze(problem, X, Y, engine="rust", verbose=False)
     assert isinstance(got, jaxgsa.borgonovo.BorgonovoResult)
     assert isinstance(want, jaxgsa.borgonovo.BorgonovoResult)
     np.testing.assert_allclose(got.delta, want.delta, rtol=1e-3)

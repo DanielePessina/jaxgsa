@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from _blood_support import AVAILABLE
 
@@ -23,7 +24,7 @@ def _raise(error: Exception) -> None:
 # Where the message of a missing engine says that the engine comes from.
 _SOURCES = {
     "blood": r"wheels on PyPI for macOS .* Linux",
-    "rust": r"no wheel on PyPI has it.*engines/rust/build\.py.*macOS .* Linux .* Windows",
+    "rust": r"wheels on PyPI for macOS .* Linux .* Windows",
 }
 
 
@@ -148,3 +149,32 @@ def test_the_windows_loader_checks_the_processor(engine_name, monkeypatch, bits,
     else:
         with pytest.raises(ImportError, match=f"this one has no {missing}"):
             spec.loader.exec_module(module)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="this system cannot fork")
+def test_a_fork_after_a_kernel_gets_an_error(compiled_engine):
+    """The threads of the engine do not exist in a fork, which would wait for them forever."""
+    _python(f"""
+import os, warnings
+from jaxgsa._core.engines import load_engine
+
+warnings.simplefilter("ignore")  # Python and JAX can warn about the fork
+engine = load_engine("{compiled_engine}", "test")
+engine.draw_rows(0, 2, 10)
+child = os.fork()
+if child == 0:
+    try:
+        engine.draw_rows(0, 2, 10)
+    except RuntimeError as error:
+        os._exit(0 if "'spawn'" in str(error) else 1)
+    os._exit(2)
+assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+""")
+
+
+@pytest.mark.skipif("rust" not in AVAILABLE, reason="needs the Rust engine")
+def test_a_failed_memory_request_raises_memory_error():
+    """The kernel asks for 700 TB here, more than any process can have."""
+    zeros = [np.zeros(shape) for shape in ((1, 1), (1, 40_000), (1, 1))]
+    with pytest.raises(MemoryError, match="'pawn' of engine='rust'"):
+        AVAILABLE["rust"].pawn(*zeros, n_classes=2**31 - 1, statistic="max")

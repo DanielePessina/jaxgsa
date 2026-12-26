@@ -68,7 +68,7 @@ pub struct Held<T> {
 }
 
 /// Makes `v` at least `len` long, and returns that part. Its old numbers may be lost.
-fn make_room<T: Density>(v: &mut Vec<T>, len: usize) -> &mut [T] {
+pub fn make_room<T: Density>(v: &mut Vec<T>, len: usize) -> &mut [T] {
     if v.len() < len {
         *v = crate::alloc::filled(len, T::ZERO);
     }
@@ -78,7 +78,7 @@ fn make_room<T: Density>(v: &mut Vec<T>, len: usize) -> &mut [T] {
 impl<T: Density> Held<T> {
     pub fn new(n: usize, points: usize) -> Self {
         Held {
-            at: Vec::new(),
+            at: crate::alloc::with_capacity(n),
             weight: Vec::new(),
             seen: crate::alloc::filled(n, 0),
             x: crate::alloc::filled(n, T::ZERO),

@@ -39,7 +39,8 @@ def engine_files(root: Path, tag: str) -> dict[str, str]:
             raise ValueError(f"the engine {engine!r} has no licences in {folder}")
         files |= {str(path): f"{PACKAGE}/{engine}/{path.name}" for path in libraries}
         files |= {
-            str(path): f"{PACKAGE}/{engine}/licenses/{path.relative_to(licence_root).as_posix()}" for path in licences
+            str(path): f"{PACKAGE}/{engine}/licenses/{path.relative_to(licence_root).as_posix()}"
+            for path in licences
         }
     if not files:
         raise ValueError(f"no compiled engine for {tag} in src/{PACKAGE}")

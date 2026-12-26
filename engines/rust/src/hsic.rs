@@ -156,8 +156,8 @@ impl Kernel {
         let c = 1.0 / ((2.0 * scale).sqrt() * median_distance(&column).sqrt());
         let mut from = crate::alloc::filled(n, 0.0);
         gaussians_less_one(x[0], x, c, &mut from);
-        let mut left: Vec<f64> = from.iter().map(|&v| -2.0 * v).collect();
-        let mut columns: Vec<f64> = Vec::with_capacity(cap * n);
+        let mut left = crate::alloc::collected(from.iter().map(|&v| -2.0 * v));
+        let mut columns: Vec<f64> = crate::alloc::with_capacity(cap * n);
         let mut rank = 0;
         let mut least = 0.0;
         loop {
@@ -236,7 +236,7 @@ impl Kernel {
             }
             sum_of(&row) / n
         };
-        let means: Vec<f64> = x.iter().map(mean_of_row).collect();
+        let means = crate::alloc::collected(x.iter().map(mean_of_row));
         let grand = sum_of(&means) / n;
         Kernel {
             c,
@@ -305,7 +305,7 @@ impl Hsic<'_> {
         let (r, rank) = (own.rank, self.rank);
         out.fill(0.0);
         if r > 0 && rank > 0 {
-            let mut v = Vec::with_capacity(self.n * r);
+            let mut v = crate::alloc::with_capacity(self.n * r);
             for i in 0..self.n {
                 let at = row(i) * r;
                 v.extend_from_slice(&own.factor[at..at + r]);
@@ -322,8 +322,8 @@ impl Hsic<'_> {
             }
         }
         if own.dense || self.of_x.iter().any(|k| k.dense) {
-            let y: Vec<f64> = (0..self.n).map(|i| self.y[t][row(i)]).collect();
-            let means: Vec<f64> = (0..self.n).map(|i| own.means[row(i)]).collect();
+            let y = crate::alloc::collected((0..self.n).map(|i| self.y[t][row(i)]));
+            let means = crate::alloc::collected((0..self.n).map(|i| own.means[row(i)]));
             self.add_dense(&y, &means, own, out);
         }
     }
@@ -456,7 +456,7 @@ impl Tile {
 /// Puts the factors of `kernels` side by side and returns them with their number of columns.
 fn join_factors(kernels: &[Kernel], n: usize) -> (Vec<f64>, usize) {
     let rank = kernels.iter().map(|k| k.rank).sum();
-    let mut all = Vec::with_capacity(n * rank);
+    let mut all = crate::alloc::with_capacity(n * rank);
     for i in 0..n {
         for k in kernels {
             all.extend_from_slice(&k.factor[i * k.rank..(i + 1) * k.rank]);
@@ -562,7 +562,8 @@ pub fn hsic(
 /// Whether the median of the non-zero squared distances of `x` is below `ratio` times its variance.
 /// Values that are not finite do not count.
 fn is_near_tied(x: &[f64], ratio: f64) -> bool {
-    let mut own: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
+    let mut own = crate::alloc::with_capacity(x.len());
+    own.extend(x.iter().copied().filter(|v| v.is_finite()));
     let n = own.len();
     if n < 2 {
         return false;

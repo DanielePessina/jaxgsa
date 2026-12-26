@@ -29,9 +29,8 @@ _SOURCES = {
         "silicon and for Linux with glibc on x86-64 and arm64."
     ),
     "rust": (
-        "It is experimental and no wheel on PyPI has it. Build it from a source checkout with "
-        "engines/rust/build.py, on macOS 15 or later on Apple silicon, Linux with glibc on x86-64 "
-        "and arm64, or Windows on x86-64."
+        "It is experimental and comes only with the wheels on PyPI for macOS 15 or later on Apple "
+        "silicon, for Linux with glibc on x86-64 and arm64, and for Windows on x86-64."
     ),
 }
 

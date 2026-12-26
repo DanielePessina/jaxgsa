@@ -5,8 +5,8 @@ as Blood (`gsa_*` and `gsa32_*` plus `blood_last_trap_code`), so both engines sh
 code: `src/jaxgsa/_engines/_loader.py` loads a library and `src/jaxgsa/_engines/_adapters.py` calls
 its kernels. Each engine has its own folder and library, and one process can use both.
 
-`engine="rust"` is experimental. No wheel on PyPI has it, so build it from a checkout. One `key`
-gives the same random draws in both compiled engines.
+`engine="rust"` is experimental. The wheels on PyPI for the platforms below have it. One `key` gives
+the same random draws in both compiled engines.
 
 Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
 
@@ -25,7 +25,8 @@ Status: all kernels of the Blood engine are ported (branch `feat/rust-engine`):
 
 ## Build and test
 
-Needs Rust (rustup) and the Python environment of jaxgsa.
+Needs rustup and the Python environment of jaxgsa. `rust-toolchain.toml` fixes the version of Rust,
+and rustup installs it at the first build.
 
 ```sh
 uv run --script engines/rust/build.py                 # library into src/jaxgsa/_engines/rust
@@ -57,7 +58,8 @@ An older processor gets an `ImportError` that names the missing features. On Lin
 reads `/proc/cpuinfo` before it loads the library. On Windows it loads the library and calls
 `jaxgsa_cpu_features` before any kernel.
 
-`.github/workflows/rust-engine.yml` builds and tests all four.
+`.github/workflows/rust-engine.yml` builds and tests all four, and `publish.yml` uploads its files for
+a release.
 
 ## Licences
 
@@ -78,7 +80,7 @@ version of Rust thus needs no change here. A crate without a licence file stops 
 
 ## Wheel
 
-No wheel on PyPI has this engine. To build one, set the platform tag. The wheel then gets every
+To build a wheel with the engine, set the platform tag. The wheel then gets every
 engine that is built for that system:
 
 ```sh
@@ -87,9 +89,10 @@ python engines/rust/check_wheel.py dist macosx_15_0_arm64 rust       # files and
 ```
 
 The other tags are `manylinux_2_27_x86_64`, `manylinux_2_27_aarch64` and `win_amd64`. If the Blood
-engine is built too, name both engines: `blood rust`. `engines/blood/hatch_build.py` selects the
+engine is built too, name both engines: `blood rust`. `engines/hatch_build.py` selects the
 files. `check_wheel.py` needs Rust, because it takes the licences that the wheel must have from
-`Cargo.lock` too. `wheel_smoke.py` runs the engines of an installed wheel.
+`Cargo.lock` too. `wheel_smoke.py` runs the engines of an installed wheel, and
+`scripts/check_dist.py` checks all files of a release.
 
 ## WebAssembly module for the studio
 
@@ -100,7 +103,6 @@ place of `initBlood`. The module works in float64 on one thread and imports noth
 `web/` needs `engines/blood`, except one part of the check.
 
 ```bash
-rustup target add wasm32-unknown-unknown      # once
 uv run --script engines/rust/web/build.py     # writes web/wasm/
 node engines/rust/web/test/check.mjs          # Node 24 or newer
 ```
@@ -127,7 +129,7 @@ links no crate today, because it does not use rayon, so there is no folder `crat
 | `src/web.rs` | The exports for the studio only: memory, Morris, Kucherenko, eFAST and the surrogate |
 | `src/surrogate.rs` | The polynomial chaos fit of the studio, with its refits |
 | `src/cpu.rs` | The processor check that the Windows loader calls |
-| `src/alloc.rs` | Fallible allocations for user-sized buffers |
+| `src/alloc.rs` | Allocations that end the kernel, not the process, when there is no memory |
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
 | `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
 | `src/rows.rs` | Row loops, sums and squared sums |

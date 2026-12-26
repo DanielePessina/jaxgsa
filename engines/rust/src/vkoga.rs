@@ -90,7 +90,8 @@ fn same_point(x: &[f64], n: usize, i: usize, j: usize) -> bool {
 /// The open training points with the largest power, in index order, and the largest power left out.
 fn shortlist(points: &Points) -> (Vec<usize>, f64) {
     let candidates = || (0..points.open.len()).filter(|&i| points.open[i]);
-    let mut powers: Vec<f64> = candidates().map(|i| points.power[i]).collect();
+    let mut powers = crate::alloc::with_capacity(points.open.len());
+    powers.extend(candidates().map(|i| points.power[i]));
     if powers.len() <= SHORTLIST {
         return (candidates().collect(), -1.0);
     }
@@ -446,7 +447,7 @@ fn fold_errors(g: &Data, rule: Rule, ridges: &[f64], out: &mut [f64]) {
 
 /// The columns `order` of `x`, which has rows of length `n`.
 fn take_columns(x: &[f64], n: usize, order: &[usize]) -> Vec<f64> {
-    let mut out = Vec::with_capacity(x.len());
+    let mut out = crate::alloc::with_capacity(x.len());
     for row in x.chunks_exact(n) {
         out.extend(order.iter().map(|&i| row[i]));
     }
@@ -505,7 +506,8 @@ pub fn vkoga_cv(
             let job = b * workers + t;
             let hold = (job % folds) as i32;
             // The fitted points first, then the others, each in their order.
-            let mut order: Vec<usize> = (0..n).filter(|&i| fold[i] != hold).collect();
+            let mut order = crate::alloc::with_capacity(n);
+            order.extend((0..n).filter(|&i| fold[i] != hold));
             let train = order.len();
             order.extend((0..n).filter(|&i| fold[i] == hold));
             let data = Data {

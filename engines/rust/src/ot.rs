@@ -475,7 +475,7 @@ struct Cloud {
 /// The points `rows` of the centred `sample`, `(e, n)`.
 fn cloud_of(sample: &[f64], rows: &[i32]) -> Cloud {
     let n = rows.len();
-    let mut z = Vec::with_capacity(sample.len());
+    let mut z = crate::alloc::with_capacity(sample.len());
     for coordinate in sample.chunks_exact(n) {
         z.extend(rows.iter().map(|&i| coordinate[i as usize]));
     }
@@ -518,7 +518,7 @@ fn class_cost(sample: &[f64], cloud: &Cloud, members: &[i32], rule: Rule) -> [f6
     let (n, q) = (cloud.norms.len(), members.len());
     let e = cloud.z.len() / n;
     // One coordinate per row, as in the cloud.
-    let mut points = Vec::with_capacity(e * q);
+    let mut points = crate::alloc::with_capacity(e * q);
     let mut apart = 0.0;
     for (coordinate, z) in sample.chunks_exact(n).zip(cloud.z.chunks_exact(n)) {
         let from = points.len();

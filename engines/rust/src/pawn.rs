@@ -64,14 +64,16 @@ struct Ladder {
 fn ladder_of(y: &[f64], classes: &Classes) -> Ladder {
     let Classes { of, n, wide, .. } = *classes;
     let sorted = sorted_places(y.iter().copied());
-    let mut group = Vec::with_capacity(n);
+    let mut group = crate::alloc::with_capacity(n);
     // NaN differs from itself, so each NaN is a group of its own.
     for equal in sorted.chunk_by(|a, b| a.0 == b.0) {
         let start = group.len();
         let ends = (start as u32, (start + equal.len()) as u32);
         group.resize(start + equal.len(), ends);
     }
-    let rows: Vec<u32> = sorted.into_iter().map(|(_, i)| i as u32).collect();
+    let rows = crate::alloc::collected(sorted.iter().map(|&(_, i)| i as u32));
+    // Its memory then serves the next buffer.
+    drop(sorted);
     let mut places = crate::alloc::filled(of.len(), 0);
     let mut next = Vec::with_capacity(wide);
     let inputs = of.chunks_exact(n).zip(classes.ends.chunks_exact(wide));
@@ -191,7 +193,7 @@ fn pawn_indices<const L: usize>(
     statistic: u64,
 ) -> Vec<[f64; L]> {
     let Classes { n, wide, .. } = *classes;
-    let mut below = Vec::with_capacity(n + 1);
+    let mut below = crate::alloc::with_capacity(n + 1);
     let mut so_far = [0; L];
     below.push(so_far);
     for &i in &ladder.rows {
