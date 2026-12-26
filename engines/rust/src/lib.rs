@@ -6,14 +6,18 @@
 mod blas;
 mod boot;
 mod design;
+mod hdmr;
 mod intervals;
+mod morris;
 mod par;
+mod pce;
 mod point;
 mod quant;
 mod real;
 mod rng;
 mod rows;
 mod scan;
+mod stubs;
 
 use std::cell::Cell;
 
@@ -261,253 +265,269 @@ pub extern "C" fn gsa_seeds(seed: u64, out: *mut u64, out_len: usize) -> i32 {
     })
 }
 
-/// The kernels that are not ported yet: they accept the C signature and return 1.
-mod stubs {
-    #![allow(unused_variables)]
-    use crate::guard;
-
-    type F = f64;
-    type F32 = f32;
-    type P<T> = *const T;
-    type Pm<T> = *mut T;
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_borgonovo(
-        y: P<F>, y_len: usize, n: u64, cols: u64, reps: u64, d: u64,
-        rows: P<i32>, rows_len: usize, layout: P<u64>, layout_len: usize,
-        members: P<i32>, members_len: usize, sizes: P<i64>, sizes_len: usize,
-        grid_size: u64, bw_factor: F, degenerate_tol: F, degenerate_bw: F,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa32_borgonovo(
-        y: P<F32>, y_len: usize, n: u64, cols: u64, reps: u64, d: u64,
-        rows: P<i32>, rows_len: usize, layout: P<u64>, layout_len: usize,
-        members: P<i32>, members_len: usize, sizes: P<i64>, sizes_len: usize,
-        grid_size: u64, bw_factor: F32, degenerate_tol: F32, degenerate_bw: F32,
-        out: Pm<F32>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_basis(
-        x: P<F>, x_len: usize, centre: P<F>, centre_len: usize, width: P<F>,
-        width_len: usize, alpha: P<F>, alpha_len: usize, beta: P<F>, beta_len: usize,
-        degrees: P<i32>, degrees_len: usize, phi: Pm<F>, phi_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa32_basis(
-        x: P<F32>, x_len: usize, centre: P<F32>, centre_len: usize, width: P<F32>,
-        width_len: usize, alpha: P<F32>, alpha_len: usize, beta: P<F32>, beta_len: usize,
-        degrees: P<i32>, degrees_len: usize, phi: Pm<F32>, phi_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_pce(
-        y: P<F>, y_len: usize, q: P<F>, q_len: usize, r0: P<F>, r0_len: usize,
-        rows: P<i32>, rows_len: usize, active: P<u8>, active_len: usize,
-        n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: F,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa32_pce(
-        y: P<F32>, y_len: usize, q: P<F32>, q_len: usize, r0: P<F32>, r0_len: usize,
-        rows: P<i32>, rows_len: usize, active: P<u8>, active_len: usize,
-        n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: F32,
-        out: Pm<F32>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_pce_fit(
-        y: P<F>, y_len: usize, phi: P<F>, phi_len: usize, active: P<u8>, active_len: usize,
-        n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: F,
-        c: Pm<F>, c_len: usize, out: Pm<F>, out_len: usize, q: Pm<F>, q_len: usize,
-        r0: Pm<F>, r0_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa32_pce_fit(
-        y: P<F32>, y_len: usize, phi: P<F32>, phi_len: usize, active: P<u8>, active_len: usize,
-        n: u64, p: u64, m: u64, d: u64, pairs: u64, ridge: F32,
-        c: Pm<F32>, c_len: usize, out: Pm<F32>, out_len: usize, q: Pm<F32>, q_len: usize,
-        r0: Pm<F32>, r0_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_bins(
-        u: P<F>, u_len: usize, n: u64, edges: P<F>, edges_len: usize,
-        out: Pm<i32>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_classes(
-        x: P<F>, x_len: usize, n: u64, rows: P<i32>, rows_len: usize,
-        n_classes: u64, pad: u64, out: Pm<i32>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_efast(
-        y: P<F>, y_len: usize, n: u64, d: u64, omega: u64, harmonics: u64, low: u64,
-        least: F, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_hdmr(
-        y: P<F>, y_len: usize, b: P<F>, b_len: usize, rows: P<i32>, rows_len: usize,
-        n: u64, m: u64, d: u64, m1: u64, sweeps: u64, ridge: F,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_hdmr_basis(
-        x: P<F>, x_len: usize, n: u64, d: u64, intervals: u64,
-        b: Pm<F>, b_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_hdmr_fit(
-        y: P<F>, y_len: usize, b: P<F>, b_len: usize, n: u64, m: u64, d: u64, m1: u64,
-        sweeps: u64, ridge: F, losses: u32, c: Pm<F>, c_len: usize,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_hsic(
-        y: P<F>, y_len: usize, x: P<F>, x_len: usize, perms: P<i32>, perms_len: usize,
-        n: u64, d: u64, m: u64, b: u64, bandwidth: F, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_morris(
-        y: P<F>, y_len: usize, after: P<i32>, after_len: usize, before: P<i32>,
-        before_len: usize, delta: P<F>, delta_len: usize, factor: P<F>,
-        factor_len: usize, rows: P<i32>, rows_len: usize, d: u64, least: F,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_near_ties(
-        v: P<F>, v_len: usize, n: u64, ratio: F, out: Pm<i32>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_ot(
-        z: P<F>, z_len: usize, factors: P<F>, factors_len: usize, rows: P<i32>,
-        rows_len: usize, classes: P<i32>, classes_len: usize, counts: P<i32>,
-        counts_len: usize, n: u64, max_iter: u64, workers: u64, standardize: u32,
-        epsilon: F, tol: F, least: F, out: Pm<F>, out_len: usize, scale: Pm<F>, scale_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_ot1d(
-        y: P<F>, y_len: usize, rows: P<i32>, rows_len: usize, classes: P<i32>,
-        classes_len: usize, counts: P<i32>, counts_len: usize, n: u64, d: u64, m: u64,
-        out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_pawn(
-        y: P<F>, y_len: usize, classes: P<i32>, classes_len: usize, rows: P<i32>,
-        rows_len: usize, n: u64, n_classes: u64, code: u64, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_rank(
-        y: P<F>, y_len: usize, x: P<F>, x_len: usize, rows: P<i32>, rows_len: usize,
-        n: u64, m: u64, least: F, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_vkoga_cv(
-        x: P<F>, x_len: usize, y: P<F>, y_len: usize, fold: P<i32>, fold_len: usize,
-        gammas: P<F>, gammas_len: usize, ridges: P<F>, ridges_len: usize, n_folds: u64,
-        max_centers: u64, workers: u64, tol_power: F, tol_residual: F, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_vkoga_eval(
-        u: P<F>, u_len: usize, centers: P<F>, centers_len: usize, coef: P<F>, coef_len: usize,
-        mean: P<F>, mean_len: usize, d: u64, group: u64, gamma: F, out: Pm<F>, out_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
-
-    #[no_mangle]
-    #[allow(clippy::too_many_arguments)]
-    pub extern "C" fn gsa_vkoga_fit(
-        x: P<F>, x_len: usize, y: P<F>, y_len: usize, n: u64, gamma: F, ridge: F,
-        tol_power: F, tol_residual: F, picks: Pm<i32>, picks_len: usize,
-        coef: Pm<F>, coef_len: usize,
-    ) -> i32 {
-        guard(|| 1)
-    }
+/// The Morris measures on resamples of the trajectories.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_morris(
+    y: *const f64,
+    y_len: usize,
+    after: *const i32,
+    after_len: usize,
+    before: *const i32,
+    before_len: usize,
+    delta: *const f64,
+    delta_len: usize,
+    factor: *const f64,
+    factor_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    d: u64,
+    least: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        morris::morris(
+            as_slice(y, y_len),
+            as_slice(after, after_len),
+            as_slice(before, before_len),
+            as_slice(delta, delta_len),
+            as_slice(factor, factor_len),
+            as_slice(rows, rows_len),
+            d as usize,
+            least,
+            as_slice_mut(out, out_len),
+        )
+    })
 }
+
+macro_rules! basis_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn $name(
+            x: *const $t,
+            x_len: usize,
+            centre: *const $t,
+            centre_len: usize,
+            width: *const $t,
+            width_len: usize,
+            alpha: *const $t,
+            alpha_len: usize,
+            beta: *const $t,
+            beta_len: usize,
+            degrees: *const i32,
+            degrees_len: usize,
+            phi: *mut $t,
+            phi_len: usize,
+        ) -> i32 {
+            guard(|| {
+                pce::basis(
+                    as_slice(x, x_len),
+                    as_slice(centre, centre_len),
+                    as_slice(width, width_len),
+                    as_slice(alpha, alpha_len),
+                    as_slice(beta, beta_len),
+                    as_slice(degrees, degrees_len),
+                    as_slice_mut(phi, phi_len),
+                )
+            })
+        }
+    };
+}
+
+basis_export!(gsa_basis, f64);
+basis_export!(gsa32_basis, f32);
+
+macro_rules! pce_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            q: *const $t,
+            q_len: usize,
+            r0: *const $t,
+            r0_len: usize,
+            rows: *const i32,
+            rows_len: usize,
+            active: *const u8,
+            active_len: usize,
+            n: u64,
+            p: u64,
+            m: u64,
+            d: u64,
+            pairs: u64,
+            ridge: $t,
+            out: *mut $t,
+            out_len: usize,
+        ) -> i32 {
+            guard(|| {
+                pce::pce(
+                    as_slice(y, y_len),
+                    as_slice(q, q_len),
+                    as_slice(r0, r0_len),
+                    as_slice(rows, rows_len),
+                    as_slice(active, active_len),
+                    n as usize,
+                    p as usize,
+                    m as usize,
+                    d as usize,
+                    pairs != 0,
+                    ridge,
+                    as_slice_mut(out, out_len),
+                )
+            })
+        }
+    };
+}
+
+pce_export!(gsa_pce, f64);
+pce_export!(gsa32_pce, f32);
+
+macro_rules! pce_fit_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            phi: *const $t,
+            phi_len: usize,
+            active: *const u8,
+            active_len: usize,
+            n: u64,
+            p: u64,
+            m: u64,
+            d: u64,
+            pairs: u64,
+            ridge: $t,
+            c: *mut $t,
+            c_len: usize,
+            out: *mut $t,
+            out_len: usize,
+            q: *mut $t,
+            q_len: usize,
+            r0: *mut $t,
+            r0_len: usize,
+        ) -> i32 {
+            guard(|| {
+                pce::pce_fit(
+                    as_slice(y, y_len),
+                    as_slice(phi, phi_len),
+                    as_slice(active, active_len),
+                    n as usize,
+                    p as usize,
+                    m as usize,
+                    d as usize,
+                    pairs != 0,
+                    ridge,
+                    as_slice_mut(c, c_len),
+                    as_slice_mut(out, out_len),
+                    as_slice_mut(q, q_len),
+                    as_slice_mut(r0, r0_len),
+                )
+            })
+        }
+    };
+}
+
+pce_fit_export!(gsa_pce_fit, f64);
+pce_fit_export!(gsa32_pce_fit, f32);
+
+/// Fits an HDMR expansion of order 1 or 2 on row resamples.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_hdmr(
+    y: *const f64,
+    y_len: usize,
+    b: *const f64,
+    b_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    n: u64,
+    m: u64,
+    d: u64,
+    m1: u64,
+    sweeps: u64,
+    ridge: f64,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        hdmr::hdmr(
+            as_slice(y, y_len),
+            as_slice(b, b_len),
+            as_slice(rows, rows_len),
+            n as usize,
+            m as usize,
+            d as usize,
+            m1 as usize,
+            sweeps as usize,
+            ridge,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// The B-spline bases of every row.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_hdmr_basis(
+    x: *const f64,
+    x_len: usize,
+    n: u64,
+    d: u64,
+    intervals: u64,
+    b: *mut f64,
+    b_len: usize,
+) -> i32 {
+    guard(|| {
+        hdmr::hdmr_basis(
+            as_slice(x, x_len),
+            n as usize,
+            d as usize,
+            intervals as usize,
+            as_slice_mut(b, b_len),
+        )
+    })
+}
+
+/// Fits an HDMR expansion on the full sample.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn gsa_hdmr_fit(
+    y: *const f64,
+    y_len: usize,
+    b: *const f64,
+    b_len: usize,
+    n: u64,
+    m: u64,
+    d: u64,
+    m1: u64,
+    sweeps: u64,
+    ridge: f64,
+    losses: u32,
+    c: *mut f64,
+    c_len: usize,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| {
+        hdmr::hdmr_fit(
+            as_slice(y, y_len),
+            as_slice(b, b_len),
+            n as usize,
+            m as usize,
+            d as usize,
+            m1 as usize,
+            sweeps as usize,
+            ridge,
+            losses != 0,
+            as_slice_mut(c, c_len),
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+

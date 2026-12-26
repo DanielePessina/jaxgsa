@@ -7,8 +7,12 @@ same.
 Status: work in progress, branch `feat/rust-engine`. Ported:
 
 - Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
+- PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
+- HDMR: `hdmr_basis`, `hdmr`, `hdmr_fit` (which also brings Shapley through HDMR).
+- Morris: `morris`.
 
-Everything else is a stub that returns code 1.
+Not ported yet (stubs that return code 1): Borgonovo, eFAST, HSIC, PAWN, rank,
+optimal transport, VKOGA, `classes` and `bins`.
 
 ## Build and test
 
