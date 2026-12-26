@@ -281,3 +281,17 @@ def test_hdmr_bootstrap_uses_the_fit_dtype_for_zero_variance():
     assert np.isfinite(np.asarray(result.Sh_conf)).all()
     assert np.isfinite(np.asarray(result.ci.replicates["Sh"])).all()
 
+
+@needs_blood
+def test_verbose_blood_does_not_build_chunk_notes(monkeypatch):
+    import jaxgsa.shapley._analyze as shapley_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("chunk notes built JAX arrays for the Blood engine")
+
+    monkeypatch.setattr(shapley_module, "_chunk_notes", fail)
+    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    X, Y = _data(dtype="float32")
+    with jax.enable_x64(False):
+        result = shapley.analyze(problem, X, Y, backend="pce", engine="blood", verbose=True)
+    assert np.asarray(result.Sh).shape == (3,)

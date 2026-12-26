@@ -910,18 +910,26 @@ def analyze(
             T, K = 1, int(sh_shape[0])
         else:
             T, K = 1, 1
-        chunk_notes = _chunk_notes(
-            backend,
-            problem,
-            X,
-            Y,
-            n_runs=n_runs,
-            n_slices=T * K,
-            order=result.order,
-            backend_kwargs=backend_kwargs,
-            batch_size=batch_size,
-            slice_chunk_size=slice_chunk_size,
-        )
+        notes = [
+            f"backend: {backend}",
+            f"order: {result.order}",
+            "engine: blood",
+        ]
+        if engine != "blood":
+            notes.extend(
+                _chunk_notes(
+                    backend,
+                    problem,
+                    X,
+                    Y,
+                    n_runs=n_runs,
+                    n_slices=T * K,
+                    order=result.order,
+                    backend_kwargs=backend_kwargs,
+                    batch_size=batch_size,
+                    slice_chunk_size=slice_chunk_size,
+                )
+            )
         _verbose.analysis_summary(
             method="jaxgsa.shapley.analyze",
             problem=problem,
@@ -930,11 +938,7 @@ def analyze(
             K=K,
             invalid=result.invalid,
             timings=[("backend fit + Shapley (includes compile on the first call)", elapsed)],
-            notes=[
-                f"backend: {backend}",
-                f"order: {result.order}",
-                *(["engine: blood"] if engine == "blood" else chunk_notes),
-            ],
+            notes=notes,
             index_name="Sh",
             values=result.Sh,
             conf=result.Sh_conf,
