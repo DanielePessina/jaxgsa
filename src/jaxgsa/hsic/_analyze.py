@@ -64,6 +64,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.dispatch import AnyArray
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
@@ -94,7 +95,7 @@ from jaxgsa._core.validation import (
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.hsic._bands import hsic_sums
-from jaxgsa.hsic._blood import hsic_values
+from jaxgsa.hsic._compiled import hsic_values
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
 
@@ -1577,7 +1578,7 @@ def _may_collapse(col: np.ndarray, var: float) -> bool:
     return 2 * n_close >= n * (n - 1) // 2 - n_tied
 
 
-def _collapsed_median_labels(values: np.ndarray, blood: ModuleType | None = None) -> list[int]:
+def _collapsed_median_labels(values: np.ndarray, rust: ModuleType | None = None) -> list[int]:
     """Return the columns whose median heuristic nearly collapses.
 
     The heuristic takes the median over the non-zero pairwise squared
@@ -1592,7 +1593,7 @@ def _collapsed_median_labels(values: np.ndarray, blood: ModuleType | None = None
 
     Args:
         values: Samples, shape ``(N, C)``.
-        blood: The compiled engine that makes the same test, or ``None`` for
+        rust: The compiled engine that makes the same test, or ``None`` for
             NumPy.
 
     Returns:
@@ -1601,8 +1602,8 @@ def _collapsed_median_labels(values: np.ndarray, blood: ModuleType | None = None
     n = values.shape[0]
     if n > _COLLAPSE_CHECK_MAX_ROWS:
         values = values[:: -(-n // _COLLAPSE_CHECK_MAX_ROWS)]
-    if blood is not None:
-        return np.flatnonzero(blood.near_ties(values, _NEAR_COLLAPSE_RATIO)).tolist()
+    if rust is not None:
+        return np.flatnonzero(rust.near_ties(values, _NEAR_COLLAPSE_RATIO)).tolist()
     bad = []
     for c in range(values.shape[1]):
         col = values[:, c].astype(np.float64)
@@ -1621,7 +1622,7 @@ def _collapsed_median_labels(values: np.ndarray, blood: ModuleType | None = None
 
 
 def _warn_collapsed_median(
-    problem: Problem, X: Array, Y3: Array, stacklevel: int, blood: ModuleType | None = None
+    problem: Problem, X: Array, Y3: Array, stacklevel: int, rust: ModuleType | None = None
 ) -> None:
     """Warn when the median heuristic nearly collapses for an input or an output slice.
 
@@ -1638,7 +1639,7 @@ def _warn_collapsed_median(
         X: Input samples, shape ``(N, D)``.
         Y3: Output samples, shape ``(N, T, K)``.
         stacklevel: Stack level that points the warning at the caller's line.
-        blood: The compiled engine of the call, or ``None``.
+        rust: The compiled engine of the call, or ``None``.
 
     Warns:
         JaxgsaWarning: If an input or an output slice has a median non-zero
@@ -1647,8 +1648,8 @@ def _warn_collapsed_median(
     x_host = np.asarray(X)
     y_host = np.asarray(Y3)
     n, n_t, n_k = y_host.shape
-    parts = [f"parameter {problem.names[d]!r}" for d in _collapsed_median_labels(x_host, blood)]
-    for c in _collapsed_median_labels(y_host.reshape(n, n_t * n_k), blood):
+    parts = [f"parameter {problem.names[d]!r}" for d in _collapsed_median_labels(x_host, rust)]
+    for c in _collapsed_median_labels(y_host.reshape(n, n_t * n_k), rust):
         t, k = divmod(c, n_k)
         parts.append(f"output slice (t={t}, k={k})")
     if not parts:
@@ -1812,10 +1813,10 @@ def indices(
     )
 
 
-def _blood_indices(
+def _rust_indices(
     ctx: Context, constant_input: np.ndarray, seed: int, *, n_perms: int, bandwidth: float
 ) -> HSICIndices:
-    """Do the work of :func:`indices` in Blood, each field of shape ``(T, K, D)``.
+    """Do the work of :func:`indices` in a compiled engine, each field of shape ``(T, K, D)``.
 
     Args:
         ctx: The settled call.
@@ -1844,7 +1845,7 @@ def analyze(
     bandwidth: float = 1.0,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> HSICResult | IrregularResult:
     """Compute HSIC (Hilbert-Schmidt Independence Criterion) sensitivity indices.
 
@@ -1955,11 +1956,11 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``T``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs them in a compiled CPU kernel. It gives
-            the same ``R2``, ``T`` and ``hsic_raw`` to within rounding. It
-            draws other permutations for the same ``key``, so its p-values
-            differ by the noise of the permutation test. It works in float64
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"rust"`` runs compiled CPU kernels. They give the
+            same ``R2``, ``T`` and ``hsic_raw`` to within rounding. They draw
+            other permutations than JAX for the same ``key``, so their p-values
+            differ by the noise of the permutation test. They work in float64
             for float32 data too. A permutation that ties with the data in
             exact arithmetic always counts.
 
@@ -1972,8 +1973,8 @@ def analyze(
         without it.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``n_perms < 1``,
             ``N < 4``, ``bandwidth`` is non-positive or non-finite,
@@ -2021,7 +2022,7 @@ def analyze(
                 bandwidth > 0 and math.isfinite(bandwidth),
                 f"bandwidth must be positive and finite, got {bandwidth}",
             ),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
         ),
         min_kept=_MIN_SAMPLES,
         engine=engine,
@@ -2038,19 +2039,19 @@ def analyze(
     # still reports that, and not a missing key.
     if key is None:
         raise ValueError("key is required for the permutation test")
-    if ctx.blood is None:
+    if ctx.rust is None:
         X_host = np.asarray(X)
         constant_input = np.max(X_host, axis=0) == np.min(X_host, axis=0)
     else:
-        constant_input = Columns.of(ctx.blood, np.asarray(X)).constant
+        constant_input = Columns.of(ctx.rust, np.asarray(X)).constant
     _warn_constant_inputs(problem, constant_input)
-    _warn_collapsed_median(problem, X, ctx.Y3, _user_stacklevel(), ctx.blood)
+    _warn_collapsed_median(problem, X, ctx.Y3, _user_stacklevel(), ctx.rust)
 
     t0 = _verbose.tic()
-    if ctx.blood is None:
+    if ctx.rust is None:
         values = indices(problem, X, ctx.Y3, n_perms=n_perms, key=key, bandwidth=bandwidth)
     else:
-        values = _blood_indices(
+        values = _rust_indices(
             ctx, constant_input, cast(int, key), n_perms=n_perms, bandwidth=bandwidth
         )
     r2_all, t_all, p_all, raw_all = values
@@ -2073,6 +2074,7 @@ def analyze(
         invalid=invalid,
         bandwidth=bandwidth,
         n_perms=n_perms,
+        engine=engine,
     )
 
     if verbose:
@@ -2087,6 +2089,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
+                *([f"engine: {engine}"] if engine != "jax" else []),
                 f"n_perms: {n_perms}",
                 f"bandwidth: {bandwidth} (median-heuristic multiplier)",
             ],

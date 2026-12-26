@@ -23,6 +23,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
 from jaxgsa._core.dispatch import AnyArray
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     Context,
@@ -323,7 +324,7 @@ def _get_hdmr_static_data(D: int, order: int, n_intervals: int) -> _HDMRStaticDa
     )
 
 
-def _fit_dtype(X: Any, Y: Any, order: int, *, engine: Literal["jax", "blood"] = "jax") -> np.dtype:
+def _fit_dtype(X: Any, Y: Any, order: int, *, engine: str = "jax") -> np.dtype:
     """Return the dtype a fit of this data runs in.
 
     An order-2 fit of float32 data runs in float64 on the CPU. The pair system
@@ -336,21 +337,21 @@ def _fit_dtype(X: Any, Y: Any, order: int, *, engine: Literal["jax", "blood"] = 
     times as long and ten outputs take less time than in float32. Other
     backends keep float32: nobody has measured them, and many GPUs are slow in
     float64. A fit inside a JAX transform keeps float32 too, unless the caller
-    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`. Blood always
-    runs on the CPU with host arrays, whatever the JAX default device is, so
-    it follows the CPU rule.
+    has x64 on: see :func:`~jaxgsa._core.precision.in_float64`. A compiled
+    engine always runs on the CPU with host arrays, whatever the JAX default
+    device is, so it follows the CPU rule.
 
     Args:
         X: Input samples, shape ``(N, D)``.
         Y: Model outputs.
         order: Requested expansion order. It is clamped to ``D`` here.
-        engine: ``"jax"`` or ``"blood"``.
+        engine: Name of the engine, as in ``engine=``.
 
     Returns:
         ``float64`` for the case above, else the promoted dtype of the data.
     """
     dtype = np.dtype(jnp.result_type(X, Y))
-    on_cpu = engine == "blood" or runs_on_cpu(X, Y)
+    on_cpu = engine != "jax" or runs_on_cpu(X, Y)
     if dtype != np.float32 or min(order, X.shape[1]) < 2 or not on_cpu:
         return dtype
     if engine == "jax" and is_traced(X, Y) and not x64_enabled():
@@ -358,8 +359,8 @@ def _fit_dtype(X: Any, Y: Any, order: int, *, engine: Literal["jax", "blood"] = 
     return np.dtype(np.float64)
 
 
-def _blood_zero_variance(
-    blood: ModuleType,
+def _rust_zero_variance(
+    rust: ModuleType,
     Y: Any,
     fit_dtype: np.dtype,
     columns: Columns | None = None,
@@ -370,7 +371,7 @@ def _blood_zero_variance(
     the dtype the fit divides by, not in the dtype of the caller's data.
 
     Args:
-        blood: The compiled engine.
+        rust: The compiled engine.
         Y: Outputs, samples first.
         fit_dtype: The dtype the fit runs in.
         columns: Scan of ``Y`` already in ``fit_dtype``, or ``None``.
@@ -379,7 +380,7 @@ def _blood_zero_variance(
         Boolean mask over the flattened output slices.
     """
     if columns is None or np.dtype(Y.dtype) != np.dtype(fit_dtype):
-        columns = Columns.of(blood, Y.astype(fit_dtype))
+        columns = Columns.of(rust, Y.astype(fit_dtype))
     return columns.zero_variance(centred=True)
 
 
@@ -387,7 +388,7 @@ def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
     """Warn when the order-2 terms of a fit are solved in float32.
 
     The public entry points call this for the JAX engine only, after
-    :func:`check_blood_fit` has refused a float32 order-2 Blood fit. It is not
+    :func:`check_rust_fit` has refused a float32 order-2 fit of the Rust engine. It is not
     the fit's own call, so a bootstrap gives one warning and not one per draw.
     Irregular outputs give one per output, because each has its own fit. Under
     a JAX transform it runs once per trace. It reads dtypes and shapes only,
@@ -422,7 +423,7 @@ def warn_float32_pairs(method: str, X: Array, Y: Array, order: int) -> None:
     )
 
 
-def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals: int) -> None:
+def check_rust_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals: int) -> None:
     """Refuse a fit whose resamples the compiled kernel does not serve.
 
     Args:
@@ -443,10 +444,10 @@ def check_blood_fit(method: str, X: Array, Y: Array, *, order: int, n_intervals:
         math.prod(Y.shape[1:]),
         order=order,
         n_intervals=n_intervals,
-        dtype=_fit_dtype(X, Y, order, engine="blood"),
+        dtype=_fit_dtype(X, Y, order, engine="rust"),
     ):
         raise ValueError(
-            f"{method}: engine='blood' does not support this fit. With order=2 it "
+            f"{method}: engine='rust' does not support this fit. With order=2 it "
             "needs a fit in float64, at least as many rows as pair coefficients "
             "((n_intervals + 3)**2 per pair), and arrays that fit a quarter of the memory "
             "budget (jaxgsa.config.set_memory_budget). Use engine='jax' for the other fits."
@@ -679,7 +680,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> HDMRResult | IrregularResult:
     """Compute sensitivity indices via RS-HDMR (public entry point).
 
@@ -733,20 +734,20 @@ def analyze(
             parameters by ``ST``. Pass ``False`` for a silent run.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            code. ``"blood"`` runs the fit and the bootstrap in compiled CPU
-            kernels. The point values agree to within rounding. The two
-            engines draw different resamples for one key, so the intervals differ
-            by their sampling error. The kernels fit in float64, also for
-            float32 data, so a resample whose variance is too small for
-            float32 keeps its value. An order-2 fit needs the CPU, at least as many
-            rows as pair coefficients, and arrays that fit a quarter of the
-            memory budget. ``"blood"`` does not take ``batch_size`` or
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"rust"`` runs the fit and the bootstrap in compiled CPU
+            kernels. The point values agree to within rounding. The two engines
+            draw different random numbers, so their intervals differ by sampling
+            error. The Rust kernels fit in float64, also for float32 data, so a
+            resample whose variance is too small for float32 keeps its value.
+            An order-2 fit needs the CPU, at least as many rows as pair
+            coefficients, and arrays that fit a quarter of the memory budget.
+            The Rust engine does not take ``batch_size`` or
             ``slice_chunk_size``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``X`` or ``Y`` violates the shared shape contract, or
             ``problem`` has categorical parameters. The B-spline component
             functions need an orderable axis, which an unordered level code
@@ -799,10 +800,10 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
             positive_int("batch_size", batch_size),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or (batch_size is None and slice_chunk_size is None),
-                "engine='blood' does not support batch_size or slice_chunk_size; it fits all "
+                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
                 "rows and outputs at once",
             ),
         ),
@@ -822,12 +823,12 @@ def analyze(
     zero_stats = None
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
-    if ctx.blood is not None:
+    if ctx.rust is not None:
         # The results have one dtype. The JAX fit promotes to the same one.
         X, Y = (a.astype(jnp.result_type(X, Y, float), copy=False) for a in (X, Y))
     fit_dtype = _fit_dtype(X, Y, order, engine=engine)
-    if ctx.blood is not None:
-        zero_mask = _blood_zero_variance(ctx.blood, ctx.Y, fit_dtype, ctx.columns)
+    if ctx.rust is not None:
+        zero_mask = _rust_zero_variance(ctx.rust, ctx.Y, fit_dtype, ctx.columns)
         zero_stats = zero_mask, zero_mask.sum()
     elif ctx.policy != "skip":
         constant = ctx.constant_slices()
@@ -845,12 +846,12 @@ def analyze(
             method=ctx.method,
             zero_stats=zero_stats,
         )
-    if ctx.blood is None:
+    if ctx.rust is None:
         finite_inputs = all_finite(X)
     else:
-        check_blood_fit(ctx.method, X, Y, order=order, n_intervals=n_intervals)
-        finite_inputs = bool(Columns.of(ctx.blood, X).ok.all())
-    if ctx.blood is None:
+        check_rust_fit(ctx.method, X, Y, order=order, n_intervals=n_intervals)
+        finite_inputs = bool(Columns.of(ctx.rust, X).ok.all())
+    if ctx.rust is None:
         warn_float32_pairs(_METHOD_ALIAS.get() or "jaxgsa.hdmr", X, Y, order)
     # A constant, duplicated or linearly dependent input cannot be separated
     # from the others, and the fit splits its effect between them in any
@@ -922,7 +923,7 @@ def analyze(
     if verbose:
         elapsed = _verbose.stop(t0, result.ST)
         _, T, K = ctx.Y3.shape
-        notes = [f"order: {order}", "engine: blood"]
+        notes = [f"order: {order}", f"engine: {engine}"]
         if engine == "jax":
             b, cs = _resolved_widths(
                 problem,
@@ -1682,7 +1683,7 @@ def _analyze_hdmr_core(
         statistics transient, ``batch_size * slice_chunk_size * n_terms``.
         Both default to the whole axis when the memory budget allows it.
     """
-    problem, blood = ctx.problem, ctx.blood
+    problem, rust = ctx.problem, ctx.rust
     check_ridge = ridge > DEFAULT_RIDGE
     fit_options: dict[str, Any] = {
         "order": order,
@@ -1691,17 +1692,17 @@ def _analyze_hdmr_core(
         "ridge": ridge,
     }
     chunks = {"slice_chunk_size": slice_chunk_size, "batch_size": batch_size}
-    if blood is None:
+    if rust is None:
         core = _hdmr_core(
             problem, X, Y, **fit_options, **chunks, zero_var=zero_var, check_ridge=check_ridge
         )
     else:
-        from jaxgsa.hdmr import _blood
+        from jaxgsa.hdmr import _compiled
 
         Y_3d = Y.reshape(ctx.Y3.shape)
-        B = _blood.bases(blood, problem, X, order=order, n_intervals=n_intervals)
-        core = _blood.fit(
-            blood,
+        B = _compiled.bases(rust, problem, X, order=order, n_intervals=n_intervals)
+        core = _compiled.fit(
+            rust,
             problem,
             X,
             Y_3d,
@@ -1750,13 +1751,13 @@ def _analyze_hdmr_core(
     ci: CIInfo | None = None
     if n_bootstrap > 0:
         assert key is not None  # checked in analyze, before the fit ran
-        if blood is None:
+        if rust is None:
             draws = _bootstrap_indices(
                 problem, X, Y, key, n_bootstrap=n_bootstrap, **fit_options, **chunks
             )
         else:
-            draws = _blood.bootstrap_indices(
-                blood, key, n_bootstrap, problem, X, Y_3d, B, zero_var=zero_var, **fit_options
+            draws = _compiled.bootstrap_indices(
+                rust, key, n_bootstrap, problem, X, Y_3d, B, zero_var=zero_var, **fit_options
             )
         # Squeeze before calling interval(): it reads no shape of its own,
         # so points and draws must already be at the layout the result
@@ -1803,6 +1804,7 @@ def _analyze_hdmr_core(
         S_conf=conf["S_conf"],
         ST_conf=conf["ST_conf"],
         ci=ci,
+        engine=ctx.engine,
     )
 
 

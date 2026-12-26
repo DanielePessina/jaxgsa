@@ -350,7 +350,7 @@ class Context:
         zero_mask: The zero-variance mask of ``Y.reshape(N, -1)`` that the
             zero-variance warning read, or ``None`` when the preamble did not
             compute it for this ``Y`` (``on_invalid="skip"``, for example).
-        blood: The compiled engine if the caller asked for one. Then every
+        rust: The compiled engine if the caller asked for one. Then every
             array here is a NumPy array.
         columns: The scan of ``Y`` by that engine. It describes the rows that
             the estimator reads, except after a drop of whole units, where it
@@ -371,18 +371,23 @@ class Context:
     extra: Mapping[str, Any] = field(default_factory=dict)
     deferred_expand: Callable[[Any], Any] | None = None
     zero_mask: Any = None
-    blood: Any = None
+    rust: Any = None
     columns: Columns | None = None
     y_range: cpu.Range | None = None
 
     @property
     def xp(self) -> Any:
         """The array module of this call: ``numpy`` with a compiled engine, else ``jax.numpy``."""
-        return jnp if self.blood is None else np
+        return jnp if self.rust is None else np
+
+    @property
+    def engine(self) -> str:
+        """The name of the engine of this call, as in ``engine=``."""
+        return "jax" if self.rust is None else "rust"
 
     def scan(self) -> Columns:
         """Return the engine's scan of ``Y``. The preamble makes none under ``"skip"``."""
-        return Columns.of(self.blood, self.Y) if self.columns is None else self.columns
+        return Columns.of(self.rust, self.Y) if self.columns is None else self.columns
 
     def constant_slices(self) -> np.ndarray | None:
         """Return which output slices are constant, for a method that divides by a variance.
@@ -394,9 +399,9 @@ class Context:
 
     def interval(self, points: Mapping[str, Any], draws: Mapping[str, Any], **options: Any) -> Any:
         """Call :func:`jaxgsa._core.bootstrap.interval`, or its NumPy version for this engine."""
-        if self.blood is None:
+        if self.rust is None:
             return bootstrap.interval(points, draws, like=cpu.placed(self.Y, self.X), **options)
-        return host.interval(self.blood, points, draws, **options)
+        return host.interval(self.rust, points, draws, **options)
 
     def to_device(self, value: Any) -> Array:
         """Bring one result field to the device of the data, if the caller chose one."""
@@ -404,9 +409,9 @@ class Context:
 
     def mean_of_draws(self, draws: Any) -> Any:
         """Return the mean over the resamples, the first axis, without the NaN draws."""
-        if self.blood is None:
+        if self.rust is None:
             return bootstrap.mean_of_draws(draws)
-        return host.mean_of_draws(self.blood, draws)
+        return host.mean_of_draws(self.rust, draws)
 
     def report_dropped_draws(
         self,
@@ -540,7 +545,7 @@ def prepare(
             with it itself.
         zero_variance_outcome: Which consequence the warning reports; see
             :data:`jaxgsa._core.validation._ZERO_VARIANCE_OUTCOMES`.
-        engine: With ``"blood"``, the same steps run on NumPy arrays and
+        engine: With a compiled engine, the same steps run on NumPy arrays and
             compile nothing, and ``expand`` gets a NumPy array.
 
     Returns:
@@ -586,7 +591,7 @@ def prepare(
     warn_on_float64_downcast(method, {"Y": Y})
     if engine != "jax":
         return _prepare_on_host(
-            load_engine(engine, method),
+            load_engine(method),
             problem,
             Y,
             X=X,
@@ -715,7 +720,7 @@ def prepare(
 
 
 def _prepare_on_host(
-    blood: ModuleType,
+    rust: ModuleType,
     problem: Problem,
     Y: Any,
     *,
@@ -733,12 +738,12 @@ def _prepare_on_host(
     warn_zero_variance: bool,
     zero_variance_outcome: str,
 ) -> Context:
-    """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in Blood.
+    """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in the engine.
 
     The arguments are those of :func:`prepare`, after its first two steps.
 
     Args:
-        blood: The compiled engine.
+        rust: The compiled engine.
         problem: The problem definition.
         Y: The caller's model output.
         X: The input matrix, or ``None``.
@@ -771,7 +776,7 @@ def _prepare_on_host(
 
     def finite_rows(array: np.ndarray) -> npt.NDArray[np.bool_]:
         nonlocal columns
-        found = Columns.of(blood, array)
+        found = Columns.of(rust, array)
         if array is Y:
             columns = found
         return found.ok
@@ -798,7 +803,7 @@ def _prepare_on_host(
 
     zero_mask = None
     if policy != "skip":
-        columns = Columns.of(blood, kept) if columns is None else columns
+        columns = Columns.of(rust, kept) if columns is None else columns
         if warn_zero_variance:
             zero_mask = columns.zero_variance()
             _warn_zero_variance_slices(
@@ -822,7 +827,7 @@ def _prepare_on_host(
         invalid=invalid,
         policy=policy,
         zero_mask=zero_mask,
-        blood=blood,
+        rust=rust,
         columns=columns if Y is kept else None,
     )
 

@@ -1,0 +1,2 @@
+# Copies of texts by others, which stay as they are.
+wasm/Rust-* -text -whitespace linguist-generated

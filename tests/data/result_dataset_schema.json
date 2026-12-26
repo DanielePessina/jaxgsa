@@ -4,6 +4,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -38,6 +39,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -70,6 +72,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -191,6 +194,7 @@
   "efast@multi": {
     "attrs": [
       "M",
+      "engine",
       "jaxgsa_version",
       "method",
       "omega_0"
@@ -216,6 +220,7 @@
   "efast@scalar": {
     "attrs": [
       "M",
+      "engine",
       "jaxgsa_version",
       "method",
       "omega_0"
@@ -239,6 +244,7 @@
   "efast@series": {
     "attrs": [
       "M",
+      "engine",
       "jaxgsa_version",
       "method",
       "omega_0"
@@ -265,6 +271,7 @@
   },
   "hdmr@multi": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -308,6 +315,7 @@
   },
   "hdmr@scalar": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -349,6 +357,7 @@
   },
   "hdmr@series": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -395,6 +404,7 @@
   "hsic@multi": {
     "attrs": [
       "bandwidth",
+      "engine",
       "jaxgsa_version",
       "method",
       "n_perms"
@@ -424,6 +434,7 @@
   "hsic@scalar": {
     "attrs": [
       "bandwidth",
+      "engine",
       "jaxgsa_version",
       "method",
       "n_perms"
@@ -451,6 +462,7 @@
   "hsic@series": {
     "attrs": [
       "bandwidth",
+      "engine",
       "jaxgsa_version",
       "method",
       "n_perms"
@@ -562,6 +574,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "space"
@@ -603,6 +616,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "space"
@@ -642,6 +656,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "space"
@@ -685,6 +700,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "ot_mode"
@@ -736,6 +752,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "ot_mode"
@@ -785,6 +802,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "ot_mode"
@@ -838,6 +856,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "ot_mode"
@@ -883,6 +902,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method",
       "ot_mode"
@@ -930,6 +950,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -960,6 +981,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -988,6 +1010,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -1017,6 +1040,7 @@
   },
   "pce@multi": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -1054,6 +1078,7 @@
   },
   "pce@scalar": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -1089,6 +1114,7 @@
   },
   "pce@series": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method",
       "order",
@@ -1131,6 +1157,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -1159,6 +1186,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -1185,6 +1213,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -1213,6 +1242,7 @@
   "shapley@multi": {
     "attrs": [
       "backend",
+      "engine",
       "include_correlative",
       "jaxgsa_version",
       "method",
@@ -1243,6 +1273,7 @@
   "shapley@scalar": {
     "attrs": [
       "backend",
+      "engine",
       "include_correlative",
       "jaxgsa_version",
       "method",
@@ -1271,6 +1302,7 @@
   "shapley@series": {
     "attrs": [
       "backend",
+      "engine",
       "include_correlative",
       "jaxgsa_version",
       "method",
@@ -1305,6 +1337,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "estimator",
       "jaxgsa_version",
       "method"
@@ -1352,6 +1385,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "estimator",
       "jaxgsa_version",
       "method"
@@ -1397,6 +1431,7 @@
       "ci_level",
       "ci_method",
       "ci_n_bootstrap",
+      "engine",
       "estimator",
       "jaxgsa_version",
       "method"
@@ -1444,6 +1479,7 @@
   "vkoga@multi": {
     "attrs": [
       "dependence",
+      "engine",
       "gamma",
       "jaxgsa_version",
       "method",
@@ -1485,6 +1521,7 @@
   "vkoga@scalar": {
     "attrs": [
       "dependence",
+      "engine",
       "gamma",
       "jaxgsa_version",
       "method",
@@ -1524,6 +1561,7 @@
   "vkoga@series": {
     "attrs": [
       "dependence",
+      "engine",
       "gamma",
       "jaxgsa_version",
       "method",

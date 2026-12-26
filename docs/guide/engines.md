@@ -1,7 +1,7 @@
 # Compiled engine (experimental)
 
 jaxgsa runs its kernels in JAX. Twelve methods can also use compiled CPU kernels,
-written in [Blood](https://github.com/anomalyco/blood). You change one keyword.
+written in Rust. You change one keyword.
 The data, the checks and the result object stay the same.
 
 The engine is experimental: the keyword and its options can still change.
@@ -13,12 +13,18 @@ need no compiler.
 
 | Platform | Needs |
 |---|---|
-| macOS on Apple silicon | macOS 15 |
+| macOS on Apple silicon | macOS 11 |
 | Linux on x86-64 | glibc 2.27, and a processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 | Linux on arm64 | glibc 2.27, and Armv8.2 with dot product (not a Raspberry Pi 4) |
+| Windows on x86-64 | A processor with AVX2 (Intel Haswell, AMD Zen or newer) |
 
-On other systems, such as Windows, and after an installation from source,
-jaxgsa has no compiled engine. Everything else works the same there.
+On other systems, and after an installation from source,
+jaxgsa comes without a compiled engine. Everything else works the same there.
+In a source checkout with Rust installed, you can build the engine:
+
+```bash
+uv run --script engines/rust/build.py
+```
 
 ## Use
 
@@ -29,12 +35,12 @@ from jaxgsa.benchmarks.ishigami import PROBLEM, evaluate
 X = jaxgsa.sampling.monte_carlo(PROBLEM, 2000, seed=0)
 Y = evaluate(X)
 result = jaxgsa.borgonovo.analyze(
-    PROBLEM, X, Y, n_bootstrap=100, key=0, engine="blood", verbose=False
+    PROBLEM, X, Y, n_bootstrap=100, key=0, engine="rust", verbose=False
 )
 ```
 
 `engine="jax"` is the default. If this installation has no compiled engine, or
-the engine does not load on this computer, `engine="blood"` raises an
+the engine does not load on this computer, `engine="rust"` raises an
 `ImportError` that says so. It never changes to JAX by itself. `import jaxgsa`
 loads the engine if it can, which takes a few milliseconds. If it cannot, the
 import still works and gives no message.
@@ -44,11 +50,16 @@ import still works and gives no message.
 A compiled kernel does not check for Ctrl-C while it runs. Ctrl-C takes effect
 when the running kernel ends, and one kernel can take up to the full run time.
 
-`BLOOD_THREADS` limits the number of threads the engine uses. Set it to a whole
-number from 1 to 4096 in the environment before you start Python, for example
-`BLOOD_THREADS=4 python script.py`. The engine reads the process's starting
-environment, so setting it in Python or after the process starts does not
-change the threads. Without it, the engine uses the available CPUs.
+`RAYON_NUM_THREADS` limits the number of threads of the engine. Set it to
+a whole number from 1 on before you start Python, for example
+`RAYON_NUM_THREADS=4 python script.py`. You can also set it in Python, before
+the first call with `engine="rust"`. A later change has no effect. Without it,
+the engine uses the available CPUs. On macOS, Apple's linear algebra library
+can start more threads. `VECLIB_MAXIMUM_THREADS=1` limits those.
+
+A process that was forked after its parent used the engine cannot use it, and
+raises a `RuntimeError`. With `multiprocessing`, start the processes with the
+`"spawn"` method.
 
 ## What the engine runs
 
@@ -87,7 +98,7 @@ exceptions. `optimal_transport` in the modes `"multivariate"` and
 `"trajectory"` solves by iteration: both solvers stop at `tol`, so converged
 indices agree to about `tol`, and the engine can converge where the JAX solver
 reaches `max_iter`. `vkoga` indices differed by between 2e-5 and 1e-4 in the
-cases measured. With float32 data, `vkoga` can differ more, because the Blood
+cases measured. With float32 data, `vkoga` can differ more, because the Rust
 engine fits in float64 and the JAX engine fits in float32: at `gamma=0.2` one
 index was 0.304 against 0.356.
 
@@ -102,7 +113,7 @@ also for float32 data.
 
 ### Known limit: VKOGA predictions inside `jit` and `grad`
 
-After a fit of float32 data with `engine="blood"`, `result.predict` works in
+After a fit of float32 data with `engine="rust"`, `result.predict` works in
 float64 and returns float32. Inside `jax.jit` or `jax.grad` it works in float32.
 With a small `gamma`, given or chosen by cross-validation, it can then be much
 worse than `result.rmse` says. In one test at `gamma=0.05` its error was 7.1,

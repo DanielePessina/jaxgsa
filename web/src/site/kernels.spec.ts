@@ -1,10 +1,10 @@
-/** Both engines against the Python package, where a wrong rule for the ridge or for the output shows. */
+/** Both engines, where a wrong rule for the ridge or for the output shows. Most answers come from the Python package. */
 
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { initBlood } from "../../../engines/blood/web/src/index";
-import { bloodKernels } from "./bloodKernels";
+import { initRust } from "../../../engines/rust/web/src/index";
 import { initJax, jaxKernels } from "./jaxKernels";
+import { rustKernels } from "./rustKernels";
 
 interface SharedFixture {
   inputs: { given_range: { x: number[][]; ys: { base: number[] } } };
@@ -37,10 +37,10 @@ const y = Float64Array.from(raw.y);
 
 beforeAll(async () => {
   await initJax();
-  await initBlood(readFileSync(new URL("../../../engines/blood/web/wasm/jaxgsa_blood.wasm", import.meta.url)));
+  await initRust(readFileSync(new URL("../../../engines/rust/web/wasm/jaxgsa_rust.wasm", import.meta.url)));
 });
 
-describe.each([["JAX", jaxKernels], ["Blood", bloodKernels]] as const)("%s", (_, kernels) => {
+describe.each([["JAX", jaxKernels], ["Rust", rustKernels]] as const)("%s", (_, kernels) => {
   it.each(raw.cases)("gives the PCE indices of Python when the values fill 30% of each range, order $order", (want) => {
     const [got] = kernels.surrogate(problem, x, [y], want.order);
 
@@ -142,6 +142,33 @@ describe.each([["JAX", jaxKernels], ["Blood", bloodKernels]] as const)("%s", (_,
     for (const key of ["delta", "S1"] as const) {
       for (const end of ["low", "high"] as const) expect([...intervals[key][end]]).toEqual([0, 0, 0]);
     }
+  });
+
+  it("keeps the Morris measures of an input beside another with very large effects", () => {
+    // Four paths. The first step moves b, with the effects 1, 2, 3 and 5. The second moves a.
+    const paths = [1, 2, 3, 5];
+
+    const design = {
+      samples: new Float64Array(24), nParams: 2, nTrajectories: 4, nLevels: 4, nExpanded: 12,
+      expandedToUnique: Int32Array.from({ length: 12 }, (_, i) => i),
+      eeIdxAfter: Int32Array.from(paths.flatMap((_, t) => [3 * t + 2, 3 * t + 1])),
+      eeIdxBefore: Int32Array.from(paths.flatMap((_, t) => [3 * t + 1, 3 * t])),
+      eeDelta: new Float64Array(8).fill(1),
+    };
+
+    const outputs = (a: number) => Float64Array.from(paths.flatMap((b, t) => [0, b, b + a * (t + 1)]));
+    const { mu, mu_star, sigma } = kernels.morris(design, outputs(1e200));
+    const close = (got: number, want: number) => expect(got / want).toBeCloseTo(1, 9);
+    close(mu[0], 2.5e200);
+    close(sigma[0], 1.2909944487358056e200);
+    close(mu[1], 2.75);
+    close(mu_star[1], 2.75);
+    close(sigma[1], 1.707825127659933);
+
+    const draws = (a: number) => kernels.intervals.morris(design, outputs(a), { resamples: 200, seed: 0 }).conf.sigma;
+    const [got, usual] = [draws(1e200), draws(1)];
+    close(got.high[1], usual.high[1]);
+    close(got.high[0] / 1e200, usual.high[0]);
   });
 
   it("refuses an output with few values in Borgonovo", () => {

@@ -8,14 +8,14 @@
 
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { initBlood } from "../../../engines/blood/web/src/index";
+import { initRust } from "../../../engines/rust/web/src/index";
 import type { EfastDesign } from "@/jaxgsa/efast/sample";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
-import { bloodKernels } from "./bloodKernels";
 import { initJax, jaxKernels } from "./jaxKernels";
 import type { Kernels } from "./kernels";
+import { rustKernels } from "./rustKernels";
 
 type NumberText = number | "NaN" | "Infinity" | "-Infinity";
 
@@ -230,16 +230,16 @@ async function loadJaxEngine(): Promise<Kernels> {
   return jaxKernels;
 }
 
-async function loadBloodEngine(): Promise<Kernels> {
-  await initBlood(readFileSync(new URL("../../../engines/blood/web/wasm/jaxgsa_blood.wasm", import.meta.url)));
+async function loadRustEngine(): Promise<Kernels> {
+  await initRust(readFileSync(new URL("../../../engines/rust/web/wasm/jaxgsa_rust.wasm", import.meta.url)));
 
-  return bloodKernels;
+  return rustKernels;
 }
 
 /** Add an engine here. */
 const ENGINES: [string, () => Promise<Kernels>][] = [
   ["JAX", loadJaxEngine],
-  ["Blood", loadBloodEngine],
+  ["Rust", loadRustEngine],
 ];
 
 /** Run one method on one input and one or more outputs. */

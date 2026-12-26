@@ -1,9 +1,9 @@
-"""The steps around the kernels of a compiled engine, without JAX.
+"""The steps around the kernels of the compiled engine, without JAX.
 
-A call with ``engine="blood"`` compiles nothing in JAX: NumPy arrays go in, the
-loops over samples, outputs and resamples run in Blood, and only the result holds
-JAX arrays. This module is the Python side of the steps that all methods share. The
-JAX engine does not use it.
+A call with ``engine="rust"`` compiles nothing in JAX: NumPy arrays go in, the loops
+over samples, outputs and resamples run in that engine, and only the result holds JAX
+arrays. Arguments named ``rust`` take the module of the engine. This module is the
+Python side of the steps that all methods share. The JAX engine does not use it.
 
 :class:`Columns` answers what the shared checks ask about an array.
 :func:`kernel_outputs` and :func:`scaled_outputs` prepare the outputs for a kernel.
@@ -81,9 +81,9 @@ class Columns:
     largest: np.ndarray
 
     @classmethod
-    def of(cls, blood: ModuleType, a: Any) -> Columns:
+    def of(cls, rust: ModuleType, a: Any) -> Columns:
         """Scan ``a``, samples first, with its other axes flattened."""
-        ok, (low, high, rounded, variance, nans, largest) = blood.scan(a.reshape(a.shape[0], -1))
+        ok, (low, high, rounded, variance, nans, largest) = rust.scan(a.reshape(a.shape[0], -1))
         low, high = (np.where(nans > 0, np.nan, v) for v in (low, high))
         return cls(ok, low, high, rounded, variance, largest)
 
@@ -137,7 +137,7 @@ def kernel_outputs(Y: np.ndarray, method: str) -> np.ndarray:
         Y = Y.astype(jnp.result_type(Y, float))
     if Y.dtype not in (np.float32, np.float64):
         raise ValueError(
-            f"{method}: engine='blood' needs float32 or float64 outputs, got {Y.dtype}"
+            f"{method}: engine='rust' needs float32 or float64 outputs, got {Y.dtype}"
         )
     return Y
 
@@ -162,12 +162,12 @@ def scaled_outputs(
     return values if (scale == 1).all() else values * scale.astype(values.dtype)
 
 
-class _BloodSeed(int):
-    """A 64-bit seed that Blood has already split from a key."""
+class _RustSeed(int):
+    """A 64-bit seed that a compiled engine has already split from a key."""
 
 
 def resolve_key(key: object, method: str, engine: str) -> Any:
-    """Return what an engine draws from: a JAX key, or the seed of Blood's stream.
+    """Return what an engine draws from: a JAX key, or the seed of a compiled engine.
 
     ``k`` and ``jax.random.key(k)`` give the same seed.
 
@@ -181,10 +181,10 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
         OverflowError: If an integer key is outside the signed 64-bit range,
             as :func:`jax.random.key`.
     """
-    if isinstance(key, _BloodSeed):
+    if isinstance(key, _RustSeed):
         return int(key)
     if (
-        engine == "blood"
+        engine == "rust"
         and isinstance(key, int | np.integer)
         and not isinstance(key, bool | np.bool_)
     ):
@@ -194,7 +194,7 @@ def resolve_key(key: object, method: str, engine: str) -> Any:
         bits = 64 if x64_enabled() else 32
         return value & (2**bits - 1)
     checked = as_key(key, method)
-    if engine != "blood" or checked is None:
+    if engine != "rust" or checked is None:
         return checked
     if jnp.issubdtype(checked.dtype, jax.dtypes.prng_key):
         checked = jax.random.key_data(checked)
@@ -212,7 +212,7 @@ def on_sample(kernel: Callable[[np.ndarray], Any], n: int) -> Any:
 
 
 def over_resamples(
-    blood: ModuleType,
+    rust: ModuleType,
     seed: int,
     count: int,
     n: int,
@@ -227,7 +227,7 @@ def over_resamples(
     result does not depend on the block size.
 
     Args:
-        blood: The engine.
+        rust: The engine.
         seed: Seed of the draws.
         count: Number of resamples.
         n: Number of rows of the sample.
@@ -242,9 +242,7 @@ def over_resamples(
     block = int(max(1, min(count, get_memory_budget() / 4 / (4 * n))))
     parts = [
         kernel(
-            blood.draw_rows(
-                seed, min(block, count - at), n, first=at, keep=keep, shuffled=shuffled
-            )
+            rust.draw_rows(seed, min(block, count - at), n, first=at, keep=keep, shuffled=shuffled)
         )
         for at in range(0, count, block)
     ]
@@ -256,7 +254,7 @@ def over_resamples(
 
 
 def interval(
-    blood: ModuleType,
+    rust: ModuleType,
     points: Mapping[str, np.ndarray],
     draws: Mapping[str, np.ndarray],
     *,
@@ -269,7 +267,7 @@ def interval(
     conf = {}
     for name, point in points.items():
         flat = draws[name].reshape(n_bootstrap, -1)
-        ends, _, _ = blood.intervals(flat, level=level, normal=method == "gaussian")
+        ends, _, _ = rust.intervals(flat, level=level, normal=method == "gaussian")
         ends = ends.reshape(2, *point.shape)
         if method == "gaussian":
             half = ends[0] * ends.dtype.type(ndtri(1 - (1 - level) / 2))
@@ -279,7 +277,7 @@ def interval(
     return conf, CIInfo(level=level, method=method, n_bootstrap=n_bootstrap, replicates=kept)
 
 
-def mean_of_draws(blood: ModuleType, draws: np.ndarray) -> np.ndarray:
+def mean_of_draws(rust: ModuleType, draws: np.ndarray) -> np.ndarray:
     """Return the mean over the resamples, the first axis, without the NaN draws."""
     flat = draws.reshape(draws.shape[0], -1)
-    return blood.intervals(flat, level=0.5, normal=True)[1].reshape(draws.shape[1:])
+    return rust.intervals(flat, level=0.5, normal=True)[1].reshape(draws.shape[1:])

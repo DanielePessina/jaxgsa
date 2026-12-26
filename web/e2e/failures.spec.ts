@@ -44,7 +44,7 @@ test("failures: one method fails, and the others finish with their intervals", a
   }
 });
 
-for (const engine of ["JAX", "Blood"]) {
+for (const engine of ["JAX", "Rust"]) {
   test(`failures: ${engine}: one output fails, and the other keeps its result and intervals`, async ({ studio, page }) => {
     await sabotage(studio, "pce", "loses Purity (%)");
     await page.getByRole("radio", { name: engine }).click();

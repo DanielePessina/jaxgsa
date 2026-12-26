@@ -60,6 +60,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import draw_order, draw_width, shuffle_keys
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
@@ -93,7 +94,7 @@ from jaxgsa._core.validation import (
     _zero_variance_mask,
 )
 from jaxgsa.problem import Problem
-from jaxgsa.rank import _blood
+from jaxgsa.rank import _compiled
 from jaxgsa.rank._result import RankResult
 
 # Keyword-only parameters the irregular engine forwards unchanged to the
@@ -521,9 +522,9 @@ def _subsample_draws(
     n = int(X.shape[0])
     m = _subsample_size(n)
     scale = (m / (n - m)) ** 0.5
-    if ctx.blood is not None:
+    if ctx.rust is not None:
         stacked = over_resamples(
-            ctx.blood, key, n_resamples, n, _blood.kernel(ctx), keep=m, shuffled=True
+            ctx.rust, key, n_resamples, n, _compiled.kernel(ctx), keep=m, shuffled=True
         )
     else:
         assert full is not None
@@ -647,7 +648,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> RankResult | IrregularResult:
     """Compute first-order Sobol' indices from a given sample by rank statistics.
 
@@ -726,12 +727,12 @@ def analyze(
             field is the hull of the plain and the bias-corrected
             intervals. A draw is NaN when its subsample had a constant
             output, so use ``np.nanpercentile`` on them.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs compiled CPU kernels. The estimates
-            agree to within rounding. Each engine has its own random numbers, so the intervals
-            differ by their sampling error. ``"blood"`` has no slice
-            chunks, so it refuses ``slice_chunk_size``. It works in float64 for
-            float32 data too.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"rust"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. The two engines draw different random
+            numbers, so their intervals differ by sampling error. The Rust
+            engine has no slice chunks, so it refuses ``slice_chunk_size``. It
+            works in float64 for float32 data too.
 
     Returns:
         A :class:`RankResult` with ``S1`` shaped ``(D,)``, ``(K, D)``, or
@@ -740,8 +741,8 @@ def analyze(
         ``invalid``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If the problem has categorical parameters, X is not 2-D,
             its column count does not match the problem, X and Y have differing
             row counts, ``conf_level`` is not in ``(0, 1)``, ``on_invalid`` is
@@ -784,10 +785,10 @@ def analyze(
         checks=(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or slice_chunk_size is None,
-                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
             ),
         ),
         min_kept=_MIN_KEPT,
@@ -825,11 +826,11 @@ def analyze(
     n, T, K = Y_3d.shape
     width = _slice_width(n, T * K, Y_3d.dtype, slice_chunk_size)
     t0 = _verbose.tic()
-    full = _full_order(X) if ctx.blood is None and n_bootstrap > 0 else None
-    if ctx.blood is None:
+    full = _full_order(X) if ctx.rust is None and n_bootstrap > 0 else None
+    if ctx.rust is None:
         s1_3d = cpu.readable(_rank_core(X, Y_3d, width, full))
     else:
-        s1_3d = on_sample(_blood.kernel(ctx), n)
+        s1_3d = on_sample(_compiled.kernel(ctx), n)
 
     s1_conf: Array | None = None
     ci: CIInfo | None = None
@@ -868,6 +869,7 @@ def analyze(
         problem=problem,
         invalid=invalid,
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -882,7 +884,7 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
-            notes=["engine: blood" if engine == "blood" else chunks],
+            notes=[f"engine: {engine}" if engine != "jax" else chunks],
             index_name="S1",
             values=result.S1,
             conf=result.S1_conf,

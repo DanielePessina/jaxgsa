@@ -52,7 +52,7 @@ describe("inputColour", () => {
     expect(inputColour("jax", 6, 5, false)).toBe("var(--hue-6)");
     expect(inputColour("jax", 7, 5, false)).toBe("var(--unselected)");
     expect(inputColour("jax", 7, 5, true)).toBe("var(--selected)");
-    expect(inputColour("blood", 3, 0, true)).toBe("var(--selected)");
-    expect(inputColour("blood", 3, 0, false)).toBe("var(--unselected)");
+    expect(inputColour("rust", 3, 0, true)).toBe("var(--selected)");
+    expect(inputColour("rust", 3, 0, false)).toBe("var(--unselected)");
   });
 });

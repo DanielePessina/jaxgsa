@@ -7,7 +7,7 @@ export class EngineStartError extends Error {
   readonly webAssembly: boolean;
 
   constructor(engine: EngineKey, reason: string, webAssembly: boolean) {
-    super(engine === "blood" ? "The Blood engine could not start in this browser." : "The engine could not start in this browser.");
+    super(engine === "rust" ? "The Rust engine could not start in this browser." : "The engine could not start in this browser.");
     this.name = "EngineStartError";
     this.engine = engine;
     this.reason = reason;

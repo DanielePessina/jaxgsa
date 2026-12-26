@@ -73,6 +73,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
@@ -105,7 +106,7 @@ from jaxgsa._core.validation import (
     _zero_variance_mask,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.borgonovo import _blood, _host
+from jaxgsa.borgonovo import _compiled, _host
 from jaxgsa.borgonovo._result import BorgonovoResult
 from jaxgsa.problem import Problem, _categorical_dims
 
@@ -1068,7 +1069,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> BorgonovoResult | IrregularResult:
     """Compute Borgonovo delta and given-data first-order Sobol indices.
 
@@ -1192,11 +1193,11 @@ def analyze(
             The check runs before the KDE, so a failed model run is named
             for what it is instead of surfacing later as a bandwidth
             complaint. See :mod:`jaxgsa._core.invalid`.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernel. ``"blood"`` runs compiled CPU kernels. The estimates agree to
-            within rounding. Each engine has its own random numbers, so the intervals
-            differ by their sampling error. ``"blood"`` does not take
-            ``slice_chunk_size``.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernel. ``"rust"`` runs compiled CPU kernels. The estimates
+            agree to within rounding. The two engines draw different random
+            numbers, so their intervals differ by sampling error. The Rust
+            engine does not take ``slice_chunk_size``.
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``delta``. Pass ``False`` for a silent run.
@@ -1273,8 +1274,8 @@ def analyze(
             the note above. It is raised again when the returned delta
             leaves ``[0, 1]`` by more than 0.05, which means the
             computation failed rather than returned an estimate.
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
 
     Warns:
         JaxgsaWarning: On any of four conditions. An output slice has zero
@@ -1323,10 +1324,10 @@ def analyze(
                 f"degenerate_tol must be in [0, 1), got {degenerate_tol}",
             ),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or slice_chunk_size is None,
-                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
             ),
             require(
                 not (bias_correct and n_bootstrap == 0),
@@ -1408,10 +1409,10 @@ def analyze(
         # key is required by then, checked in the checks= above (fires
         # before prepare() has done any work).
         assert key is not None
-        if ctx.blood is None:
+        if ctx.rust is None:
             boot = draw_row_matrix(key, n_bootstrap, N)
         else:
-            boot = ctx.blood.draw_rows(key, n_bootstrap, N)
+            boot = ctx.rust.draw_rows(key, n_bootstrap, N)
         all_idx = cpu.concatenate([identity, cpu.readable(boot)])
     else:
         all_idx = identity
@@ -1422,14 +1423,14 @@ def analyze(
     # the memory budget. A block is a set of whole replicates, so blocking
     # changes no value.
     plan = plan_partition(
-        problem, X, all_idx, M, dims_levels, method="jaxgsa.borgonovo.analyze", blood=ctx.blood
+        problem, X, all_idx, M, dims_levels, method="jaxgsa.borgonovo.analyze", rust=ctx.rust
     )
     # Shapes of the first block's groups, kept for the verbose summary. The
     # tensors themselves are freed before the next block is built.
     group_shapes: list[tuple[jax.ShapeDtypeStruct, ...]] = []
     run_kernel: Callable[..., Any] = _run_delta_kernel
-    if ctx.blood is not None:
-        run_kernel = partial(_blood.run_delta_kernel, ctx=ctx)
+    if ctx.rust is not None:
+        run_kernel = partial(_compiled.run_delta_kernel, ctx=ctx)
     col_order = plan.col_order
     settings: dict[str, Any] = {
         "grid_size": grid_size,
@@ -1439,7 +1440,7 @@ def analyze(
         "slice_chunk_size": slice_chunk_size,
     }
     on_host = None
-    if ctx.blood is None:
+    if ctx.rust is None:
         on_host = _run_on_host(X, Y_cols, all_idx, M, dims_levels, **settings)
     if on_host is not None:
         d_all, s1_all, degen_all, floored_cols = on_host
@@ -1572,14 +1573,15 @@ def analyze(
         problem=problem,
         invalid=invalid,
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.delta)
         # Same resolver the kernel loop ran, on the same layout: cheap
         # arithmetic, reported rather than re-derived by hand.
-        if engine == "blood":
-            first_note = "engine: blood"
+        if engine != "jax":
+            first_note = f"engine: {engine}"
         else:
             if on_host is None:
                 cs, _ = _resolve_slice_chunks(group_shapes, Y_cols, grid_size, slice_chunk_size)
