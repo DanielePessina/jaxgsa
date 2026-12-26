@@ -1,13 +1,13 @@
-"""Check the files of a jaxgsa wheel with compiled engines, and print their sizes.
+"""Check the files of the compiled engine in a jaxgsa wheel, and print their sizes.
 
-Usage: ``python engines/rust/check_wheel.py FOLDER TAG [ENGINE ...]``. ``FOLDER`` holds one wheel,
-``TAG`` is its platform tag and the engines are those that it must contain, for example
-``dist macosx_15_0_arm64 blood rust``. The pure wheel has the tag ``any`` and no engine. Needs the
-standard library only, and Rust for a wheel with the Rust engine: ``Cargo.lock`` decides which
-licences that wheel must have.
+Usage: ``python engines/rust/check_wheel.py FOLDER TAG``. ``FOLDER`` holds one wheel and ``TAG`` is
+its platform tag, for example ``macosx_11_0_arm64``. The pure wheel has the tag ``any`` and must
+have no engine. Needs the standard library only, and Rust for a wheel with the engine:
+``Cargo.lock`` decides which licences that wheel must have.
 """
 
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -15,14 +15,12 @@ from pathlib import Path
 import notices
 
 PACKAGE = "jaxgsa/_engines/"
-ENGINES = ("blood", "rust")
-# The libraries by the first part of the tag. ``{}`` is the name of the engine.
+# The libraries by the first part of the tag.
 LIBRARIES = {
-    "macosx": {"libjaxgsa_{}.dylib"},
-    "manylinux": {"libjaxgsa_{}.so", "libscipy_openblas.so"},
-    "win": {"jaxgsa_{}.dll", "scipy_openblas.dll"},
+    "macosx": {"libjaxgsa_rust.dylib"},
+    "manylinux": {"libjaxgsa_rust.so", "libscipy_openblas.so"},
+    "win": {"jaxgsa_rust.dll", "scipy_openblas.dll"},
 }
-BLOOD_LICENCES = {"Blood-LICENSE", "Blood-THIRD-PARTY-NOTICES.md", "Blood-UNICODE-LICENSE.txt"}
 # The licences of what comes with the libraries of a system.
 MORE_LICENCES = {
     "macosx": set(),
@@ -57,28 +55,27 @@ def rust_target(tag: str) -> str:
 
 
 def linked_crates(tag: str) -> list[notices.Crate]:
-    """Return the crates in the Rust engine for a platform tag.
+    """Return the crates in the engine for a platform tag, or none for the pure wheel.
 
     Args:
         tag: Platform tag of a wheel.
     """
-    return notices.linked_crates(rust_target(tag))
+    return [] if tag == "any" else notices.linked_crates(rust_target(tag))
 
 
-def expected_files(tag: str, engines: list[str], crates: list[notices.Crate]) -> set[str]:
+def expected_files(tag: str, crates: list[notices.Crate]) -> set[str]:
     """Return every file that the wheel must have below ``jaxgsa/_engines``.
 
     Args:
         tag: Platform tag of the wheel.
-        engines: Engines that the wheel must contain.
-        crates: The crates in the Rust engine.
+        crates: The crates in the engine.
     """
-    licences = {"blood": BLOOD_LICENCES, "rust": notices.notice_files(crates)}
-    files = {"__init__.py", "_adapters.py", "_loader.py", *(f"{e}/__init__.py" for e in ENGINES)}
-    for engine in engines:
+    files = {"__init__.py", "_adapters.py", "_loader.py", "rust/__init__.py"}
+    if tag != "any":
         system = tag.split("_")[0]
-        files |= {f"{engine}/{name.format(engine)}" for name in LIBRARIES[system]}
-        files |= {f"{engine}/licenses/{name}" for name in licences[engine] | MORE_LICENCES[system]}
+        licences = notices.notice_files(crates) | MORE_LICENCES[system]
+        files |= {f"rust/{name}" for name in LIBRARIES[system]}
+        files |= {f"rust/licenses/{name}" for name in licences}
     return {PACKAGE + name for name in files}
 
 
@@ -86,6 +83,18 @@ def needed_glibc(library: bytes) -> tuple[int, ...]:
     """Return the newest version of glibc that a Linux library asks for."""
     versions = re.findall(rb"GLIBC_(\d+(?:\.\d+)+)\0", library)
     return max((tuple(map(int, version.split(b"."))) for version in versions), default=())
+
+
+def needed_macos(library: bytes) -> tuple[int, int]:
+    """Return the oldest macOS that a Mach-O library says it runs on."""
+    at = 32  # the commands of the file start after its header
+    for _ in range(int.from_bytes(library[16:20], "little")):
+        command, size = struct.unpack_from("<II", library, at)
+        if command == 0x32:  # LC_BUILD_VERSION: command, size, platform, oldest system
+            version = int.from_bytes(library[at + 12 : at + 16], "little")
+            return version >> 16, version >> 8 & 0xFF
+        at += size
+    raise ValueError("the library does not say which macOS it needs")
 
 
 def processor(library: bytes) -> int:
@@ -119,14 +128,13 @@ def check_crates(names: list[str], crates: list[notices.Crate]) -> None:
             )
 
 
-def check(path: Path, tag: str, engines: list[str], crates: list[notices.Crate]) -> None:
-    """Raise an error unless a wheel has exactly these engines.
+def check(path: Path, tag: str, crates: list[notices.Crate]) -> None:
+    """Raise an error unless a wheel has exactly the files of the engine for its tag.
 
     Args:
         path: The wheel.
         tag: Platform tag that the wheel must have.
-        engines: Engines that the wheel must contain.
-        crates: The crates in the Rust engine.
+        crates: The crates in the engine.
 
     Raises:
         ValueError: If a file is missing, empty or unexpected, or if a library needs a newer
@@ -140,12 +148,12 @@ def check(path: Path, tag: str, engines: list[str], crates: list[notices.Crate])
         settings = wheel.read(metadata).decode().splitlines()
         names = [entry.filename for entry in entries]
         libraries = {n: wheel.read(n) for n in names if n.endswith((".so", ".dylib", ".dll"))}
-    for line in (f"Tag: py3-none-{tag}", f"Root-Is-Purelib: {str(not engines).lower()}"):
+    for line in (f"Tag: py3-none-{tag}", f"Root-Is-Purelib: {str(tag == 'any').lower()}"):
         if line not in settings:
             raise ValueError(f"no line {line!r} in {settings}")
 
     check_crates(names, crates)
-    wanted = expected_files(tag, engines, crates)
+    wanted = expected_files(tag, crates)
     if sorted(names) != sorted(wanted):
         missing, more = sorted(wanted - set(names)), sorted(set(names) - wanted)
         raise ValueError(f"missing: {missing}, unexpected: {more}, or a file is there twice")
@@ -158,19 +166,20 @@ def check(path: Path, tag: str, engines: list[str], crates: list[notices.Crate])
         for name, library in libraries.items():
             if (needed := needed_glibc(library)) > tuple(map(int, glibc.groups())):
                 raise ValueError(f"{name} needs glibc {needed}, which is newer than {tag}")
+    if macos := re.match(r"macosx_(\d+)_(\d+)_", tag):
+        for name, library in libraries.items():
+            if (needed := needed_macos(library)) > tuple(map(int, macos.groups())):
+                raise ValueError(f"{name} needs macOS {needed}, which is newer than {tag}")
 
     print(f"{path.name}: {path.stat().st_size:,} bytes")
     print(f"{'bytes':>12} {'in the wheel':>12}")
     for entry in entries:
         print(f"{entry.file_size:12,} {entry.compress_size:12,} {entry.filename}")
-    for engine in engines:
-        own = [entry for entry in entries if entry.filename.startswith(f"{PACKAGE}{engine}/")]
-        full, packed = sum(e.file_size for e in own), sum(e.compress_size for e in own)
-        print(f"{full:12,} {packed:12,} the whole engine {engine!r}")
+    full, packed = sum(e.file_size for e in entries), sum(e.compress_size for e in entries)
+    print(f"{full:12,} {packed:12,} all")
 
 
 if __name__ == "__main__":
-    _, dist, platform_tag, *wanted_engines = sys.argv
-    linked = linked_crates(platform_tag) if "rust" in wanted_engines else []
+    _, dist, platform_tag = sys.argv
     (built,) = Path(dist).glob("*.whl")
-    check(built, platform_tag, wanted_engines, linked)
+    check(built, platform_tag, linked_crates(platform_tag))

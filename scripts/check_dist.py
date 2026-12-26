@@ -17,7 +17,7 @@ import check_wheel  # noqa: E402
 # The platform tag of each wheel. The pure one is first.
 TAGS = (
     "any",
-    "macosx_15_0_arm64",
+    "macosx_11_0_arm64",
     "manylinux_2_27_x86_64",
     "manylinux_2_27_aarch64",
     "win_amd64",
@@ -43,14 +43,13 @@ def check(folder: Path, version: str) -> None:
         )
 
     common: dict[str, bytes] = {}
-    pure = check_wheel.expected_files("any", [], [])
+    pure = check_wheel.expected_files("any", [])
     for tag, name in names.items():
-        engines = [] if tag == "any" else ["rust"]
-        crates = check_wheel.linked_crates(tag) if engines else []
-        check_wheel.check(folder / name, tag, engines, crates)
+        crates = check_wheel.linked_crates(tag)
+        check_wheel.check(folder / name, tag, crates)
         # The rest, which includes every Python file and the metadata, is the same in all wheels.
         info = f"jaxgsa-{version}.dist-info/"
-        own = check_wheel.expected_files(tag, engines, crates) - pure
+        own = check_wheel.expected_files(tag, crates) - pure
         own |= {f"{info}WHEEL", f"{info}RECORD"}
         with zipfile.ZipFile(folder / name) as wheel:
             files = {n: wheel.read(n) for n in wheel.namelist() if n not in own}
