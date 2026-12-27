@@ -456,7 +456,7 @@ export function useStudy(engine: EngineKey) {
     outputs, output, showOutput: setShown, methods, left, startError, retryStart,
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
-    colourOf: (name: string) => inputColour(engine, inputs.length, inputs.indexOf(name), name === input),
+    colourOf: (name: string) => inputColour(inputs.length, inputs.indexOf(name), name === input),
     rowsUsed: used?.ids.length ?? 0,
     /** Rows that the methods for any table use. */
     independentRows: samples?.random.ids.length ?? 0,

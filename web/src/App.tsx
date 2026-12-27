@@ -121,7 +121,7 @@ function Page() {
   return (
     <HelpProvider onTour={startTour}>
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
-      <header className="studio-header flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
+      <header className="flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="shrink-0 font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
         {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
