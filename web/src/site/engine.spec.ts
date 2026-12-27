@@ -1,9 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init } from "@jax-js/jax";
 import { ishigami } from "@/jaxgsa/benchmarks";
 import { sampleKucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import { analyzeCloud, analyzeGenerated, generateDesign } from "./engine";
-import { initJax, jaxKernels } from "@/site/jaxKernels";
+import { initJax, jaxKernels } from "./jaxKernels";
 import { classifyYColumn, type YData } from "./model";
 import { demoById } from "./demos";
 
@@ -36,10 +35,7 @@ describe("classifyYColumn (the _t{time} contract)", () => {
 });
 
 describe("analyzeGenerated with multi-output Y (slice loop)", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
+  beforeAll(initJax);
 
   it("computes one slice per (output, time) column", () => {
     const gen = generateDesign("sobol", ISHIGAMI_PROBLEM, {
@@ -122,10 +118,7 @@ describe("sampleKucherenkoDesign", () => {
 });
 
 describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
+  beforeAll(initJax);
 
   it("runs borgonovo and pawn through analyzeCloud on a demo cloud", () => {
     const demo = demoById("linear");

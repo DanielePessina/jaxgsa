@@ -1,47 +1,20 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
-import { loadKucherenkoGolden } from "../goldens";
+import { numpy as np } from "@jax-js/jax";
+import { allclose, KUCHERENKO } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { analyzeKucherenko } from "./kucherenko";
 import { bootstrapKucherenko } from "./kucherenko/bootstrap";
 
-function allclose(
-  actual: Float64Array,
-  expected: number[],
-  tol: { atol: number; rtol: number },
-): boolean {
-  if (actual.length !== expected.length) return false;
-
-  for (let i = 0; i < actual.length; i++) {
-    if (!(Math.abs(actual[i] - expected[i]) <= tol.atol + tol.rtol * Math.abs(expected[i]))) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-describe("kucherenko port vs golden fixture (Phase 0 spike)", () => {
-  let golden: ReturnType<typeof loadKucherenkoGolden>;
+describe("kucherenko port vs golden fixture", () => {
   let S1: Float64Array;
   let ST: Float64Array;
   let variance: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-    golden = loadKucherenkoGolden();
-
-    const x = np.array(golden.x, { dtype: np.float64 });
-    const y = np.array(golden.y, { dtype: np.float64 });
-    const result = analyzeKucherenko(x, y, false);
-    S1 = result.S1;
-    ST = result.ST;
-    variance = result.variance;
-
-    console.log("S1       =", Array.from(S1));
-    console.log("ST       =", Array.from(ST));
-    console.log("variance =", Array.from(variance));
-    console.log("golden S1 =", golden.expected.S1);
+    await initJax();
+    const x = np.array(KUCHERENKO.x, { dtype: np.float64 });
+    const y = np.array(KUCHERENKO.y, { dtype: np.float64 });
+    ({ S1, ST, variance } = analyzeKucherenko(x, y, false));
   });
 
   it("returns the golden shapes (S1/ST length 3, variance length 1)", () => {
@@ -51,15 +24,15 @@ describe("kucherenko port vs golden fixture (Phase 0 spike)", () => {
   });
 
   it("matches golden S1 within tolerance", () => {
-    expect(allclose(S1, golden.expected.S1, golden.tolerance)).toBe(true);
+    expect(allclose(S1, KUCHERENKO.expected.S1, KUCHERENKO.tolerance)).toBe(true);
   });
 
   it("matches golden ST within tolerance", () => {
-    expect(allclose(ST, golden.expected.ST, golden.tolerance)).toBe(true);
+    expect(allclose(ST, KUCHERENKO.expected.ST, KUCHERENKO.tolerance)).toBe(true);
   });
 
   it("matches golden variance within tolerance", () => {
-    expect(allclose(variance, golden.expected.variance, golden.tolerance)).toBe(true);
+    expect(allclose(variance, [KUCHERENKO.expected.variance], KUCHERENKO.tolerance)).toBe(true);
   });
 
   it("has positive variance (finite, well-conditioned denominator)", () => {

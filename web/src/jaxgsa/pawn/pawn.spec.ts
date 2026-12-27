@@ -1,35 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { allclose, ISHIGAMI, PAWN } from "@/goldens";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { loadPawnGolden } from "@/goldens";
 import { analyzePawn } from "./analyze";
-
-const ishigami: ProblemSpec = {
-  names: ["x1", "x2", "x3"],
-  marginals: [
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-  ],
-};
-
-function approx(got: Float64Array, want: number[], { rtol, atol }: { rtol: number; atol: number }) {
-  for (let i = 0; i < want.length; i++) {
-    const err = Math.abs(got[i] - want[i]);
-
-    expect(err).toBeLessThan(atol + rtol * Math.abs(want[i]));
-  }
-}
 
 describe("pawn port vs golden fixture", () => {
   it("matches the pinned Ishigami PAWN values", () => {
-    const golden = loadPawnGolden();
-    const x = Float64Array.from(golden.x.flat());
-    const y = Float64Array.from(golden.y);
+    const x = Float64Array.from(PAWN.x.flat());
+    const y = Float64Array.from(PAWN.y);
 
-    const { pawn } = analyzePawn(ishigami, x, y);
+    const { pawn } = analyzePawn(ISHIGAMI.problem, x, y);
 
     expect(pawn.length).toBe(3);
-    approx(pawn, golden.expected.pawn, golden.tolerance);
+    expect(allclose(pawn, PAWN.expected.pawn, PAWN.tolerance)).toBe(true);
   });
 
   it("returns ~0 for a parameter that does not affect the output", () => {
