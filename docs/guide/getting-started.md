@@ -70,7 +70,8 @@ function, a simulator in another language, or a program on another computer. You
 can write `design.samples` to a file, run the model elsewhere and read the
 results back. `design.save(path)` keeps the design for later.
 
-The results are JAX arrays. NumPy functions accept them, and
+The results are arrays of JAX, the numerical library that jaxgsa uses by default.
+NumPy functions accept them, and
 `result.to_pandas()` returns a table.
 
 ## Read the result

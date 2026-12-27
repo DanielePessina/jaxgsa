@@ -25,7 +25,7 @@ first-order indices).
 - [API reference](https://danielepessina.github.io/jaxgsa/api/): Full exported surface, parameter contracts, and result fields.
 - [Examples](https://danielepessina.github.io/jaxgsa/examples/basic.html): Worked examples for every method and workflow.
 - [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines.html): The Rust engine, its platforms, and its limits.
-- [Differentiation](https://danielepessina.github.io/jaxgsa/guide/differentiation.html): Derivatives of indices and surrogates with JAX.
+- [Differentiation](https://danielepessina.github.io/jaxgsa/guide/differentiation.html): Derivatives of the model and of the indices with JAX.
 - [Benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks.html): Measured times of both engines and SALib.
 
 ## Source

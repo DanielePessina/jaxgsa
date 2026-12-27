@@ -50,15 +50,18 @@ Estimate the size of those arrays before you make them.
 
 ### Methods with extra costs
 
-- **HSIC** compares every pair of rows, so its time grows with $N^2$. From 512
+- **HSIC** compares every pair of rows, so its time grows with $N^2$. It also grows
+  with the number of outputs, because each output is a full analysis. From 512
   rows on, the permutation test uses a compact form of each kernel when one
   exists. The cost of a permutation then grows with $N$.
 - **HDMR** with `order=2` fits every pair of inputs, so its cost grows with $D^2$.
-  At 4,096 rows and 32 or more inputs it has more coefficients than rows, and it
-  warns.
+  At 4,096 rows it has more coefficients than rows from 23 inputs on, and the
+  indices of the pairs can then be too small or too large. It warns from 21 inputs on.
 - **PCE** and Shapley with the PCE backend: the number of terms grows quickly
   with $D$ and the order. jaxgsa lowers the order when the rows cannot support
-  it. At 4,096 rows, order 3 falls to 2 at 32 inputs and to 1 at 64 inputs.
+  it. At 4,096 rows, order 3 falls to 2 from 22 inputs on, and to 1 from 63 inputs
+  on. A fit of order 1 has no interactions and can miss most of the variance. jaxgsa
+  warns when a fit explains less than half of it.
 - **VKOGA** repeats its fit during cross-validation. With many inputs and few
   rows, the surrogate can miss most of the output variation. It then warns.
 - **Optimal transport** solves one or more problems for each input and output.

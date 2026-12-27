@@ -4,7 +4,8 @@ You have input rows `X` and model outputs `Y`, and you did not build them with a
 sensitivity design. This page shows which methods accept such data and what each
 one gives you.
 
-All of them have the same call: `method.analyze(problem, X, Y)`. `X` has the shape
+All of them have the same call: `method.analyze(problem, X, Y)`. `hsic` and `vkoga`
+also need `key=`, the seed of their random draws, for example `key=0`. `X` has the shape
 `(N, D)`. `Y` has the shape `(N,)`, `(N, K)` for several outputs, or `(N, T, K)`
 for time series.
 

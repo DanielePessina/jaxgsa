@@ -48,13 +48,15 @@ because a library call cannot make sure that it runs first.
 ### When float32 is not enough
 
 Variance-based estimators subtract large numbers that are almost equal. Rounding
-in that difference goes straight into the index. Sobol and HSIC feel it most. The
+in that difference goes straight into the index. The
 effect is larger with many samples, with indices near zero, and with outputs over
-many orders of magnitude.
+many orders of magnitude. [VKOGA](/api/vkoga#enable-float64) loses accuracy with a
+small `gamma`, and [HSIC](/guide/methods/hsic) with a very wide `bandwidth`.
 
 jaxgsa warns once per analysis when values of `Y` do not survive the conversion to
-float32, because they become infinite or zero. It does not warn for lost digits,
-and it does not check `X`.
+float32, because they become infinite or zero. Float64 avoids
+this, and so does a rescaling of `Y`. jaxgsa does not warn for lost digits, and it does
+not check `X`.
 
 Float64 needs up to 2.1 times the memory. On consumer NVIDIA GPUs it can be 64
 times slower, and TPUs do not have it. It does not make repeated runs with other

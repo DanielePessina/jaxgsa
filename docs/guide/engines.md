@@ -113,9 +113,9 @@ reaches `max_iter`. `vkoga` can differ more when `gamma` is small:
 
 | `vkoga` in float64 | Largest difference of an index |
 |---|---:|
-| Automatic `gamma`, Ishigami and Sobol G, 256 and 1,024 rows | 4e-11 |
+| Automatic `gamma`, Ishigami and Sobol G, 256 and 1,024 rows | 1e-10 |
 | `gamma=1`, Ishigami, 1,024 rows | 1e-7 |
-| `gamma=0.2`, the same data | 5e-5 |
+| `gamma=0.2`, the same data | 1e-4 |
 | `gamma=0.05`, the same data | 9e-4 |
 
 With float32 data, `vkoga` can differ much more, because the Rust engine fits in

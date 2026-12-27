@@ -137,8 +137,8 @@ $S_a + S_b$ among the parameters in that term, and the allocations sum to 1.
 This is an ANCOVA-based attribution. It is not the conditional-variance
 Shapley effect of Song et al. (2016), and its correlative shares can be
 negative. The Kucherenko route computes that conditional-variance Shapley
-effect. It should not be interpreted as the same quantity as Kucherenko or
-VKOGA.
+effect. The HDMR-backed allocation is not the same quantity as the Kucherenko
+or VKOGA indices.
 
 For the conditional-variance definition under dependence, see
 [Song, Nelson & Staum (2016)](https://doi.org/10.1137/15M1048070).
