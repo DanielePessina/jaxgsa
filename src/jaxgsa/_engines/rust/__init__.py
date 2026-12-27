@@ -40,3 +40,4 @@ rank = _KERNELS.rank
 pawn = _KERNELS.pawn
 morris = _KERNELS.morris
 efast = _KERNELS.efast
+kucherenko = _KERNELS.kucherenko

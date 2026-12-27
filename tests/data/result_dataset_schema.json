@@ -494,6 +494,7 @@
   "kucherenko@multi": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -520,6 +521,7 @@
   "kucherenko@scalar": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -544,6 +546,7 @@
   "kucherenko@series": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],

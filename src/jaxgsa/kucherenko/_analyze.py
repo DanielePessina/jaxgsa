@@ -50,17 +50,28 @@ References:
 
 from __future__ import annotations
 
-from typing import Literal, NamedTuple, cast, overload
+from collections.abc import Mapping
+from functools import partial
+from typing import Any, Literal, NamedTuple, cast, overload
 
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import host
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws, resample_counts
-from jaxgsa._core.entry import _user_stacklevel, bootstrap_checks, positive_int, prepare
+from jaxgsa._core.engines import ENGINE_NAMES
+from jaxgsa._core.entry import (
+    _user_stacklevel,
+    bootstrap_checks,
+    one_of,
+    positive_int,
+    prepare,
+    require,
+)
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
@@ -74,8 +85,9 @@ from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     _warn_zero_variance_slices,
     _zero_variance_stats_of,
-    as_key,
+    to_device,
 )
+from jaxgsa.kucherenko import _compiled
 from jaxgsa.kucherenko._result import KucherenkoResult
 from jaxgsa.kucherenko._sampling import KucherenkoSamples
 
@@ -90,6 +102,7 @@ _IRREGULAR_KWARGS = (
     "slice_chunk_size",
     "on_invalid",
     "keep_replicates",
+    "engine",
 )
 
 # Why a Kucherenko draw is NaN, for the shared dropped-draw warning. The
@@ -724,6 +737,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> KucherenkoResult | IrregularResult:
     """Compute Kucherenko first-order and total indices from model outputs.
 
@@ -790,6 +804,15 @@ def analyze(
             are large: ``n_bootstrap`` copies of two index arrays, or of four
             on a ``subsets="all"`` design. ``result.shapley()`` and
             ``result.pme()`` need them to give an interval.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the NumPy estimators of this module, and draws
+            the resamples with JAX. ``"rust"`` runs compiled CPU kernels, also
+            for a ``subsets="all"`` design. The indices agree to rounding.
+            The bootstrap of the Rust engine uses another random generator,
+            so the same ``key`` gives different draws, and the intervals
+            agree statistically, not digit by digit. It has no slice chunks,
+            so it refuses ``slice_chunk_size``. It works in float64 for
+            float32 outputs too.
 
     Returns:
         A :class:`KucherenkoResult` with ``S1`` and ``ST`` shaped ``(D,)``,
@@ -798,6 +821,8 @@ def analyze(
         plus the ``invalid`` report.
 
     Raises:
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         TypeError: If ``samples`` is not a ``KucherenkoSamples``.
         ValueError: If ``Y``'s shape violates the output contract; if
             ``on_invalid`` is not one of the four policies; if the sample
@@ -806,7 +831,8 @@ def analyze(
             ``conf_level`` is not in ``(0, 1)``, ``ci_method`` is not
             ``"quantile"`` or ``"gaussian"``, ``n_bootstrap > 0`` and no
             ``key`` was given, or ``slice_chunk_size`` is given and is not an
-            integer of at least 1.
+            integer of at least 1; or if ``engine`` is not a known name, or is
+            a compiled engine with a ``slice_chunk_size``.
 
     Warns:
         JaxgsaWarning: If any output slice has zero variance (its indices are
@@ -821,7 +847,7 @@ def analyze(
     require_design(
         samples, KucherenkoSamples, "jaxgsa.kucherenko.analyze", "jaxgsa.kucherenko.sample"
     )
-    key = as_key(key, "kucherenko")
+    key = host.resolve_key(key, "kucherenko", engine)
     if _is_irregular_y(Y):
         return analyze_irregular(
             analyze,
@@ -851,6 +877,11 @@ def analyze(
         checks=(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
+            one_of("engine", engine, ENGINE_NAMES),
+            require(
+                engine == "jax" or slice_chunk_size is None,
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
+            ),
         ),
         n_expected=samples.n_runs,
         # A base point k feeds the joint row and every conditional row with
@@ -866,6 +897,7 @@ def analyze(
         # alone, not of the whole design, so the zero-variance check has to
         # wait until that block has been separated out below.
         warn_zero_variance=False,
+        engine=engine,
     )
     keep, invalid = ctx.keep, ctx.invalid
     layout = ctx.layout
@@ -877,90 +909,115 @@ def analyze(
         ctx.Y.dtype if jnp.issubdtype(ctx.Y.dtype, jnp.floating) else jnp.result_type(float)
     )
     n_slices = n_time * n_out
-    # A host view of the caller's Y, blocks first. On a CPU backend this is
-    # zero-copy, and NumPy's reshape of it is a view. ctx is dropped so the
-    # promoted copy it holds (ctx.Y3, a full copy of Y for rank 1 or 2) does
-    # not stay alive through the estimators.
-    Y_blocks = np.asarray(ctx.Y).reshape(n_blocks, N, n_slices)
-    # The estimators square float64 values, so only huge float64 outputs need a
-    # scale. The indices do not depend on it. The variance is scaled back below.
-    y_scale = np.ones(n_slices)
-    if ctx.Y.dtype == jnp.float64:
-        if keep.all():
-            y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
-        else:
-            # Only the surviving base points may set the scale. A dropped
-            # point with a huge finite value would otherwise shrink the kept
-            # rows until their variances underflow to zero.
-            for block in range(n_blocks):
-                scale = np.asarray(_moments.overflow_scale(Y_blocks[block][keep])).reshape(
-                    n_slices
-                )
-                y_scale = np.minimum(y_scale, scale)
-        if (y_scale != 1).any():
-            Y_blocks = Y_blocks * y_scale
-    del ctx
     n_kept = int(keep.sum())
+    rust = ctx.rust
 
     t0 = _verbose.tic()
-    idx = None
-    if n_bootstrap > 0:
-        assert key is not None  # refused by the missing-key check above
-        idx = np.asarray(draw_row_matrix(key, n_bootstrap, n_kept))
+    boot_first = boot_second = None
+    if rust is not None:
+        found = _compiled.estimates(
+            ctx, n_blocks=n_blocks, subsets=all_subsets, seed=key, n_bootstrap=n_bootstrap
+        )
+        first_est, second_est, variance = found.first, found.second, found.variance
+        if found.draws is not None:
+            boot_first, boot_second = found.draws
+        f_joint, zero_stats = found.joint, (found.zero, found.zero.sum())
+    else:
+        # A host view of the caller's Y, blocks first. On a CPU backend this is
+        # zero-copy, and NumPy's reshape of it is a view. ctx is dropped so the
+        # promoted copy it holds (ctx.Y3, a full copy of Y for rank 1 or 2) does
+        # not stay alive through the estimators.
+        Y_blocks = np.asarray(ctx.Y).reshape(n_blocks, N, n_slices)
+        # The estimators square float64 values, so only huge float64 outputs need a
+        # scale. The indices do not depend on it. The variance is scaled back below.
+        y_scale = np.ones(n_slices)
+        if ctx.Y.dtype == jnp.float64:
+            if keep.all():
+                y_scale = np.asarray(_moments.overflow_scale(ctx.Y)).reshape(n_slices)
+            else:
+                # Only the surviving base points may set the scale. A dropped
+                # point with a huge finite value would otherwise shrink the kept
+                # rows until their variances underflow to zero.
+                for block in range(n_blocks):
+                    scale = np.asarray(_moments.overflow_scale(Y_blocks[block][keep])).reshape(
+                        n_slices
+                    )
+                    y_scale = np.minimum(y_scale, scale)
+            if (y_scale != 1).any():
+                Y_blocks = Y_blocks * y_scale
+        del ctx
 
-    # The estimators work in float64 on the host. Converting all of Y at
-    # once costs twice its float32 size, plus the estimators' temporaries on
-    # top. Instead the point estimates read one (N, S) block at a time
-    # (_HostBlocks), and only when even that is over the memory budget (or
-    # the caller set slice_chunk_size) are the output slices taken a chunk at
-    # a time. Every estimate is per slice,
-    # so neither choice changes an index. The bootstrap reads every block of
-    # a chunk many times, so it converts its chunk once, sized to half the
-    # budget; it sizes its own resample temporaries from the budget.
-    per_slice = 2 * n_blocks * N * 8 if n_bootstrap > 0 else _KUCHERENKO_LIVE_COPIES * N * 8
-    width = resolve_batch_size(per_slice, n_slices, slice_chunk_size)
-    keep_mask = None if keep.all() else keep
-    parts: list[tuple[np.ndarray, ...]] = []
-    boot_parts: list[tuple[np.ndarray, np.ndarray]] = []
-    joint_parts: list[np.ndarray] = []
-    for start in range(0, n_slices, width):
-        lazy = _HostBlocks(Y_blocks, keep_mask, slice(start, start + width))
-        F: _Blocks = lazy.materialize() if idx is not None else lazy
-        f_joint = F[0]  # (N, w)
-        if all_subsets:
-            f_other = F[1]  # (N, w) — independent joint block B
-            # The denominator here is the variance of the pooled A and B
-            # rows, so the zero-variance warning and mask below read the same
-            # rows. Block A alone set to 0.3, with B varying, gave NaN indices
-            # and the warning, while the denominator was 0.55.
-            joint_parts.append(np.concatenate([f_joint, f_other], axis=0))
-            f_sub = F[2:]  # (2^D - 2, N, w) — block for mask m at row m - 1
-            parts.append(_estimate_subsets(f_joint, f_other, f_sub, D))
-            if idx is not None:
-                assert isinstance(f_sub, np.ndarray)
-                boot_parts.append(_bootstrap_estimates(idx, f_joint, f_sub, None, f_other, D))
-        else:
-            # Keep a copy: a view of F[0] would keep the whole materialised
-            # float64 chunk alive after ``del F``, for every chunk.
-            joint_parts.append(np.array(f_joint))
-            f_first = F[1 : D + 1]  # (D, N, w) — z redrawn given x_i
-            f_total = F[D + 1 :]  # (D, N, w) — x_i redrawn given z
-            parts.append(_estimate(f_joint, f_first, f_total))
-            if idx is not None:
-                assert isinstance(f_first, np.ndarray) and isinstance(f_total, np.ndarray)
-                boot_parts.append(_bootstrap_estimates(idx, f_joint, f_first, f_total, None, D))
-        del F
+        idx = None
+        if n_bootstrap > 0:
+            assert key is not None  # refused by the missing-key check above
+            idx = np.asarray(draw_row_matrix(key, n_bootstrap, n_kept))
 
-    # The joint rows (block A, or blocks A and B with subsets="all") are 1 /
-    # n_blocks or 2 / n_blocks of the design, so the whole of them is cheap
-    # to hold for the one zero-variance warning over every slice.
-    f_joint = joint_parts[0] if len(joint_parts) == 1 else np.concatenate(joint_parts, axis=1)
-    del joint_parts
-    # One scan feeds the warning and the NaN mask below, so the slices the
-    # warning names are exactly the slices reported as NaN. The estimators
-    # test a constant slice exactly too; this scan also flags a variance that
-    # underflows to 0 in Y's dtype.
-    zero_stats = _zero_variance_stats_of(cast(Array, f_joint))
+        # The estimators work in float64 on the host. Converting all of Y at
+        # once costs twice its float32 size, plus the estimators' temporaries on
+        # top. Instead the point estimates read one (N, S) block at a time
+        # (_HostBlocks), and only when even that is over the memory budget (or
+        # the caller set slice_chunk_size) are the output slices taken a chunk at
+        # a time. Every estimate is per slice,
+        # so neither choice changes an index. The bootstrap reads every block of
+        # a chunk many times, so it converts its chunk once, sized to half the
+        # budget; it sizes its own resample temporaries from the budget.
+        per_slice = 2 * n_blocks * N * 8 if n_bootstrap > 0 else _KUCHERENKO_LIVE_COPIES * N * 8
+        width = resolve_batch_size(per_slice, n_slices, slice_chunk_size)
+        keep_mask = None if keep.all() else keep
+        parts: list[tuple[np.ndarray, ...]] = []
+        boot_parts: list[tuple[np.ndarray, np.ndarray]] = []
+        joint_parts: list[np.ndarray] = []
+        for start in range(0, n_slices, width):
+            lazy = _HostBlocks(Y_blocks, keep_mask, slice(start, start + width))
+            F: _Blocks = lazy.materialize() if idx is not None else lazy
+            f_joint = F[0]  # (N, w)
+            if all_subsets:
+                f_other = F[1]  # (N, w) — independent joint block B
+                # The denominator here is the variance of the pooled A and B
+                # rows, so the zero-variance warning and mask below read the same
+                # rows. Block A alone set to 0.3, with B varying, gave NaN indices
+                # and the warning, while the denominator was 0.55.
+                joint_parts.append(np.concatenate([f_joint, f_other], axis=0))
+                f_sub = F[2:]  # (2^D - 2, N, w) — block for mask m at row m - 1
+                parts.append(_estimate_subsets(f_joint, f_other, f_sub, D))
+                if idx is not None:
+                    assert isinstance(f_sub, np.ndarray)
+                    boot_parts.append(_bootstrap_estimates(idx, f_joint, f_sub, None, f_other, D))
+            else:
+                # Keep a copy: a view of F[0] would keep the whole materialised
+                # float64 chunk alive after ``del F``, for every chunk.
+                joint_parts.append(np.array(f_joint))
+                f_first = F[1 : D + 1]  # (D, N, w) — z redrawn given x_i
+                f_total = F[D + 1 :]  # (D, N, w) — x_i redrawn given z
+                parts.append(_estimate(f_joint, f_first, f_total))
+                if idx is not None:
+                    assert isinstance(f_first, np.ndarray) and isinstance(f_total, np.ndarray)
+                    boot_parts.append(
+                        _bootstrap_estimates(idx, f_joint, f_first, f_total, None, D)
+                    )
+            del F
+
+        # The joint rows (block A, or blocks A and B with subsets="all") are 1 /
+        # n_blocks or 2 / n_blocks of the design, so the whole of them is cheap
+        # to hold for the one zero-variance warning over every slice.
+        f_joint = joint_parts[0] if len(joint_parts) == 1 else np.concatenate(joint_parts, axis=1)
+        del joint_parts
+        # One scan feeds the warning and the NaN mask below, so the slices the
+        # warning names are exactly the slices reported as NaN. The estimators
+        # test a constant slice exactly too; this scan also flags a variance that
+        # underflows to 0 in Y's dtype.
+        zero_stats = _zero_variance_stats_of(cast(Array, f_joint))
+        first_est, second_est, variance = (
+            np.concatenate([part[i] for part in parts], axis=-1) for i in range(3)
+        )
+        # Two steps: the square of the scale underflows. A variance that does not fit
+        # the dtype is infinite.
+        with np.errstate(over="ignore"):
+            variance = variance / y_scale / y_scale
+        if boot_parts:
+            boot_first, boot_second = (
+                np.concatenate([part[i] for part in boot_parts], axis=-1) for i in range(2)
+            )  # (R, D or 2^D - 1, S)
     zero_slices = np.asarray(zero_stats[0])  # (S,)
     # The mask applies under every policy. The warning follows prepare()'s
     # rule: on_invalid="skip" promises no zero-variance warning.
@@ -973,13 +1030,6 @@ def analyze(
             stacklevel=_user_stacklevel(),
             zero_stats=zero_stats,
         )
-    first_est, second_est, variance = (
-        np.concatenate([part[i] for part in parts], axis=-1) for i in range(3)
-    )
-    # Two steps: the square of the scale underflows. A variance that does not fit
-    # the dtype is infinite.
-    with np.errstate(over="ignore"):
-        variance = variance / y_scale / y_scale
     # (M, S) estimates: a flagged slice is NaN in every index, as warned.
     first_est = np.where(zero_slices, np.nan, first_est)
     second_est = np.where(zero_slices, np.nan, second_est)
@@ -991,24 +1041,18 @@ def analyze(
     else:
         S1, ST = first_est, second_est
 
-    def _shape(index: np.ndarray) -> Array:
+    # A compiled engine works on NumPy arrays up to the result.
+    as_array: Any = jnp.asarray if rust is None else np.asarray
+
+    def _shape(index: np.ndarray) -> Any:
         """Reshape a ``(..., M, S)`` block to the output contract, ``M`` last."""
         lead = index.shape[:-2]
-        arr = jnp.asarray(
-            np.moveaxis(index, -2, -1).reshape(*lead, n_time, n_out, index.shape[-2]),
-            dtype=out_dtype,
-        )
-        return layout.squeeze(arr, n_trailing=1)
+        arr = np.moveaxis(index, -2, -1).reshape(*lead, n_time, n_out, index.shape[-2])
+        return layout.squeeze(as_array(arr, dtype=out_dtype), n_trailing=1)
 
-    S1_conf: Array | None = None
-    ST_conf: Array | None = None
-    closed_conf: Array | None = None
-    subset_total_conf: Array | None = None
+    confs: Mapping[str, Any] = {}
     ci: CIInfo | None = None
-    if n_bootstrap > 0:
-        boot_first, boot_second = (
-            np.concatenate([part[i] for part in boot_parts], axis=-1) for i in range(2)
-        )  # (R, D or 2^D - 1, S)
+    if boot_first is not None and boot_second is not None:
         boot_first = np.where(zero_slices, np.nan, boot_first)
         boot_second = np.where(zero_slices, np.nan, boot_second)
         point = {"S1": _shape(S1), "ST": _shape(ST)}
@@ -1023,7 +1067,8 @@ def analyze(
             }
         else:
             draws = {"S1": _shape(boot_first), "ST": _shape(boot_second)}
-        confs, ci = interval(
+        interval_of: Any = interval if rust is None else partial(host.interval, rust)
+        confs, ci = interval_of(
             point,
             draws,
             level=conf_level,
@@ -1034,31 +1079,37 @@ def analyze(
         report_dropped_draws(
             "jaxgsa.kucherenko.analyze", draws, n_bootstrap, cause=_DROPPED_DRAW_CAUSE
         )
-        S1_conf, ST_conf = confs["S1"], confs["ST"]
-        if all_subsets:
-            closed_conf, subset_total_conf = confs["closed"], confs["subset_total"]
 
-    variance_shaped = layout.squeeze(
-        jnp.asarray(variance.reshape(n_time, n_out), dtype=out_dtype), n_trailing=0
-    )
+    with np.errstate(over="ignore"):  # a variance that does not fit the dtype is infinite
+        variance_shaped = layout.squeeze(
+            as_array(variance.reshape(n_time, n_out), dtype=out_dtype), n_trailing=0
+        )
+    confs = {name: to_device(value) for name, value in confs.items()}
     result = KucherenkoResult(
-        S1=_shape(S1),
-        ST=_shape(ST),
+        S1=to_device(_shape(S1)),
+        ST=to_device(_shape(ST)),
         problem=problem,
-        variance=variance_shaped,
+        variance=to_device(variance_shaped),
         invalid=invalid,
-        S1_conf=S1_conf,
-        ST_conf=ST_conf,
+        S1_conf=confs.get("S1"),
+        ST_conf=confs.get("ST"),
         ci=ci,
-        closed=None if closed is None else _shape(closed),
-        subset_total=None if subset_total is None else _shape(subset_total),
-        closed_conf=closed_conf,
-        subset_total_conf=subset_total_conf,
+        closed=None if closed is None else to_device(_shape(closed)),
+        subset_total=None if subset_total is None else to_device(_shape(subset_total)),
+        closed_conf=confs.get("closed"),
+        subset_total_conf=confs.get("subset_total"),
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+        if engine != "jax":
+            engine_note = f"engine: {engine}"
+        else:
+            origin = (
+                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
+            )
+            engine_note = f"slice_chunk_size: {width} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.kucherenko.analyze",
             problem=problem,
@@ -1069,7 +1120,7 @@ def analyze(
             invalid=invalid,
             timings=[("compute", elapsed)],
             notes=[
-                f"slice_chunk_size: {width} ({origin})",
+                engine_note,
                 f"design: {problem.dependence} "
                 f"({'subsets=all, 2^D' if all_subsets else '2D+1'} = {n_blocks} "
                 f"blocks of {n_kept} base points)",

@@ -27,6 +27,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     "morris": ("morris", {}, ("mu", "mu_star", "sigma")),
     "morris-scaled": ("morris", {"standardize_outputs": True}, ("mu", "mu_star", "sigma")),
     "efast": ("efast", {}, ()),
+    "kucherenko": ("kucherenko", {}, ("S1", "ST")),
     "borgonovo": ("borgonovo", {}, ("delta", "S1")),
     "pawn": ("pawn", {}, ("pawn",)),
     "rank": ("rank", {}, ("S1",)),
@@ -58,7 +59,7 @@ RANDOM = [name for name in METHODS if name != "efast"]
 def _data(method: str, n: int = 256) -> tuple[tuple[Any, ...], np.ndarray]:
     """Return the first arguments of ``analyze`` and two outputs."""
     rng = np.random.default_rng(0)
-    if method in ("sobol", "morris", "efast"):
+    if method in ("sobol", "morris", "efast", "kucherenko"):
         design = getattr(jaxgsa, method).sample(PROBLEM, n, seed=0, verbose=False)
         first, X = (design,), np.asarray(design.samples)
     else:
@@ -130,7 +131,7 @@ def test_nothing_is_compiled_for_a_jax_key_or_irregular_outputs(compiled_engine,
     assert _count_compiles(run) == 0
 
 
-@pytest.mark.parametrize("name", ["morris", "sobol", "pawn", "pce"])
+@pytest.mark.parametrize("name", ["morris", "sobol", "kucherenko", "pawn", "pce"])
 def test_nothing_is_compiled_when_rows_are_dropped(compiled_engine, name):
     _, Y = _data(METHODS[name][0])
     Y[5, 0] = np.nan
@@ -140,13 +141,13 @@ def test_nothing_is_compiled_when_rows_are_dropped(compiled_engine, name):
     )
 
 
-@pytest.mark.parametrize("name", ["rank", "efast", "pawn", "ot", "ot-joint"])
+@pytest.mark.parametrize("name", ["rank", "efast", "kucherenko", "pawn", "ot", "ot-joint"])
 @pytest.mark.parametrize("dtype", ["int32", "bool"])
 def test_whole_number_outputs_give_the_result_type_of_jax(compiled_engine, name, dtype):
     _, Y = _data(METHODS[name][0])
     counts = np.round(10 * (Y - Y.mean(axis=0)))
     Y = counts > 0 if dtype == "bool" else counts.astype(dtype)
-    field = {"efast": "ST", "pawn": "pawn", "rank": "S1"}.get(name, "ot")
+    field = {"efast": "ST", "kucherenko": "ST", "pawn": "pawn", "rank": "S1"}.get(name, "ot")
     choices = [{}, {"standardize_outputs": False}] if name == "ot-joint" else [{}]
     with jax.enable_x64(True):
         for options in choices:
@@ -196,7 +197,9 @@ def test_a_key_sets_the_draws(compiled_engine, name):
         assert not np.allclose(getattr(other, field), want, rtol=1e-6, atol=1e-7)
 
 
-@pytest.mark.parametrize("name", ["morris", "borgonovo", "pawn", "rank", "ot", "hsic"])
+@pytest.mark.parametrize(
+    "name", ["morris", "kucherenko", "borgonovo", "pawn", "rank", "ot", "hsic"]
+)
 def test_the_memory_budget_does_not_change_the_draws(compiled_engine, name):
     with jax.enable_x64(True):
         want = _analyze(name, compiled_engine, count=8)

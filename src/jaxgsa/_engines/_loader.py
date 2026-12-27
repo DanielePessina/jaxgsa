@@ -75,6 +75,7 @@ _DOUBLE = {
     "hdmr_basis": "FuuuF",
     "hdmr_fit": "FFuuuuufwFF",
     "hsic": "FFIuuuufF",
+    "kucherenko": "FuuuIIIF",
     "morris": "FIIFFIufF",
     "near_ties": "FufI",
     "ot": "FFIIIuuuwfffFF",

@@ -24,6 +24,7 @@ mod hdmr;
 mod hsic;
 mod intervals;
 mod kde;
+mod kucherenko;
 mod morris;
 mod order;
 mod ot;
@@ -623,6 +624,39 @@ pub unsafe extern "C" fn gsa_efast(
             harmonics as usize,
             low as usize,
             least,
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
+/// The Kucherenko indices on resamples of the base points.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn gsa_kucherenko(
+    y: *const f64,
+    y_len: usize,
+    n: u64,
+    s: u64,
+    joint: u64,
+    closed: *const i32,
+    closed_len: usize,
+    total: *const i32,
+    total_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| unsafe {
+        kucherenko::kucherenko(
+            as_slice(y, y_len),
+            n as usize,
+            s as usize,
+            joint as usize,
+            as_slice(closed, closed_len),
+            as_slice(total, total_len),
+            as_slice(rows, rows_len),
             as_slice_mut(out, out_len),
         )
     })
