@@ -619,11 +619,10 @@ def _sinkhorn_w2(
     The caller passes ``scale``, the same normalizer that turns the index
     itself into a [0, 1] quantity (``V = 2 * Var`` or ``2 * tr(Cov)``), so
     ``epsilon`` is a regularization strength relative to that one fixed
-    scale. Scaling by the cost matrix's own per-class maximum instead (an
-    earlier version of this function did that) makes the effective
-    regularization outlier-driven and different for every class, which
-    left a class-dependent entropic bias that did not cancel between
-    parameters. Updates run in the log domain. ``log_b = -inf`` handles
+    scale. Scaling by the cost matrix's own per-class maximum instead would
+    make the effective regularization outlier-driven and different for every
+    class, and leave a class-dependent entropic bias that does not cancel
+    between parameters. Updates run in the log domain. ``log_b = -inf`` handles
     padded target columns exactly: they carry zero mass and stay inert in
     every ``logsumexp``.
 

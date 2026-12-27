@@ -1,4 +1,4 @@
-"""Time PCE, HDMR and Morris with one engine on the same examples.
+"""Time Sobol, PCE, HDMR and Morris with one engine on the same examples.
 
 Run one engine per process, so their libraries and JAX caches do not mix:
 
@@ -60,7 +60,16 @@ def main() -> None:
     morris_design = jaxgsa.morris.sample(problem, 256, seed=0, verbose=False)
     morris_y = jnp.asarray(model(np.asarray(morris_design.samples)))
 
+    def sobol(n: int, outputs: int):
+        design = jaxgsa.sobol.sample(problem, n, seed=0, verbose=False)
+        y = jnp.asarray(model(np.asarray(design.samples))[:, :outputs])
+        return lambda: jaxgsa.sobol.analyze(
+            design, y, n_bootstrap=200, key=0, verbose=False, engine=engine
+        )
+
     calls = {
+        "sobol_small": sobol(1024, 1),
+        "sobol_large": sobol(16384, 3),
         "morris": lambda: jaxgsa.morris.analyze(
             morris_design, morris_y, n_bootstrap=200, key=0, verbose=False, engine=engine
         ),
@@ -72,6 +81,8 @@ def main() -> None:
         ),
     }
     fields = {
+        "sobol_small": ("S1",),
+        "sobol_large": ("S1",),
         "morris": ("mu", "mu_star", "sigma"),
         "pce": ("S1", "ST"),
         "hdmr": ("S", "ST"),

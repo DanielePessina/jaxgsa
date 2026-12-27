@@ -11,7 +11,7 @@ unaffordable against an expensive model but cheap against a kernel expansion.
 **This module has no pure core.** Stage two is a host NumPy/SciPy quasi-Monte
 -Carlo loop end to end, so there is no ``indices()`` here that returns bare
 arrays and survives ``jit``, ``vmap`` and ``jacrev``. That is a declared
-exemption (see ``jaxgsa._core.registry.MethodRecord.pure_core``), not a gap:
+exemption (see ``jaxgsa._core.registry.MethodSpec.pure_core``), not a gap:
 no traceable core exists to export.
 
 References:
@@ -39,13 +39,12 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, draws_for
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
     at_least,
     bootstrap_checks,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -56,7 +55,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -79,28 +77,6 @@ from jaxgsa.vkoga._engine import (
 )
 from jaxgsa.vkoga._indices import estimate_correlated_indices, queue_rows
 from jaxgsa.vkoga._result import VKOGAResult
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "gamma",
-    "ridge",
-    "max_centers",
-    "greedy_update",
-    "n_folds",
-    "n_outer",
-    "n_inner",
-    "n_variance",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "batch_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
 # output mean it freezes as closure constants (see
@@ -332,8 +308,8 @@ def analyze(
             equal to another column, or a linear combination of the columns
             before it to within rounding error. Duplicate rows are allowed.
         RuntimeError: If every cross-validation score is non-finite. Non-finite
-            training data no longer reaches this check; it is now a genuine
-            solver failure.
+            training data never reaches this check, so it is a genuine solver
+            failure.
 
     Warns:
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
@@ -348,16 +324,7 @@ def analyze(
     """
     key = resolve_key(key, "vkoga", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.vkoga import _SPEC
@@ -374,7 +341,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
-            one_of("engine", engine, ENGINE_NAMES),
+            *engine_checks(engine),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
@@ -717,8 +684,7 @@ def analyze(
             batching = f"engine: {engine}"
         else:
             rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-            origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-            batching = f"batch_size: {rows} ({origin})"
+            batching = _verbose.width_note("batch_size", rows, batch_size)
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,
@@ -1419,7 +1385,7 @@ def _make_unit_predictor(state, y_mean: Array, batch_size: int | None):
     compiled kernel for repeated analyses (bootstrap / parameter sweep /
     interactive re-runs), while a genuinely new fit -- new centres,
     coefficients or output mean -- still builds and compiles its own
-    predictor, exactly as before.
+    predictor.
 
     Args:
         state: Fitted (sliced) surrogate state.

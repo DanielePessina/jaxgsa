@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _hsic_reference import build_one_kernel, center_kernel, hsic_v
 
 import jaxgsa.hsic as hsic
 import jaxgsa.hsic._analyze as hsic_impl
@@ -149,16 +150,16 @@ def test_hsic_total_pass_matches_listed_products(chunk: int) -> None:
     xm, ym = hsic_impl._medians(X, Y)
     got_c, got_f = hsic_impl._total_pass(X, Y, xm, ym, bandwidth=1.0, chunk=chunk)
 
-    raw = [hsic_impl._build_one_kernel(X[:, e], 1.0) for e in range(d)]
-    aug = [1.0 + hsic_impl._center_kernel(K) for K in raw]
-    L = hsic_impl._build_one_kernel(Y[:, 0], 1.0)
+    raw = [build_one_kernel(X[:, e], 1.0) for e in range(d)]
+    aug = [1.0 + center_kernel(K) for K in raw]
+    L = build_one_kernel(Y[:, 0], 1.0)
     full = aug[0] * aug[1] * aug[2] * aug[3]
     want_c = [
-        hsic_impl._hsic_v(jnp.prod(jnp.stack([aug[e] for e in range(d) if e != k]), axis=0), L)
+        hsic_v(jnp.prod(jnp.stack([aug[e] for e in range(d) if e != k]), axis=0), L)
         for k in range(d)
     ]
     np.testing.assert_allclose(np.asarray(got_c[0]), np.asarray(want_c), rtol=1e-4, atol=1e-6)
-    np.testing.assert_allclose(float(got_f[0]), float(hsic_impl._hsic_v(full, L)), rtol=1e-4)
+    np.testing.assert_allclose(float(got_f[0]), float(hsic_v(full, L)), rtol=1e-4)
 
 
 @pytest.mark.parametrize("chunk", [3])
@@ -176,7 +177,7 @@ def test_hsic_total_gradient_matches_listed_complements(chunk: int) -> None:
 
     def explicit(X, Y):
         aug = [
-            1.0 + hsic_impl._center_kernel(hsic_impl._kernel_from_median(X[:, e], xm[e], 1.0))
+            1.0 + center_kernel(hsic_impl._kernel_from_median(X[:, e], xm[e], 1.0))
             for e in range(d)
         ]
         Ls = [hsic_impl._kernel_from_median(Y[:, t], ym[t], 1.0) for t in range(2)]
@@ -185,7 +186,7 @@ def test_hsic_total_gradient_matches_listed_complements(chunk: int) -> None:
             [
                 jnp.stack(
                     [
-                        hsic_impl._hsic_v(
+                        hsic_v(
                             jnp.prod(jnp.stack([aug[e] for e in range(d) if e != k]), axis=0), L
                         )
                         for k in range(d)
@@ -194,7 +195,7 @@ def test_hsic_total_gradient_matches_listed_complements(chunk: int) -> None:
                 for L in Ls
             ]
         )
-        hf = jnp.stack([hsic_impl._hsic_v(full, L) for L in Ls])
+        hf = jnp.stack([hsic_v(full, L) for L in Ls])
         return jnp.sum(w * hc) + jnp.sum(jnp.cos(hf))
 
     got = jax.grad(streamed, argnums=(0, 1))(X, Y)

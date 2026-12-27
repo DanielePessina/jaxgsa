@@ -11,6 +11,7 @@
 use crate::blas::{cholesky, gram, multiply, solve, times_vector, LOWER, NO_TRANS, TRANS};
 use crate::kde::{Density, EXP_LIMIT};
 use crate::par;
+use crate::real::unit_of;
 use crate::rows::{sum_of, sum_squares};
 
 /// Iterations between two tests of the stopping rule: jaxgsa's `_CHECK_EVERY`.
@@ -433,15 +434,6 @@ fn sinkhorn(t: &Transport, max_iter: usize, tol: f64) -> (f64, f64) {
     (cost, error)
 }
 
-/// The power of two that brings `most` to about 1, and its inverse. 1 for infinity.
-fn unit_of(most: f64) -> (f64, f64) {
-    if most == f64::INFINITY {
-        return (1.0, 1.0);
-    }
-    let up = (2046 - (most.to_bits() >> 52).min(2045)).min(2045);
-    (f64::from_bits(up << 52), f64::from_bits((2046 - up) << 52))
-}
-
 /// Fills `to` with one coordinate times `factor`, with a mean of zero, and with `standardize`
 /// divided by its standard deviation. A coordinate without variance is not divided.
 fn centred_coordinate(row: &[f64], factor: f64, standardize: bool, to: &mut [f64]) {
@@ -480,7 +472,8 @@ fn cloud_of(sample: &[f64], rows: &[i32]) -> Cloud {
         z.extend(rows.iter().map(|&i| coordinate[i as usize]));
     }
     // With values around 1, no square and no cost over epsilon leaves the range of the numbers.
-    let (unit, back) = unit_of(z.iter().fold(0.0_f64, |most, v| most.max(v.abs())));
+    let unit = unit_of(z.iter().fold(0.0_f64, |most, v| most.max(v.abs())));
+    let back = 1.0 / unit; // exact, as a power of two
     let mut norms = crate::alloc::filled(n, 0.0);
     let mut scale = 0.0;
     for row in z.chunks_exact_mut(n) {

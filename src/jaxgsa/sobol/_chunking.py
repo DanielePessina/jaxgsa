@@ -16,11 +16,9 @@ the sliced answer is bit-for-bit the unpadded one. See ``efast/_analyze.py``,
 "derive one from :func:`jaxgsa._core.batching.get_memory_budget`", which needs
 a model of what one slice actually costs. :func:`slice_elements` is that
 model and both paths share it: the gathered A, B and AB (and BA) arrays, plus
-two live working copies. Second order used to be quadratic in ``D``
-because every second-order estimator formed an ``(N, D, D)`` outer product;
-since ``_estimators.second_order_kernel`` writes the cross-moment as an
-explicit matrix product (``BA.T @ AB``), that term no longer materialises and
-the per-slice cost is linear in ``D`` for both orders.
+two live working copies. The per-slice cost is linear in ``D`` for both orders:
+``_estimators.second_order_kernel`` writes the cross-moment as a matrix product
+(``BA.T @ AB``) and never forms an ``(N, D, D)`` array.
 
 The bootstrap has its own model, :func:`resolve_bootstrap_widths`. Its kernel
 gathers no copy of the data per resample, so its slice width does not shrink
@@ -223,15 +221,10 @@ def slice_elements(base_n: int, D: int, calc_second_order: bool) -> int:
     chunk holds about two working copies of them alive at its peak, hence the
     factor ``_POINT_LIVE_COPIES``.
 
-    This used to be quadratic in ``D`` for second order, because the
-    joint-variance matrix was formed as an ``(N, D, D)`` outer product
-    (``BA[:, :, None] * AB[:, None, :]``) that existed in full before the
-    reduction collapsed it to ``(D, D)``. The kernel now writes the same
-    quantity as ``BA.T @ AB``, a GEMM that accumulates inside the matmul
-    kernel, so no ``(N, D, D)`` intermediate is materialised and second order
-    costs no more transient than first order plus its larger input set. The
-    output of one slice is at most a ``(D, D)`` matrix, negligible next to
-    the inputs.
+    Second order costs no more transient than first order plus its larger
+    input set, because the kernel writes the joint-variance matrix as
+    ``BA.T @ AB`` and forms no ``(N, D, D)`` array. The output of one slice is
+    at most a ``(D, D)`` matrix, negligible next to the inputs.
 
     The estimate counts the inputs three times, which matches the measured
     peak of a chunk. It counts no XLA scheduling slack.

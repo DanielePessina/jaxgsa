@@ -3,8 +3,8 @@
 Nothing in this module is public API. See :mod:`jaxgsa._core`.
 
 A compiled JAX program costs at least 8 ms on its first call, however little it
-computes. An analysis used to make 25 to 45 such programs, and on a small problem they
-were most of the first call. NumPy reads a CPU array without a copy and compiles
+computes. The small steps of one analysis would make 25 to 45 such programs, and on a
+small problem that is most of the first call. NumPy reads a CPU array without a copy and compiles
 nothing. For the scans and the intervals here it is also as fast as the compiled
 program, or faster, at every size.
 

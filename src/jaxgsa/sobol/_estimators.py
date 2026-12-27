@@ -595,16 +595,8 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
 def _saltelli_jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     """The default pairing: Sobol'-Mauntz first order, Jansen total order.
 
-    Built from the two formulas this module already has, rather than a
-    separately maintained fused kernel: ``_mauntz_kucherenko``'s ``S1`` and
-    ``_jansen``'s ``ST`` are exactly the formulas ``saltelli-jansen`` uses.
-    An earlier version of this module hand-fused the two into one function
-    that computed the pooled variance once and shared it, and kept a comment
-    claiming that fusion was needed for the default scheme to produce
-    bit-for-bit its historical numbers. It was verified bitwise identical to
-    this construction, in float32 and float64, under ``jit``
-    (``scratchpad/fix/sobol/repro_fused_vs_generic.py``), so the fusion
-    bought nothing but a second place to keep the same two formulas in sync.
+    ``S1`` is the one of :func:`_mauntz_kucherenko` and ``ST`` the one of
+    :func:`_jansen`.
 
     Args:
         A: Model outputs from the A base matrix, shape ``(N,)``.
@@ -650,9 +642,6 @@ def first_total_kernel(
             Both entry points validate the name and the design before
             reaching here, so either is a programming error.
     """
-    # requires_second_order_design (backed by NEEDS_BA) is the one place that
-    # says which estimators need the BA blocks; this used to ask the same
-    # question a second way, by dict membership, which could drift from it.
     if requires_second_order_design(estimator):
         raise KeyError(
             f"{estimator!r} has no first-order-only kernel; use second_order_kernel for it"

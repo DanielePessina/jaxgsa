@@ -5,12 +5,9 @@
 //! triangular solves work on blocks and leave most of the work to it.
 
 use crate::alloc::{copied, filled};
+use crate::matrix::need;
+pub use crate::matrix::{LOWER, NO_TRANS, TRANS, UPPER};
 use crate::real::Real;
-
-pub const NO_TRANS: i32 = 111;
-pub const TRANS: i32 = 112;
-pub const UPPER: i32 = 121;
-pub const LOWER: i32 = 122;
 
 /// Rows and columns of a tile.
 const TILE: usize = 4;
@@ -23,23 +20,6 @@ const COLS: usize = 1024;
 const BLOCK: usize = 32;
 /// Rotations per eigenvalue before the search stops without a result.
 const ROTATIONS: usize = 60;
-
-/// Asserts that a row-major matrix of `rows` rows and `cols` columns with leading dimension `ld`
-/// fits its slice.
-fn need<T>(slice: &[T], rows: usize, cols: usize, ld: usize) {
-    if rows == 0 || cols == 0 {
-        return;
-    }
-    assert!(
-        ld >= cols,
-        "leading dimension is smaller than the column count"
-    );
-    let len = (rows - 1)
-        .checked_mul(ld)
-        .and_then(|v| v.checked_add(cols))
-        .expect("matrix size overflows");
-    assert!(slice.len() >= len, "matrix slice is too short");
-}
 
 /// The part of `a` from row `i` and column `j` of `op(a)`.
 fn part<T>(trans: i32, a: &[T], ld: usize, i: usize, j: usize) -> &[T] {

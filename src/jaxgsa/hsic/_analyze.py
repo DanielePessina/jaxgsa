@@ -64,12 +64,11 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.dispatch import AnyArray
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
     at_least,
-    one_of,
+    engine_checks,
     prepare,
     require,
 )
@@ -78,7 +77,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -98,11 +96,6 @@ from jaxgsa.hsic._bands import hsic_sums
 from jaxgsa.hsic._compiled import hsic_values
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = ("n_perms", "key", "bandwidth", "on_invalid", "engine")
 
 _MIN_SAMPLES = 4
 
@@ -404,66 +397,13 @@ def _median_bandwidth_sq(x: Array) -> Array:
     return jnp.where(median == 0, 1.0, median)
 
 
-def _center_kernel(K: Array) -> Array:
-    """Center a kernel matrix: K_c = HKH where H = I - (1/n)11^T.
-
-    Args:
-        K: Kernel matrix, shape ``(N, N)``.
-
-    Returns:
-        Centered kernel matrix, shape ``(N, N)``.
-    """
-    row_mean = jnp.mean(K, axis=1, keepdims=True)
-    col_mean = jnp.mean(K, axis=0, keepdims=True)
-    grand_mean = jnp.mean(K)
-    return K - row_mean - col_mean + grand_mean
-
-
-def _hsic_v(K: Array, L: Array) -> Array:
-    """Compute the biased V-statistic HSIC estimate for two kernels.
-
-    The trace formula below avoids forming explicit centering matrices:
-        HSIC = U/n^2 - 2V/n^3 + W/n^4
-    where U = sum(K*L), V = sum(colsums(K)*colsums(L)), W = sum(K)*sum(L).
-
-    Args:
-        K: Kernel matrix, shape ``(N, N)``.
-        L: Kernel matrix, shape ``(N, N)``.
-
-    Returns:
-        Scalar HSIC value.
-    """
-    n = K.shape[0]
-    n_f = jnp.asarray(n, dtype=K.dtype)
-    U = jnp.sum(K * L)
-    col_K = jnp.sum(K, axis=0)
-    col_L = jnp.sum(L, axis=0)
-    V = jnp.dot(col_K, col_L)
-    W = jnp.sum(K) * jnp.sum(L)
-    return U / n_f**2 - 2.0 * V / n_f**3 + W / n_f**4
-
-
-def _build_one_kernel(x: Array, bandwidth: float) -> Array:
-    """Build a Gaussian RBF kernel matrix for one variable.
-
-    ``bandwidth`` is a multiplier on the median heuristic, not a width: the
-    resolved squared bandwidth is ``bandwidth**2 * median_sq``, so a
-    multiplier of exactly 1.0 uses the heuristic itself, bit for bit. The
-    heuristic already carries the scale of ``x``, so the kernel -- and every
-    index built from it -- is unchanged under ``x -> a*x + b``.
-
-    Args:
-        x: Values for one variable, shape ``(N,)``.
-        bandwidth: Positive multiplier on the median-heuristic bandwidth.
-
-    Returns:
-        Kernel matrix, shape ``(N, N)``.
-    """
-    return _kernel_from_median(x, _median_bandwidth_sq(x), bandwidth)
-
-
 def _kernel_from_median(x: Array, median_sq: Array, bandwidth: float) -> Array:
     """Build a Gaussian RBF kernel matrix from a known median squared distance.
+
+    ``bandwidth`` is a multiplier on the median heuristic, not a width: the
+    resolved squared bandwidth is ``bandwidth**2 * median_sq``. The heuristic
+    already carries the scale of ``x``, so the kernel, and every index built
+    from it, is unchanged under ``x -> a*x + b``.
 
     Args:
         x: Values for one variable, shape ``(N,)``.
@@ -481,10 +421,11 @@ def _hsic_centered(Kc: Array, Lc: Array) -> Array:
     """Compute the V-statistic HSIC from two centred kernels.
 
     With ``H = I - (1/n) 1 1^T``, ``tr(K H L H) = sum(HKH * HLH)``, so the
-    estimate of :func:`_hsic_v` is one elementwise product sum once both
-    kernels are centred. It needs one pass over each matrix instead of
-    three, and it does not subtract three large sums from each other, so
-    float32 keeps its digits. Measured on Ishigami with a dummy fourth input
+    estimate is one elementwise product sum once both kernels are centred.
+    The usual formula on the raw kernels, ``sum(K * L) / n^2`` minus two more
+    terms, needs three passes over each matrix and subtracts large sums from
+    each other. This one needs one pass, and float32 keeps its digits.
+    Measured on Ishigami with a dummy fourth input
     at ``N = 128, 2048, 4096``: every float32 ``R2`` is within ``3e-6``
     relative of float64, the dummy input (``R2`` down to ``6e-4``)
     included, and a reorder of the sample rows moves an index by at most
@@ -1996,16 +1937,7 @@ def analyze(
     """
     key = resolve_key(key, "hsic", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.hsic import _SPEC
@@ -2022,7 +1954,7 @@ def analyze(
                 bandwidth > 0 and math.isfinite(bandwidth),
                 f"bandwidth must be positive and finite, got {bandwidth}",
             ),
-            one_of("engine", engine, ENGINE_NAMES),
+            *engine_checks(engine),
         ),
         min_kept=_MIN_SAMPLES,
         engine=engine,

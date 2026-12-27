@@ -519,6 +519,16 @@ impl_real!(
     sorgqr_
 );
 
+/// The factor for values with sizes up to `most`: a small power of two if their squares could
+/// overflow, else 1.
+pub fn squares_factor<T: Real>(most: T) -> T {
+    if most > T::VERY_LARGE {
+        T::SCALE_DOWN
+    } else {
+        T::ONE
+    }
+}
+
 /// The power of two that brings `most`, which is not negative, to about 1. 1 for infinity and NaN.
 /// Its inverse is also a normal number.
 pub fn unit_of(most: f64) -> f64 {

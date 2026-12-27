@@ -70,7 +70,7 @@ import numpy.typing as npt
 from jax import Array
 
 from jaxgsa._core import bootstrap, cpu, host
-from jaxgsa._core.engines import load_engine
+from jaxgsa._core.engines import ENGINE_NAMES, load_engine
 from jaxgsa._core.host import Columns, host_array
 from jaxgsa._core.invalid import (
     InvalidReport,
@@ -251,6 +251,28 @@ def bootstrap_checks(
         require(
             not (n_bootstrap > 0 and key is None),
             "key is required when n_bootstrap > 0",
+        ),
+    )
+
+
+def engine_checks(engine: str, why: str = "", **refused: object) -> tuple[ScalarCheck, ...]:
+    """The checks of ``engine=``, and of the options that only the JAX engine takes.
+
+    Args:
+        engine: Requested engine.
+        why: Why the compiled engine has no such options, for the message.
+        **refused: The values of these options. Each must be ``None`` with a
+            compiled engine.
+
+    Returns:
+        The verdicts, in the order they are reported.
+    """
+    names = " or ".join(refused)
+    return (
+        one_of("engine", engine, ENGINE_NAMES),
+        require(
+            engine == "jax" or all(value is None for value in refused.values()),
+            f"engine={engine!r} does not support {names}; {why}",
         ),
     )
 

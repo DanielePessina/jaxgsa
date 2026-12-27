@@ -23,6 +23,7 @@ not an optimization of this one.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -104,24 +105,26 @@ def _is_irregular_y(Y: Any) -> bool:
     return False
 
 
-def _fwd_kwargs(local: Mapping[str, Any], names: Sequence[str]) -> dict[str, Any]:
-    """Copy the named keyword arguments out of an ``analyze`` frame.
+def _forwarded_options(analyze_fn: Callable, call: Mapping[str, Any]) -> dict[str, Any]:
+    """Pick the options of one ``analyze`` call that every channel gets.
 
-    Called at the top of a public ``analyze``, where ``local`` is
-    ``locals()`` and therefore holds only the function's parameters. ``names``
-    lists the method's own keyword-only parameters (never ``verbose``, which
-    the engine controls). The copy is what lets the engine
-    call the method's regular ``analyze`` per channel with every caller
-    setting intact.
+    These are its keyword-only arguments and, for Shapley, the content of
+    ``**backend_kwargs``. ``verbose`` is left out: only the caller's own call prints.
 
     Args:
-        local: A mapping of the calling frame's locals, normally ``locals()``.
-        names: Parameter names to copy.
+        analyze_fn: The public ``analyze`` that was called.
+        call: Its arguments by name.
 
     Returns:
-        ``{name: value}`` for every name present in ``local``.
+        ``{name: value}``, ready to pass on as keyword arguments.
     """
-    return {name: local[name] for name in names if name in local}
+    options: dict[str, Any] = {}
+    for name, parameter in inspect.signature(analyze_fn).parameters.items():
+        if parameter.kind is parameter.VAR_KEYWORD:
+            options.update(call[name])
+        elif parameter.kind is parameter.KEYWORD_ONLY and name != "verbose":
+            options[name] = call[name]
+    return options
 
 
 def _coerce_irregular(
@@ -349,17 +352,7 @@ class IrregularResult:
         return "\n".join(lines)
 
 
-def analyze_irregular(
-    analyze_fn: Callable,
-    *,
-    channel_data: Any,
-    problem: "Problem",
-    Y: Any,
-    n_expected: int,
-    design_based: bool,
-    verbose: bool,
-    kwargs: Mapping[str, Any],
-) -> IrregularResult:
+def analyze_irregular(analyze_fn: Callable, call: Mapping[str, Any]) -> IrregularResult:
     """Run one method's analysis per output channel and assemble the results.
 
     The engine behind ragged ``Y`` on every public ``analyze``.
@@ -372,18 +365,9 @@ def analyze_irregular(
         analyze_fn: The calling method's public ``analyze``. Called
             recursively per channel with a regular 3-D ``Y``, so it never
             re-enters this engine.
-        channel_data: The method's first positional argument — ``X`` for a
-            given-data method, the sampling result for a design-based one.
-        problem: The problem the caller passed, with the full
-            ``output_names``.
-        Y: The ragged output argument.
-        n_expected: Sample count every channel must have.
-        design_based: Whether ``channel_data`` is a sampling result (whose
-            ``problem`` is narrowed via :func:`dataclasses.replace`) rather
-            than the input matrix.
-        verbose: Whether to print a per-channel summary after the work.
-        kwargs: The method's own keyword arguments, forwarded unchanged to
-            each per-channel call (``verbose`` is forced ``False`` there).
+        call: The arguments of that call by name: its ``locals()`` before it
+            sets any other local. ``samples`` marks a design-based method,
+            whose sampling result gets the narrowed problem of each channel.
 
     Returns:
         The assembled :class:`IrregularResult`.
@@ -391,6 +375,13 @@ def analyze_irregular(
     Raises:
         ValueError: If the ragged input fails :func:`_coerce_irregular`.
     """
+    Y = call["Y"]
+    samples = call.get("samples")
+    if samples is None:
+        problem, n_expected = call["problem"], int(call["X"].shape[0])
+    else:
+        problem, n_expected = samples.problem, int(samples.n_runs)
+    kwargs = _forwarded_options(analyze_fn, call)
     if not _is_irregular_y(Y):
         raise ValueError(
             "ragged Y must be a list of (times, values) pairs or a dict keyed "
@@ -416,17 +407,15 @@ def analyze_irregular(
                 channel_kwargs["key"] = _RustSeed(rust.split_seed(key, i + 1)[i])
             else:
                 channel_kwargs["key"] = jax.random.fold_in(key, i)
-        if design_based:
-            channel = dataclasses.replace(channel_data, problem=sub_problem)
-            results[name] = analyze_fn(channel, y3, verbose=False, **channel_kwargs)
+        if samples is None:
+            results[name] = analyze_fn(sub_problem, call["X"], y3, verbose=False, **channel_kwargs)
         else:
-            results[name] = analyze_fn(
-                sub_problem, channel_data, y3, verbose=False, **channel_kwargs
-            )
+            channel = dataclasses.replace(samples, problem=sub_problem)
+            results[name] = analyze_fn(channel, y3, verbose=False, **channel_kwargs)
         times[name] = t_k
 
     result = IrregularResult(channels=results, times=times, problem=problem)
-    if verbose:
+    if call["verbose"]:
         _verbose.emit(f"jaxgsa irregular analysis: {len(results)} output channel(s)")
         for name, res in results.items():
             _verbose.emit(f"  {name}: {res!r}")

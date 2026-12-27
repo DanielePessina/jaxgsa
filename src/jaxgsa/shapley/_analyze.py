@@ -29,10 +29,11 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
-from jaxgsa._core.engines import ENGINE_NAMES, load_engine
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
     method_alias,
     one_of,
@@ -44,7 +45,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -65,23 +65,6 @@ from jaxgsa.shapley._engine import (
 )
 from jaxgsa.shapley._result import ShapleyResult
 
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "backend",
-    "include_correlative",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "engine",
-    "batch_size",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-)
-
 if TYPE_CHECKING:
     from jaxgsa.hdmr import HDMRResult
     from jaxgsa.pce import PCEResult
@@ -91,6 +74,9 @@ _Result = TypeVar("_Result", "PCEResult", "HDMRResult")
 
 _INDEX_FIELDS = ("Sh", "S1", "ST")
 """The index arrays an interval is reported for, in ``indices`` order."""
+
+_HDMR_DEFAULTS: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
+"""The fit arguments that ``hdmr.analyze`` uses when the caller gives none."""
 
 
 class ShapleyIndices(NamedTuple):
@@ -476,8 +462,7 @@ def _shapley_replicate(
     if factors:
         from jaxgsa.hdmr._analyze import _get_hdmr_static_data, _hdmr_replicate
 
-        kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
-        kwargs |= {"slice_chunk_size": None, "batch_size": None}
+        kwargs: dict[str, Any] = {**_HDMR_DEFAULTS, "slice_chunk_size": None, "batch_size": None}
         kwargs |= dict(backend_kwargs)
         fields = _hdmr_replicate(rows, X, Y_3d, *factors, problem=problem, **kwargs)
         D = X.shape[1]
@@ -625,13 +610,7 @@ def _rust_draws(
     from jaxgsa.hdmr import _compiled as hdmr_compiled
     from jaxgsa.hdmr._analyze import _fit_dtype, _get_hdmr_static_data, _rust_zero_variance
 
-    # The defaults are those of hdmr.analyze.
-    options: dict[str, Any] = {
-        "order": 2,
-        "max_iter": 100,
-        "n_intervals": 2,
-        "ridge": 1e-6,
-    } | backend_kwargs
+    options = _HDMR_DEFAULTS | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
     fit_dtype = _fit_dtype(X, Y_3d, order, engine="rust")
     zero_var = _rust_zero_variance(rust, Y_3d, fit_dtype)
@@ -807,19 +786,7 @@ def analyze(
     """
     key = resolve_key(key, "shapley", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            # The backend keyword arguments are re-expanded by the recursive
-            # call's own ``**backend_kwargs``, so they must be flattened here
-            # rather than forwarded as one nested ``backend_kwargs`` dict.
-            kwargs={**_fwd_kwargs(locals(), _IRREGULAR_KWARGS), **backend_kwargs},
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.shapley import _SPEC
@@ -833,11 +800,11 @@ def analyze(
         (
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("backend", backend, ("pce", "hdmr")),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or batch_size is slice_chunk_size is None,
-                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
-                "rows and outputs at once",
+            *engine_checks(
+                engine,
+                "it fits all rows and outputs at once",
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
             ),
         ),
         method="jaxgsa.shapley.analyze",
@@ -874,7 +841,7 @@ def analyze(
         if rust is not None:
             pce_result = _in_numpy(pce_result, "coefficients", "explained_variance")
         result = pce_result.shapley()
-    elif backend == "hdmr":
+    else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.analyze")
         from jaxgsa.hdmr import analyze as analyze_hdmr
 
@@ -888,8 +855,6 @@ def analyze(
         if rust is not None:
             hdmr_result = _in_numpy(hdmr_result, "Sa", "Sb")
         result = hdmr_result.shapley(include_correlative=include_correlative)
-    else:
-        raise ValueError(f"backend must be 'pce' or 'hdmr', got {backend!r}")
 
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the surrogate was fitted
@@ -1008,9 +973,6 @@ def _chunk_notes(
         One line per keyword the backend reads.
     """
 
-    def origin(value: int | None) -> str:
-        return "user-set" if value is not None else "resolved from the memory budget"
-
     dtype = jnp.result_type(jnp.asarray(X).dtype, jnp.asarray(Y).dtype, jnp.float32)
     if backend != "hdmr":
         from jaxgsa.pce._analyze import _batch_note
@@ -1031,8 +993,8 @@ def _chunk_notes(
         slice_chunk_size=slice_chunk_size,
     )
     return [
-        f"batch_size: {b} ({origin(batch_size)})",
-        f"slice_chunk_size: {cs} ({origin(slice_chunk_size)})",
+        _verbose.width_note("batch_size", b, batch_size),
+        _verbose.width_note("slice_chunk_size", cs, slice_chunk_size),
     ]
 
 

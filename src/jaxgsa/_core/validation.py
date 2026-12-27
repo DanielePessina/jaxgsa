@@ -904,7 +904,6 @@ def _slice_labels(
 def _warn_zero_variance_slices(
     Y: Array,
     output_names: tuple[str, ...] | None = None,
-    var_per_slice: Array | None = None,
     *,
     outcome: str = "nan",
     stacklevel: int = 2,
@@ -924,11 +923,6 @@ def _warn_zero_variance_slices(
         Y: Model output array with shape ``(n_expanded, ...)`` where
             trailing dims are ``()``, ``(K,)``, or ``(T, K)``.
         output_names: Optional names for the K output dimension.
-        var_per_slice: Deprecated and ignored. This value alone cannot
-            answer the question: a constant float32 slice rarely has a
-            bit-exact zero variance (see :func:`_is_constant_slice`), so the
-            check is made here instead. Kept only so callers that still pass
-            their own precomputed variance keep working; stop passing it.
         outcome: Which consequence to report, ``"nan"`` or ``"zero"``. See
             :data:`_ZERO_VARIANCE_OUTCOMES`.
         stacklevel: Frames to skip so the warning points at the user's

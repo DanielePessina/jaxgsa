@@ -66,13 +66,12 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, split_key
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
     bootstrap_checks,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -83,7 +82,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -119,27 +117,6 @@ from jaxgsa.optimal_transport._solver import (
     _sinkhorn_w2,
 )
 from jaxgsa.problem import Problem, _categorical_dims
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "mode",
-    "n_classes",
-    "standardize_outputs",
-    "epsilon",
-    "max_iter",
-    "tol",
-    "dummy",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Live copies of the per-column conditional-quantile tensor to budget for.
 # The dominant intermediate of the "univariate" mode is that tensor, of size
@@ -1702,16 +1679,7 @@ def analyze(
     """
     key = resolve_key(key, "optimal_transport", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.optimal_transport import _SPEC
@@ -1727,7 +1695,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             require(mode in _MODES, f"mode must be one of {_MODES}, got {mode!r}"),
-            one_of("engine", engine, ENGINE_NAMES),
+            *engine_checks(engine),
             # Written as a positive comparison so NaN is rejected too:
             # ``epsilon > 0`` is False for NaN, while ``not epsilon <= 0``
             # was True for NaN and let it flow into log_K, where the
@@ -2105,10 +2073,7 @@ def analyze(
     if verbose:
         elapsed = _verbose.stop(t0, result.ot)
         if slice_widths:
-            origin = (
-                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-            )
-            chunking = f"slice_chunk_size: {slice_widths[0]} ({origin})"
+            chunking = _verbose.width_note("slice_chunk_size", slice_widths[0], slice_chunk_size)
         else:
             chunking = f"slice_chunk_size: not used in the {mode!r} mode"
         _verbose.analysis_summary(

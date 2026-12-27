@@ -310,38 +310,19 @@ extern "C" {
 }
 
 pub const ROW_MAJOR: i32 = 101;
-pub const NO_TRANS: i32 = 111;
-pub const TRANS: i32 = 112;
-pub const UPPER: i32 = 121;
-pub const LOWER: i32 = 122;
 pub const NON_UNIT: i32 = 131;
 pub const LEFT: i32 = 141;
 pub const QR_BLOCK: usize = 32;
 
 use crate::alloc::filled;
+use crate::matrix::need;
+pub use crate::matrix::{LOWER, NO_TRANS, TRANS, UPPER};
 use crate::real::Real;
 
 /// Converts a matrix dimension to the 32-bit size BLAS and LAPACK take.
 #[inline]
 fn int(n: usize) -> i32 {
     i32::try_from(n).expect("matrix dimension exceeds BLAS")
-}
-
-/// Asserts that a row-major matrix of `rows` rows and `cols` columns with leading dimension `ld`
-/// fits its slice.
-fn need<T>(slice: &[T], rows: usize, cols: usize, ld: usize) {
-    if rows == 0 || cols == 0 {
-        return;
-    }
-    assert!(
-        ld >= cols,
-        "leading dimension is smaller than the column count"
-    );
-    let len = (rows - 1)
-        .checked_mul(ld)
-        .and_then(|v| v.checked_add(cols))
-        .expect("matrix size overflows");
-    assert!(slice.len() >= len, "matrix slice is too short");
 }
 
 /// `c = alpha op(a) op(b) + beta c` for row-major matrices.
