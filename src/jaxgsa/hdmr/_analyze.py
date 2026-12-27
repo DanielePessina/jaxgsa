@@ -719,6 +719,11 @@ def analyze(
         conf_level: Two-sided confidence level for the intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
+            It first shifts the draws so that their mean equals the point
+            estimate, because resampling pushes a small index upwards. The
+            lower bound can then be negative. The shift does not correct the
+            bias of the estimate itself, and ``ci.replicates`` keeps the raw
+            draws.
             ``"gaussian"`` centres them on the point estimate and takes
             ``+/- z * sd`` of the draws.
         key: A ``jax.random`` key for the bootstrap resampling. Required when
@@ -1772,6 +1777,7 @@ def _analyze_hdmr_core(
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+            shift_draws=True,
         )
         ctx.report_dropped_draws(
             draws_sq, n_bootstrap, method=_METHOD_ALIAS.get() or "jaxgsa.hdmr.analyze"

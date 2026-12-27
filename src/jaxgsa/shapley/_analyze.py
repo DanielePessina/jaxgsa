@@ -722,6 +722,11 @@ def analyze(
         conf_level: Two-sided confidence level for the intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
+            With ``backend="hdmr"`` it first shifts the draws so that their
+            mean equals the point estimate, because resampling pushes a small
+            index upwards. The lower bound can then be negative. The shift
+            does not correct the bias of the estimate itself, and
+            ``ci.replicates`` keeps the raw draws.
             ``"gaussian"`` centres them on the point estimate and takes
             ``+/- z * sd`` of the draws.
         key: A ``jax.random`` key for the bootstrap resampling. Required when
@@ -1106,6 +1111,7 @@ def _with_intervals(
         method=ci_method,
         n_bootstrap=n_bootstrap,
         keep_replicates=keep_replicates,
+        shift_draws=backend == "hdmr",
     )
     report_dropped_draws("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
     return dataclasses.replace(
