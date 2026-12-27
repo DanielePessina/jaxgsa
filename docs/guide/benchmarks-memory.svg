@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="bench" viewBox="0 0 720 408" width="100%" role="img" aria-labelledby="mem-t mem-d">
+<title id="mem-t">Peak memory with 1,000 outputs, by method and engine</title><desc id="mem-d">Dot plot from 0 to 2.5 GB. The table below has the same numbers.</desc>
+<style>
+.bench text{font-family:inherit,system-ui,sans-serif;font-size:13px;fill:var(--vp-c-text-1,#3c3c43)}
+.bench .a{font-size:12px;fill:var(--vp-c-text-2,#67676c)}
+.bench line{stroke:var(--vp-c-divider,#e2e2e3);stroke-width:1}
+.bench .jax{fill:#257de0}.bench .rust{fill:#d1495b}
+.bench .start{stroke:var(--vp-c-text-2,#67676c);stroke-width:2}
+.dark .bench .jax{fill:#3987e5}.dark .bench .rust{fill:#e05c6d}
+</style>
+<path class="rust" d="M218.0 4.0l6 6-6 6-6-6z"/><text x="229" y="14.5">Rust</text>
+<circle class="jax" cx="288.0" cy="10.0" r="5"/><text x="299" y="14.5">JAX</text>
+<line class="start" x1="358" x2="358" y1="3" y2="17"/><text x="367" y="14.5">Before the call: Python, libraries and data</text>
+<line x1="212.0" x2="212.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="212.0" y="38">0</text>
+<line x1="302.0" x2="302.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="302.0" y="38">0.5 GB</text>
+<line x1="392.0" x2="392.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="392.0" y="38">1 GB</text>
+<line x1="482.0" x2="482.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="482.0" y="38">1.5 GB</text>
+<line x1="572.0" x2="572.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="572.0" y="38">2 GB</text>
+<line x1="662.0" x2="662.0" y1="44" y2="368"/><text class="a" text-anchor="middle" x="662.0" y="38">2.5 GB</text>
+<text x="0" y="69.5">Sobol</text>
+<line class="start" x1="284.6" x2="284.6" y1="58" y2="72"/>
+<circle class="jax" cx="512.7" cy="65" r="5"/>
+<path class="rust" d="M314.8 59l6 6-6 6-6-6z"/>
+<text x="0" y="95.5">Morris</text>
+<line class="start" x1="281.1" x2="281.1" y1="84" y2="98"/>
+<circle class="jax" cx="390.4" cy="91" r="5"/>
+<path class="rust" d="M345.9 85l6 6-6 6-6-6z"/>
+<text x="0" y="121.5">eFAST</text>
+<line class="start" x1="406.9" x2="406.9" y1="110" y2="124"/>
+<circle class="jax" cx="508.5" cy="117" r="5"/>
+<path class="rust" d="M407.6 111l6 6-6 6-6-6z"/>
+<text x="0" y="147.5">Borgonovo</text>
+<line class="start" x1="281.4" x2="281.4" y1="136" y2="150"/>
+<circle class="jax" cx="333.8" cy="143" r="5"/>
+<path class="rust" d="M308.4 137l6 6-6 6-6-6z"/>
+<text x="0" y="173.5">PAWN</text>
+<line class="start" x1="281.5" x2="281.5" y1="162" y2="176"/>
+<circle class="jax" cx="296.3" cy="169" r="5"/>
+<path class="rust" d="M286.0 163l6 6-6 6-6-6z"/>
+<text x="0" y="199.5">Rank</text>
+<line class="start" x1="281.4" x2="281.4" y1="188" y2="202"/>
+<circle class="jax" cx="312.0" cy="195" r="5"/>
+<path class="rust" d="M292.6 189l6 6-6 6-6-6z"/>
+<text x="0" y="225.5">PCE, order 3</text>
+<line class="start" x1="281.5" x2="281.5" y1="214" y2="228"/>
+<circle class="jax" cx="351.3" cy="221" r="5"/>
+<path class="rust" d="M308.0 215l6 6-6 6-6-6z"/>
+<text x="0" y="251.5">Shapley, PCE backend</text>
+<line class="start" x1="281.5" x2="281.5" y1="240" y2="254"/>
+<circle class="jax" cx="364.5" cy="247" r="5"/>
+<path class="rust" d="M304.2 241l6 6-6 6-6-6z"/>
+<text x="0" y="277.5">HDMR, order 1</text>
+<line class="start" x1="281.4" x2="281.4" y1="266" y2="280"/>
+<circle class="jax" cx="476.0" cy="273" r="5"/>
+<path class="rust" d="M291.3 267l6 6-6 6-6-6z"/>
+<text x="0" y="303.5">HDMR, order 2</text>
+<line class="start" x1="281.3" x2="281.3" y1="292" y2="306"/>
+<circle class="jax" cx="666.7" cy="299" r="5"/>
+<path class="rust" d="M328.8 293l6 6-6 6-6-6z"/>
+<text x="0" y="329.5">Optimal transport, each output</text>
+<line class="start" x1="281.3" x2="281.3" y1="318" y2="332"/>
+<circle class="jax" cx="442.8" cy="325" r="5"/>
+<path class="rust" d="M325.7 319l6 6-6 6-6-6z"/>
+<text x="0" y="355.5">Optimal transport, joint</text>
+<line class="start" x1="269.6" x2="269.6" y1="344" y2="358"/>
+<circle class="jax" cx="342.6" cy="351" r="5"/>
+<path class="rust" d="M273.7 345l6 6-6 6-6-6z"/>
+<text class="a" x="0" y="394">Peak memory of the whole Python process. Campbell2D model, 1,000 outputs.</text></svg>

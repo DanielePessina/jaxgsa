@@ -4,6 +4,7 @@ description: Measured times of the jaxgsa methods with the JAX and Rust engines,
 
 <script setup>
 import chart from './benchmarks.svg?raw'
+import memory from './benchmarks-memory.svg?raw'
 </script>
 
 <style>
@@ -150,6 +151,41 @@ compilation. With Rust it takes about as long as a repeat call.
 | HSIC | Rust | 30.5 ms | 75.7 ms | - | - | - |
 | VKOGA | JAX | 1.5 s | 1.66 s | - | - | - |
 | VKOGA | Rust | 988 ms | 1.02 s | - | - | - |
+
+## Memory
+
+<div class="bench-chart" v-html="memory" />
+
+The chart and the table show the highest memory use of the whole Python process
+during the calls of the size tables, with intervals. `efast`, `hsic` and `vkoga` have
+no intervals. Python, the libraries and the data use about 0.3 GB before the call,
+and up to 1.1 GB with many outputs.
+
+| Method | JAX, 1 output | Rust, 1 output | JAX, 1,000 | Rust, 1,000 | JAX, 4,096 | Rust, 4,096 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sobol | 375 MB | 292 MB | 1.7 GB | 571 MB | 2.0 GB | 946 MB |
+| Morris | 347 MB | 292 MB | 991 MB | 744 MB | 1.9 GB | 2.1 GB |
+| eFAST | 321 MB | 300 MB | 1.6 GB | 1.1 GB | - | - |
+| Borgonovo | 327 MB | 314 MB | 677 MB | 536 MB | 1.1 GB | 1.1 GB |
+| PAWN | 360 MB | 288 MB | 469 MB | 411 MB | 756 MB | 751 MB |
+| Rank | 366 MB | 289 MB | 556 MB | 448 MB | 1.1 GB | 887 MB |
+| PCE, order 3 | 506 MB | 329 MB | 774 MB | 533 MB | 1.7 GB | 1.3 GB |
+| Shapley, PCE backend | 494 MB | 321 MB | 847 MB | 512 MB | 2.5 GB | 1.2 GB |
+| HDMR, order 1 | 428 MB | 292 MB | 1.5 GB | 441 MB | 2.2 GB | 911 MB |
+| HDMR, order 2 | 733 MB | 339 MB | 2.5 GB | 649 MB | - | - |
+| HSIC | 595 MB | 307 MB | - | - | - | - |
+| VKOGA | 1.2 GB | 433 MB | - | - | - | - |
+| Optimal transport, each output | 386 MB | 307 MB | 1.3 GB | 632 MB | 1.7 GB | 1.3 GB |
+| Optimal transport, joint | - | - | 726 MB | 343 MB | 976 MB | 541 MB |
+
+- With 1,000 outputs, Rust uses less memory than JAX for every method in the chart.
+- With 4,096 outputs, `morris` uses 2.1 GB with Rust and 1.9 GB with JAX.
+  `borgonovo` and `pawn` use about the same with both.
+- All calls used the default [memory budget](/guide/configuration#memory-budget) of
+  2 GiB. It limits the temporary arrays, not the whole process.
+
+A dash means that the case does not apply, was not run, or passed the limit of 300 s
+or 3 GB. The values are the higher of two rounds.
 
 ## What was measured
 
