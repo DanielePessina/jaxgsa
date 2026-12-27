@@ -1,5 +1,6 @@
 /** The words of the panel about an example. Facts only, from the papers and the formulas. */
 
+import { SOBOL_G_A } from "@/jaxgsa/benchmarks";
 import campbell2d from "./equations/campbell2d.tex";
 import ishigami from "./equations/ishigami.tex";
 import linear from "./equations/linear.tex";
@@ -42,8 +43,6 @@ const LINEAR = {
   outputs: ["The value of the function"],
   source: "This function has no paper. The exact indices follow from the factors and the variances of the inputs.",
 };
-
-const G_COEFFICIENTS = [0, 1, 4.5, 9, 99, 99, 99, 99];
 
 export const EXAMPLE_TEXT = {
   reactor: {
@@ -136,7 +135,7 @@ export const EXAMPLE_TEXT = {
     what: "A product with one part for each input. The number a of an input sets how much it matters: a small a means a large effect.",
     equation: sobolG,
     where: [],
-    inputs: G_COEFFICIENTS.map((a, i) => ({ symbol: `x${i + 1}`, meaning: `Its a is ${a}` })),
+    inputs: SOBOL_G_A.map((a, i) => ({ symbol: `x${i + 1}`, meaning: `Its a is ${a}` })),
     noUnits: NUMBERS,
     outputs: ["The value of the function"],
     source: null,
