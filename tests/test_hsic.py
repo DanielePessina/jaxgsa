@@ -8,13 +8,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _hsic_reference import build_one_kernel, hsic_v
 
 from jaxgsa import JaxgsaWarning
 from jaxgsa.benchmarks import ishigami, linear, sobol_g
 from jaxgsa.hsic import analyze, indices
 from jaxgsa.hsic._analyze import (
-    _build_one_kernel,
-    _hsic_v,
     _median_bandwidth_sq,
     _pairwise_quantile_by_selection,
 )
@@ -158,7 +157,7 @@ class TestBandwidthOverride:
         x = jnp.asarray(np.random.default_rng(3).normal(size=64) * 17.0)
         sigma_sq = multiplier**2 * _median_bandwidth_sq(x)
         direct = jnp.exp(-((x[:, None] - x[None, :]) ** 2) / (2.0 * sigma_sq))
-        np.testing.assert_allclose(_build_one_kernel(x, multiplier), direct, rtol=1e-5)
+        np.testing.assert_allclose(build_one_kernel(x, multiplier), direct, rtol=1e-5)
 
 
 class TestAffineInvariance:
@@ -540,7 +539,7 @@ class TestClosedFormGaussianPair:
                 y = jnp.asarray(z[:, 1])
                 k = jnp.exp(-((x[:, None] - x[None, :]) ** 2) / (2.0 * gx2))
                 ly = jnp.exp(-((y[:, None] - y[None, :]) ** 2) / (2.0 * gy2))
-                draws.append(float(_hsic_v(k, ly)))
+                draws.append(float(hsic_v(k, ly)))
         got = float(np.mean(draws))
 
         assert abs(got - target) / target < tol

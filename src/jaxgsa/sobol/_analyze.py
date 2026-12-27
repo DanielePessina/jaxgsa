@@ -163,8 +163,8 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
         # tests its own denominator for an exact zero with equality
         # comparisons, which stay exact when XLA fuses the standardization
         # into the estimator (see jaxgsa.sobol._estimators). A guard on all
-        # rows used to stand here, and it missed outputs whose A and B rows
-        # are all one value while some AB rows differ.
+        # rows would miss outputs whose A and B rows are all one value while
+        # some AB rows differ.
         return _point_indices_3d(
             _SeparatedSlices(Y3, D, calc_second_order),
             T=1,

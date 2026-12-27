@@ -11,7 +11,7 @@ unaffordable against an expensive model but cheap against a kernel expansion.
 **This module has no pure core.** Stage two is a host NumPy/SciPy quasi-Monte
 -Carlo loop end to end, so there is no ``indices()`` here that returns bare
 arrays and survives ``jit``, ``vmap`` and ``jacrev``. That is a declared
-exemption (see ``jaxgsa._core.registry.MethodRecord.pure_core``), not a gap:
+exemption (see ``jaxgsa._core.registry.MethodSpec.pure_core``), not a gap:
 no traceable core exists to export.
 
 References:
@@ -308,8 +308,8 @@ def analyze(
             equal to another column, or a linear combination of the columns
             before it to within rounding error. Duplicate rows are allowed.
         RuntimeError: If every cross-validation score is non-finite. Non-finite
-            training data no longer reaches this check; it is now a genuine
-            solver failure.
+            training data never reaches this check, so it is a genuine solver
+            failure.
 
     Warns:
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
@@ -1385,7 +1385,7 @@ def _make_unit_predictor(state, y_mean: Array, batch_size: int | None):
     compiled kernel for repeated analyses (bootstrap / parameter sweep /
     interactive re-runs), while a genuinely new fit -- new centres,
     coefficients or output mean -- still builds and compiles its own
-    predictor, exactly as before.
+    predictor.
 
     Args:
         state: Fitted (sliced) surrogate state.

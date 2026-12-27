@@ -826,13 +826,12 @@ def _unique_rows_by_bytes(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         and each row's first-occurrence label.
     """
     n_rows, n_cols = samples.shape
-    # Compare whole rows as raw bytes. This keeps the exact-match semantics of
-    # the old ``row.tobytes()`` key: two rows merge only when they are bitwise
+    # Compare whole rows as raw bytes: two rows merge only when they are bitwise
     # equal. The void view turns each row into one Python ``bytes`` object,
     # and ``tolist()`` builds all N of them in one C loop.
     #
-    # Measured on an M1 Pro at the hot case (N=2**20, D=20, float64): the old
-    # per-row loop took 1099 ms, ``np.unique`` over the same void view took
+    # Measured on an M1 Pro at the hot case (N=2**20, D=20, float64): a
+    # loop over ``row.tobytes()`` took 1099 ms, ``np.unique`` over the same void view took
     # 1128 ms (it falls back to a generic comparison sort with memcmp
     # callbacks, so it loses to hashing once rows are wide), ``np.lexsort``
     # over the columns took 5431 ms, and this form took 325 ms. Do not replace

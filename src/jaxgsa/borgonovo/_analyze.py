@@ -118,21 +118,13 @@ _MAX_CLASSES = 48
 # which in the worst case can alias: the trapezoid rule lands on a narrow
 # peak and integrates a spike over a step-wide interval, biasing delta.
 #
-# This 1e-2 is not the grid step, and an earlier comment here wrongly said
-# it was. The test is h_cls < 1e-2 * h_full, so the threshold is a bandwidth
-# of 1e-2 * h_full. At the default grid_size = 100 the step is 1/99 of the
-# output range, while h_full is a Silverman bandwidth of a few percent of
-# that range, so 1e-2 * h_full sits 18x to 29x *below* the step, not at it
-# (scratchpad/givendata/borg_alias.py: h_full = 0.056 and step = 0.0101 at
-# N = 5000; h_full = 0.035 and step = 0.0101 at N = 50000, on a unit range).
-#
-# The aliasing it guards against is also milder than the old comment
-# claimed. The same repro drove the class bandwidth down to 0.19 of the grid
-# step, well inside the regime the old comment predicted would blow delta
-# past 1, and delta still moved by at most 0.003 between grid_size = 100 and
-# grid_size = 2000. So 1e-2 is a conservative floor rather than a measured
-# cliff. Keeping it conservative costs nothing: the floor applied below is
-# clamped to the grid step, and that clamp is the load-bearing guard.
+# The test is h_cls < 1e-2 * h_full, so the threshold is relative to a
+# bandwidth and not to the grid step. At the default grid_size = 100 the step
+# is 1/99 of the output range and h_full is a few percent of that range, so
+# the threshold sits 18x to 29x below the step. It is a conservative floor and
+# not a measured cliff: with a class bandwidth of 0.19 grid steps, delta moved
+# by at most 0.003 between grid_size = 100 and grid_size = 2000. The bandwidth
+# floor below is clamped to the grid step, and that clamp is the real guard.
 _DEGENERATE_BW_TOL = 1e-2
 # Bandwidth given to a degenerate class, as a fraction of the full-sample
 # Silverman bandwidth. The applied floor is ``max(fraction * h_full,
@@ -160,20 +152,12 @@ _DELTA_RANGE_TOL = 0.05
 # The multiplicity term is the discriminator: a continuous float output
 # collides only through rounding, and even coarse rounding keeps the average
 # multiplicity near 1, while an atom must repeat to be an atom. Five repeats
-# per value on average cannot come from continuity. An earlier version used
-# a fraction test, ``n_distinct < 0.01 * N``, which is vacuous at small N:
-# a binary (0/1) output passed at N <= 200 (2 < 0.01*150 is false) and a
-# 10-level output passed up to N = 1000, so analyze returned a delta that
-# describes grid_size rather than the model. The multiplicity rule refuses
-# a binary output at N = 150 (2*5 <= 150) and a 10-level output at N = 500
-# (10*5 <= 500), still accepts a continuous output at N = 100 (~100
-# distinct values, above the cap), and is a strict superset of the old
-# refusals (d < 0.01*N implies 5*d < 0.05*N <= N), so no previously refused
-# case is now accepted and the large-N behavior is identical. A column
-# with a single distinct value is exempt. A constant output needs no
-# density, every conditional equals the unconditional, and delta = S1 = 0 is
-# the exact answer rather than a failed computation. That contract predates
-# this guard and stays.
+# per value on average cannot come from continuity. The rule refuses a binary
+# output at N = 150 (2*5 <= 150) and a 10-level output at N = 500
+# (10*5 <= 500), and accepts a continuous output at N = 100 (about 100
+# distinct values, above the cap). A column with a single distinct value is
+# exempt: a constant output needs no density, every conditional equals the
+# unconditional, and delta = S1 = 0 is the exact answer.
 _DISCRETE_MAX_DISTINCT = 20
 _DISCRETE_MIN_MULTIPLICITY = 5
 # Rows the discrete-output check screens before it counts a column in full.

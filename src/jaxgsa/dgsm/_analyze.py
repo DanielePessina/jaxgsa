@@ -303,7 +303,7 @@ def _check_point_callable(fn: Callable, X: Array) -> int:
     ``analyze`` differentiates a **one-sample** function: it maps one row of
     shape ``(D,)`` to ``()``, ``(K,)``, or ``(T, K)``. Every other module in
     this package takes the whole ``(N, D)`` matrix, so a batch callable is the
-    natural thing to try, and it used to fail with an ``IndexError`` raised
+    natural thing to try, and it would fail with an ``IndexError`` raised
     deep inside ``jax.jacrev``.
 
     The check uses :func:`jax.eval_shape`, which traces ``fn`` on an abstract

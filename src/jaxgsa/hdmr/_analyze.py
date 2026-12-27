@@ -218,12 +218,8 @@ class HDMRIndices(NamedTuple):
 class _HDMRStaticData(NamedTuple):
     """Term metadata and basis index tables for one ``(D, order, n_intervals)``.
 
-    Every field is host-side and shared by all output slices. The names
-    matter: the values used to travel as a bare twelve-tuple unpacked
-    positionally at three call sites, two of them with blind placeholders, so
-    reordering the fields produced silently wrong indices instead of an error.
-    Every consumer now reads by attribute name, and the one construction site
-    passes keywords, so the field order carries no meaning of its own.
+    Every field is host-side and shared by all output slices. Read and pass
+    the fields by name; their order carries no meaning.
 
     Attributes:
         c1: First-order parameter indices, one per dimension.
@@ -1005,10 +1001,9 @@ def _hdmr_core(
 
     There is one fit path, and it chunks both axes: row batches over the
     sample axis, slice chunks over the output-slice axis. ``batch_size`` and
-    ``slice_chunk_size`` size them, and both compose. The old "in-memory"
-    fit is now the degenerate corner ``batch_size = N`` and
-    ``slice_chunk_size = T*K``, which is what the automatic sizes resolve to
-    whenever the whole fit fits the memory budget. Both sizes are Python
+    ``slice_chunk_size`` size them, and both compose. When the whole fit
+    fits the memory budget, the automatic sizes are ``batch_size = N`` and
+    ``slice_chunk_size = T*K``. Both sizes are Python
     values, so the loop bounds are fixed at trace time and nothing reads a
     sample value on the host. See :mod:`jaxgsa.hdmr._fit`.
 

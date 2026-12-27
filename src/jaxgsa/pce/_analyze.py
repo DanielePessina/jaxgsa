@@ -381,13 +381,9 @@ def _get_streamed_steps(
 ):
     """Build and cache the two jitted per-batch steps of the streamed fit.
 
-    The streamed fit used to rebuild the design block and run its
-    accumulation matmuls as eagerly dispatched ops, once per batch — the
-    same per-batch dispatch overhead the HDMR fit unification measured at
-    1.2-1.67x and fixed with jitted, padded per-batch steps (see
-    ``jaxgsa/hdmr/_fit.py``). This is the same house pattern: each step is
-    one jitted call, and the caller pads the ragged trailing batch so each
-    step compiles once per shape.
+    Each step is one jitted call, and the caller pads the ragged trailing
+    batch, so each step compiles once per shape. ``jaxgsa/hdmr/_fit.py`` does
+    the same.
 
     Masking. A padded row of ``X_ref`` is all zeros, and the constant basis
     term evaluates to 1 there, so the raw design block is NOT zero on padded
@@ -1715,10 +1711,9 @@ def analyze(
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
 
-    # M2: an underdetermined fit (fewer rows than even the order-1 expansion
-    # has terms) used to pass silently and hand back a plausible-looking but
-    # meaningless index. N is the row count after `on_invalid` has run, so
-    # this reads the fit's real sample budget.
+    # A fit with fewer rows than the order-1 expansion has terms gives a
+    # plausible-looking but meaningless index. N is the row count after
+    # `on_invalid` has run, so this reads the fit's real sample budget.
     _D = problem.n_params
     _N = X.shape[0]
     _min_terms = _D + 1

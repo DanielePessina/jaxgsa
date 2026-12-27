@@ -40,7 +40,7 @@ Kucherenko does not, and is not going to: it is host NumPy end to end, and
 that is why it is the fastest method in the library. Its work is many small
 operations on modest arrays, where dispatch and host-device transfer dominate,
 so a JAX rewrite measured slower, and in float32 less accurate as well. That
-is a declared exemption (see ``jaxgsa._core.registry.MethodRecord.pure_core``),
+is a declared exemption (see ``jaxgsa._core.registry.MethodSpec.pure_core``),
 not a gap: no traceable core exists to export.
 
 References:
