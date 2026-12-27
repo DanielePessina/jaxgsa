@@ -1,127 +1,80 @@
 # Scaling to large problems
 
-Plan a large sensitivity study around three costs: model evaluations, analysis
-work, and memory. The limiting cost differs by method, so a parameter count on
-its own does not determine what is practical.
+Three costs limit a large study: the model runs, the time of the analysis, and
+the memory. This page shows what each method needs. Here, $D$ is the number of
+inputs, $N$ a sample size that each method defines, $K$ the number of outputs
+and $T$ the number of time points.
 
-Here, $D$ is the number of parameters and $N$ is a method-specific sample
-count. Output size also matters: $K$ denotes outputs and $T$ time points.
+## Model runs
 
-## Start with the model-run budget
+For an expensive model, the model runs usually cost more than the analysis.
 
-For an expensive model, the sampling design usually costs more than the
-sensitivity estimator.
-
-| Method | Model evaluations | Planning consequence |
+| Method | Model runs | What follows |
 | --- | --- | --- |
-| Sobol | $N(D+2)$, or $N(2D+2)$ with second order | Cost grows linearly in $D$; the stored design grows quadratically because each row also has $D$ columns. |
-| Morris | $r(D+1)$ | A low-cost screening pass before a more precise analysis. |
-| eFAST | At least $4M^2D(D-1)+D$ | The design grows quadratically in $D$. |
-| Kucherenko | $N(2D+1)$ | Similar model-run scaling to second-order Sobol, for dependent inputs. |
-| DGSM | $N$ model Jacobians | Cost depends on both input and output dimensions and the autodiff direction. |
-| Given-data methods | No new model runs | Analysis time, memory, and sample adequacy become the constraints. |
+| Sobol | $N(D+2)$, or $N(2D+2)$ with second order | Grows linearly with $D$. |
+| Morris | $r(D+1)$ for $r$ trajectories | Grows linearly with $D$. |
+| eFAST | At least $4M^2D(D-1)+D$ | Grows with the square of $D$. |
+| Kucherenko | $N(2D+1)$, or $N\,2^D$ with `subsets="all"` | `"all"` needs $D \le 12$. |
+| DGSM | $N$ model Jacobians | The cost depends on the numbers of inputs and outputs. |
+| The other methods | None | They read the data that you have. |
 
-The `n_samples` argument does not mean the same thing for every sampler.
-`sobol.sample(problem, n_samples)` treats it as a total evaluation budget and
-chooses a base count. eFAST and Morris expose their curve and trajectory sizes
-directly. Inspect `design.samples.shape[0]` before launching the model.
+`n_samples` does not mean the same for every sampler. In `sobol.sample` it is the
+total number of runs that you want, and jaxgsa chooses the base size $N$. eFAST
+and Morris take the size of a curve and the number of trajectories. Look at
+`design.samples.shape[0]` before you start the model.
 
-## Choose a scaling strategy
+A Morris screen can come before a detailed analysis with fewer inputs. The example
+[Screen first, then quantify](/examples/advanced-workflow) shows this, and its
+risk.
 
-### Expensive model, many parameters
+## Many outputs or time points
 
-Screen first. Morris uses a small number of one-at-a-time trajectories. DGSM
-is an alternative when the model is written in JAX and its derivatives are
-meaningful.
+Pass the full `(N, T, K)` array in one call. jaxgsa handles the outputs together
+and returns one labelled result. A Python loop over the outputs is slower.
 
-Fix only parameters that are clearly negligible, then use Sobol or another
-quantitative method on the reduced problem. See
-[Screen first, then quantify](/examples/advanced-workflow).
+With the JAX engine, the first call for a new array shape also compiles code.
+Later calls with the same shapes reuse it. The
+[compilation cache](/guide/configuration#persistent-compilation-cache) keeps the
+code between processes. The [Rust engine](/guide/engines) compiles nothing.
 
-### Existing simulation data
-
-Use a given-data method, but choose the quantity before choosing the fastest
-implementation:
-
-- PCE and HDMR provide variance indices through fitted surrogates.
-- Shapley provides one variance allocation per parameter.
-- HSIC, PAWN, Borgonovo, and optimal transport measure distributional or
-  dependence effects.
-- VKOGA provides dependent-input variance quantities through a kernel
-  surrogate.
-
-More rows do not automatically make a surrogate suitable. Check fit quality,
-especially as $D$ or interaction order increases.
-
-### Many outputs or time points
-
-Pass the full `(N, T, K)` output array instead of calling an estimator in a
-Python loop. jaxgsa vectorizes estimator work across output slices and returns
-one labelled result.
-
-Compilation has a fixed cost. Repeated calls with the same shapes can reuse
-compiled code; a single small scalar analysis may not benefit. Use the
-[persistent compilation cache](/guide/configuration#persistent-compilation-cache)
-for workloads that run in separate processes.
-
-## Know what grows in memory
+## Memory
 
 ### Sampling designs
 
-A first- and total-order Saltelli design has $N(D+2)$ rows and $D$ columns.
-The design array therefore grows as $O(ND^2)$ even though the number of model
-runs is linear in $D$. Second-order designs use $N(2D+2)$ rows.
+A Saltelli design has $N(D+2)$ or $N(2D+2)$ rows of $D$ columns. So the array
+grows with the square of $D$, although the number of model runs grows linearly.
 
-The global jaxgsa memory budget controls transient analysis arrays. It does
-not shrink a sampling design already returned by `sample()`, or the model
-outputs you keep beside it. Estimate those arrays before generating them.
+The [memory budget](/guide/configuration#memory-budget) limits the temporary
+arrays of an analysis. It does not make a design or your model outputs smaller.
+Estimate the size of those arrays before you make them.
 
-### Pairwise and kernel methods
+### Methods with extra costs
 
-Some estimators have additional structural costs:
+- **HSIC** compares every pair of rows, so its time grows with $N^2$. From 512
+  rows on, the permutation test uses a compact form of each kernel when one
+  exists. The cost of a permutation then grows with $N$.
+- **HDMR** with `order=2` fits every pair of inputs, so its cost grows with $D^2$.
+  At 4,096 rows and 32 or more inputs it has more coefficients than rows, and it
+  warns.
+- **PCE** and Shapley with the PCE backend: the number of terms grows quickly
+  with $D$ and the order. jaxgsa lowers the order when the rows cannot support
+  it. At 4,096 rows, order 3 falls to 2 at 32 inputs and to 1 at 64 inputs.
+- **VKOGA** repeats its fit during cross-validation. With many inputs and few
+  rows, the surrogate can miss most of the output variation. It then warns.
+- **Optimal transport** solves one or more problems for each input and output.
 
-- HSIC constructs sample-by-sample kernels, so its core storage grows with
-  $N^2$ and is repeated across parameters. From 512 samples on, the
-  permutation test uses a compact form of each kernel when one exists, so a
-  permutation then has a cost that grows with $N$ instead of $N^2$.
-- HDMR at `order=2` fits pairwise components, whose count grows with $D^2$.
-- PCE basis size grows combinatorially with dimension and polynomial order;
-  the implementation reduces the order when the sample budget cannot support
-  the requested fit.
-- VKOGA performs greedy centre selection and repeated surrogate validation.
-- Optimal transport solves one or more transport problems for each parameter
-  and output slice.
+A smaller setting can change the analysis, not only its time. A lower `order` in
+HDMR removes interactions. A lower `n_perms` in HSIC makes the p-values coarser.
+More rows do not make a surrogate suitable. Check the fit.
 
-Reducing a setting changes the analysis, not only its runtime. For example,
-lowering HDMR's `order` removes interactions, and lowering HSIC's
-`n_perms` coarsens the permutation p-values.
+## Before a large run
 
-## Measure the workload you will run
+1. Calculate the number of model runs.
+2. Estimate the size of the design, the outputs and the
+   [analysis arrays](/guide/configuration#memory-budget).
+3. Run a small case with the same options, to check the shapes.
+4. Time the first call and a later call separately. Measure the memory too.
+5. Check the intervals or the fit before you add rows.
 
-Wall time depends on hardware, JAX version, dtype, compilation state, and array
-shape. Benchmark the same $N$, $D$, $T$, $K$, bootstrap count, and method
-settings that the study will use.
-
-Separate three measurements:
-
-1. **Model evaluation time**, including the sampling design.
-2. **First analysis call**, which may include JAX compilation.
-3. **Warm analysis calls**, which reuse compiled code for the same shapes.
-
-Report peak memory as well as time. A fast configuration that exceeds device
-or host memory is not a usable configuration.
-
-The [benchmarks guide](/guide/benchmarks) records measured workloads and the
-method to repeat them. Those results apply to the stated machine. They are not
-fixed package limits.
-
-## Practical checklist
-
-Before starting a large run:
-
-1. Choose the sensitivity quantity with the [method guide](/guide/methods).
-2. Calculate the number of model evaluations.
-3. Estimate the sampling, output, and estimator arrays.
-4. Run a smaller problem once to include compilation and validate shapes.
-5. Run it again to measure the warm path.
-6. Check uncertainty or surrogate-fit diagnostics before increasing scale.
+The [benchmarks](/guide/benchmarks) give measured times for one computer. Time
+depends on the hardware, the versions, the precision and the array shapes.

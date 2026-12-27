@@ -20,10 +20,9 @@ If the polynomial misses the model, the indices describe the polynomial and
 you will publish them anyway unless you look at `cv_rmse`. The contrast
 further down is the most useful thing on this page.
 
-Reach for PCE when you already have `(X, Y)` pairs and cannot re-run the
-model, when you want S1, ST and S2 out of a single fit, or when you need an
-emulator for prediction. It pays off best on smooth responses, because that is
-where a polynomial of modest degree gets close.
+PCE works on existing `(X, Y)` pairs. One fit gives S1, ST, S2 and an emulator for
+prediction. A polynomial of modest degree comes close on smooth responses, and less
+close on others.
 
 ## Import style
 

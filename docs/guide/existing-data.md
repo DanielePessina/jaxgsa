@@ -1,35 +1,38 @@
 # Sensitivity indices from existing data
 
-You have input rows `X` and model outputs `Y`. You did not build them with a
-sensitivity design. This page shows which jaxgsa methods accept such data and
-what each one gives you.
+You have input rows `X` and model outputs `Y`, and you did not build them with a
+sensitivity design. This page shows which methods accept such data and what each
+one gives you.
 
-The methods below are called the same way: `method.analyze(problem, X, Y)`.
-`X` has shape `(N, D)`. `Y` has shape `(N,)`, `(N, T)` or `(N, T, K)`.
+All of them have the same call: `method.analyze(problem, X, Y)`. `X` has the shape
+`(N, D)`. `Y` has the shape `(N,)`, `(N, K)` for several outputs, or `(N, T, K)`
+for time series.
 
 | Method | What it gives | Main limit |
 | --- | --- | --- |
-| `rank` | First-order index `S1` | No total-effect or interaction index. |
-| `pce` | `S1`, `S2` and `ST` from a polynomial surrogate | Needs a smooth model and independent inputs. |
-| `hdmr` | Per-term variance shares from a fitted surrogate | Order 2 at most. Check the fit before you trust the shares. |
-| `borgonovo` | Moment-independent index `delta` | Measures influence on the whole output distribution, not variance. |
-| `pawn` | KS distance between conditional and unconditional output distributions | Same kind of measure as `delta`. It is not a variance share. |
+| `rank` | First-order index `S1` | No total effect and no interactions. |
+| `pce` | `S1`, `S2` and `ST` from a fitted polynomial | Needs a smooth model and independent inputs. |
+| `hdmr` | Variance shares per term of a fitted surrogate | Order 2 at most. |
+| `shapley` | One share of the variance per input | Interactions are shared among the inputs. |
+| `vkoga` | Variance quantities for dependent inputs | Depends on a kernel surrogate. |
+| `borgonovo` | `delta`, the change of the output density | Not a share of variance. |
+| `pawn` | KS distance between output distributions | Not a share of variance. |
+| `optimal_transport` | Distance that the output distribution moves | Not a share of variance. |
+| `hsic` | Kernel dependence and p-values | Not a share of variance. |
 
-`hsic`, `optimal_transport`, `shapley` and `vkoga` also accept existing data.
-The [methods guide](/guide/methods) lists what each one measures.
+The [methods page](/guide/methods) says more about each one.
 
 ## Rank: first-order effects
 
 `rank.analyze` estimates `S1 = Var(E[Y | X_i]) / Var(Y)`. It sorts the rows by
 one input at a time and compares each output with the next one in that order.
-It needs one sort per input and no tuning choices. It gives no `ST`.
+It has no tuning settings.
 
 ```python
-import jax.numpy as jnp
 import jaxgsa
 from jaxgsa.benchmarks.ishigami import PROBLEM, evaluate
 
-X = jnp.asarray(jaxgsa.sampling.monte_carlo(PROBLEM, n_samples=2048, seed=0))
+X = jaxgsa.sampling.monte_carlo(PROBLEM, n_samples=2048, seed=0)
 Y = evaluate(X)
 
 result = jaxgsa.rank.analyze(PROBLEM, X, Y, verbose=False)
@@ -38,10 +41,11 @@ print("S1:", result.S1)
 
 ## PCE and HDMR: total effects and interactions
 
-`pce.analyze` fits a polynomial surrogate and reads `S1`, `S2` and `ST` from its
-coefficients. `hdmr.analyze` fits a component-wise surrogate. Both report fit
-diagnostics. Read them before you read the indices. The Ishigami model needs
-a high PCE `order`; the default of 3 fits it poorly and `analyze` warns.
+`pce.analyze` fits a polynomial and reads `S1`, `S2` and `ST` from its
+coefficients. `hdmr.analyze` fits one function per input and per pair of inputs.
+Both report how well the fit agrees with the data. Read that before the indices.
+The Ishigami model needs a high PCE `order`. The default of 3 fits it poorly, and
+`analyze` warns.
 
 ```python
 pce = jaxgsa.pce.analyze(PROBLEM, X, Y, order=9, verbose=False)
@@ -51,11 +55,11 @@ hdmr = jaxgsa.hdmr.analyze(PROBLEM, X, Y, verbose=False)
 print("HDMR terms:", hdmr.terms)
 ```
 
-## Borgonovo and PAWN: distribution-based measures
+## Borgonovo and PAWN: the whole distribution
 
-`borgonovo.analyze` and `pawn.analyze` ask how much an input changes the shape
-of the output distribution. They do not split variance. Use them when the
-variance is a poor summary, for example for skewed outputs.
+`borgonovo.analyze` and `pawn.analyze` measure how much an input changes the shape
+of the output distribution. This also covers changes that the variance does not
+show, for example in a skewed output.
 
 ```python
 delta = jaxgsa.borgonovo.analyze(PROBLEM, X, Y, verbose=False)
@@ -65,12 +69,11 @@ pawn = jaxgsa.pawn.analyze(PROBLEM, X, Y, verbose=False)
 print("PAWN:", pawn.pawn)
 ```
 
-## Limits that apply to all of them
+## Limits of all these methods
 
-- Sample size matters. Use `n_bootstrap` to get confidence intervals.
-- Check the intervals before you rank close inputs.
-- If `X` has correlated columns, the values include correlation effects.
+- The sample size matters. `n_bootstrap` gives confidence intervals for every
+  method above except `hsic`, which gives p-values.
+- Check the intervals before you rank inputs with similar values.
+- With correlated columns in `X`, the values include effects of the correlation.
   See [dependent inputs](/guide/dependent-inputs).
-- Failed runs are covered in [failed model runs](/guide/failed-runs).
-
-For the full method comparison, see [choosing a method](/guide/methods).
+- For failed runs, see [failed model runs](/guide/failed-runs).

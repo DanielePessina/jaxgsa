@@ -36,10 +36,9 @@ decomposition, so there is no permutation Monte Carlo and no extra model runs.
 `S1` and `ST` come off the same fit, which makes the bracketing
 `S1 <= Sh <= ST` directly checkable.
 
-Reach for Shapley effects when you need a single ranked importance score that
-divides a fixed budget, or when interactions matter and you refuse both to
-drop them (`S1`) and to double-count them (`ST`). Your inputs must be
-independent; the caveats section covers what to do when they are not.
+Shapley effects give one ranked score that divides a fixed budget. They neither drop
+the interactions, as `S1` does, nor count them twice, as `ST` does. Your inputs must be
+independent. The caveats section covers dependent inputs.
 
 The full script is
 [`examples/shapley_gsa.py`](https://github.com/danielepessina/jaxgsa/blob/master/examples/shapley_gsa.py),
