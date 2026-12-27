@@ -462,7 +462,10 @@ Data variables:
     mu_star  (output, param) float32 24B 0.8995 2.103 0.3571 0.6909 1.706 0.2714
     sigma    (output, param) float32 24B 0.9521 1.036 0.396 0.7309 1.901 0.3022
 Attributes:
-    space:    unit
+    method:          morris
+    jaxgsa_version:  1.4.0
+    space:           unit
+    engine:          jax
 [0.8995233 0.6908595] unit
 ```
 

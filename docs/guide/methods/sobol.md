@@ -148,7 +148,8 @@ so for the point estimate and for every bootstrap draw. Most denominators are
 variances. An output with many equal values, such as a 0/1 failure flag, can
 make one of them 0. For example, every A and B output can be the same value. Then `S2` is NaN, and so
 are `S1` and `ST` for `"saltelli-jansen"`, `"jansen"` and
-`"mauntz-kucherenko"`, even when some AB outputs differ. The interval leaves
+`"mauntz-kucherenko"`, even when some AB outputs differ. `analyze` warns when
+`S1` or `ST` is NaN for this reason, and names the outputs. The interval leaves
 NaN draws out, and `analyze` warns with the number of draws it left out.
 
 A known limitation: the A and B outputs can be nearly, but not exactly, equal.

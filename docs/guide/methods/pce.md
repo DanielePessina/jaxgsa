@@ -317,9 +317,12 @@ Data variables:
     cv_rmse             float32 4B 0.0738
     explained_variance  float32 4B 0.9997
 Attributes:
-    order:     8
-    streamed:  0
-0.313967
+    method:          pce
+    jaxgsa_version:  1.4.0
+    order:           8
+    streamed:        0
+    engine:          jax
+0.3139671
 ```
 
 S1 and ST carry one `param` dimension. S2 is a matrix, so it needs `param_i`

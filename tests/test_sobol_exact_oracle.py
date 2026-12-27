@@ -157,9 +157,38 @@ CASES = (
     # return a Jansen ST of 8.2e32 (float64) and 1.1e16 (float32) here, a
     # Martinez ST of 1 and a Janon-Monod S1 of 1. The bootstrap draws include
     # resamples with other exact zeros, for Janon-Monod and Martinez too.
-    Case("flag-1st", UNIT_CUBE, _joint_failure, 16, False, 24, bootstrap=True),
-    Case("flag-1st-float32", UNIT_CUBE, _joint_failure, 16, False, 24, x64=False, bootstrap=True),
-    Case("flag-2nd-float32", UNIT_CUBE, _joint_failure, 16, True, 24, x64=False, bootstrap=True),
+    Case(
+        "flag-1st",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        False,
+        24,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
+    Case(
+        "flag-1st-float32",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        False,
+        24,
+        x64=False,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
+    Case(
+        "flag-2nd-float32",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        True,
+        24,
+        x64=False,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
 )
 
 

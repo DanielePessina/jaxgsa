@@ -661,7 +661,7 @@ Keep in mind:
   bounded in [0, 1], and does not answer the parameter-fixing question. The bias
   runs toward "cannot be fixed" and can be an order of magnitude. On
   `Y = X1 + X2 + X3` with standard normal marginals and `corr(X1, X2) = 0.95`,
-  HDMR reports `ST = [0.398, 0.397, 0.207]` where the true conditional-variance
+  HDMR reports `ST = [0.397, 0.399, 0.207]` where the true conditional-variance
   totals are `[0.020, 0.020, 0.204]`. `analyze` emits one warning saying so. Use
   `kucherenko.ST` or `vkoga.S_TU` for a conditional-variance total. `S1` carries
   the matching caveat: it is the structural share `Sa` of the first-order term,

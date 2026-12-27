@@ -17,6 +17,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _engine_support import ENGINES, recorded_warnings
 
 import jaxgsa
 from jaxgsa import JaxgsaWarning
@@ -141,6 +142,26 @@ def test_nan_exactly_where_the_denominator_is_exactly_zero(route, estimator, sec
     for v in (S1, ST):
         finite = np.asarray(v)[~np.isnan(np.asarray(v))]
         assert np.all(np.abs(finite) < 10.0)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_nan_estimates_of_an_output_that_varies_warn(engine):
+    """A flag that is 1 only in AB rows warns once, and a constant keeps its own warning."""
+    s = jaxgsa.sobol.sample(PROBLEM, base_n=16, calc_second_order=False, seed=24, verbose=False)
+    X = np.asarray(s.samples)
+    flag = ((X[:, 0] > 0.8) & (X[:, 1] > 0.8)).astype(float)
+    Y = jnp.asarray(np.stack([flag, X[:, 0], np.full_like(flag, 0.1)], axis=1))
+    with recorded_warnings() as caught:
+        r = jaxgsa.sobol.analyze(s, Y, engine=engine, verbose=False)
+    assert isinstance(r, SobolResult)
+    assert np.isnan(np.asarray(r.ST)).all(axis=1).tolist() == [True, False, True]
+    constant, undefined = (str(w.message) for w in caught)
+    assert "zero variance (k=2)" in constant
+    assert "S1 or ST is NaN (outputs: k=0), because" in undefined
+    assert caught[1].filename == __file__
+    with recorded_warnings() as caught:
+        jaxgsa.sobol.analyze(s, Y, engine=engine, on_invalid="skip", verbose=False)
+    assert not caught
 
 
 def test_dropped_bootstrap_draws_warn_once_with_their_count():
