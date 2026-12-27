@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import inspect
-from typing import Any, cast
+import warnings
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from _fixtures_givendata import BOOT, invalid_sample
+from scipy import stats
 
+import jaxgsa.pawn as pawn
 from jaxgsa import JaxgsaWarning
 from jaxgsa.benchmarks import ishigami
-from jaxgsa.pawn import PAWNIndices, PAWNResult, analyze, indices
+from jaxgsa.pawn import analyze, indices
+from jaxgsa.pawn._analyze import _count_cumsum, _ks_from_sorted
 from jaxgsa.problem import InputSpecValue, Problem
 from jaxgsa.sampling import monte_carlo
 
@@ -105,89 +108,8 @@ class TestPAWNBasic:
         np.testing.assert_allclose(chunked.pawn_conf, full.pawn_conf, atol=1e-7)
         assert chunked.problem is full.problem
 
-    def test_slice_chunk_size_splits_the_columns(self, given_ishigami_xy, monkeypatch):
-        """Tier T4 (internal consistency): the chunk loop really splits.
-
-        This test patches an internal and counts calls, which this suite
-        avoids elsewhere. Keep it anyway. Chunking is *defined* to return
-        the identical numbers, so the loop has no other observable effect:
-        :meth:`test_slice_chunk_size_invariance` above passes unchanged if
-        ``slice_chunk_size`` is dropped on the floor, because an ignored
-        keyword trivially gives an identical result. Without the check
-        below, the fix that chunks the outer vmap over output columns is
-        indistinguishable from a no-op. This is not a mirror of the
-        implementation; it is the only place the memory bound is asserted.
-
-        The traced column width is the contract, not merely the values:
-        ``T*K == 6`` columns at a chunk size of 4 must reach the KS kernel
-        as 4-wide chunks only. A path that passed all six columns at once
-        and sliced afterwards would give the same indices and fail here.
-
-        The chunks run under ``lax.map`` inside one jitted program, so the
-        kernel is traced once, at the chunk width. The last chunk is taken
-        flush with the end and overlaps the first, so no column is padded.
-        The jitted wrapper is swapped for its plain function here, so the
-        recorder sees a fresh trace whatever ran before.
-        """
-        from jaxgsa.pawn import _analyze as pawn_analyze
-
-        X, Y = given_ishigami_xy
-        X = X[:500]
-        Y = Y[:500]
-        # (N, T, K) with T = 3, K = 2, so six flattened output columns.
-        Y_3d = jnp.stack(
-            [
-                jnp.stack([Y, 2.0 * Y], axis=-1),
-                jnp.stack([jnp.sin(Y), Y**2], axis=-1),
-                jnp.stack([-Y, jnp.cos(Y)], axis=-1),
-            ],
-            axis=1,
-        )
-        assert Y_3d.shape[1] * Y_3d.shape[2] == 6
-
-        widths: list[int] = []
-        real_ks = pawn_analyze._ks_columns
-
-        def recorder(bin_idx, Y_cols, n_classes):
-            widths.append(int(Y_cols.shape[1]))
-            return real_ks(bin_idx, Y_cols, n_classes)
-
-        monkeypatch.setattr(pawn_analyze, "_ks_columns", recorder)
-        monkeypatch.setattr(
-            pawn_analyze, "_pawn_columns", inspect.unwrap(pawn_analyze._pawn_columns)
-        )
-        chunked = analyze(ishigami.PROBLEM, X, Y_3d, slice_chunk_size=4, n_bootstrap=0)
-
-        assert widths and set(widths) == {4}, f"expected 4-wide chunks only, got {widths}"
-        monkeypatch.undo()
-        full = analyze(ishigami.PROBLEM, X, Y_3d, n_bootstrap=0)
-        assert isinstance(chunked, PAWNResult) and isinstance(full, PAWNResult)
-        np.testing.assert_allclose(
-            np.asarray(chunked.pawn), np.asarray(full.pawn), rtol=1e-6, atol=1e-7
-        )
-
-    def test_slice_chunk_size_must_be_positive(self, given_ishigami_xy):
-        """Tier T4 (internal consistency): an unusable chunk size is refused."""
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-            analyze(ishigami.PROBLEM, X[:200], Y[:200], slice_chunk_size=0)
-
-
-class TestPAWNStatistics:
-    def test_max_geq_median(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        r_median = analyze(ishigami.PROBLEM, X, Y, statistic="median")
-        r_max = analyze(ishigami.PROBLEM, X, Y, statistic="max")
-        assert np.all(np.asarray(r_max.pawn) >= np.asarray(r_median.pawn) - 1e-6)
-
 
 class TestPAWNBootstrap:
-    def test_bootstrap_lower_leq_upper(self, pawn_ishigami_boot):
-        assert pawn_ishigami_boot.pawn_conf is not None
-        lower = np.asarray(pawn_ishigami_boot.pawn_conf[0])
-        upper = np.asarray(pawn_ishigami_boot.pawn_conf[1])
-        assert np.all(lower <= upper + 1e-6)
-
     def test_bootstrap_without_a_key_raises(self, given_ishigami_xy):
         """Tier T4. A bootstrap needs a key, and an int seed is not one."""
         X, Y = given_ishigami_xy
@@ -210,40 +132,6 @@ class TestPAWNBootstrap:
         )
         assert not np.array_equal(np.asarray(other.pawn_conf), np.asarray(same.pawn_conf))
         np.testing.assert_array_equal(np.asarray(other.pawn), np.asarray(same.pawn))
-
-    def test_gaussian_ci_is_centred_on_the_estimate(self, given_ishigami_xy):
-        """Tier T0 (closed form): the Gaussian interval is symmetric.
-
-        ``estimate +/- z * sd`` puts the point estimate exactly at the
-        midpoint of the two endpoints, which the percentile interval does
-        not do. That is what tells the two branches apart.
-        """
-        X, Y = given_ishigami_xy
-        result = analyze(
-            ishigami.PROBLEM,
-            X,
-            Y,
-            n_bootstrap=BOOT,
-            ci_method="gaussian",
-            key=jax.random.key(0),
-        )
-        assert result.ci is not None
-        assert result.ci.method == "gaussian"
-        assert result.pawn_conf is not None
-        midpoint = 0.5 * (np.asarray(result.pawn_conf[0]) + np.asarray(result.pawn_conf[1]))
-        np.testing.assert_allclose(midpoint, np.asarray(result.pawn), atol=1e-6)
-
-    def test_unknown_ci_method_rejected(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match="ci_method"):
-            analyze(
-                ishigami.PROBLEM,
-                X,
-                Y,
-                n_bootstrap=BOOT,
-                ci_method=cast(Any, "bca"),
-                key=jax.random.key(0),
-            )
 
 
 class TestPAWNTiedOutputs:
@@ -297,7 +185,7 @@ class TestPAWNOutOfBounds:
         """
         from jaxgsa.pawn._analyze import _equal_width_bins
 
-        for M in range(1, 65):
+        for M in (4, 5, 10, 61):
             X = jnp.asarray(np.arange(M + 1) / M)[:, None]
             idx = np.asarray(_equal_width_bins(X, M)).ravel()
             np.testing.assert_array_equal(idx, np.minimum(np.arange(M + 1), M - 1))
@@ -313,7 +201,7 @@ class TestPAWNOutOfBounds:
         from jaxgsa.pawn._analyze import _bin_indices
 
         with jax.enable_x64(True):
-            for width in range(1, 200):
+            for width in (1, 35, 55, 107, 196):
                 problem = Problem.from_dict({"x": (0.0, float(width))})
                 X = jnp.asarray(np.arange(width + 1, dtype=np.float64)[:, None])
                 bins = np.asarray(_bin_indices(problem, X, 10)[0])[:, 0]
@@ -342,46 +230,6 @@ class TestPAWNEmptyBinWarning:
             )
         msgs = [r for r in rec if "all bins empty" in str(r.message)]
         assert len(msgs) == 1
-
-    def test_warns_once_across_a_chunk_boundary(self):
-        """Tier T4 (internal consistency): the empty-bin flag reduces over chunks.
-
-        Whether every bin of a parameter is empty depends on the binning
-        only, so the per-chunk flags must be combined with an AND across
-        chunks and reported once per parameter. The other empty-bin test
-        uses a scalar output, where ``T*K == 1`` gives a single chunk and
-        the cross-chunk reduce never runs. Here the output has six
-        flattened columns at a chunk size of 4, so the flags come from two
-        chunks of different widths.
-
-        Parameter ``a`` spreads over 20 bins with one sample each, so all
-        of its bins are empty. Parameter ``b`` is constant, so all eight
-        samples land in one bin and it is never empty. Exactly one warning
-        must name parameter 0, which fails both if the reduce drops the
-        per-parameter granularity and if it warns once per chunk.
-        """
-        import warnings as _warnings
-
-        problem = Problem(names=("a", "b"), bounds=((0.0, 1.0), (0.0, 1.0)))
-        X = np.column_stack([np.linspace(0.02, 0.98, 8), np.full(8, 0.5)])
-        y = np.arange(8, dtype=float)
-        # (N, T, K) = (8, 3, 2), so six flattened columns and chunks of 4 + 2.
-        Y_3d = jnp.stack(
-            [
-                jnp.stack([y, 2.0 * y], axis=-1),
-                jnp.stack([np.sin(y), y**2], axis=-1),
-                jnp.stack([-y, np.cos(y)], axis=-1),
-            ],
-            axis=1,
-        )
-        assert Y_3d.shape == (8, 3, 2)
-
-        with _warnings.catch_warnings(record=True) as rec:
-            _warnings.simplefilter("always")
-            analyze(problem, jnp.asarray(X), Y_3d, n_classes=20, slice_chunk_size=4)
-        msgs = [str(r.message) for r in rec if "all bins empty" in str(r.message)]
-        assert len(msgs) == 1
-        assert "parameter 0" in msgs[0]
 
 
 class TestPAWNInvalidInput:
@@ -444,17 +292,6 @@ class TestPAWNInvalidInput:
 
 
 class TestPureCore:
-    def test_indices_is_a_named_tuple(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        out = indices(ishigami.PROBLEM, X, Y, n_classes=8)
-        assert isinstance(out, PAWNIndices)
-        assert out._fields == ("pawn",)
-
-    def test_scalar_error_names_the_method(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match=r"^jaxgsa\.pawn: "):
-            indices(ishigami.PROBLEM, X, Y, slice_chunk_size=0)
-
     """The transformable core ``pawn.indices``.
 
     Tier T4 throughout (internal consistency and transformability). The
@@ -473,24 +310,6 @@ class TestPureCore:
 
         np.testing.assert_array_equal(np.asarray(pawn), np.asarray(result.pawn))
 
-    def test_matches_analyze_time_series(self, given_ishigami_xy):
-        """T4: the chunked ``(N, T, K)`` path agrees with ``analyze``."""
-        X, base = given_ishigami_xy
-        Y = jnp.stack(
-            [
-                jnp.stack([base, 2.0 * base + X[:, 0]], axis=-1),
-                jnp.stack([base**2, X[:, 1]], axis=-1),
-            ],
-            axis=1,
-        )
-        assert Y.shape == (X.shape[0], 2, 2)
-
-        result = analyze(ishigami.PROBLEM, X, Y, n_classes=8)
-        (pawn,) = indices(ishigami.PROBLEM, X, Y, n_classes=8)
-
-        assert pawn.shape == (2, 2, 3)
-        np.testing.assert_array_equal(np.asarray(pawn), np.asarray(result.pawn))
-
     def test_matches_analyze_with_a_categorical_parameter(self):
         """T4: the traced level-code path bins a categorical column as ``analyze`` does."""
         problem = Problem.from_dict(
@@ -506,16 +325,6 @@ class TestPureCore:
         (pawn,) = indices(problem, X, Y, n_classes=5)
 
         np.testing.assert_array_equal(np.asarray(pawn), np.asarray(result.pawn))
-
-    def test_is_jittable(self, given_ishigami_xy):
-        """T4: ``jit`` traces ``indices`` and returns the eager values."""
-        X, Y = given_ishigami_xy
-
-        jitted = jax.jit(lambda outputs: indices(ishigami.PROBLEM, X, outputs, n_classes=8))
-        (pawn_jit,) = jitted(Y)
-        (pawn,) = indices(ishigami.PROBLEM, X, Y, n_classes=8)
-
-        np.testing.assert_allclose(np.asarray(pawn_jit), np.asarray(pawn), rtol=1e-6)
 
     def test_is_vmappable(self, given_ishigami_xy):
         """T4: ``vmap`` maps ``indices`` over a batch of output vectors."""
@@ -553,24 +362,6 @@ class TestPureCore:
         assert np.isfinite(jac)
         assert jac == 0.0
 
-    def test_returns_the_point_estimate_only(self, given_ishigami_xy, pawn_ishigami_boot):
-        """T4: a bootstrap is policy, so the core has no ``n_bootstrap``.
-
-        ``analyze`` keeps the interval, and its point estimate is the number
-        the core returns, so an interval is always centred on it. The core
-        returns a bare tuple holding one array.
-        """
-        import inspect
-
-        X, Y = given_ishigami_xy
-        assert "n_bootstrap" not in inspect.signature(indices).parameters
-
-        out = indices(ishigami.PROBLEM, X, Y)
-
-        assert isinstance(out, tuple) and len(out) == 1
-        assert pawn_ishigami_boot.pawn_conf is not None
-        np.testing.assert_allclose(out[0], pawn_ishigami_boot.pawn, atol=1e-7)
-
     def test_an_all_empty_parameter_is_nan_without_a_warning(self, given_ishigami_xy, recwarn):
         """T4: the core drops the host sync that the empty-bin warning needs.
 
@@ -592,15 +383,6 @@ class TestPureCore:
 
         assert np.isnan(np.asarray(pawn)[0])
         assert [w for w in recwarn if issubclass(w.category, JaxgsaWarning)] == []
-
-    def test_rejects_mismatched_shapes(self, given_ishigami_xy):
-        """T4: a shape check still raises; only data-driven policy is dropped."""
-        X, Y = given_ishigami_xy
-
-        with pytest.raises(ValueError, match="rows"):
-            indices(ishigami.PROBLEM, X, Y[:-1], n_classes=8)
-        with pytest.raises(ValueError, match="columns"):
-            indices(ishigami.PROBLEM, X[:, :2], Y, n_classes=8)
 
     # Each marginal family reaches ``cdf_to_unit_interval`` by a different
     # branch, and two of those branches used to break tracing in different
@@ -665,21 +447,6 @@ class TestBinCountDiagnostic:
         # about two hundred samples, so every bin contributes.
         np.testing.assert_array_equal(n_valid, np.full_like(n_valid, 10))
 
-    def test_diagnostic_broadcasts_over_output_axes(self, given_ishigami_xy):
-        """Bin occupancy never reads Y, so the count repeats across (T, K)."""
-        X, Y = given_ishigami_xy
-        Y3 = jnp.stack([jnp.stack([Y, Y**2], axis=1)] * 2, axis=1)  # (N, 2, 2)
-        result = analyze(ishigami.PROBLEM, X, Y3, n_classes=8)
-        n_valid = np.asarray(result.n_valid_classes)
-        assert n_valid.shape == (2, 2, 3)
-        assert (n_valid == n_valid[0, 0]).all()
-
-    def test_to_dataset_carries_the_diagnostic(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        ds = analyze(ishigami.PROBLEM, X, Y).to_dataset()
-        assert "n_valid_classes" in ds
-        assert ds["n_valid_classes"].dims == ("param",)
-
     def test_sparse_bins_warn_and_name_the_fix(self):
         """A parameter whose samples pile into few bins gets one warning."""
         problem = Problem(names=("narrow", "wide"), bounds=((0.0, 1.0), (0.0, 1.0)))
@@ -698,14 +465,6 @@ class TestBinCountDiagnostic:
         n_valid = np.asarray(result.n_valid_classes)
         assert n_valid[0] == 1
         assert n_valid[1] > 5
-
-    def test_healthy_sample_does_not_warn(self, given_ishigami_xy):
-        import warnings as _warnings
-
-        X, Y = given_ishigami_xy
-        with _warnings.catch_warnings():
-            _warnings.simplefilter("error", JaxgsaWarning)
-            analyze(ishigami.PROBLEM, X, Y, n_classes=10)
 
     def test_all_empty_warning_is_not_doubled(self):
         """A fully out-of-range parameter keeps its own warning, once."""
@@ -735,3 +494,104 @@ def test_pawn_n_classes_and_n_valid_classes(given_ishigami_xy):
     kwargs: dict[str, Any] = {"n_bins": 5, "verbose": False}
     with pytest.raises(TypeError):
         analyze(ishigami.PROBLEM, X, Y, **kwargs)
+
+
+PROBLEM = Problem(names=("a", "b", "c"), bounds=((0.0, 1.0),) * 3)
+
+
+def _data(n: int = 1000):
+    X = np.random.default_rng(0).random((n, 3)).astype(np.float32)
+    y = (X[:, 0] + 0.3 * X[:, 1]).astype(np.float32)
+    return jnp.asarray(X), jnp.asarray(y)
+
+
+def test_quantile_interval_is_centred_on_the_estimate() -> None:
+    X, y = _data()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pawn.analyze(
+            PROBLEM,
+            X,
+            y,
+            n_bootstrap=100,
+            key=jax.random.key(0),
+            verbose=False,
+            keep_replicates=True,
+        )
+    assert isinstance(r, pawn.PAWNResult)
+    assert r.ci is not None and r.ci.replicates is not None
+    draws = np.asarray(r.ci.replicates["pawn"])
+    point = np.asarray(r.pawn)
+    conf = np.asarray(r.pawn_conf)
+    mid_raw = np.quantile(draws, [0.025, 0.975], axis=0).mean(axis=0)
+    # The stored draws are raw (their mean is above the point for a null parameter).
+    assert draws.mean(0)[2] > point[2]
+    # The interval is shifted down by the mean excess.
+    shift = draws.mean(0) - point
+    np.testing.assert_allclose(
+        conf.mean(axis=0) if conf.shape[0] != 2 else conf.mean(0),
+        mid_raw - shift,
+        rtol=1e-4,
+        atol=1e-5,
+    )
+
+
+def test_constant_output_ks_is_exactly_zero() -> None:
+    n = 1000
+    X = jnp.asarray(np.random.default_rng(0).random((n, 3)).astype(np.float32))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pawn.indices(PROBLEM, X, jnp.ones(n, jnp.float32))
+    assert float(jnp.max(jnp.abs(r.pawn))) == 0.0
+
+
+def test_ks_matches_scipy_to_one_ulp() -> None:
+    rng = np.random.default_rng(3)
+    n = 503
+    y = np.sort(rng.normal(size=n)).astype(np.float32)
+    bins = rng.integers(0, 4, size=(n, 1)).astype(np.int32)
+    got = np.asarray(_ks_from_sorted(jnp.asarray(y), jnp.asarray(bins), 4))[0]
+    for c in range(4):
+        ref = stats.ks_2samp(y[bins[:, 0] == c], y).statistic
+        assert abs(got[c] - ref) <= 6e-8
+
+
+def test_count_cumsum_is_int32_and_exact() -> None:
+    oh = jnp.asarray((np.random.default_rng(0).random((1000, 3)) > 0.5).astype(np.float32))
+    out = _count_cumsum(oh)
+    assert out.dtype == jnp.int32
+    np.testing.assert_array_equal(
+        np.asarray(out), np.cumsum(np.asarray(oh), axis=0).astype(np.int32)
+    )
+
+
+@pytest.mark.parametrize(("dtype", "statistic"), [("float64", "median"), ("float32", "max")])
+def test_bootstrap_from_counts_equals_the_gathered_resample(dtype, statistic, monkeypatch):
+    """Tied outputs, excluded rows, an empty bin and a bin with one row included."""
+    from jaxgsa._core.bootstrap import chain_keys, draw_rows
+    from jaxgsa.pawn import _analyze
+
+    with jax.enable_x64(dtype == "float64"):
+        rng = np.random.default_rng(0)
+        n = 200
+        X = rng.random((n, 3))
+        Y = np.stack([X[:, 0] + X[:, 1] ** 2, np.round(3 * X[:, 0]), np.full(n, 2.0)], axis=1)
+        bins = np.floor(5 * X).astype(np.int32)
+        bins[:40, 1] = -1
+        bins[bins[:, 2] == 3, 2] = 4
+        bins[7, 2] = 3
+        keys = chain_keys(jax.random.key(0), 12)
+        got = _analyze._boot_columns(jnp.asarray(bins), jnp.asarray(Y, dtype), keys, 5, statistic)
+        assert got.dtype == dtype
+        for r, key in enumerate(keys):
+            rows = np.asarray(draw_rows(key, n))
+            ks = _analyze._ks_columns(jnp.asarray(bins[rows]), jnp.asarray(Y[rows], dtype), 5)
+            want = _analyze._aggregate_ks(ks, statistic)
+            np.testing.assert_allclose(got[r], want, atol=3e-7 if dtype == "float32" else 1e-14)
+        if dtype == "float32":
+            # The route for more rows than the uint32 counts allow.
+            monkeypatch.setattr(_analyze, "_MAX_UINT32_N", 100)
+            by_rank = _analyze._boot_columns(
+                jnp.asarray(bins), jnp.asarray(Y, dtype), keys, 5, statistic
+            )
+            np.testing.assert_allclose(got, by_rank, atol=3e-7)

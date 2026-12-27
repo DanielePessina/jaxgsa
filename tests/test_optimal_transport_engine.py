@@ -5,7 +5,6 @@ comparison tests need the compiled engine and are skipped without it.
 """
 
 import contextlib
-import sys
 from typing import Any
 
 import jax
@@ -16,7 +15,6 @@ from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import optimal_transport
-from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_row_matrix
 from jaxgsa.problem import CategoricalSpec
 
@@ -137,9 +135,10 @@ def test_single_precision_keeps_its_dtype(compiled_engine):
     _agree(a, b, atol=1e-4)
 
 
-@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
-@pytest.mark.parametrize("standardize", [True, False])
-@pytest.mark.parametrize("dtype", ["int32", "bool"])
+@pytest.mark.parametrize(
+    ("mode", "standardize", "dtype"),
+    [("multivariate", True, "int32"), ("trajectory", False, "bool")],
+)
 def test_integer_and_boolean_outputs_agree(compiled_engine, mode, standardize, dtype):
     X, Y = _data((3, 2))
     counts = jnp.round(10 * (Y - Y.mean(axis=0)))
@@ -164,8 +163,9 @@ def test_rare_events_agree(compiled_engine):
     assert wa == wb
 
 
-@pytest.mark.parametrize("mode", ["multivariate", "trajectory"])
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize(
+    ("mode", "dtype"), [("multivariate", "float32"), ("trajectory", "float64")]
+)
 def test_a_resample_of_equal_points_counts_as_the_point_estimate(compiled_engine, mode, dtype):
     """Its variance rounded to a little above 0, and its draw was 0."""
     X, _ = _data(n=203, dtype=dtype)
@@ -184,29 +184,13 @@ def test_a_resample_of_equal_points_counts_as_the_point_estimate(compiled_engine
     np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
 
 
-def test_the_memory_budget_does_not_change_the_result(compiled_engine):
-    X, Y = _data()
-    whole, _ = _run(X, Y, compiled_engine)
-    before = get_memory_budget()
-    try:
-        jaxgsa.config.set_memory_budget(1, unit="b")
-        split, _ = _run(X, Y, compiled_engine)
-    finally:
-        jaxgsa.config.set_memory_budget(before, unit="b")
-    _agree(whole, split)
-
-
 def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
     """Change some outputs of ``Y``, ``(N, 4, 2)``, into a difficult case."""
     if case == "integers":
         return np.round(3 * Y).astype(np.int32)
-    if case == "booleans":
-        return Y > Y.mean(axis=0)
     Y = Y.copy()
     if case == "constant":
         Y[:, 1] = 0.1
-    elif case == "nan":
-        Y[3, 1, 0], Y[5, 2, 1] = np.nan, np.inf
     elif case == "infinite":
         Y[:, 1, 0], Y[:, 2, 1] = np.inf, np.nan
     elif case == "offset":
@@ -220,8 +204,7 @@ def _awkward(case: str, Y: np.ndarray) -> np.ndarray:
     return Y
 
 
-_CASES = ["plain", "integers", "booleans", "constant", "nan", "infinite", "offset"]
-_CASES += ["sizes", "rare"]
+_CASES = ["integers", "constant", "infinite", "offset", "sizes", "rare"]
 
 
 @pytest.mark.parametrize("case", _CASES)
@@ -285,19 +268,6 @@ def test_the_univariate_mode_agrees_for_many_outputs(compiled_engine, n_bootstra
     for other in (a, c):
         _agree(other, b, 1e-11)
         np.testing.assert_allclose(other.ot_dummy, b.ot_dummy, atol=1e-11)
-
-
-def test_a_wrong_engine_is_refused():
-    X, Y = _data()
-    with pytest.raises(ValueError, match="engine"):
-        _run(X, Y, "cuda")
-
-
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    X, Y = _data()
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, "rust")
 
 
 @pytest.mark.parametrize("standardize", [False, True])

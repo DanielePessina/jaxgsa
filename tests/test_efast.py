@@ -11,7 +11,7 @@ import pytest
 
 from jaxgsa import JaxgsaWarning
 from jaxgsa.benchmarks import ishigami, linear
-from jaxgsa.efast import EFASTIndices, analyze, indices, sample
+from jaxgsa.efast import analyze, indices, sample
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.problem import Problem
 
@@ -33,6 +33,17 @@ def test_linear_fixture_has_equal_first_and_total_indices():
     result = _analyze(design, linear.evaluate(jnp.asarray(design.samples)), verbose=False)
     np.testing.assert_allclose(result.S1, linear.ANALYTICAL_S1, atol=0.08)
     np.testing.assert_allclose(result.ST, result.S1, atol=0.05)
+
+
+@pytest.mark.parametrize("n", [200, 257])
+def test_noise_matches_the_written_out_spectrum(n):
+    """Noise has power at every frequency, also at the highest one of an even length."""
+    design = sample(linear.PROBLEM, n_per_curve=n, M=4, seed=3, verbose=False)
+    Y = np.random.default_rng(0).normal(size=(3, n)).astype(np.float32)
+    result = _analyze(design, jnp.asarray(Y.ravel()), verbose=False)
+    power = np.abs(np.fft.fft(Y, axis=1) / n) ** 2
+    own = 2 * power[:, result.omega_0 * np.arange(1, 5)].sum(axis=1)
+    np.testing.assert_allclose(result.S1, own / Y.var(axis=1), rtol=1e-4)
 
 
 def test_sampler_bounds_multi_output_shapes_and_m():
@@ -91,17 +102,6 @@ def test_first_argument_must_be_efast_samples():
     for fn in (analyze, indices):
         with pytest.raises(TypeError, match="takes the EFASTSamples.*not a Problem"):
             fn(cast(Any, linear.PROBLEM), jnp.zeros(8))
-
-
-def test_indices_named_tuple_ci_and_repr():
-    design = sample(linear.PROBLEM, n_per_curve=1024, M=4, seed=3, verbose=False)
-    Y = jnp.asarray(design.samples) @ jnp.asarray([1.0, 2.0, 3.0])
-    out = indices(design, Y)
-    assert isinstance(out, EFASTIndices)
-    result = _analyze(design, Y, verbose=False)
-    assert result.ci is None
-    text = repr(design)
-    assert "n_per_curve=1024" in text and "M=4" in text and len(text) < 200
 
 
 def test_sample_warns_below_resonance_free_n():

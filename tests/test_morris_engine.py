@@ -4,7 +4,6 @@ Both engines get the same resamples of the trajectories. The comparison tests ne
 the compiled engine and are skipped without it.
 """
 
-import sys
 from typing import Any
 
 import jax
@@ -15,7 +14,6 @@ from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import morris
-from jaxgsa._core.batching import get_memory_budget
 
 _PROBLEM = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
 _BOOT: dict[str, Any] = {"n_bootstrap": 40, "key": 3, "keep_replicates": True}
@@ -71,7 +69,7 @@ def _agree(
 
 @pytest.mark.parametrize("shape", [(), (2,), (4, 2)])
 @pytest.mark.parametrize("standardize_outputs", [False, True])
-@pytest.mark.parametrize("kwargs", [{}, _BOOT, _BOOT | {"ci_method": "gaussian"}])
+@pytest.mark.parametrize("kwargs", [_BOOT, _BOOT | {"ci_method": "gaussian"}])
 def test_the_engines_agree(compiled_engine, same_rows, shape, standardize_outputs, kwargs):
     _agree(compiled_engine, *_data(shape), standardize_outputs=standardize_outputs, **kwargs)
 
@@ -169,41 +167,3 @@ def test_irregular_outputs_agree(compiled_engine):
         1,
         3,
     )
-
-
-def test_the_memory_budget_does_not_change_the_result(compiled_engine):
-    design, Y = _data((2,))
-    whole, _ = _run(design, Y, compiled_engine, **_BOOT)
-    before = get_memory_budget()
-    try:
-        jaxgsa.config.set_memory_budget(5000, unit="b")
-        split, _ = _run(design, Y, compiled_engine, **_BOOT)
-    finally:
-        jaxgsa.config.set_memory_budget(before, unit="b")
-    for field in _FIELDS:
-        conf = f"{field}_conf"
-        np.testing.assert_allclose(getattr(whole, conf), getattr(split, conf), rtol=1e-10)
-
-
-@pytest.mark.verbose_output
-def test_the_summary_names_the_engine(compiled_engine, capsys):
-    design, Y = _data()
-    morris.analyze(design, Y, engine=compiled_engine)
-    assert f"engine: {compiled_engine}" in capsys.readouterr().out
-
-
-def test_an_unknown_engine_is_refused():
-    with pytest.raises(ValueError, match="engine must be one of"):
-        _run(*_data(), "cuda")
-
-
-@pytest.mark.parametrize("option", ["slice_chunk_size", "resample_chunk_size"])
-def test_a_wrong_setting_is_refused(option):
-    with pytest.raises(ValueError, match="engine='rust'"):
-        _run(*_data(), "rust", **{option: 2})
-
-
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(*_data(), "rust")

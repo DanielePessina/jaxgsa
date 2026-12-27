@@ -31,7 +31,6 @@ def test_zero_output_axis_is_rejected(shape):
     _assert_bad(jnp.zeros(shape), "Y has no outputs")
 
 
-@pytest.mark.parametrize("x64", [False, True])
 def test_complex_output_is_rejected(x64):
     with jax.enable_x64(x64):
         dtype = jnp.complex128 if x64 else jnp.complex64

@@ -112,9 +112,17 @@ def test_invalid_policy_drop_is_applied_once(linear_data):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = jaxgsa.shapley.analyze(
-            linear.PROBLEM, X, dirty, backend="pce", order=2, on_invalid="drop"
+            linear.PROBLEM,
+            X,
+            dirty,
+            backend="pce",
+            order=2,
+            on_invalid="drop",
+            n_bootstrap=5,
+            key=0,
         )
     assert result.invalid.n_invalid == 1
+    assert result.Sh_conf is not None and np.isfinite(result.Sh_conf).all()
     assert sum("non-finite" in str(w.message) for w in caught) == 1
 
 

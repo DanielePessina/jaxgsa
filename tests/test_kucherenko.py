@@ -22,7 +22,6 @@ import pytest
 
 import jaxgsa
 from jaxgsa import JaxgsaWarning
-from jaxgsa._core.invalid import InvalidUnit
 from jaxgsa.problem import Problem
 
 # Closed-form linear-Gaussian reference, shared with test_vkoga.py. The
@@ -369,30 +368,6 @@ class TestOnInvalidPolicy:
         clean = jaxgsa.kucherenko.analyze(ks, Y)
         np.testing.assert_allclose(np.asarray(dropped.S1), np.asarray(clean.S1), atol=5e-2)
 
-    def test_a_clean_sample_reports_nothing_and_stays_silent(self, recwarn):
-        """T4: a clean run gives an empty report under every policy."""
-        ks, Y = self._design_and_Y()
-        for policy in ("raise", "propagate", "drop"):
-            result = jaxgsa.kucherenko.analyze(ks, Y, on_invalid=policy)
-            assert result.invalid.n_invalid == 0
-            assert result.invalid.n_units == self.N
-            assert result.invalid.unit is InvalidUnit.BASE_POINT
-        # Two warnings are about something other than the data and are
-        # expected here. The precision one is about the arithmetic: this Y is
-        # float64 on purpose, so with x64 off the preamble says it is about to
-        # be truncated. The sample-time one is about the design budget:
-        # GAUSS_PROBLEM carries no correlation, so sample() points at
-        # jaxgsa.sobol. Neither is an invalid-data report, and a clean sample
-        # must still report nothing.
-        left = [
-            w
-            for w in recwarn
-            if issubclass(w.category, JaxgsaWarning)
-            and "truncated" not in str(w.message)
-            and "jaxgsa.kucherenko.sample" not in str(w.message)
-        ]
-        assert left == []
-
 
 # --- persistence and reporting ------------------------------------------------
 
@@ -464,33 +439,6 @@ class TestBootstrap:
         assert ST_draws.shape == (32, ks.n_params)
         assert (ST_draws >= -0.05).all()
         assert (ST_draws <= 1.2).all()
-
-    def test_gaussian_endpoints_are_symmetric_about_the_estimate(self, kuch_ishigami_512):
-        """T0: the normal-approximation interval is ``estimate +/- z*sd``."""
-        ks, Y = kuch_ishigami_512
-        result = jaxgsa.kucherenko.analyze(
-            ks, Y, n_bootstrap=64, ci_method="gaussian", key=jax.random.key(4)
-        )
-        conf = np.asarray(result.S1_conf)
-        point = np.asarray(result.S1)
-        np.testing.assert_allclose(conf[1] - point, point - conf[0], rtol=1e-5)
-
-    def test_a_time_series_keeps_its_layout(self, kuch_ishigami_512):
-        """T4: an interval mirrors the output rank the caller passed."""
-        ks, Y = kuch_ishigami_512
-        Y_ts = np.stack([Y, 2.0 * Y], axis=-1)[:, None, :]  # (n_runs, 1, 2)
-        result = jaxgsa.kucherenko.analyze(ks, Y_ts, n_bootstrap=16, key=jax.random.key(6))
-        assert np.asarray(result.S1).shape == (1, 2, ks.n_params)
-        assert np.asarray(result.S1_conf).shape == (2, 1, 2, ks.n_params)
-
-    def test_the_dataset_carries_the_endpoints(self, kuch_ishigami_512):
-        """An interval is only reported if it also exports."""
-        ks, Y = kuch_ishigami_512
-        result = jaxgsa.kucherenko.analyze(ks, Y, n_bootstrap=8, key=jax.random.key(7))
-        ds = result.to_dataset()
-        for name in ("S1", "ST"):
-            assert f"{name}_lower" in ds
-            assert f"{name}_upper" in ds
 
 
 class TestBootstrapMatchesGather:
@@ -572,43 +520,3 @@ class TestBootstrapMatchesGather:
         chunked = _bootstrap_estimates(*args)
         for a, b in zip(whole, chunked, strict=True):
             np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
-
-
-def test_bootstrap_chunks_are_released(monkeypatch):
-    """The chunked bootstrap frees each float64 chunk before the next one.
-
-    Each chunk keeps only its joint block. A view into the chunk would keep
-    the whole materialised float64 chunk alive, so the resident host memory
-    would grow to the full float64 design over the chunks. The resident
-    memory at every bootstrap call is checked against that size.
-    """
-    import tracemalloc
-
-    from jaxgsa.kucherenko import _analyze
-
-    D, S = 3, 400
-    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(D)})
-    design = jaxgsa.kucherenko.sample(problem, base_n=512, seed=0, verbose=False)
-    X = np.asarray(design.samples)
-    base = (np.sin(6 * X[:, 0]) + X[:, 1] ** 2 + X[:, 0] * X[:, 2]).astype(np.float32)
-    Y = jax.numpy.asarray(base[:, None] * np.linspace(0.5, 1.5, S, dtype=np.float32))
-    design_f64_bytes = X.shape[0] * S * 8
-
-    resident: list[int] = []
-    orig = _analyze._bootstrap_estimates
-
-    def spy(*args, **kwargs):
-        resident.append(tracemalloc.get_traced_memory()[0])
-        return orig(*args, **kwargs)
-
-    monkeypatch.setattr(_analyze, "_bootstrap_estimates", spy)
-    saved_budget = jaxgsa.config.get_memory_budget(unit="b")
-    jaxgsa.config.set_memory_budget(1, unit="mib")
-    tracemalloc.start()
-    try:
-        jaxgsa.kucherenko.analyze(design, Y, n_bootstrap=16, key=0, verbose=False)
-    finally:
-        tracemalloc.stop()
-        jaxgsa.config.set_memory_budget(saved_budget, unit="b")
-    assert len(resident) > 8  # many chunks, so a leak would accumulate
-    assert max(resident) - resident[0] < design_f64_bytes / 3

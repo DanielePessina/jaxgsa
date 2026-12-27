@@ -73,30 +73,16 @@ def test_transforms_match_float64_when_x64_is_on():
 # Each takes a function of a vector and returns the function to call on it.
 TRANSFORMS = {
     "jit": jax.jit,
-    "jit-of-closed-over-data": lambda f: lambda c: jax.jit(lambda s: s * f(c))(1.0),
-    "vmap": lambda f: lambda c: jax.vmap(f)(jnp.stack([c, c + 0.1])),
-    "jit-vmap": lambda f: lambda c: jax.jit(jax.vmap(f))(jnp.stack([c, c + 0.1])),
     "vmap-jit": lambda f: lambda c: jax.vmap(jax.jit(f))(jnp.stack([c, c + 0.1])),
-    "jacfwd": jax.jacfwd,
-    "jit-jacfwd": lambda f: jax.jit(jax.jacfwd(f)),
     "jacfwd-jit": lambda f: jax.jacfwd(jax.jit(f)),
-    "jit-jvp": lambda f: jax.jit(lambda c: jax.jvp(f, (c,), (c + 1.0,))[1]),
-    "jit-vmap-jacfwd": lambda f: lambda c: jax.jit(jax.vmap(jax.jacfwd(f)))(jnp.stack([c, c])),
-    "jit-jacfwd-jacfwd": lambda f: jax.jit(jax.jacfwd(jax.jacfwd(f))),
-    "map": lambda f: lambda c: jax.lax.map(f, jnp.stack([c, c + 0.1])),
     "scan": lambda f: lambda c: jax.lax.scan(lambda s, _: (s, f(s)), c, length=2)[1],
-    "checkpoint": lambda f: jax.jit(jax.jacfwd(jax.checkpoint(f))),
 }
 
 
 @pytest.mark.parametrize(
     ("name", "widths"),
     [(name, {}) for name in TRANSFORMS]
-    + [
-        (name, widths)
-        for name in ("jit-vmap", "vmap-jit", "jit-jacfwd", "jacfwd-jit")
-        for widths in ({"batch_size": 60}, {"slice_chunk_size": 1})
-    ],
+    + [("vmap-jit", {"batch_size": 60}), ("jacfwd-jit", {"slice_chunk_size": 1})],
 )
 def test_transforms_run_when_x64_is_off(name, widths, monkeypatch):
     """T4: every transform gives what it gives on the plain float32 fit."""

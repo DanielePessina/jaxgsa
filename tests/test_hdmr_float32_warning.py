@@ -124,7 +124,6 @@ def test_a_single_input_is_silent():
         )
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 @pytest.mark.parametrize("module", [hdmr, shapley], ids=["hdmr", "shapley"])
 def test_another_device_warns_once_and_not_per_draw(module, x64, not_a_cpu):
     """Float32 data stay float32 there under both settings of x64."""

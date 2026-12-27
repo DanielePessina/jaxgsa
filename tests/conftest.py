@@ -80,6 +80,12 @@ def compiled_engine(request) -> Any:
     return request.param
 
 
+@pytest.fixture
+def x64() -> bool:
+    """Say if this run uses float64. CI runs the whole suite in both precisions."""
+    return bool(getattr(jax.config, "jax_enable_x64"))
+
+
 @contextlib.contextmanager
 def single_precision_warning():
     """Assert the float32 warning fires in float32, and is absent under x64.

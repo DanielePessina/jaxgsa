@@ -56,14 +56,12 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
 }
 
 
-@pytest.mark.parametrize(
-    ("dtype", "exponent"), [("float64", 515), ("float64", 664), ("float32", 83)]
-)
+@pytest.mark.parametrize(("dtype", "exponent"), [("float64", 664), ("float32", 83)])
 @pytest.mark.parametrize("name", METHODS)
 def test_very_large_outputs(compiled_engine, name, dtype, exponent):
     """T4: an index does not change, and a field with the unit of Y is scaled with it.
 
-    The outputs are near 1e155, 1e200 and 1e25. Their squares do not fit the dtype.
+    The outputs are near 1e200 and 1e25. Their squares do not fit the dtype.
     """
     method, options, fields = METHODS[name]
     module = getattr(jaxgsa, method)

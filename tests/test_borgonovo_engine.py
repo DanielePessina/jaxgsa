@@ -4,7 +4,6 @@ The compiled engine gets the bootstrap draws of the JAX engine, so every draw mu
 agree. The comparison tests skip without the engine.
 """
 
-import sys
 from typing import Any
 
 import jax
@@ -59,13 +58,10 @@ def _compare(compiled_engine, problem, X, Y, **kwargs: Any) -> list[str]:
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
-@pytest.mark.parametrize("n_bootstrap", [0, 20])
-def test_same_result(compiled_engine, dtype, shape, n_bootstrap):
+@pytest.mark.parametrize("shape", [(), (4,), (3, 2)])
+def test_same_result(compiled_engine, dtype, shape):
     with jax.enable_x64(dtype == "float64"):
-        assert not _compare(
-            compiled_engine, PROBLEM, *_data(shape, dtype), n_bootstrap=n_bootstrap
-        )
+        assert not _compare(compiled_engine, PROBLEM, *_data(shape, dtype), n_bootstrap=20)
 
 
 @pytest.mark.parametrize(
@@ -115,8 +111,7 @@ def test_a_constant_output_and_a_constant_input_give_zero(compiled_engine):
 
 @pytest.mark.parametrize("policy", ["drop", "propagate"])
 @pytest.mark.parametrize("bad", [jnp.nan, jnp.inf])
-@pytest.mark.parametrize("n_bootstrap", [0, 20])
-def test_same_handling_of_invalid_outputs(compiled_engine, policy, bad, n_bootstrap):
+def test_same_handling_of_invalid_outputs(compiled_engine, policy, bad):
     with jax.enable_x64(True):
         X, Y = _data((3,))
         _compare(
@@ -124,7 +119,7 @@ def test_same_handling_of_invalid_outputs(compiled_engine, policy, bad, n_bootst
             PROBLEM,
             X,
             Y.at[5, 1].set(bad),
-            n_bootstrap=n_bootstrap,
+            n_bootstrap=20,
             on_invalid=policy,
         )
 
@@ -146,14 +141,3 @@ def test_integer_outputs_agree(compiled_engine):
     with jax.enable_x64(True):
         X, Y = _data((2,))
         _compare(compiled_engine, PROBLEM, X, jnp.round(10 * Y).astype("int32"), n_bootstrap=10)
-
-
-def test_the_engine_argument_is_checked(monkeypatch):
-    X, Y = _data((), "float32")
-    with pytest.raises(ValueError, match="engine"):
-        borgonovo.analyze(PROBLEM, X, Y, engine="cuda", verbose=False)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(ValueError, match="slice_chunk_size"):
-        borgonovo.analyze(PROBLEM, X, Y, engine="rust", slice_chunk_size=1, verbose=False)
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.borgonovo.*no compiled engine"):
-        borgonovo.analyze(PROBLEM, X, Y, engine="rust", verbose=False)

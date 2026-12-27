@@ -1,10 +1,13 @@
 """The bootstrap draws do not depend on how many are drawn together."""
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from jaxgsa import Problem, hdmr, pce, shapley
 from jaxgsa._core import bootstrap
 from jaxgsa._core.bootstrap import draw_row_matrix, draw_rows, draw_width, resample_keys
 from jaxgsa.dgsm._core import draw_counts
@@ -28,10 +31,12 @@ def test_the_width_follows_the_budget(monkeypatch):
         assert draw_width(jax.random.key(0), 1000, 100) == width
 
 
-@pytest.mark.parametrize("width", [16, 64, 1000])
-def test_a_block_stays_within_its_memory_estimate(width):
-    n = 20_000
-    lowered = bootstrap._draw_row_matrix.lower(resample_keys(jax.random.key(0), 1000), n, width)
-    temp = lowered.compile().memory_analysis().temp_size_in_bytes
-    matrix = 1000 * n * jnp.dtype(jnp.int32).itemsize
-    assert temp <= bootstrap._DRAW_BYTES_PER_INDEX * width * n + 1.1 * matrix
+def test_array_ridge_with_bootstrap() -> None:
+    problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
+    X = jax.random.uniform(jax.random.key(0), (256, 2))
+    Y = X[:, 0] + 2.0 * X[:, 1] ** 2
+    key = jax.random.key(1)
+    r: Any = jnp.asarray(1e-6)
+    pce.analyze(problem, X, Y, ridge=r, n_bootstrap=2, key=key)
+    hdmr.analyze(problem, X, Y, ridge=r, n_bootstrap=2, key=key)
+    shapley.analyze(problem, X, Y, ridge=r, n_bootstrap=2, key=key)

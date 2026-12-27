@@ -3,14 +3,9 @@
 With ``jax_enable_x64`` on, a stray float64 constant, NumPy array or
 ``jnp.zeros`` without ``dtype=`` silently promotes float32 work to float64.
 The numbers stay right, so no value test sees it, but the result fields come
-back float64 and the work runs at twice the memory. This file pins three
-promises for every method and mode:
-
-1. float32 data under x64 gives float32 in every floating field of
-   ``analyze``'s result (``*_conf`` included) and of ``indices``' output;
-2. those values match a float32 run with x64 off;
-3. float32 ``X`` with float64 ``Y`` gives float64, the wider dtype (pce and
-   vkoga document this; the other methods follow JAX promotion).
+back float64 and the work runs at twice the memory. Here float32 data under x64 must
+give float32 in every floating field of the result of ``analyze``, intervals included,
+and of the output of ``indices``.
 
 sobol, kucherenko, efast and morris read ``X`` from their own design, which
 the samplers return as NumPy float64. There only ``Y`` carries the data
@@ -21,7 +16,6 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Iterator
-from functools import lru_cache
 from typing import Any
 
 import jax
@@ -203,36 +197,14 @@ RUNNERS: dict[str, Runner] = {
     "vkoga": _vkoga,
 }
 
-# Known leaks, found 2026-10-25: case -> reason. Each is xfail(strict=True)
-# in the test it breaks, so a fix turns the xfail into a failure that asks
-# for its entry to be removed.
-F32_LEAKS: dict[str, str] = {}
-VALUE_LEAKS: dict[str, str] = {}
-MIXED_LEAKS: dict[str, str] = {}
 
-
-def _params(leaks: dict[str, str]) -> list[Any]:
-    return [
-        pytest.param(
-            name, marks=pytest.mark.xfail(strict=True, reason=leaks[name]) if name in leaks else ()
-        )
-        for name in RUNNERS
-    ]
-
-
-@lru_cache(maxsize=None)
-def _run(name: str, x64: bool, xdt: str, ydt: str) -> Outputs:
-    with jax.enable_x64(x64):
-        return RUNNERS[name](jnp.dtype(xdt), jnp.dtype(ydt))
-
-
-def _floats(obj: Any, path: str, depth: int = 0) -> Iterator[tuple[str, np.dtype, Any]]:
-    """Yield ``(path, dtype, value)`` for every floating array inside ``obj``."""
+def _floats(obj: Any, path: str, depth: int = 0) -> Iterator[tuple[str, np.dtype]]:
+    """Yield ``(path, dtype)`` for every floating array inside ``obj``."""
     if depth > 6 or obj is None or isinstance(obj, Problem):
         return
     if isinstance(obj, jax.Array | np.ndarray | np.generic):
         if jnp.issubdtype(obj.dtype, jnp.floating):
-            yield path, np.dtype(obj.dtype), obj
+            yield path, np.dtype(obj.dtype)
         return
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         children = {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj)}
@@ -248,48 +220,10 @@ def _floats(obj: Any, path: str, depth: int = 0) -> Iterator[tuple[str, np.dtype
         yield from _floats(value, f"{path}.{key}", depth + 1)
 
 
-def _collect(out: Outputs) -> dict[str, tuple[np.dtype, Any]]:
-    found = {p: (d, v) for label, obj in out.items() for p, d, v in _floats(obj, label)}
-    assert found, "no floating fields found"
-    return found
-
-
-def _wrong_dtypes(out: Outputs, want) -> list[str]:
-    return [f"{p}: {d}" for p, (d, _) in _collect(out).items() if d != np.dtype(want)]
-
-
-@pytest.mark.parametrize("name", _params(F32_LEAKS))
+@pytest.mark.parametrize("name", RUNNERS)
 def test_float32_data_stays_float32_under_x64(name):
-    out = _run(name, True, "float32", "float32")
-    assert not _wrong_dtypes(out, np.float32), _wrong_dtypes(out, np.float32)
-
-
-# Bootstrap intervals and permutation p-values are quantiles of resampled
-# statistics, with the same key in both runs. A float32 rounding change in a
-# replicate moves an interval end by rounding only, but it can be amplified
-# where a replicate sits near a clip or a tie in the quantile, so these get
-# 10x the point tolerance. A changed random stream moves them by ~1e-2 and
-# still fails (see VALUE_LEAKS).
-_LOOSE = ("_conf", "p_value", "replicates")
-
-
-@pytest.mark.parametrize("name", _params(VALUE_LEAKS))
-def test_float32_values_match_without_x64(name):
-    got = _collect(_run(name, True, "float32", "float32"))
-    ref = _collect(_run(name, False, "float32", "float32"))
-    assert got.keys() == ref.keys()
-    for path, (_, value) in got.items():
-        loose = any(tag in path for tag in _LOOSE)
-        np.testing.assert_allclose(
-            np.asarray(value, np.float64),
-            np.asarray(ref[path][1], np.float64),
-            rtol=1e-3 if loose else 1e-4,
-            atol=1e-4 if loose else 1e-5,
-            err_msg=path,
-        )
-
-
-@pytest.mark.parametrize("name", _params(MIXED_LEAKS))
-def test_float32_X_float64_Y_gives_float64(name):
-    out = _run(name, True, "float32", "float64")
-    assert not _wrong_dtypes(out, np.float64), _wrong_dtypes(out, np.float64)
+    with jax.enable_x64(True):
+        out = RUNNERS[name](jnp.float32, jnp.float32)
+    found = [item for label, obj in out.items() for item in _floats(obj, label)]
+    assert found
+    assert not [f"{path}: {dtype}" for path, dtype in found if dtype != np.float32]

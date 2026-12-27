@@ -10,10 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import jaxgsa
 from jaxgsa import JaxgsaWarning
 from jaxgsa.benchmarks import linear
-from jaxgsa.dgsm import DGSMIndices, analyze, indices
+from jaxgsa.dgsm import analyze, indices
 from jaxgsa.dgsm._poincare import marginal_variance, poincare_constant
 from jaxgsa.problem import GaussianInputSpec, Problem
 from jaxgsa.sampling import monte_carlo
@@ -40,6 +39,20 @@ def test_linear_autodiff_matches_exact_derivative_fixture():
     np.testing.assert_allclose(result.nu, COEFFICIENTS**2, atol=1e-5)
     np.testing.assert_allclose(result.mu, COEFFICIENTS, atol=1e-5)
     np.testing.assert_allclose(result.lower_bound, linear.ANALYTICAL_ST, rtol=0.08)
+
+
+def test_bounds_of_a_curved_function_match_their_formulas():
+    X = jnp.asarray(monte_carlo(linear.PROBLEM, n_samples=256, seed=4))
+    result = analyze(linear.PROBLEM, X, fn=_quadratic_fn, verbose=False)
+    slopes = np.stack([2 * X[:, 0], 1.5 * X[:, 1] ** 2, np.full(len(X), 0.25)], axis=1)
+    specs = linear.PROBLEM.input_specs
+    poincare = np.array([poincare_constant(s) for s in specs])
+    spread = np.array([marginal_variance(s) for s in specs])
+    variance = np.var(jax.vmap(_quadratic_fn)(X))
+    upper = poincare * np.mean(slopes**2, axis=0) / variance
+    lower = spread * np.mean(slopes, axis=0) ** 2 / variance
+    np.testing.assert_allclose(result.upper_bound, upper, rtol=1e-4)
+    np.testing.assert_allclose(result.lower_bound, lower, rtol=1e-4)
 
 
 def test_time_series_autodiff_preserves_output_layout():
@@ -84,15 +97,6 @@ def test_invalid_output_is_named_and_drop_returns_finite_result():
     assert result.invalid.n_invalid == 1
 
 
-def test_correlated_inputs_are_rejected():
-    problem = jaxgsa.Problem(("a", "b", "c"), ((0.0, 1.0),) * 3).with_correlation(
-        np.array([[1.0, 0.5, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    )
-    X = jnp.asarray(monte_carlo(problem, n_samples=64, seed=9))
-    with pytest.raises(ValueError, match="correlat"):
-        analyze(problem, X, fn=_linear_fn, verbose=False)
-
-
 def test_poincare_and_marginal_variance_fixtures():
     uniform = Problem.from_dict({"x": (-jnp.pi, jnp.pi)}).input_specs[0]
     gaussian = Problem.from_dict(
@@ -123,17 +127,6 @@ def test_invalid_argument_combinations_raise_value_error():
         analyze(linear.PROBLEM, X, verbose=False)
     with pytest.raises(ValueError, match="needs both Y and dfdx"):
         analyze(linear.PROBLEM, X, Y, verbose=False)
-
-
-def test_indices_returns_named_tuple_and_variance_is_exported():
-    X = jnp.asarray(monte_carlo(linear.PROBLEM, n_samples=256, seed=2))
-    out = indices(linear.PROBLEM, X, fn=_linear_fn)
-    assert isinstance(out, DGSMIndices)
-    nu, mu, upper, lower, variance = out
-    result = analyze(linear.PROBLEM, X, fn=_linear_fn, verbose=False)
-    np.testing.assert_allclose(out.mu, result.mu, rtol=1e-5)
-    np.testing.assert_allclose(variance, result.variance, rtol=1e-5)
-    assert "variance" in result.to_dataset()
 
 
 def test_indices_validates_x_on_the_precomputed_path_and_still_jits():

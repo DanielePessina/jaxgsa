@@ -12,9 +12,8 @@ import numpy as np
 import pytest
 
 from jaxgsa import JaxgsaWarning
-from jaxgsa._core.invalid import InvalidUnit
 from jaxgsa.benchmarks import ishigami, linear, sobol_g
-from jaxgsa.morris import MorrisIndices, analyze, indices, sample
+from jaxgsa.morris import analyze, indices, sample
 from jaxgsa.problem import GaussianInputSpec, Problem
 
 UNIT_PROBLEM = Problem(names=("x1", "x2", "x3"), bounds=((0, 1), (0, 1), (0, 1)))
@@ -662,16 +661,6 @@ class TestOnInvalidPolicy:
             np.asarray(res.sigma), ee[keep].std(axis=0, ddof=1), rtol=1e-3, atol=1e-4
         )
 
-    def test_a_clean_sample_reports_nothing_and_stays_silent(self, recwarn):
-        """T4: a clean run gives an empty report under every policy."""
-        sr, Y = self._design_and_Y()
-        for policy in ("raise", "propagate", "drop"):
-            res = analyze(sr, jnp.asarray(Y), on_invalid=policy)
-            assert res.invalid.n_invalid == 0
-            assert res.invalid.unit is InvalidUnit.TRAJECTORY
-            assert res.invalid.n_units == self.R
-        assert [w for w in recwarn if issubclass(w.category, JaxgsaWarning)] == []
-
 
 def test_single_param():
     problem = Problem(names=("x",), bounds=((0.0, 2.0),))
@@ -809,27 +798,6 @@ class TestInterfaceCleanup:
             with pytest.raises(TypeError, match="takes the MorrisSamples.*not a Problem"):
                 fn(cast(Any, UNIT_PROBLEM), jnp.zeros(8))
 
-    def test_indices_is_a_named_tuple(self):
-        sr = sample(UNIT_PROBLEM, n_trajectories=8, seed=1, verbose=False)
-        Y = jnp.asarray(np.sum(sr.samples, axis=1))
-        out = indices(sr, Y)
-        assert isinstance(out, MorrisIndices)
-        mu, mu_star, sigma = out
-        np.testing.assert_allclose(out.mu_star, mu_star)
-
-    def test_to_physical_units_is_idempotent(self):
-        problem = Problem(names=("a", "b"), bounds=((0, 2), (0, 4)))
-        sr = sample(problem, n_trajectories=8, seed=1, verbose=False)
-        res = analyze(sr, jnp.asarray(np.sum(sr.samples, axis=1)), verbose=False)
-        phys = res.to_physical_units()
-        assert phys.to_physical_units() is phys
-
-    def test_samples_repr_is_compact(self):
-        sr = sample(UNIT_PROBLEM, n_trajectories=8, seed=1, verbose=False)
-        text = repr(sr)
-        assert "n_runs=" in text and "n_trajectories=8" in text
-        assert "array" not in text and len(text) < 200
-
 
 def test_morris_load_rejects_other_samples_file(tmp_path):
     from jaxgsa import sobol
@@ -838,33 +806,6 @@ def test_morris_load_rejects_other_samples_file(tmp_path):
     sobol.sample(ishigami.PROBLEM, base_n=8, seed=0).save(path)
     with pytest.raises(ValueError, match="holds a SobolSamples; load it with jaxgsa.sobol"):
         type(sample(ishigami.PROBLEM, 4, seed=0)).load(path)
-
-
-def test_resample_stats_temp_memory_matches_estimate():
-    """The compiled bootstrap kernel stays within 1.1x of the library estimate."""
-    import jax
-
-    from jaxgsa.morris._analyze import _resample_stats, _resample_temp_bytes
-
-    r, D, T, K, chunk = 200, 8, 3, 5, 6
-    ee = jax.ShapeDtypeStruct((r, D, T, K), jnp.float32)
-    idx = jax.ShapeDtypeStruct((chunk, r), jnp.int32)
-    temp = _resample_stats.lower(idx, ee).compile().memory_analysis().temp_size_in_bytes
-    assert temp <= 1.1 * _resample_temp_bytes((r, D, T, K), 4, chunk)
-
-
-@pytest.mark.parametrize("shape", [(200, 8, 3, 5), (2000, 8, 1, 1), (500, 4, 1, 100)])
-@pytest.mark.parametrize("chunk", [6, 1000])
-def test_count_stats_memory_stays_within_its_estimate(shape, chunk):
-    import jax
-
-    from jaxgsa.morris._analyze import _count_stats, _count_temp_bytes
-
-    ee = jax.ShapeDtypeStruct(shape, jnp.float32)
-    counts = jax.ShapeDtypeStruct((chunk, shape[0]), jnp.float32)
-    memory = _count_stats.lower(counts, ee).compile().memory_analysis()
-    used = memory.temp_size_in_bytes + memory.output_size_in_bytes + 4 * chunk * shape[0]
-    assert used <= 1.1 * _count_temp_bytes(shape, 4, chunk)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])

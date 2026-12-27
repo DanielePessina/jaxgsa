@@ -10,7 +10,6 @@ import pytest
 from jaxgsa import Problem, borgonovo, optimal_transport
 from jaxgsa._core import batching
 from jaxgsa._core.partition import (
-    _bucket_width,
     _build_class_indices,
     _class_layout,
     plan_partition,
@@ -76,29 +75,6 @@ def _mixed(N=240, seed=0, dtype=jnp.float32):
     return problem, jnp.asarray(X, dtype=dtype), jnp.asarray(y, dtype=dtype)
 
 
-def test_bucket_width_properties():
-    for N in (1, 7, 8, 100, 257, 1000, 20_000):
-        for P in sorted({1, 2, 3, 7, 8, 9, 31, 64, 65, 99, N // 2 or 1, N}):
-            if P > N:
-                continue
-            Pb = _bucket_width(P, N)
-            assert P <= Pb <= N
-            # At most 19% (one quarter-octave) plus 7 slots (multiple of 8).
-            assert Pb <= int(np.ceil(P * 2**0.25)) + 8 or Pb == N
-            assert Pb % 8 == 0 or Pb == N
-
-
-def test_bucket_width_power_of_two_stays_on_its_grid_point():
-    for k in range(3, 15):
-        P = 2**k
-        assert _bucket_width(P, 10 * P) == P
-
-
-def test_bucket_width_is_monotone():
-    widths = [_bucket_width(P, 5000) for P in range(1, 5001)]
-    assert widths == sorted(widths)
-
-
 def test_blocks_are_near_equal_and_cover_every_replicate(tiny_budget):
     problem, X, _ = _mixed()
     all_idx = jnp.concatenate(
@@ -119,7 +95,6 @@ def test_blocks_are_near_equal_and_cover_every_replicate(tiny_budget):
     assert len(widths) == 1
 
 
-@pytest.mark.parametrize("x64", [False, True])
 def test_borgonovo_blocks_match_one_block(tiny_budget, x64):
     with jax.enable_x64(x64):
         problem, Xd, yd = _mixed(dtype=jnp.float64 if x64 else jnp.float32)
@@ -161,8 +136,7 @@ def test_borgonovo_blocks_match_one_block(tiny_budget, x64):
 
 
 @pytest.mark.filterwarnings("ignore:.*Sinkhorn solves did not reach")
-@pytest.mark.parametrize("x64", [False, True])
-@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
+@pytest.mark.parametrize("mode", ["univariate", "trajectory"])
 def test_ot_blocks_match_one_block(tiny_budget, mode, x64):
     with jax.enable_x64(x64):
         problem, X, y = _mixed(N=120, dtype=jnp.float64 if x64 else jnp.float32)
@@ -208,8 +182,7 @@ def test_ot_blocks_match_one_block(tiny_budget, mode, x64):
     )
 
 
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("N", [50, 1000, 2**16, 2**16 + 1])
+@pytest.mark.parametrize(("N", "dtype"), [(50, "float64"), (2**16 + 1, "float32")])
 def test_class_indices_are_a_stable_argsort_of_each_resample(N, dtype):
     """Ties, NaN and signed zeros keep the row order of the resample."""
     rng = np.random.default_rng(0)

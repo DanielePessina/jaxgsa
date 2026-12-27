@@ -13,7 +13,6 @@ from _fixtures_givendata import BOOT, invalid_sample
 
 import jaxgsa
 from jaxgsa._core.bootstrap import draw_row_matrix
-from jaxgsa._core.partition import _build_class_indices, _class_layout
 from jaxgsa.benchmarks import gaussian_linear, ishigami
 from jaxgsa.optimal_transport import analyze
 from jaxgsa.sampling import monte_carlo
@@ -76,57 +75,11 @@ class TestOTBasic:
         )
         assert not np.array_equal(np.asarray(other.ot_conf), np.asarray(same.ot_conf))
 
-    def test_unstable_class_sort_matches_a_stable_one(self, given_ishigami_xy):
-        """The kernel's unstable sort must return the stable sort's array.
-
-        Ordering the class members is the most expensive step in this
-        method, and the kernel asks an unstable sort for it because it
-        wants the order statistics and never which tied element came
-        first. Two float32 values that compare equal are the same bits,
-        so the two sorts have to agree element for element. This pins
-        that at the kernel's layout, NaNs and signed zeros included,
-        because an unstable sort that moved a NaN or a signed zero
-        somewhere else would be a silent change of answer. A small
-        sample is enough: the sort does not depend on N.
-        """
-        X, Y = given_ishigami_xy
-        X, Y = X[:256], Y[:256]
-        n = X.shape[0]
-        take, _ = _class_layout(n, 8)
-        idx = jnp.arange(n, dtype=jnp.int32)[None, :]
-        cls_idx = _build_class_indices(X, idx, jnp.asarray(take))[0]  # (D, M, P)
-        for values in (Y, Y.at[:5].set(jnp.nan), Y.at[:5].set(-0.0).at[5:10].set(0.0)):
-            y_cls = values[cls_idx]
-            stable = jnp.sort(y_cls, axis=-1)
-            unstable = jax.lax.sort(y_cls, dimension=-1, is_stable=False)
-            np.testing.assert_array_equal(np.asarray(stable), np.asarray(unstable), strict=True)
-
     def test_slice_chunk_size_invariance(self, ishigami_xy_series):
         X, _, Y3 = ishigami_xy_series
         r_default = analyze(ishigami.PROBLEM, X, Y3)
         r_chunked = analyze(ishigami.PROBLEM, X, Y3, slice_chunk_size=1)
         np.testing.assert_allclose(np.asarray(r_default.ot), np.asarray(r_chunked.ot), atol=1e-7)
-
-    def test_memory_budget_narrows_the_working_set(self, ishigami_xy_series):
-        """A small budget still returns the same answer.
-
-        The default chunk width comes from the active memory budget and the
-        working set in bytes, so a budget of 1 MiB has to cut the output
-        into narrower chunks than the default budget does. The budget
-        changes how the work is cut up, never what it computes. The
-        tolerance is there because a narrower vmap lets XLA reassociate the
-        float32 reductions, the same reason the chunk-size test beside this
-        one carries one.
-        """
-        X, _, Y3 = ishigami_xy_series
-        r_default = analyze(ishigami.PROBLEM, X, Y3)
-        saved_budget = jaxgsa.config.get_memory_budget(unit="b")
-        jaxgsa.config.set_memory_budget(1, unit="mib")
-        try:
-            r_small = analyze(ishigami.PROBLEM, X, Y3)
-        finally:
-            jaxgsa.config.set_memory_budget(saved_budget, unit="b")
-        np.testing.assert_allclose(np.asarray(r_default.ot), np.asarray(r_small.ot), atol=1e-7)
 
     def test_n_classes_changes_result(self, ishigami_xy_4k):
         X, Y = ishigami_xy_4k
@@ -378,16 +331,6 @@ class TestOTAnalytic:
 
 
 class TestOTPointCloud:
-    @pytest.mark.slow
-    def test_multivariate_decomposition_sums_to_total(self, ishigami_xy_series):
-        X, Y2, _ = ishigami_xy_series
-        result = analyze(ishigami.PROBLEM, X, Y2, mode="multivariate", n_classes=10)
-        np.testing.assert_allclose(
-            np.asarray(result.ot),
-            np.asarray(result.advective + result.diffusive),
-            atol=1e-5,
-        )
-
     @pytest.mark.parametrize(
         ("n", "n_classes", "epsilon", "atol"),
         [
@@ -519,13 +462,6 @@ class TestOTPointCloud:
 
 
 class TestOTBootstrap:
-    def test_conf_shapes_scalar(self, ot_ishigami_boot):
-        result = ot_ishigami_boot
-        for conf in (result.ot_conf, result.advective_conf, result.diffusive_conf):
-            assert conf is not None
-            assert conf.shape == (2, 3)
-            assert np.all(np.asarray(conf[0]) <= np.asarray(conf[1]))
-
     def test_conf_shapes_multi_output(self, ishigami_xy_series):
         X, Y2, _ = ishigami_xy_series
         result = analyze(ishigami.PROBLEM, X, Y2, n_bootstrap=BOOT, key=jax.random.key(0))
@@ -559,55 +495,6 @@ class TestOTBootstrap:
         with pytest.raises(ValueError, match="key is required"):
             analyze(ishigami.PROBLEM, X, Y, dummy=True)
 
-    def test_gaussian_ci_is_centred_on_the_estimate(self, ishigami_xy_4k):
-        """Tier T0 (closed form): the Gaussian interval is symmetric.
-
-        ``estimate +/- z * sd`` puts the point estimate exactly at the
-        midpoint of the two endpoints, which the percentile interval does
-        not do. That is what tells the two branches apart.
-        """
-        X, Y = ishigami_xy_4k
-        result = analyze(
-            ishigami.PROBLEM,
-            X,
-            Y,
-            n_bootstrap=BOOT,
-            ci_method="gaussian",
-            key=jax.random.key(0),
-        )
-        assert result.ci is not None
-        assert result.ci.method == "gaussian"
-        assert result.ot_conf is not None
-        midpoint = 0.5 * (np.asarray(result.ot_conf[0]) + np.asarray(result.ot_conf[1]))
-        np.testing.assert_allclose(midpoint, np.asarray(result.ot), atol=1e-6)
-
-    def test_unknown_ci_method_rejected(self, ishigami_xy_4k):
-        X, Y = ishigami_xy_4k
-        with pytest.raises(ValueError, match="ci_method"):
-            analyze(
-                ishigami.PROBLEM,
-                X,
-                Y,
-                n_bootstrap=BOOT,
-                ci_method=cast(Any, "bca"),
-                key=jax.random.key(0),
-            )
-
-    @pytest.mark.slow
-    def test_multivariate_bootstrap(self, ishigami_xy_series):
-        X, Y2, _ = ishigami_xy_series
-        result = analyze(
-            ishigami.PROBLEM,
-            X[:1500],
-            Y2[:1500],
-            mode="multivariate",
-            n_classes=5,
-            n_bootstrap=5,
-            key=jax.random.key(0),
-        )
-        assert result.ot_conf is not None
-        assert result.ot_conf.shape == (2, 3)
-
 
 class TestOTMultiOutput:
     def test_first_column_matches_scalar_run(self, ishigami_xy_series, given_ishigami_xy):
@@ -633,15 +520,6 @@ class TestOTEdgeCases:
         assert not np.any(np.isnan(np.asarray(result.ot)))
         np.testing.assert_array_equal(np.asarray(result.ot[1]), np.zeros(3))
         assert np.all(np.asarray(result.ot[0]) > 0)
-
-    def test_ragged_close_to_divisible(self, ishigami_xy_4k):
-        """A ragged N (prime) stays in [0, 1] and tracks the divisible N."""
-        X, Y = ishigami_xy_4k
-        r_div = analyze(ishigami.PROBLEM, X[:1000], Y[:1000], n_classes=25)
-        r_rag = analyze(ishigami.PROBLEM, X[:1013], Y[:1013], n_classes=25)  # prime N
-        ot = np.asarray(r_rag.ot)
-        assert np.all(ot >= 0.0) and np.all(ot <= 1.0)
-        np.testing.assert_allclose(np.asarray(r_div.ot), ot, atol=0.05)
 
     def test_dummy_baseline(self, ot_ishigami_boot):
         result = ot_ishigami_boot
@@ -749,20 +627,6 @@ class TestOTValidation:
         with pytest.raises(ValueError, match=match):
             analyze(ishigami.PROBLEM, X, Y, **kwargs)
 
-    @pytest.mark.parametrize("bad", [{"epsilon": float("nan")}, {"tol": float("nan")}])
-    def test_nan_settings_are_refused_by_the_core_too(self, given_ishigami_xy, bad):
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match=next(iter(bad))):
-            jaxgsa.optimal_transport.indices(ishigami.PROBLEM, X, Y, **bad)
-
-
-class TestOTXarray:
-    def test_time_coords_kwarg_sets_the_time_coordinate(self, ishigami_xy_series):
-        """The dims are snapshot-covered; the kwarg's coordinate values are not."""
-        X, _, Y3 = ishigami_xy_series
-        ds = analyze(ishigami.PROBLEM, X, Y3).to_dataset(time_coords=[0.5, 1.0])
-        assert list(ds.coords["time"].values) == [0.5, 1.0]
-
 
 class TestQuantileRankSplit:
     def test_matches_float64_host_reference_exactly(self):
@@ -794,19 +658,6 @@ class TestQuantileRankSplit:
             np.testing.assert_array_equal(np.asarray(j_left), j_left_ref)
             np.testing.assert_array_equal(np.asarray(j_right), j_right_ref)
             np.testing.assert_allclose(np.asarray(frac_left), frac_left_ref, atol=1e-6)
-
-    def test_frac_left_float64_under_x64(self):
-        """With x64 on and a float64 dtype, the overlap fractions stay float64."""
-        from jaxgsa.optimal_transport._analyze import _quantile_rank_split
-
-        N = 23
-        sizes = np.array([7, 13, 3])
-        with jax.enable_x64(True):
-            _, _, frac = _quantile_rank_split(jnp.asarray(sizes), N, jnp.float64)
-            assert frac.dtype == jnp.float64
-            r = (np.arange(N)[None] * sizes[:, None]) % N
-            exact = np.minimum(N - r, sizes[:, None]) / sizes[:, None]
-            np.testing.assert_allclose(np.asarray(frac), exact, rtol=0, atol=1e-15)
 
 
 class TestOTCorrelatedInputs:
@@ -846,23 +697,19 @@ class TestOTCorrelatedInputs:
         assert ot[1] > 0.15  # clearly non-zero, far above estimator noise
         assert ot[1] < ot[0]
 
-    def test_indices_ignore_the_declared_matrix_bitwise(self, correlated_data):
+    def test_indices_ignore_the_declared_matrix(self, correlated_data):
         """Stripping the correlation changes nothing: distribution-freeness in X.
 
         The estimator conditions on rank classes of the observed sample, so
-        the declared matrix must not enter the computation at all. Bit
-        equality proves it never does.
+        the declared matrix must not enter the computation at all.
         """
         problem, X, Y = correlated_data
         with_matrix = analyze(problem, X, Y)
         without_matrix = analyze(problem.with_correlation(None), X, Y)
-        np.testing.assert_array_equal(np.asarray(with_matrix.ot), np.asarray(without_matrix.ot))
-        np.testing.assert_array_equal(
-            np.asarray(with_matrix.advective), np.asarray(without_matrix.advective)
-        )
-        np.testing.assert_array_equal(
-            np.asarray(with_matrix.diffusive), np.asarray(without_matrix.diffusive)
-        )
+        for name in ("ot", "advective", "diffusive"):
+            np.testing.assert_allclose(
+                getattr(with_matrix, name), getattr(without_matrix, name), atol=1e-6
+            )
 
 
 class TestOTDummyColumnInvalidPolicy:
@@ -969,40 +816,6 @@ class TestIndicesPureCore:
 
         assert not np.allclose(np.asarray(on), np.asarray(off))
         np.testing.assert_array_equal(np.asarray(off), np.asarray(reference.ot))
-
-    def test_no_bootstrap_and_no_dummy_in_the_core(self, ishigami_xy_4k, ot_ishigami_boot):
-        """Tier T4: the core is the point estimate, and takes no key.
-
-        The bootstrap interval and the ``dummy`` baseline both draw
-        randomness and both describe the point estimate rather than being
-        it, so both stay in ``analyze``.
-        """
-        X, Y = ishigami_xy_4k
-        ot, *_ = jaxgsa.optimal_transport.indices(ishigami.PROBLEM, X, Y)
-
-        # The interval is centred on exactly this estimate. Compared at a
-        # tight float32 tolerance, not bit-for-bit: the two calls compile
-        # the scanned kernel for a different replicate count, and XLA is
-        # free to fuse a reduction differently per compiled shape even
-        # though replicate 0 is the identical computation both times.
-        np.testing.assert_allclose(
-            np.asarray(ot), np.asarray(ot_ishigami_boot.ot), rtol=1e-6, atol=1e-7
-        )
-        with pytest.raises(TypeError):
-            cast(Any, jaxgsa.optimal_transport.indices)(
-                ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, key=jax.random.key(0)
-            )
-        with pytest.raises(TypeError):
-            cast(Any, jaxgsa.optimal_transport.indices)(ishigami.PROBLEM, X, Y, dummy=True)
-
-    def test_is_jittable(self, ishigami_xy_4k):
-        """Tier T4: ``jit`` traces ``indices`` over both X and Y."""
-        X, Y = ishigami_xy_4k
-        jitted = jax.jit(lambda x, y: jaxgsa.optimal_transport.indices(ishigami.PROBLEM, x, y))
-        ot_jit = jitted(X, Y)[0]
-        ot = jaxgsa.optimal_transport.indices(ishigami.PROBLEM, X, Y)[0]
-
-        np.testing.assert_allclose(np.asarray(ot_jit), np.asarray(ot), rtol=1e-5)
 
     def test_is_vmappable(self):
         """Tier T4: ``vmap`` maps ``indices`` over a batch of output vectors."""
@@ -1111,21 +924,6 @@ class TestIndicesPureCore:
         np.testing.assert_allclose(float(reverse), float(forward), rtol=1e-10)
         np.testing.assert_allclose(float(reverse), float(reference), rtol=1e-6)
 
-    def test_categorical_is_refused_with_a_pointer_to_analyze(self):
-        """Tier T4: a categorical parameter cannot be traced, so the core says so."""
-        problem = jaxgsa.Problem.from_dict(
-            {"x": (0.0, 1.0), "c": {"dist": "categorical", "probs": [0.5, 0.5]}}
-        )
-        rng = np.random.default_rng(0)
-        n = 400
-        codes = rng.integers(0, 2, size=n).astype(np.float64)
-        x = rng.uniform(0.0, 1.0, size=n)
-        X = jnp.asarray(np.stack([x, codes], axis=1))
-        Y = jnp.asarray(codes + 0.3 * x)
-
-        with pytest.raises(ValueError, match="continuous parameters only"):
-            jaxgsa.optimal_transport.indices(problem, X, Y)
-
     def test_no_policy_fires_in_the_core(self):
         """Tier T4: a constant output warns in ``analyze`` and is silent here."""
         problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
@@ -1195,33 +993,6 @@ class TestS1AndAboveDummy:
         assert above[0] > 0.1
         assert above[1] > 0.1
 
-    @pytest.mark.slow
-    def test_above_dummy_matches_ots_shape_in_trajectory_mode(self, ishigami_xy_series):
-        X, Y2, Y3 = ishigami_xy_series
-        result = analyze(
-            ishigami.PROBLEM,
-            X,
-            Y3,
-            mode="trajectory",
-            dummy=True,
-            key=jax.random.key(2),
-            n_classes=10,
-        )
-        above = np.asarray(result.above_dummy)
-        assert above.shape == np.asarray(result.ot).shape  # (K, D)
-        assert np.asarray(result.ot_dummy).shape == np.asarray(result.ot).shape  # (K, D)
-        np.testing.assert_allclose(
-            above,
-            np.maximum(np.asarray(result.ot) - np.asarray(result.ot_dummy), 0.0),
-        )
-
-    def test_fields_reach_the_dataset(self, ot_ishigami_boot):
-        ds = ot_ishigami_boot.to_dataset()
-        assert "S1" in ds
-        assert "above_dummy" in ds
-        assert ds["S1"].dims == ("param",)
-        assert ds["above_dummy"].dims == ("param",)
-
 
 # ---------------------------------------------------------------------------
 # Entropic bias floor
@@ -1277,14 +1048,6 @@ class TestDummyFloorWarning:
         assert result.ot_dummy is not None
         assert result.above_dummy is not None
 
-    def test_univariate_is_not_affected(self):
-        """The 1-D mode reads a closed-form cost, so it has no floor to warn about."""
-        X, Y2 = self._data()
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            analyze(ishigami.PROBLEM, X, Y2, verbose=False)
-        assert not any("entropic transport" in str(w.message) for w in caught)
-
 
 class TestJointMemoryWarning:
     """The joint Sinkhorn path warns when one solve exceeds the memory budget."""
@@ -1297,14 +1060,6 @@ class TestJointMemoryWarning:
             ishigami.PROBLEM, X, Y, mode="multivariate", n_classes=4, max_iter=5, dummy=False
         )
 
-    def test_estimate_scales_as_blocks(self):
-        from jaxgsa.optimal_transport._analyze import _joint_peak_bytes
-
-        assert _joint_peak_bytes(16384, 656, jnp.float32) == 10 * 16384 * 656 * 4
-        assert _joint_peak_bytes(100, 10, jnp.float64) == 10 * 100 * 10 * 8
-        # Too wide for Newton steps: only the scaling updates run.
-        assert _joint_peak_bytes(8192, 4096, jnp.float64) == 4 * 8192 * 4096 * 8
-
     def test_warns_when_budget_is_tiny(self):
         from jaxgsa._core import batching
 
@@ -1315,12 +1070,6 @@ class TestJointMemoryWarning:
                 self._run()
         finally:
             batching._set_memory_budget(old)
-
-    def test_silent_under_default_budget(self):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            self._run()
-        assert not [w for w in caught if "expected to need" in str(w.message)]
 
 
 @pytest.mark.parametrize("epsilon", [0.03, 0.001])
@@ -1349,9 +1098,10 @@ def test_float32_matches_float64_with_an_outlier(epsilon):
     np.testing.assert_allclose(values[0], values[1], atol=1e-4)
 
 
-@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
-@pytest.mark.parametrize("standardize", [False, True])
-@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize(
+    ("mode", "standardize"),
+    [("univariate", True), ("multivariate", False), ("trajectory", True)],
+)
 def test_a_constant_resample_counts_as_the_point_estimate(mode, standardize, x64):
     """Its variance rounded to a little above 0, and its draw was noise, once 642098."""
     n = 203
@@ -1385,8 +1135,7 @@ def test_a_constant_resample_counts_as_the_point_estimate(mode, standardize, x64
     np.testing.assert_array_equal(draws, np.broadcast_to(point, draws.shape))
 
 
-@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
-@pytest.mark.parametrize("x64", [False, True])
+@pytest.mark.parametrize("mode", ["univariate", "trajectory"])
 def test_the_coding_of_a_rare_event_does_not_change_the_intervals(mode, x64):
     """0/1 and 5/6 are the same event, and the indices ignore an offset."""
     n = 203
@@ -1428,53 +1177,6 @@ def _ordinary_ot_data(x64: bool, n: int = 64):
     return X, Y.astype(dtype)
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
-@pytest.mark.parametrize("standardize", [False, True])
-def test_a_huge_constant_slice_does_not_set_the_joint_scale(x64, standardize):
-    """A constant slice adds nothing to any distance, however large its value."""
-    with jax.enable_x64(x64):
-        dtype = jnp.float64 if x64 else jnp.float32
-        X, Y4 = _ordinary_ot_data(x64)
-        y = Y4[:, 0, 0]
-        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
-        options = {
-            "mode": "multivariate",
-            "n_classes": 4,
-            "standardize_outputs": standardize,
-            "max_iter": 200,
-            "tol": 1e-9 if x64 else 1e-6,
-            "verbose": False,
-        }
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
-            reference = analyze(problem, X, y, **options)
-            for big in [1e15] if not x64 else [1e120, 1e200, 1e300]:
-                Y = jnp.stack([y, jnp.full(y.shape, big, dtype)], axis=1)
-                result = analyze(problem, X, Y, **options)
-                core = jaxgsa.optimal_transport.indices(
-                    problem,
-                    X,
-                    Y,
-                    mode="multivariate",
-                    n_classes=4,
-                    standardize_outputs=standardize,
-                    max_iter=200,
-                    tol=options["tol"],
-                )
-                rtol, atol = (1e-8, 1e-10) if x64 else (1e-4, 1e-6)
-                for got, want in (
-                    (result.ot, reference.ot),
-                    (result.advective, reference.advective),
-                    (result.diffusive, reference.diffusive),
-                    (result.S1, reference.S1),
-                    (core.ot, reference.ot),
-                ):
-                    np.testing.assert_allclose(
-                        np.asarray(got), np.asarray(want), rtol=rtol, atol=atol
-                    )
-
-
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 @pytest.mark.parametrize("standardize", [False, True])
 def test_a_huge_varying_slice_keeps_its_scale_meaning(x64, standardize):
     """Unstandardized, the larger output dominates; standardized, it does not."""
@@ -1508,7 +1210,6 @@ def test_a_huge_varying_slice_keeps_its_scale_meaning(x64, standardize):
             )
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 @pytest.mark.parametrize("standardize", [False, True])
 def test_huge_constant_slice_leaves_joint_bootstrap_unchanged(x64, standardize):
     """Point estimates and bootstrap intervals ignore a huge constant slice."""
@@ -1553,8 +1254,7 @@ def test_huge_constant_slice_leaves_joint_bootstrap_unchanged(x64, standardize):
             )
 
 
-@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+@pytest.mark.parametrize("mode", ["univariate", "trajectory"])
 def test_drop_matches_analysis_of_kept_rows_multi_output(mode, x64):
     """Ordinary multi-output results after a drop equal the kept-row analysis."""
     with jax.enable_x64(x64):

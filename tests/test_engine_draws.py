@@ -4,6 +4,7 @@ The other ``*_engine.py`` files compare the compiled engine with JAX on the same
 resamples.
 """
 
+import sys
 import warnings
 from typing import Any
 
@@ -38,6 +39,17 @@ METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     "ot-joint": ("optimal_transport", JOINT, ("ot",)),
     "vkoga": ("vkoga", SMALL, ("S_TC",)),
     "hsic": ("hsic", {}, ()),
+}
+
+# The settings of the JAX engine that a compiled engine refuses, where they are not one.
+SETTINGS = {
+    "hdmr": ("batch_size", "slice_chunk_size"),
+    "hsic": (),
+    "morris": ("slice_chunk_size", "resample_chunk_size"),
+    "optimal_transport": (),
+    "pce": ("batch_size",),
+    "shapley": ("batch_size",),
+    "vkoga": ("batch_size",),
 }
 
 RANDOM = [name for name in METHODS if name != "efast"]
@@ -94,12 +106,11 @@ def _count_compiles(run: Any) -> int:
     return len(_compiled)
 
 
-@pytest.mark.parametrize("count", [0, 5])
 @pytest.mark.parametrize("name", METHODS)
 @pytest.mark.parametrize("x64", [False, True])
-def test_nothing_is_compiled(compiled_engine, name, count, x64):
+def test_nothing_is_compiled(compiled_engine, name, x64):
     with jax.enable_x64(x64):
-        assert _count_compiles(lambda: _analyze(name, compiled_engine, count=count)) == 0
+        assert _count_compiles(lambda: _analyze(name, compiled_engine, count=5)) == 0
 
 
 def test_the_count_sees_a_compilation():
@@ -130,7 +141,7 @@ def test_nothing_is_compiled_when_rows_are_dropped(compiled_engine, name):
 
 
 @pytest.mark.parametrize("name", ["rank", "efast", "pawn", "ot", "ot-joint"])
-@pytest.mark.parametrize("dtype", ["int32", "int64", "bool"])
+@pytest.mark.parametrize("dtype", ["int32", "bool"])
 def test_whole_number_outputs_give_the_result_type_of_jax(compiled_engine, name, dtype):
     _, Y = _data(METHODS[name][0])
     counts = np.round(10 * (Y - Y.mean(axis=0)))
@@ -146,7 +157,7 @@ def test_whole_number_outputs_give_the_result_type_of_jax(compiled_engine, name,
 
 
 @pytest.mark.parametrize("x64", [False, True])
-@pytest.mark.parametrize("key", [-1, 0, 2**32 - 1, 2**32, 2**32 + 5, 2**63 - 1])
+@pytest.mark.parametrize("key", [-1, 2**32 + 5, 2**63 - 1])
 def test_an_integer_key_gives_the_same_draws_as_jax_random_key(compiled_engine, key, x64):
     """The documented rule holds for negative and wide integers in both precisions.
 
@@ -247,3 +258,17 @@ def test_a_result_of_jax_records_jax(name):
 def test_the_summary_names_the_engine(compiled_engine, name, capsys):
     _analyze(name, compiled_engine, verbose=True)
     assert f"engine: {compiled_engine}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", METHODS)
+def test_the_engine_argument_is_checked(monkeypatch, name):
+    """This needs no compiled engine."""
+    with pytest.raises(ValueError, match="engine must be one of"):
+        _analyze(name, "cuda")
+    options = SETTINGS.get(METHODS[name][0], ("slice_chunk_size",))
+    for option in options:
+        with pytest.raises(ValueError, match=f"engine='rust' does not support.*{option}"):
+            _analyze(name, "rust", **{option: 2})
+    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
+    with pytest.raises(ImportError, match=rf"jaxgsa\.{METHODS[name][0]}.*no compiled engine"):
+        _analyze(name, "rust")

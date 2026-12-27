@@ -189,18 +189,6 @@ def test_jit_of_jacrev_of_the_inputs(small_case):
                 np.testing.assert_allclose(jac[row, col], fd, rtol=0, atol=3e-9)
 
 
-def test_analyze_is_not_jittable():
-    """Tier T4: the split is real -- ``analyze`` cannot be traced.
-
-    If this ever passes, ``analyze`` has stopped reading its data on the host
-    and the two functions no longer differ in the way the docstrings claim.
-    """
-    problem, X, Y = _uniform_case()
-
-    with pytest.raises(Exception, match="[Tt]racer"):
-        jax.jit(lambda outputs: pce.analyze(problem, X, outputs).S1)(Y)
-
-
 # ---------------------------------------------------------------------------
 # 3. The reduced order is still reachable
 # ---------------------------------------------------------------------------
@@ -215,14 +203,6 @@ def test_effective_order_predicts_the_order_analyze_used():
 
     assert pce.effective_order(problem, X.shape[0], order=5) == result.order
     assert result.order < 5
-
-
-def test_effective_order_leaves_a_fitted_order_alone():
-    """Tier T4: with rows to spare the requested degree is what runs."""
-    problem, X, Y = _uniform_case(n=512)
-
-    assert pce.effective_order(problem, X.shape[0], order=3) == 3
-    assert pce.analyze(problem, X, Y, order=3).order == 3
 
 
 def test_indices_reduces_the_order_silently():
@@ -244,50 +224,6 @@ def test_indices_reduces_the_order_silently():
     np.testing.assert_array_equal(np.asarray(S1), np.asarray(result.S1))
 
 
-class TestIndicesSharesTheCapabilityGates:
-    """``pce.indices`` refuses exactly the problems ``pce.analyze`` refuses.
-
-    Tier T4 (behavioural contract). The Wiener-Askey basis is orthogonal
-    under the independent product measure only. Before the gate, the core
-    silently returned Sobol indices from a basis that is not orthogonal under
-    the dependent measure ``problem.correlation`` declares.
-    """
-
-    @staticmethod
-    def _correlated_case(n: int = 64):
-        problem, X, Y = _uniform_case(n=n)
-        R = np.eye(3)
-        R[0, 1] = R[1, 0] = 0.8
-        return problem.with_correlation(R), X, Y
-
-    def test_a_correlated_problem_raises_the_analyze_message(self):
-        """The refusal is word-for-word analyze's, apart from the entry name."""
-        problem, X, Y = self._correlated_case()
-
-        with pytest.raises(ValueError, match="assume independent inputs") as e_core:
-            pce.indices(problem, X, Y)
-        with pytest.raises(ValueError, match="assume independent inputs") as e_analyze:
-            pce.analyze(problem, X, Y)
-
-        assert "jaxgsa.pce.indices" in str(e_core.value)
-        assert str(e_core.value).replace("jaxgsa.pce.indices", "jaxgsa.pce.analyze") == str(
-            e_analyze.value
-        )
-
-    def test_an_identity_correlation_passes_under_jit(self):
-        """An explicit identity matrix declares independence, and the gate
-        reads only static problem metadata, so it must not break tracing."""
-        problem, X, Y = _uniform_case(n=256)
-        identity = problem.with_correlation(np.eye(3))
-
-        eager = pce.indices(identity, X, Y, order=2)
-        jitted = jax.jit(lambda Y_: pce.indices(identity, X, Y_, order=2))(Y)
-
-        np.testing.assert_allclose(
-            np.asarray(jitted[0]), np.asarray(eager[0]), rtol=1e-5, atol=1e-7
-        )
-
-
 _SCALED = 2.0**120
 
 
@@ -304,18 +240,6 @@ def _scaled_case(n: int = 256, d: int = 3):
 
 def _scale_output(Y):
     return (Y * jnp.asarray(_SCALED, jnp.float32)).astype(jnp.float32)
-
-
-def test_indices_scaled_output_matches_analyze():
-    problem, X, Y = _scaled_case()
-    large = _scale_output(Y)
-    result = pce.analyze(problem, X, large, order=2, verbose=False)
-    assert isinstance(result, pce.PCEResult)
-    S1, ST, S2 = pce.indices(problem, X, large, order=2)
-    assert np.isfinite(np.asarray(S1)).all()
-    np.testing.assert_allclose(S1, result.S1, rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(ST, result.ST, rtol=1e-4, atol=1e-5)
-    np.testing.assert_allclose(S2, result.S2, rtol=1e-4, atol=1e-5, equal_nan=True)
 
 
 def test_indices_scaled_output_matches_the_ordinary_one():

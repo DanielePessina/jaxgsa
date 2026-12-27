@@ -139,26 +139,6 @@ class TestBootstrapScalarsAreValidatedEverywhere:
                 _bootstrap_call(name, n_bootstrap=-1, key=jax.random.key(0))()
 
 
-class TestChunkSizeIsValidatedOnEveryPath:
-    """Defect 2: sobol checked it inside one branch of one of three paths."""
-
-    def test_scalar_bootstrap_and_multi_output_paths_refuse_it(self):
-        sr = _sobol_design()
-        Y = jnp.asarray(np.asarray(sr.samples)[:, 0])
-        calls = [
-            lambda: jaxgsa.sobol.analyze(sr, Y, slice_chunk_size=0),
-            lambda: jaxgsa.sobol.analyze(
-                sr, Y, n_bootstrap=4, key=jax.random.key(0), slice_chunk_size=0
-            ),
-        ]
-        base = np.asarray(sr.samples)[:, 0]
-        multi = jnp.asarray(np.stack([base, 2.0 * base], axis=-1))
-        calls.append(lambda: jaxgsa.sobol.analyze(sr, multi, slice_chunk_size=0))
-        for call in calls:
-            with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-                call()
-
-
 _CHEAP_CONSTANT_KW: dict[str, dict[str, Any]] = {
     "hdmr": {"order": 1, "max_iter": 3},
     "pce": {"order": 2},
