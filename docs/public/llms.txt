@@ -9,7 +9,7 @@ estimate each input's effect. It does not run your model for you.
 The model can be any code that takes and returns NumPy arrays. One call analyzes
 many outputs and time points. JAX is the default engine. It runs on CPU, GPU, or
 TPU, and gives derivatives of the indices. An experimental engine compiled from
-Rust (`engine="rust"`) runs twelve of the methods on the CPU.
+Rust (`engine="rust"`) runs every method on the CPU.
 
 Fourteen methods cover variance-based indices (Sobol, eFAST, Kucherenko), screening (Morris,
 DGSM), surrogate-based analysis (PCE, RS-HDMR, Shapley effects, VKOGA), and

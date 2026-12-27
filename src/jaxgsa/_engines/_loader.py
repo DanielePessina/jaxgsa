@@ -65,6 +65,8 @@ _BOTH = {
     "pce": "FFFIBuuuuufF",
     "pce_fit": "FFBuuuuufFFFF",
     "scan": "FuBF",
+    "spread": "FuFF",
+    "dgsm": "FFIFFuwFF",
     "intervals": "FufwF",
 }
 _DOUBLE = {
@@ -75,6 +77,7 @@ _DOUBLE = {
     "hdmr_basis": "FuuuF",
     "hdmr_fit": "FFuuuuufwFF",
     "hsic": "FFIuuuufF",
+    "kucherenko": "FuuuIIIF",
     "morris": "FIIFFIufF",
     "near_ties": "FufI",
     "ot": "FFIIIuuuwfffFF",

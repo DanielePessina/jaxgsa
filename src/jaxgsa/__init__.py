@@ -5,7 +5,7 @@ describe the inputs, run your model at sample points, and jaxgsa estimates the
 effect of each input. The model can be any code: jaxgsa gives you a NumPy array
 of input values and takes an array of outputs.
 
-JAX is the default engine. Twelve methods can also run in an experimental
+JAX is the default engine. All methods can also run in an experimental
 engine compiled from Rust, with ``engine="rust"``.
 """
 

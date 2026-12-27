@@ -9,7 +9,8 @@ jaxgsa.kucherenko.sample(problem, n_samples=None, *, base_n=None,
 jaxgsa.kucherenko.analyze(samples, Y, *, n_bootstrap=0, conf_level=0.95,
                           ci_method="quantile", key=None,
                           slice_chunk_size=None, on_invalid="raise",
-                          verbose=True, keep_replicates=False)
+                          verbose=True, keep_replicates=False,
+                          engine="jax")
                           -> KucherenkoResult | IrregularResult
 ```
 
@@ -368,12 +369,17 @@ read at once. Every index is computed per slice, so it changes the peak memory
 and the wall clock, not the indices. `None` derives it from the memory budget.
 The verbose summary prints the width it used.
 
+`engine="rust"` runs the calculation in compiled CPU kernels, also for a design with
+`subsets="all"`. It is experimental and not on every platform, and it refuses
+`slice_chunk_size`. The default `"jax"` runs NumPy estimators, and JAX draws the
+resamples. See [Compiled engine](/guide/engines).
+
 `analyze` raises `ValueError` on a `Y` that violates the shape contract, on an
 unknown `on_invalid`, on a non-finite sample under `"raise"`, when fewer than 2
 base points survive a drop, on a `slice_chunk_size` that is not an integer of at
-least 1, and on the usual bootstrap-argument checks
-(`n_bootstrap < 0`, `conf_level` outside `(0, 1)`, an unknown `ci_method`, or
-`n_bootstrap > 0` with no `key`).
+least 1, on an unknown `engine`, on `slice_chunk_size` with `engine="rust"`, and
+on the usual bootstrap-argument checks (`n_bootstrap < 0`, `conf_level` outside
+`(0, 1)`, an unknown `ci_method`, or `n_bootstrap > 0` with no `key`).
 
 It warns on an output slice with zero variance. Its indices come back as NaN.
 Drop that slice, or widen the input ranges so the output varies. Under
@@ -389,6 +395,7 @@ for every other method.
 | `variance` | Output variance under the joint input measure, per output slice. |
 | `closed`, `subset_total`, `subsets` | Subset indices and their membership matrix. `None` unless the design used `subsets="all"`. See [Shapley effects and PME](#shapley-effects-and-pme). |
 | `dependence` | How the inputs depend on each other: `"independent"`, `"gaussian"` or `"custom"`. |
+| `engine` | Which engine computed the result: `"jax"` or `"rust"`. |
 | `invalid` | What the non-finite check found and which policy ran. |
 | `ci` | Confidence level, endpoint rule, resample count, and the draws when `keep_replicates=True`. |
 

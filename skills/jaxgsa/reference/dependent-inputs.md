@@ -103,7 +103,7 @@ jaxgsa.kucherenko.sample(problem, n_samples=None, *, base_n=None,
                          scramble=True, seed=None, verbose=True)
 jaxgsa.kucherenko.analyze(samples, Y, *, n_bootstrap=0, conf_level=0.95,
                           ci_method="quantile", key=None, on_invalid="raise",
-                          verbose=True, keep_replicates=False)
+                          verbose=True, keep_replicates=False, engine="jax")
 ```
 
 Cost is `N(2D + 1)` model runs for `N` base points. `n_samples` is the minimum

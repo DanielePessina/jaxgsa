@@ -5,6 +5,7 @@
 
 use std::alloc::{alloc, dealloc, Layout};
 
+use crate::alloc::i32_indexes;
 use crate::morris::shrink_effects;
 use crate::rows::{sum_of, sum_squares};
 use crate::surrogate::{surrogate, surrogate_draws, Terms};
@@ -90,29 +91,13 @@ fn morris(
 /// ST, each of length `d`, and the variance. Returns 0, or 1 when a size does not match.
 fn kucherenko(y: &[f64], d: usize, out: &mut [f64]) -> i32 {
     let blocks = 2 * d + 1;
-    if d == 0 || y.is_empty() || !y.len().is_multiple_of(blocks) || out.len() != blocks {
+    if d == 0 || !y.len().is_multiple_of(blocks) {
         return 1;
     }
     let n = y.len() / blocks;
-    let (joint, rest) = y.split_at(n);
-    let (firsts, totals) = rest.split_at(d * n);
-    let count = n as f64;
-    let mean = sum_of(joint) / count;
-    let var = sum_squares(joint, mean) / count;
-    let inv = inverse(1.0, var, all_equal(joint));
-    for j in 0..d {
-        let (first, total) = (&firsts[j * n..][..n], &totals[j * n..][..n]);
-        let own = sum_of(first) / count;
-        let (mut cross, mut change) = (0.0, 0.0);
-        for i in 0..n {
-            cross += (joint[i] - mean) * (first[i] - own);
-            change += (joint[i] - total[i]) * (joint[i] - total[i]);
-        }
-        out[j] = cross / count * inv;
-        out[d + j] = 0.5 * change / count * inv;
-    }
-    out[2 * d] = var;
-    0
+    let all = i32_indexes(blocks.max(n));
+    let (closed, total) = (&all[1..=d], &all[d + 1..=2 * d]);
+    crate::kucherenko::kucherenko(y, n, 1, 1, closed, total, &all[..n], out)
 }
 
 /// `|sum y[r] exp(-2 pi i k r / n)|^2`, where `turn` holds the cosine and the sine of `n` steps.

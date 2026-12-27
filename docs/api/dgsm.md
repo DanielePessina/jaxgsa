@@ -55,6 +55,7 @@ analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> DGSMResult
 ```
 
@@ -168,6 +169,13 @@ peak memory. `None` derives a width from the memory budget, pricing each row at
 a few Jacobian-sized transients (`T*K*D` floats per row times a small live
 factor). Set it yourself when a large `T*K*D` blows up device memory.
 
+`engine="rust"` runs the means, the bounds and the bootstrap in compiled CPU
+kernels. It is experimental and not on every platform. See
+[Compiled engine](/guide/engines). With `Y` and `dfdx`, nothing runs in JAX, and
+`batch_size` raises an error, because the engine has no batches. With `fn`, JAX
+still differentiates the model, `batch_size` rows at a time, and all derivatives
+are then in memory at once: `N * T * K * D` numbers.
+
 `on_invalid` checks the derivative as well as the output, on both calling
 conventions. A derivative that blows up poisons `nu` even where the output
 itself is finite, so the report names `"Y or its derivative"` for a bad
@@ -190,6 +198,7 @@ unordered level code has no meaning.
 | `variance` | output variance per slice, the denominator of both bounds |
 | `nu_conf`, `mu_conf`, `upper_bound_conf`, `lower_bound_conf` | `(2, ...)` for `[lower, upper]`, or `None` |
 | `ci`, `problem`, `invalid` | the interval record, the problem, the non-finite report |
+| `engine` | `"jax"` or `"rust"`: the engine that computed the result |
 
 A zero-variance output slice makes both bounds NaN for that slice and raises a
 `JaxgsaWarning` naming it. Under `on_invalid="skip"` the bounds are still NaN,
