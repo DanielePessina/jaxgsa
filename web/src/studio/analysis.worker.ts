@@ -1,6 +1,7 @@
 /** Computes off the main thread, so the page stays usable and work can be stopped. */
 
 import type { GeneratedDesign, TimedIntervals, TimedResult } from "@/site/model";
+import { EngineStartError } from "@/site/engineStart";
 import type { DesignRecipe } from "@/tables/exportTable";
 import { computeDesign, computeIntervals, computeJob } from "./compute";
 import type { AnalysisJob, Progress } from "./engineApi";
@@ -18,6 +19,7 @@ export type AnalysisReply =
   | { kind: "draws"; share: number }
   | { kind: "intervals"; intervals: TimedIntervals }
   | { kind: "done" }
+  | { kind: "load-failed"; engine: EngineKey; reason: string; webAssembly: boolean }
   | { kind: "failed"; message: string };
 
 const send = (reply: AnalysisReply) => self.postMessage(reply);
@@ -40,6 +42,7 @@ self.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
       send({ kind: "done" });
     }
   } catch (err) {
-    send({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
+    if (err instanceof EngineStartError) send({ kind: "load-failed", engine: err.engine, reason: err.reason, webAssembly: err.webAssembly });
+    else send({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
   }
 };

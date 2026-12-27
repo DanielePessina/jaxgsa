@@ -1,7 +1,7 @@
 /** The page: the table on the left, its results on the right. It starts without a table. */
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { CircleHelp, FileSpreadsheet, FolderOpen, Route, Upload } from "lucide-react";
+import { CircleHelp, FileSpreadsheet, FolderOpen, Route, TableProperties, Upload } from "lucide-react";
 import { useDropzone } from "react-dropzone";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
-import { BLOOD_LICENCES } from "@/site/bloodLicences";
+import { RUST_LICENCES } from "@/site/rustLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
 import { ExampleInfo, TABLE_SIDE } from "@/studio/ExampleInfo";
@@ -88,8 +88,8 @@ function HelpButtons({ onTour }: { onTour: () => void }) {
 
   return (
     <span className="flex items-center">
-      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[80rem]:sr-only">Help</span></Button>
-      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[80rem]:sr-only">Show me around</span></Button>
+      <Button variant="ghost" title="Help" onClick={() => show("start")}><CircleHelp aria-hidden /> <span className="max-[85rem]:sr-only">Help</span></Button>
+      <Button id="tour" variant="ghost" title="Show me around" onClick={onTour}><Route aria-hidden /> <span className="max-[85rem]:sr-only">Show me around</span></Button>
     </span>
   );
 }
@@ -125,7 +125,7 @@ function Page() {
         <span className="shrink-0 font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
         {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
-          <span className="flex min-w-0 items-center gap-2 text-sm">
+          <span className="flex min-w-[15rem] items-center gap-2 text-sm">
             <FileSpreadsheet aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             {blank ? <span role="status" className="truncate font-medium">{name}</span> : <h1 className="truncate font-medium">{name}</h1>}
             {study.view.example && !study.opening && (
@@ -141,8 +141,8 @@ function Page() {
           {!blank && (
             <>
               <ExampleMenu study={study} quiet />
-              <Button variant="ghost" onClick={() => setAsking(true)}>Generate a sampling design</Button>
-              <Button variant="outline" onClick={open}><FolderOpen aria-hidden /> Open your file</Button>
+              <Button variant="ghost" title="Generate a sampling design" onClick={() => setAsking(true)}><TableProperties aria-hidden /> <span className="max-[75rem]:sr-only">Generate a sampling design</span></Button>
+              <Button variant="outline" title="Open your file" onClick={open}><FolderOpen aria-hidden /> <span className="max-[75rem]:sr-only">Open your file</span></Button>
             </>
           )}
           <HelpButtons onTour={startTour} />
@@ -159,15 +159,15 @@ function Page() {
             </div>
           </ResizablePanel>
           <ResizableHandle withHandle aria-label="Width of the results" />
-          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} /></ResizablePanel>
+          <ResizablePanel defaultSize="54%" minSize="34%"><ResultsPane study={study} visit={visit} onOpen={open} onEdit={() => setAsking(true)} onEngine={setEngine} /></ResizablePanel>
         </ResizablePanelGroup>}
       </main>
       <footer className="flex h-8 shrink-0 items-center gap-4 border-t bg-card px-4 text-xs whitespace-nowrap text-muted-foreground">
         <span className="mr-auto truncate">Your data stays in this browser.</span>
-        {engine === "blood" && (
+        {engine === "rust" && (
           <span className="flex gap-3">
-            The Blood engine is experimental.
-            {BLOOD_LICENCES.map(({ path, title }) => <a key={path} className="hover:underline" href={import.meta.env.BASE_URL + path} target="_blank" rel="noreferrer"><span className="sr-only">Blood: </span>{title}</a>)}
+            The Rust engine is experimental.
+            {RUST_LICENCES.map(({ path, title }) => <a key={path} className="hover:underline" href={import.meta.env.BASE_URL + path} target="_blank" rel="noreferrer"><span className="sr-only">Rust: </span>{title}</a>)}
           </span>
         )}
         <a className="hover:underline" href="https://danielepessina.github.io/jaxgsa/">jaxgsa {__JAXGSA_VERSION__}</a>

@@ -249,3 +249,29 @@ def test_every_route_of_the_densities(dtype, whole, monkeypatch):
             limit = {"float32": 2e-5, "float64": 1e-12}[dtype] * expected[..., c].max()
             np.testing.assert_allclose(found.T, expected[..., c], rtol=0, atol=limit)
     assert sorted(done) == [0, 1, 2, 3]
+
+
+@pytest.mark.verbose_output
+def test_verbose_reports_the_host_column_width(capsys, monkeypatch):
+    """The host width uses the resamples that are in memory at once, not all of them."""
+    rng = np.random.default_rng(0)
+    X = rng.random((N, 3))
+    Y = X @ rng.normal(size=(3, 40)) + 0.05 * rng.normal(size=(N, 40))
+    budget = 1_000_000
+    monkeypatch.setattr(_host, "get_memory_budget", lambda: budget)
+    n_bootstrap, n_classes, grid_size = 80, 4, 20
+    with jax.enable_x64(True):
+        _analyze.analyze(
+            PLAIN,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            n_bootstrap=n_bootstrap,
+            key=jax.random.key(1),
+            n_classes=n_classes,
+            grid_size=grid_size,
+            verbose=True,
+        )
+    out = capsys.readouterr().out
+    at_once = max(_host._MIN_REPLICATES, budget // (96 * N))
+    want = _host.column_block(N, min(n_bootstrap + 1, at_once), grid_size, 8, n_classes)
+    assert f"slice_chunk_size: {want} (resolved from the memory budget)" in out

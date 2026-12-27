@@ -101,7 +101,8 @@ class CIInfo:
             the shape of that estimate. ``None`` unless the analysis ran with
             ``keep_replicates=True``. Keep them to recompute an interval at
             another level, or to compute a bias-corrected one, without
-            re-running the analysis.
+            re-running the analysis. They are the raw draws, also for a
+            method that shifts them before it takes the quantiles.
     """
 
     level: float

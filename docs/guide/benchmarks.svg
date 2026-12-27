@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="bench" viewBox="0 0 720 394" width="100%" role="img" aria-labelledby="bench-t bench-d">
+<title id="bench-t">Time of a repeat call with intervals, by method and engine</title><desc id="bench-d">Dot plot on a logarithmic axis from 1 ms to 100 s. The table below has the same numbers.</desc>
+<style>
+.bench text{font-family:inherit,system-ui,sans-serif;font-size:13px;fill:var(--vp-c-text-1,#3c3c43)}
+.bench .a{font-size:12px;fill:var(--vp-c-text-2,#67676c)}
+.bench line{stroke:var(--vp-c-divider,#e2e2e3);stroke-width:1}
+.bench .jax{fill:#257de0}.bench .rust{fill:#d1495b}
+.bench .salib{fill:var(--vp-c-bg,#fff);stroke:var(--vp-c-text-2,#67676c);stroke-width:2}
+.dark .bench .jax{fill:#3987e5}.dark .bench .rust{fill:#e05c6d}
+</style>
+<path class="rust" d="M218.0 4.0l6 6-6 6-6-6z"/><text x="229" y="14.5">Rust</text>
+<circle class="jax" cx="288.0" cy="10.0" r="5"/><text x="299" y="14.5">JAX</text>
+<circle class="salib" cx="358.0" cy="10.0" r="4"/><text x="369" y="14.5">SALib, best of 1 and 4 processes</text>
+<line x1="212.0" x2="212.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="212.0" y="38">1 ms</text>
+<line x1="308.0" x2="308.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="308.0" y="38">10 ms</text>
+<line x1="404.0" x2="404.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="404.0" y="38">100 ms</text>
+<line x1="500.0" x2="500.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="500.0" y="38">1 s</text>
+<line x1="596.0" x2="596.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="596.0" y="38">10 s</text>
+<line x1="692.0" x2="692.0" y1="44" y2="366"/><text class="a" text-anchor="middle" x="692.0" y="38">100 s</text>
+<text x="0" y="69.5">Sobol</text>
+<circle class="salib" cx="465.9" cy="65.0" r="4"/>
+<circle class="jax" cx="307.6" cy="65.0" r="5"/>
+<path class="rust" d="M259.0 59.0l6 6-6 6-6-6z"/>
+<text x="0" y="95.5">Morris</text>
+<circle class="salib" cx="377.3" cy="91.0" r="4"/>
+<circle class="jax" cx="317.1" cy="91.0" r="5"/>
+<path class="rust" d="M276.8 85.0l6 6-6 6-6-6z"/>
+<text x="0" y="121.5">Borgonovo</text>
+<circle class="salib" cx="582.0" cy="117.0" r="4"/>
+<circle class="jax" cx="434.6" cy="117.0" r="5"/>
+<path class="rust" d="M370.0 111.0l6 6-6 6-6-6z"/>
+<text x="0" y="147.5">PAWN</text>
+<circle class="salib" cx="650.2" cy="143.0" r="4"/><text class="a" x="659.2" y="147.5">*</text>
+<circle class="jax" cx="343.4" cy="143.0" r="5"/>
+<path class="rust" d="M300.2 137.0l6 6-6 6-6-6z"/>
+<text x="0" y="173.5">Rank</text>
+<circle class="jax" cx="356.2" cy="169.0" r="5"/>
+<path class="rust" d="M299.2 163.0l6 6-6 6-6-6z"/>
+<text x="0" y="199.5">PCE, order 3</text>
+<circle class="jax" cx="396.6" cy="195.0" r="5"/>
+<path class="rust" d="M362.7 189.0l6 6-6 6-6-6z"/>
+<text x="0" y="225.5">Shapley, PCE backend</text>
+<circle class="jax" cx="399.4" cy="221.0" r="5"/>
+<path class="rust" d="M370.0 215.0l6 6-6 6-6-6z"/>
+<text x="0" y="251.5">HDMR, order 1</text>
+<circle class="salib" cx="492.7" cy="247.0" r="4"/>
+<circle class="jax" cx="365.0" cy="247.0" r="5"/>
+<path class="rust" d="M305.0 241.0l6 6-6 6-6-6z"/>
+<text x="0" y="277.5">HDMR, order 2</text>
+<circle class="salib" cx="478.4" cy="273.0" r="4"/>
+<circle class="jax" cx="419.3" cy="273.0" r="5"/>
+<path class="rust" d="M336.0 267.0l6 6-6 6-6-6z"/>
+<text x="0" y="303.5">Optimal transport, each output</text>
+<circle class="jax" cx="423.5" cy="299.0" r="5"/>
+<path class="rust" d="M353.5 293.0l6 6-6 6-6-6z"/>
+<text x="0" y="329.5">Optimal transport, joint</text>
+<circle class="jax" cx="516.2" cy="325.0" r="5"/>
+<path class="rust" d="M478.7 319.0l6 6-6 6-6-6z"/>
+<text x="0" y="355.5">Optimal transport, trajectory</text>
+<circle class="jax" cx="531.9" cy="351.0" r="5"/>
+<path class="rust" d="M493.0 345.0l6 6-6 6-6-6z"/>
+<text class="a" x="0" y="386">Logarithmic axis: each grid step is 10 times slower. * Projected from 6 SALib calls to 101.</text></svg>

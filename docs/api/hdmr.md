@@ -110,7 +110,7 @@ silent run.
 | `key` | `None` | A `jax.random` key for the resampling. Required when `n_bootstrap > 0`. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. One row is one unit, so `"drop"` removes the `(X, Y)` pair and fits on the rest. |
 | `verbose` | `True` | Prints the summary block shown above. |
-| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
+| `engine` | `"jax"` | `"rust"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Retains the per-replicate index arrays on `result.ci`. |
 
 The two size arguments compose: there is one fit path and it honours both. Both
@@ -213,6 +213,16 @@ The interval measures the sampling variability of `(X, Y)` propagated through
 the fit. It does not measure truncation error: every replicate uses the same
 basis and the same maximum order, so a systematic misfit sits inside every
 interval. `rmse` and `S.sum()` are what report that.
+
+`Sa` cannot be negative, so resampling pushes the draws of a small or zero `Sa`
+upwards. `S` and `ST` contain `Sa`, so their draws move in the same way. With
+`ci_method="quantile"`, `analyze` therefore shifts the draws of each index so that their
+mean equals the estimate, and then takes the quantiles. This removes the upward push. The
+lower bound of a small index can be negative.
+
+The shift does not correct the bias of the estimate itself. With few rows, the estimate
+of a term without effect is above 0, and its interval can lie above 0 too.
+`result.ci.replicates` holds the draws before the shift.
 
 ## HDMRResult
 

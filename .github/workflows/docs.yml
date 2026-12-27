@@ -7,7 +7,7 @@ on:
       - ".github/workflows/docs.yml"
       - "docs/**"
       - "web/**"
-      - "engines/blood/web/**"
+      - "engines/rust/web/**"
       - "README.md"
       - "pyproject.toml"
   workflow_dispatch:

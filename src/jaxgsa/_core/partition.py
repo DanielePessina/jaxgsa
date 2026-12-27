@@ -383,7 +383,7 @@ class PartitionPlan:
     _levels: list[int]
     _cat_pad: int
     _all_idx_host: np.ndarray | None
-    _blood: ModuleType | None = None
+    _rust: ModuleType | None = None
 
     def groups_for(self, rows: slice) -> list[PartitionGroup]:
         """Build the canonical partition groups for a block of replicates.
@@ -402,8 +402,8 @@ class PartitionPlan:
             # Rank the inputs once per block (never per output-column chunk);
             # the kernels reuse the class indices across chunks.
             shape = (n_rep, self._n_cont, self._sizes.shape[0])
-            if self._blood is not None:
-                cls_idx, sizes = self._blood.classes(self._X_cont, idx, self._sizes.shape[0])
+            if self._rust is not None:
+                cls_idx, sizes = self._rust.classes(self._X_cont, idx, self._sizes.shape[0])
                 counts = np.broadcast_to(sizes, shape)
             else:
                 cls_idx = _build_class_indices(self._X_cont, idx, self._take)
@@ -413,7 +413,7 @@ class PartitionPlan:
             cat_cls, cat_counts = _categorical_class_layout(
                 self._codes, self._all_idx_host[rows], self._levels, n_pad=self._cat_pad
             )
-            if self._blood is None:
+            if self._rust is None:
                 cat_cls, cat_counts = to_device(cat_cls), to_device(cat_counts)
             groups.append((cat_cls, cat_counts))
         return groups
@@ -426,7 +426,7 @@ def plan_partition(
     M: int,
     dims_levels: tuple[tuple[int, int], ...],
     method: str = "jaxgsa",
-    blood: ModuleType | None = None,
+    rust: ModuleType | None = None,
 ) -> PartitionPlan:
     """Plan the canonical partition layout for a given-data analysis.
 
@@ -449,7 +449,7 @@ def plan_partition(
         dims_levels: ``(dimension index, level count)`` pairs from
             :func:`jaxgsa.problem._categorical_dims`.
         method: Fully qualified analyzer name for the empty-level warning.
-        blood: The compiled engine that builds the classes. ``X`` and
+        rust: The compiled engine that builds the classes. ``X`` and
             ``all_idx`` are then NumPy arrays, and so are the groups.
 
     Returns:
@@ -473,7 +473,7 @@ def plan_partition(
     X_cont = take = sizes = None
     if cont_dims:
         take_np, sizes = _class_layout(N, M)
-        convert = to_device if blood is None else np.asarray
+        convert = to_device if rust is None else np.asarray
         take = convert(np.asarray(take_np))
         X_cont = X[:, convert(np.asarray(cont_dims))] if cat_dims else X
         group_levels.append(None)
@@ -501,7 +501,7 @@ def plan_partition(
     # restores the problem's column order (None when one group is already
     # in order).
     col_order: Any = np.argsort(group_dims) if len(group_levels) > 1 else None
-    if col_order is not None and blood is None:
+    if col_order is not None and rust is None:
         col_order = to_device(col_order)
     return PartitionPlan(
         all_idx=all_idx,
@@ -517,7 +517,7 @@ def plan_partition(
         _levels=levels,
         _cat_pad=cat_pad,
         _all_idx_host=all_idx_host,
-        _blood=blood,
+        _rust=rust,
     )
 
 

@@ -66,6 +66,7 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, split_key
 from jaxgsa._core.column_chunks import map_column_chunks
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     at_least,
@@ -108,7 +109,7 @@ from jaxgsa._core.validation import (
     _zero_variance_stats,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.optimal_transport import _blood
+from jaxgsa.optimal_transport import _compiled
 from jaxgsa.optimal_transport._result import OTResult
 from jaxgsa.optimal_transport._solver import (
     _NEWTON_MAX_SIZE,
@@ -670,17 +671,61 @@ def _make_cloud(
         Z = Y_3d.reshape(N, T * K)
     else:
         Z = jax.lax.dynamic_index_in_dim(Y_3d, k, axis=2, keepdims=False)
+    # A constant coordinate adds nothing to any distance, so zero it out
+    # before scaling: a huge constant slice must not set the cloud's scale.
+    # A coordinate that varies on a huge scale still sets it below.
+    high, low = jnp.max(Z, axis=0), jnp.min(Z, axis=0)
+    constant = (high == low) & jnp.isfinite(high)
+    Z = jnp.where(constant, jnp.zeros_like(Z), Z)
     if standardize_outputs:
         Z = _standardize_outputs(Z)[0]
-    # One factor for the whole cloud cancels in the indices.
+    # One factor for the whole cloud cancels in the indices. Keep it in both
+    # paths: equal rows must stay exactly equal here, and multiplying by this
+    # power of two keeps them so in float32 after standardization.
     Z = Z * _moments.overflow_scale(Z.reshape(-1))
     Z = Z.astype(jnp.result_type(Z.dtype, jnp.float32))
-    # See the matching comment in _ot_1d_kernel: the cost and the advective
-    # mean shift are both differences of Z values, so centering each output
-    # coordinate first keeps that cancellation accurate in float32 when the
-    # raw output sits far from 0.
-    Z = Z - Z.mean(axis=0, keepdims=True)
+    if standardize_outputs:
+        # Keep the mean here: a median shift makes equal rows differ in
+        # float32, breaking the constant-resample check; four existing tests
+        # fail on that equality.
+        Z = Z - Z.mean(axis=0, keepdims=True)
+    else:
+        # See the matching comment in _ot_1d_kernel: the cost and the
+        # advective mean shift are both differences of Z values, so a shift
+        # keeps that cancellation accurate when the raw output sits far from
+        # 0. A robust shift keeps a bootstrap resample that lost a rare large
+        # event centred on its own constant value instead of the event's.
+        Z = Z - _cloud_shift(Z)
     return _Cloud(Z, (Z**2).sum(axis=-1), Z @ Z.T if with_gram else None)
+
+
+# Rows of the full cloud whose median sets its per-column shift. The median
+# keeps a rare outlier from moving it, and a subset is far cheaper than a full
+# sort.
+_SHIFT_ROWS = 17
+
+
+def _cloud_shift(Z: Array) -> Array:
+    """Return one shift per column, robust to a rare large value.
+
+    Args:
+        Z: Cloud points, shape ``(N, E)``.
+
+    Returns:
+        The column-wise median of an evenly spaced subset of rows, shape ``(E,)``.
+        No gradient flows through it: every distance and variance is unchanged
+        by a constant shift per column.
+    """
+    N = Z.shape[0]
+    count = min(N, _SHIFT_ROWS)
+    if count % 2 == 0:
+        count -= 1
+    if count >= N:
+        rows = Z
+    else:
+        idx = jnp.asarray(np.round(np.linspace(0, N - 1, count)).astype(np.int32))
+        rows = Z[idx]
+    return jax.lax.stop_gradient(jnp.median(rows, axis=0))
 
 
 @jax.jit
@@ -1277,7 +1322,7 @@ def _resolve_n_classes(n_classes: int | None, N: int, *, needs_M: bool) -> int:
 
 
 def _matched_dummy_group(
-    key: Any, N: int, sizes: np.ndarray, blood: ModuleType | None = None
+    key: Any, N: int, sizes: np.ndarray, rust: ModuleType | None = None
 ) -> PartitionGroup:
     """Random-membership partition group holding the given class sizes.
 
@@ -1289,11 +1334,11 @@ def _matched_dummy_group(
     class sizes fixed at the real column's own observed, non-empty counts.
 
     Args:
-        key: PRNG key for the random assignment, or a seed with ``blood``.
+        key: PRNG key for the random assignment, or a seed with ``rust``.
         N: Number of samples.
         sizes: Observed, non-empty class sizes, shape ``(M,)``, summing to
             ``N``.
-        blood: The compiled engine that draws the assignment. The group then
+        rust: The compiled engine that draws the assignment. The group then
             holds NumPy arrays.
 
     Returns:
@@ -1304,8 +1349,8 @@ def _matched_dummy_group(
     # Bucket the width so the kernels compile once per bucket, not once per
     # dataset. The padding is masked through the counts.
     P = _bucket_width(int(sizes.max()), N)
-    if blood is not None:
-        order = blood.draw_rows(key, 1, N, shuffled=True)[0]
+    if rust is not None:
+        order = rust.draw_rows(key, 1, N, shuffled=True)[0]
         take = np.minimum(edges[:-1, None] + np.arange(P), N - 1)
         return order[take][None, None], sizes[None, None, :]
     cls_idx = _dummy_class_indices(key, jnp.asarray(edges[:-1]), N, P)
@@ -1431,7 +1476,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> OTResult | IrregularResult:
     """Compute optimal-transport sensitivity indices from given data.
 
@@ -1564,10 +1609,19 @@ def analyze(
             intervals. ``0`` (default) skips them, and the ``*_conf``
             fields are ``None``. Joint modes solve
             ``n_bootstrap * D * n_classes`` transport problems, so keep
-            the value modest there.
+            the value modest there. A resample whose joint cloud is
+            constant carries no information, so its draw is the point
+            estimate instead of a spurious zero. In float64 a resample that
+            lost a rare large output can be constant for the same reason once
+            that output is above about 4e115, and it takes that path too.
         conf_level: Confidence level for the bootstrap intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
+            It first shifts the draws so that their mean equals the point
+            estimate, because resampling pushes a small index upwards. The
+            lower bound can then be negative. The shift does not correct the
+            bias of the estimate itself, and ``ci.replicates`` keeps the raw
+            draws.
             ``"gaussian"`` centres them on the point estimate and takes
             ``+/- z * sd`` of the bootstrap draws, which is smoother for a
             small ``n_bootstrap`` but assumes the draws are normal.
@@ -1597,17 +1651,17 @@ def analyze(
             on to recompute an interval at another level without re-running
             the analysis, which for this method means without re-solving
             every transport problem.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs
-            the JAX code. ``"blood"`` runs compiled CPU code, in float64 for
-            float32 data too, and compiles nothing in JAX. In the
-            ``"univariate"`` mode both compute the same closed form, so the
-            indices agree to rounding. In the point-cloud modes the Blood
-            solver also takes scaling updates and then Newton steps, but not
-            the same ones, so the two need different numbers of iterations.
-            Converged indices agree to about ``tol``. Each engine has its own
-            random numbers, so the same ``key`` gives other resamples and
-            another ``dummy`` parameter. The intervals and ``ot_dummy`` then
-            differ by sampling noise.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"rust"`` runs compiled CPU code, in float64 for float32
+            data too, and compiles nothing in JAX. In the ``"univariate"`` mode
+            both engines compute the same closed form, so the indices agree to
+            rounding. In the point-cloud modes the Rust solver also takes
+            scaling updates and then Newton steps, but not the same ones as
+            JAX, so it needs another number of iterations. Converged indices
+            agree to about ``tol``. The two engines draw different random numbers
+            for the same ``key``, so they have other resamples and another
+            ``dummy`` parameter. Their intervals and ``ot_dummy`` then differ
+            by sampling noise.
 
     Returns:
         An :class:`OTResult` with the total, advective and diffusive
@@ -1623,8 +1677,8 @@ def analyze(
         against 0.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If X is not 2-D, its column count does not match the
             problem, Y is not 1-D/2-D/3-D, X and Y have differing row
             counts, ``mode`` is unknown, ``mode="trajectory"`` is
@@ -1636,7 +1690,7 @@ def analyze(
             ``"quantile"`` nor ``"gaussian"``, no ``key`` was given while
             ``n_bootstrap > 0`` or ``dummy=True``, ``conf_level`` is not in
             ``(0, 1)``, ``slice_chunk_size`` is not a positive integer,
-            ``on_invalid`` is not one of the three policies, or the
+            ``on_invalid`` is not one of the four policies, or the
             non-finite policy refuses the sample.
     Warns:
         JaxgsaWarning: If an output slice has zero variance. In
@@ -1673,7 +1727,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             require(mode in _MODES, f"mode must be one of {_MODES}, got {mode!r}"),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             # Written as a positive comparison so NaN is rejected too:
             # ``epsilon > 0`` is False for NaN, while ``not epsilon <= 0``
             # was True for NaN and let it flow into log_K, where the
@@ -1700,13 +1754,13 @@ def analyze(
         engine=engine,
     )
     assert ctx.X is not None
-    X, Y, invalid, blood, xp = ctx.X, ctx.Y, ctx.invalid, ctx.blood, ctx.xp
+    X, Y, invalid, rust, xp = ctx.X, ctx.Y, ctx.invalid, ctx.rust, ctx.xp
     if mode in _POINT_CLOUD_MODES and on_invalid != "skip":
         _warn_joint_zero_variance(
             Y,
             problem.output_names,
             stacklevel=_user_stacklevel(),
-            zero_mask=None if blood is None else ctx.scan().zero_variance(),
+            zero_mask=None if rust is None else ctx.scan().zero_variance(),
         )
 
     if mode == "trajectory" and Y.ndim != 3:
@@ -1758,7 +1812,7 @@ def analyze(
     # randomness, so each gets its own child key rather than sharing one.
     # Both are optional, so a caller who asks for neither needs no key.
     # With the compiled engine they are integer seeds.
-    split = split_key if blood is None else blood.split_seed
+    split = split_key if rust is None else rust.split_seed
     key_boot: Any = None
     key_dummy: Any = None
     if key is not None:
@@ -1770,7 +1824,7 @@ def analyze(
     identity = np.arange(N, dtype=np.int32)[None, :]
     if n_bootstrap > 0:
         assert key_boot is not None  # a missing key was refused above
-        draw = draw_row_matrix if blood is None else blood.draw_rows
+        draw = draw_row_matrix if rust is None else rust.draw_rows
         all_idx = cpu.concatenate([identity, cpu.readable(draw(key_boot, n_bootstrap, N))])
     else:
         all_idx = identity
@@ -1796,7 +1850,7 @@ def analyze(
         M,
         dims_levels,
         method="jaxgsa.optimal_transport.analyze",
-        blood=blood,
+        rust=rust,
     )
     group_levels = plan.group_levels
     col_order = plan.col_order
@@ -1820,12 +1874,12 @@ def analyze(
         dummy_keys = split(key_dummy, 1 + len(cat_dims))
         if cont_dims:
             take_np, sizes_np = _class_layout(N, M)
-            if blood is None:
+            if rust is None:
                 dummy_col = jax.random.permutation(dummy_keys[0], N)[:, None]
                 dummy_cls_idx = _build_class_indices(dummy_col, identity, jnp.asarray(take_np))
             else:
-                dummy_col = blood.draw_rows(dummy_keys[0], 1, N, shuffled=True).T
-                dummy_cls_idx, _ = blood.classes(dummy_col, identity, M)
+                dummy_col = rust.draw_rows(dummy_keys[0], 1, N, shuffled=True).T
+                dummy_cls_idx, _ = rust.classes(dummy_col, identity, M)
             # (1, 1, M, P) and (1, 1, M)
             dummy_groups.append((dummy_cls_idx, xp.asarray(sizes_np)[None, None, :]))
             dummy_levels.append(None)
@@ -1840,7 +1894,7 @@ def analyze(
             for j, key_j in enumerate(dummy_keys[1:]):
                 sizes_j = cat_counts0[j]
                 sizes_j = sizes_j[sizes_j > 0]
-                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j, blood))
+                dummy_groups.append(_matched_dummy_group(key_j, N, sizes_j, rust))
                 dummy_levels.append([len(sizes_j)])
 
     # `_run` maps replicate indices and partition-layout groups to
@@ -1861,13 +1915,13 @@ def analyze(
         run_groups: list[Any],
         run_levels: list[list[int] | None],
     ) -> tuple[Any, Any, Any, Any, Any, int]:
-        if blood is not None and mode == "univariate":
+        if rust is not None and mode == "univariate":
             if verbose and not slice_widths:
-                slice_widths.append(_blood.univariate_slice_width(Y_3d, slice_chunk_size))
-            found = _blood.univariate(ctx, idx, run_groups, slice_chunk_size)
+                slice_widths.append(_compiled.univariate_slice_width(Y_3d, slice_chunk_size))
+            found = _compiled.univariate(ctx, idx, run_groups, slice_chunk_size)
             return *found, 0, 0
-        if blood is not None:
-            return _blood.joint(
+        if rust is not None:
+            return _compiled.joint(
                 ctx,
                 idx,
                 run_groups,
@@ -1984,7 +2038,7 @@ def analyze(
     ci_info: CIInfo | None = None
     if n_bootstrap > 0:
         on_host = isinstance(ot_all, np.ndarray)
-        replicates = _blood.boot_replicates if on_host else _boot_replicates
+        replicates = _compiled.boot_replicates if on_host else _boot_replicates
         raw_draws = {
             "ot": replicates(ot_all, hats_raw["ot"], degen_all),
             "advective": replicates(adv_all, hats_raw["advective"], degen_all),
@@ -2002,6 +2056,7 @@ def analyze(
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+            shift_draws=True,
         )
         confs.update(endpoints)
 
@@ -2044,6 +2099,7 @@ def analyze(
         problem=problem,
         invalid=invalid,
         ci=ci_info,
+        engine=engine,
     )
 
     if verbose:
@@ -2063,7 +2119,12 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
-            notes=[f"mode: {mode}", f"epsilon: {epsilon}", chunking],
+            notes=[
+                *([f"engine: {engine}"] if engine != "jax" else []),
+                f"mode: {mode}",
+                f"epsilon: {epsilon}",
+                chunking,
+            ],
             index_name="ot",
             values=result.ot,
             conf=result.ot_conf,

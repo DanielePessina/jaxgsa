@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { efastDefaultPoints, plannedRuns, SIZE_KEY, type DesignForm } from "@/site/designForm";
+import { efastDefaultPoints, morrisLevelsWarning, plannedRuns, SIZE_KEY, type DesignForm } from "@/site/designForm";
 import type { DesignMethod } from "@/site/model";
 import { blankRow } from "@/site/problemRows";
 import type { DesignRecipe } from "@/tables/exportTable";
@@ -130,13 +130,16 @@ function Method({ form, methods }: { form: Form; methods: readonly DesignMethod[
   const { control, register, formState } = form;
   const method = useWatch({ control, name: "method" });
   const inputs = useWatch({ control, name: "inputs" });
+  const levels = useWatch({ control, name: "size.nLevels" });
   const runsOf = useRuns(control);
+  const oddLevels = method === "morris" ? morrisLevelsWarning(levels) : null;
 
   const size = (key: keyof DesignForm, label: string, placeholder?: string) => (
     <Field>
       <FieldLabel htmlFor={`size-${key}`}>{label}</FieldLabel>
       <Input id={`size-${key}`} inputMode="numeric" placeholder={placeholder} aria-invalid={formState.errors.size?.[key] !== undefined} {...register(`size.${key}`)} />
       <Problem>{formState.errors.size?.[key]?.message}</Problem>
+      {key === "nLevels" && oddLevels && <FieldDescription className="text-output-text">{oddLevels}</FieldDescription>}
     </Field>
   );
 

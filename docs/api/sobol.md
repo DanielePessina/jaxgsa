@@ -25,7 +25,7 @@ analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> SobolResult | IrregularResult
 ```
 
@@ -109,7 +109,7 @@ covers 96-97% at `base_n=256`. Read the interval as a rough guide, not as
 a calibrated 95% statement. This is the only interval in the package that
 was measured for coverage.
 
-`engine="blood"` runs the point estimates and the bootstrap in compiled CPU
+`engine="rust"` runs the point estimates and the bootstrap in compiled CPU
 kernels. It is experimental and does not exist on every platform. See
 [Compiled engine](/guide/engines).
 

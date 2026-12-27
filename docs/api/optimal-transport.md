@@ -206,7 +206,7 @@ Borgonovo et al.
 | `slice_chunk_size` | `None` | `"univariate"` only. Flattened `T*K` output columns per kernel call. `None` picks a memory-aware default. The point-cloud modes accept it and ignore it, because one `(N, N/M)` cost block per solve already bounds their peak memory. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. The check reads the real `X` and `Y` you passed, not the synthetic dummy column, and reads them together, so a bad input takes its output with it. |
 | `verbose` | `True` | Prints the summary block shown above. |
-| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
+| `engine` | `"jax"` | `"rust"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps `n_bootstrap` copies of all three index arrays on `result.ci.replicates`. Worth more here than elsewhere: recomputing an interval at another level then costs nothing, instead of re-solving every transport problem. |
 
 `conf_level` and `ci_method` behave as on every other method.
@@ -236,6 +236,15 @@ mistaking it for `param`.
 Every index is 0 for a constant output slice rather than NaN. In the point-cloud
 modes the entropic and finite-sample bias keeps irrelevant parameters strictly
 positive, so compare those against `ot_dummy` and not against 0.
+
+`ot`, `advective` and `diffusive` cannot be negative, so resampling pushes their draws
+upwards. With `ci_method="quantile"`, `analyze` therefore shifts the draws of each index
+so that their mean equals the estimate, and then takes the quantiles. This removes the
+upward push. The lower bound of a small index can be negative.
+
+The shift does not correct the bias of the estimate itself. The estimate of an input
+without effect is above 0, and so is most of its interval. `ot_dummy` shows the size of
+this bias. `result.ci.replicates` holds the draws before the shift.
 
 ## Ranks, categoricals and correlation
 

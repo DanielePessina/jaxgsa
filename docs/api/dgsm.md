@@ -14,11 +14,13 @@ Those moments turn into two numbers that frame the total Sobol index:
   of input `i`'s marginal. The Poincare / Sobol-Kucherenko inequality
   ([Sobol' & Kucherenko, 2009](https://doi.org/10.1016/j.matcom.2009.01.023);
   [Lamboni et al., 2013](https://doi.org/10.1016/j.matcom.2013.02.002)) makes
-  this a cap for every marginal this package supports: `ST_i` is never above
-  it when the model is differentiable in `x_i` and `df/dx_i` is
-  square-integrable. A model with a jump (a threshold or a 0/1 flag) does not
-  meet this condition, and the bound can fall below `ST_i`. The reported bound
-  uses sample estimates, so it has Monte Carlo error.
+  this a cap when the model is differentiable in `x_i` and `df/dx_i` is
+  square-integrable. With jaxgsa's constants it is proved for uniform and
+  untruncated Gaussian marginals; for a truncated Gaussian the constant comes
+  from a finite-element solve and is not a proven bound. A model with a jump
+  (a threshold or a 0/1 flag) does not meet the differentiability condition,
+  and the bound can fall below `ST_i`. The reported bound uses sample
+  estimates, so it has Monte Carlo error.
 - `lower_bound_i = Var(x_i) * mu_i^2 / Var(Y)`, where
   `mu_i = E[df/dx_i]` is the mean signed derivative.
   [Kucherenko & Song (2016)](https://doi.org/10.1007/978-3-319-33507-0_23),
@@ -29,8 +31,9 @@ Those moments turn into two numbers that frame the total Sobol index:
   [DGSM guide page](/guide/methods/dgsm) works through a case where it reads 1.29 for
   an input whose `ST` is 1 by definition.
 
-An input whose `upper_bound` is near zero is provably negligible. That is a
-stronger statement than a small estimated index, and it is what DGSM is for.
+For the proved marginals, an input whose `upper_bound` is near zero is
+provably negligible. That is a stronger statement than a small estimated index,
+and it is what DGSM is for.
 Confirm anything that rests on `lower_bound` with `jaxgsa.sobol`.
 
 ## How to call it
@@ -182,7 +185,7 @@ unordered level code has no meaning.
 | --- | --- |
 | `nu` | `E[(df/dx_i)^2]`, shape `(D,)` / `(K, D)` / `(T, K, D)` |
 | `mu` | `E[df/dx_i]`, the mean signed derivative, same shape |
-| `upper_bound` | Poincare upper bound on `ST`, valid for every supported marginal when `df/dx_i` is square-integrable |
+| `upper_bound` | Poincare upper bound on `ST`, proved for uniform and untruncated Gaussian marginals when `df/dx_i` is square-integrable; for a truncated Gaussian the constant is a finite-element value, not a proven bound |
 | `lower_bound` | `Var(x_i) * mu_i^2 / Var(Y)`; a lower bound on `ST` for a Gaussian marginal, an estimate otherwise |
 | `variance` | output variance per slice, the denominator of both bounds |
 | `nu_conf`, `mu_conf`, `upper_bound_conf`, `lower_bound_conf` | `(2, ...)` for `[lower, upper]`, or `None` |

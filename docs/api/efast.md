@@ -94,7 +94,7 @@ analyze(
     slice_chunk_size: int | None = None,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> EFASTResult | IrregularResult
 ```
 
@@ -122,7 +122,7 @@ batch. Each batch runs all `D` search curves of its slices. It bounds peak devic
 for memory. `None` derives a width from the memory budget. It changes no index
 beyond float summation order.
 
-`engine="blood"` runs the calculation in compiled CPU kernels. It is experimental and
+`engine="rust"` runs the calculation in compiled CPU kernels. It is experimental and
 not on every platform. See [Compiled engine](/guide/engines).
 
 `on_invalid` accepts `"raise"` (the default), `"propagate"` and `"skip"`

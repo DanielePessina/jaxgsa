@@ -860,13 +860,13 @@ _N_BLOCKS: dict[str, int] = {
 def _value_labels(x: Array) -> Array:
     """Number the distinct values of ``x``: equal values get the same label.
 
-    The labels are ``0, 1, 2, ...`` in sorted order of the values. ``-0`` and
-    ``+0`` compare equal, so they get one label. XLA on CPU flushes
-    subnormal inputs to zero before it compares, so a subnormal compares
-    equal to 0 and gets the label of 0 too; the arithmetic sees it as 0 as
-    well. The sort is on the integer bit patterns, which is much faster than
-    a float sort on XLA CPU. Equal floats other than these have equal bit
-    patterns. A NaN gets a
+    The labels are ``0, 1, 2, ...`` with no gaps, ordered by the signed integer
+    bit patterns of the values, not by their number order. ``-0`` and ``+0``
+    compare equal, so they get one label. XLA on CPU flushes subnormal inputs
+    to zero before it compares, so a subnormal compares equal to 0 and gets
+    the label of 0 too; the arithmetic sees it as 0 as well. The sort is on
+    the integer bit patterns, which is much faster than a float sort on XLA
+    CPU. Equal floats other than these have equal bit patterns. A NaN gets a
     label too. A resample that draws only NaN rows then counts as constant,
     and its index is NaN, which a NaN variance gives anyway.
 

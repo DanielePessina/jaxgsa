@@ -39,6 +39,7 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, draws_for
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
@@ -67,7 +68,7 @@ from jaxgsa._core.transforms import cdf_to_unit_interval, host_unit_interval
 from jaxgsa._core.validation import _zero_variance_mask, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.problem import Problem
-from jaxgsa.vkoga import _blood
+from jaxgsa.vkoga import _compiled
 from jaxgsa.vkoga._engine import (
     GreedyUpdate,
     _content_digest,
@@ -174,7 +175,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> VKOGAResult | IrregularResult:
     """Correlated variance-based sensitivity indices via a VKOGA surrogate.
 
@@ -291,36 +292,41 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``S_TC``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` runs the JAX
-            kernels. ``"blood"`` runs the cross-validation, the fit and the
-            surrogate evaluations in compiled CPU kernels. It works in float64
-            for float32 data too, and so does ``result.predict``, which returns
-            float32. Inside ``jax.jit`` or ``jax.grad``, ``result.predict``
-            runs in float32. With a small ``gamma``, given or chosen by
-            cross-validation, it can then be much worse than ``rmse`` says: in
-            one test at ``gamma=0.05`` its error was 7.1. Float64 data avoids
-            this. The engine does not take
-            ``batch_size`` or ``greedy_update="incremental"``. With an integer
-            ``key`` below ``2**32``, the point estimates of the two engines
-            agree to within rounding while the kernel matrix is well
-            conditioned. For a small ``gamma``, rounding decides the last
-            centres in both engines, and the indices then differ far less than
-            their Monte-Carlo error.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"rust"`` runs the cross-validation, the fit and the
+            surrogate evaluations in compiled CPU kernels. They work in
+            float64 for float32 data too, and so does
+            ``result.predict``, which returns float32. Inside ``jax.jit`` or
+            ``jax.grad``, ``result.predict`` runs in float32. With a small
+            ``gamma``, given or chosen by cross-validation, it can then be much
+            worse than ``rmse`` says: in one test at ``gamma=0.05`` its error
+            was 16.4 inside ``jax.jit`` and 2.6 outside. Float64 data avoids
+            this. The Rust engine does not take ``batch_size`` or
+            ``greedy_update="incremental"``. With an integer ``key`` below
+            ``2**32``, the point estimates of both engines agree to within
+            rounding while the kernel matrix is well conditioned. For float64
+            data with the default ``gamma``, the largest difference measured
+            was 1e-10. For a small ``gamma``, rounding decides the last centres
+            in either engine. The indices then differ more: by 1e-4 at
+            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
+            rows. For float32 data they can differ much more, because the JAX
+            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
+            0.384 with Rust at ``gamma=0.2``.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
         ``S_IU`` shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)`` to mirror ``Y``.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``X``/``Y`` violate the output contract, if the problem
             has fewer than two parameters or any categorical parameter, if
             the custom sampler returns rows outside a declared bounded
             support, if ``gamma`` or
             ``ridge`` is not finite and positive, or if a size argument is out
             of range, if ``key`` is ``None``, if ``on_invalid`` is not one of
-            the three policies, or
+            the four policies, or
             if ``on_invalid="raise"`` (the default) and ``X`` or ``Y`` holds a
             non-finite value, or if an input column of ``X`` is constant,
             equal to another column, or a linear combination of the columns
@@ -331,9 +337,10 @@ def analyze(
 
     Warns:
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
-            The surrogate is fitted in single precision (float32 inputs, or
+            The JAX surrogate is fitted in single precision (float32 inputs, or
             JAX without x64), where the greedy centre selection stops early
-            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The cross-validated
+            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The Rust
+            engine always fits in float64 and does not warn. The cross-validated
             surrogate error is a large fraction of the output standard
             deviation, which makes every index untrustworthy. ``S_U`` had to be
             clipped to ``S_TU`` by a wide margin, which says the additive
@@ -367,14 +374,14 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
             ),
             require(
                 engine == "jax" or (greedy_update == "exact" and batch_size is None),
-                "engine='blood' does not support batch_size or greedy_update='incremental'",
+                f"engine={engine!r} does not support batch_size or greedy_update='incremental'",
             ),
             require(
                 n_folds >= 2,
@@ -410,9 +417,9 @@ def analyze(
     # outright (categorical parameters) still reports that, not a missing key.
     if key is None:
         raise ValueError("key is required for the Monte-Carlo index estimate")
-    # The seed of Blood's draws is an integer already.
+    # The seed of a compiled engine is an integer already.
     seed = key if isinstance(key, int) else _seed_from_key(key)
-    xp, blood = ctx.xp, ctx.blood
+    xp, rust = ctx.xp, ctx.rust
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     # A constant, duplicated or linearly dependent input column is off the
@@ -446,32 +453,33 @@ def analyze(
     # The squares of very large outputs overflow. Such an output is fitted at
     # another scale, and the fields with its unit are scaled back at the end.
     columns: Columns | None = None
-    if blood is None:
+    if rust is None:
         y_scale = np.asarray(_moments.overflow_scale(Y_flat))  # (S,)
     else:
         columns = ctx.columns
         if columns is None or Y_canonical.dtype != fit_dtype:
-            columns = Columns.of(blood, Y_flat)
+            columns = Columns.of(rust, Y_flat)
         y_scale = columns.overflow_scale()
     scaled = bool((y_scale != 1).any())
     if scaled:
         Y_flat = Y_flat * y_scale
-        if blood is not None:
-            columns = Columns.of(blood, Y_flat)
+        if rust is not None:
+            columns = Columns.of(rust, Y_flat)
 
     # The RBF kernel is isotropic, so every column must share a scale; the
     # marginal CDF map is the same transform HDMR uses for its basis.
-    if blood is None:
+    if rust is None:
         U = cdf_to_unit_interval(X, problem)
     else:
         U = host_unit_interval(X, problem.input_specs)
     U = U.astype(fit_dtype)
-    _warn_single_precision(fit_dtype)
+    if rust is None:
+        _warn_single_precision(fit_dtype)
     # The input draws are built once and shared by the point estimate and every
     # bootstrap replicate. The dependence comes from the problem alone, so the
     # result's ``dependence`` always equals ``problem.dependence``.
-    if blood is not None and problem.dependence == "custom":
-        input_draws = _blood.HostCustomDraws(problem)
+    if rust is not None and problem.dependence == "custom":
+        input_draws = _compiled.HostCustomDraws(problem)
     else:
         input_draws = draws_for(problem)
 
@@ -539,7 +547,7 @@ def analyze(
         greedy_update=greedy_update,
         n_folds=n_folds,
         seed=seed,
-        blood=blood,
+        rust=rust,
     )
     _warn_poor_surrogate(cv_rmse, Y_centered[:, fit_cols])
     # A constant training slice has no variance to decompose. Its surrogate
@@ -566,12 +574,12 @@ def analyze(
         entropy=seed,
         batch_size=batch_size,
         param_names=problem.names,
-        blood=blood,
+        rust=rust,
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
     exact_coefficients = None
-    if blood is not None:
+    if rust is not None:
         # The kernel fits in float64. ``result.predict`` needs these digits at a small gamma.
         if fit_dtype != jnp.float64:
             exact_coefficients = _expand(state.coefficients, -1) / y_scale
@@ -635,7 +643,7 @@ def analyze(
             batch_size=batch_size,
             stacklevel=_user_stacklevel(),
             nan_by_design=constant[fit_cols],
-            blood=blood,
+            rust=rust,
         )
         # _shape_index already squeezes to the caller's own rank; interval()
         # reads a shape only to broadcast [lower, upper], so it works the
@@ -696,6 +704,7 @@ def analyze(
         S_C_conf=confs["S_C"],
         S_IU_conf=confs["S_IU"],
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -704,9 +713,12 @@ def analyze(
         elapsed = _verbose.stop(t0, result.S_TC)
         # The rows per surrogate call the index estimators queued, the
         # same resolver they ran.
-        rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-        origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-        batching = f"batch_size: {rows} ({origin})"
+        if engine != "jax":
+            batching = f"engine: {engine}"
+        else:
+            rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
+            origin = "user-set" if batch_size is not None else "resolved from the memory budget"
+            batching = f"batch_size: {rows} ({origin})"
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,
@@ -746,7 +758,7 @@ def _fit_and_estimate(
     entropy: int,
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
-    blood: ModuleType | None = None,
+    rust: ModuleType | None = None,
 ):
     """Fit one surrogate to one training set and read the indices off it.
 
@@ -774,7 +786,7 @@ def _fit_and_estimate(
         batch_size: Sample rows per device call, or ``None`` for the budget.
         param_names: Parameter names for the clip warning, or ``None`` on a
             bootstrap replicate, where the warning is suppressed anyway.
-        blood: The compiled engine that fits and evaluates the surrogate, or ``None`` for JAX.
+        rust: The compiled engine that fits and evaluates the surrogate, or ``None`` for JAX.
 
     Returns:
         ``(state, indices)``: the fitted surrogate, sliced down to the centres
@@ -785,9 +797,9 @@ def _fit_and_estimate(
     # be reconstructed by the kernel expansion itself. Centring removes that
     # burden and measurably improves the fit.
     y_mean = _output_mean(Y_flat)
-    if blood is not None:
-        state, predict, group_mean = _blood.fit(
-            blood, U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
+    if rust is not None:
+        state, predict, group_mean = _compiled.fit(
+            rust, U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
         )
     else:
         state = _fit_vkoga(
@@ -843,7 +855,7 @@ def _output_mean(Y: Any) -> Any:
     one number after the other, which loses digits in float32.
 
     Args:
-        Y: Outputs, shape ``(N, S)``, a NumPy array with the Blood engine.
+        Y: Outputs, shape ``(N, S)``, a NumPy array with a compiled engine.
 
     Returns:
         The means, shape ``(S,)``, of the same array type.
@@ -893,7 +905,7 @@ def _bootstrap_replicates(
     batch_size: int | None,
     stacklevel: int = 2,
     nan_by_design: np.ndarray | None = None,
-    blood: ModuleType | None = None,
+    rust: ModuleType | None = None,
 ) -> dict[str, np.ndarray]:
     """Refit the surrogate on resampled training rows, once per replicate.
 
@@ -904,7 +916,7 @@ def _bootstrap_replicates(
 
     Each replicate gets its own quasi-random stream, split off the caller's
     key rather than made by adding to a seed, so the streams are independent
-    rather than merely different (:func:`_resamples` and its Blood version).
+    rather than merely different (:func:`_resamples` and its version for a compiled engine).
 
     The point estimate has already warned about a poor fit or a wide ``S_U``
     clip. A replicate warning about the same thing tells the caller nothing
@@ -926,7 +938,7 @@ def _bootstrap_replicates(
         n_inner: Inner (conditional) sample size per outer point.
         n_variance: Sample size for the variance and the component fit.
         key: PRNG key the per-replicate streams are folded out of, or the seed
-            of Blood's stream.
+            of a compiled engine's stream.
         n_bootstrap: Number of replicates.
         batch_size: Sample rows per device call, or ``None`` for the budget.
         stacklevel: ``stacklevel`` for the replicate warnings, from
@@ -934,7 +946,7 @@ def _bootstrap_replicates(
         nan_by_design: Boolean mask over the slices, ``True`` for a slice
             whose indices are NaN anyway (a constant output). Those slices do
             not count towards the replicate warnings.
-        blood: The compiled engine that fits and evaluates the surrogates, or ``None`` for JAX.
+        rust: The compiled engine that fits and evaluates the surrogates, or ``None`` for JAX.
 
     Returns:
         Mapping from index name to an ``(n_bootstrap, S, D)`` array.
@@ -948,17 +960,17 @@ def _bootstrap_replicates(
     n_rows = int(U.shape[0])
     draws: dict[str, list[np.ndarray]] = {name: [] for name in _INTERVAL_FIELDS}
     zero_slices: list[np.ndarray] = []
-    resamples = _resamples if blood is None else partial(_blood.resamples, blood)
+    resamples = _resamples if rust is None else partial(_compiled.resamples, rust)
     for rows, entropy in resamples(cast(Any, key), n_bootstrap, n_rows):
         Y_rows = Y_flat[rows]
         # The exact test on the rows this replicate drew. A resample of equal
         # outputs has no variance even where the full sample has some: a
         # two-valued output (0.1 or 0.3) whose resample draws only 0.1, say.
         # Its surrogate variance is round-off, so the test decides, not that.
-        if blood is None:
+        if rust is None:
             zero_variance = np.asarray(_zero_variance_mask(Y_rows))
         else:
-            zero_variance = Columns.of(blood, Y_rows).zero_variance()
+            zero_variance = Columns.of(rust, Y_rows).zero_variance()
         zero_slices.append(zero_variance)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", JaxgsaWarning)
@@ -977,7 +989,7 @@ def _bootstrap_replicates(
                 n_variance=n_variance,
                 entropy=entropy,
                 batch_size=batch_size,
-                blood=blood,
+                rust=rust,
             )
         for name in _INTERVAL_FIELDS:
             draws[name].append(np.asarray(getattr(indices, name)))
@@ -1115,6 +1127,7 @@ def _all_nan_result(
         _fit=None,
         _y_mean=to_device(y_mean),
         _output_shape=per_slice.shape,
+        engine=ctx.engine,
     )
 
 
@@ -1186,7 +1199,7 @@ def _resolve_hyperparameters(
     greedy_update: GreedyUpdate = "exact",
     n_folds: int,
     seed: int,
-    blood: ModuleType | None = None,
+    rust: ModuleType | None = None,
 ) -> tuple[float, float, np.ndarray | None]:
     """Return ``(gamma, ridge, cv_rmse)``, cross-validating what was not given.
 
@@ -1203,7 +1216,7 @@ def _resolve_hyperparameters(
         max_centers: Maximum kernel centres the greedy may select.
         n_folds: Folds for the cross-validation.
         seed: Seed for the fold assignment.
-        blood: The compiled engine that computes the scores, or ``None`` for JAX.
+        rust: The compiled engine that computes the scores, or ``None`` for JAX.
 
     Returns:
         The chosen ``gamma`` and ``ridge``, plus the out-of-sample RMSE of the
@@ -1224,9 +1237,9 @@ def _resolve_hyperparameters(
     gammas = np.asarray([gamma]) if gamma is not None else _GAMMA_GRID
     default_ridges = _RIDGE_GRID_F64 if jnp.finfo(U.dtype).bits == 64 else _RIDGE_GRID
     ridges = np.asarray([ridge]) if ridge is not None else default_ridges
-    if blood is not None:
-        per_slice_jax, pooled_jax = _blood.cross_validate(
-            blood,
+    if rust is not None:
+        per_slice_jax, pooled_jax = _compiled.cross_validate(
+            rust,
             U,
             Y,
             gammas=gammas,
@@ -1573,7 +1586,7 @@ def _vkoga_predict_plan(result: VKOGAResult, X_new: Array) -> _PredictPlan:
     exact = result._exact_coefficients
     if exact is not None and not is_traced(U):
         try:
-            unit_kernel = _blood.exact_kernel(state, exact, result._y_mean, result.gamma)
+            unit_kernel = _compiled.exact_kernel(state, exact, result._y_mean, result.gamma)
         except ImportError:  # a pickled result on a computer without the engine
             _warn_single_precision(state.centers.dtype)
     output_shape = result._output_shape

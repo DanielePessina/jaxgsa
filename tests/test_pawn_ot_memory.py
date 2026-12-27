@@ -2,7 +2,7 @@
 
 Every check here lowers and compiles a program and reads XLA's
 ``temp_size_in_bytes``. Nothing is executed, so the checks are cheap. They
-guard three regressions found in the 1.3.1 audit:
+guard three regressions from 1.3.1:
 
 - ``indices()`` under an outer ``jax.jit`` traced the Python chunk loop into
   one program, and XLA kept every chunk's buffers live (pawn: 10.8 GiB at

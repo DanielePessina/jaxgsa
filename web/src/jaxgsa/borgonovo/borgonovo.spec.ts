@@ -35,6 +35,49 @@ describe("borgonovo port vs golden fixture", () => {
     approx(S1, golden.expected.S1, golden.tolerance);
   });
 
+  // Expected values from Python (`uv run`) for 800 rows of
+  // y = scale * (sin(3a) + b^2 + 0.2 a c), with
+  // x[i] = (i * 0.7548776662 + floor(i / 3) * 0.5698402909) % 1.
+  const python = { delta: [0.5214458990523333, 0.6109408395471287, 0.5179542890891805], S1: [0.2061442232018517, 0.7064977264125042, 0.2564852930528481] };
+
+  const problem: ProblemSpec = {
+    names: ["a", "b", "c"],
+    marginals: [
+      { kind: "uniform", low: 0, high: 1 },
+      { kind: "uniform", low: 0, high: 1 },
+      { kind: "uniform", low: 0, high: 1 },
+    ],
+  };
+
+  const xs = Float64Array.from({ length: 800 * 3 }, (_, i) => (i * 0.7548776662 + Math.floor(i / 3) * 0.5698402909) % 1);
+  const base = Float64Array.from({ length: 800 }, (_, r) => Math.sin(3 * xs[3 * r]) + xs[3 * r + 1] ** 2 + 0.2 * xs[3 * r] * xs[3 * r + 2]);
+
+  it.each([
+    ["1", 1, python],
+    ["1e-30", 1e-30, python],
+    ["1e-150", 1e-150, python],
+    ["1e-160", 1e-160, { delta: [0, 0, 0], S1: [0, 0, 0] }],
+    ["1e-200", 1e-200, { delta: [0, 0, 0], S1: [0, 0, 0] }],
+    ["1e200", 1e200, python],
+  ] as const)("matches Python at output scale %s", (_label, factor, want) => {
+    const got = analyzeBorgonovo(problem, xs, base.map((v) => v * factor));
+
+    for (const key of ["delta", "S1"] as const) {
+      want[key].forEach((value, d) => {
+        if (value === 0) expect(got[key][d], `${key}[${d}] at ${factor}`).toBe(0);
+        else expect(Math.abs(got[key][d] - value), `${key}[${d}] at ${factor}`).toBeLessThanOrEqual(1e-4 * Math.max(1, Math.abs(value)));
+      });
+    }
+  });
+
+  it.each([["0.1", 0.1], ["1e300", 1e300]] as const)("gives zero for a constant output of %s", (_label, value) => {
+    const y = new Float64Array(800).fill(value);
+    const { delta, S1 } = analyzeBorgonovo(problem, xs, y);
+
+    expect([...delta]).toEqual([0, 0, 0]);
+    expect([...S1]).toEqual([0, 0, 0]);
+  });
+
   it("returns exactly zero for a constant input column", () => {
     const N = 64;
     const x = new Float64Array(N * 2);

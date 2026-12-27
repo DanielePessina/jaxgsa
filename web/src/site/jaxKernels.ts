@@ -8,7 +8,6 @@
  */
 
 import { defaultDevice, init, numpy as np } from "@jax-js/jax";
-import type { Interval } from "@/jaxgsa/bootstrap";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
 import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
@@ -32,9 +31,14 @@ let started: Promise<void> | null = null;
  * graphics card is never asked for.
  */
 export function initJax(): Promise<void> {
-  started ??= init("wasm").then(() => {
-    defaultDevice("wasm");
-  });
+  started ??= init("wasm")
+    .then(() => {
+      defaultDevice("wasm");
+    })
+    .catch((err) => {
+      started = null;
+      throw err;
+    });
 
   return started;
 }
@@ -51,26 +55,35 @@ function limited(y: Float64Array): [Float64Array, number] {
   return [y.map((v) => v * scale), scale];
 }
 
-/** Undo the scale for numbers with the unit of the output. The others do not depend on it. */
-const unscaled = (values: Float64Array, scale: number) => (scale === 1 ? values : values.map((v) => v / scale));
-
 const small = (y: Float64Array) => limited(y)[0];
 
 export const jaxKernels: Kernels = {
   sobol: (design, y) => analyzeSobol(small(y), design.nParams, { expandedToUnique: design.expandedToUnique }),
-  morris: (design, y) => {
-    const [ys, scale] = limited(y);
-    const { mu, mu_star, sigma } = analyzeMorris(design, ys);
-
-    return { mu: unscaled(mu, scale), mu_star: unscaled(mu_star, scale), sigma: unscaled(sigma, scale) };
-  },
+  morris: (design, y) => analyzeMorris(design, y),
   efast: (design, y) => analyzeEfast(design, small(y)),
   kucherenko: (samples, y, nParams) => {
     // The variance of the port has the squared unit of the scaled output, so it stays here.
+    const n = y.length / (2 * nParams + 1);
+    let constantJoint = false;
+
+    if (Number.isInteger(n) && n > 0) {
+      const first = y[0];
+
+      constantJoint = true;
+
+      for (let i = 1; i < n; i++) {
+        if (y[i] !== first) {
+          constantJoint = false;
+          break;
+        }
+      }
+    }
+
     // SAFETY: the samples and the outputs are host arrays, never shared memory.
     const { S1, ST } = analyzeKucherenko(
       np.array(samples as Float64Array<ArrayBuffer>, { dtype: np.float64 }).reshape([samples.length / nParams, nParams]),
       np.array(small(y) as Float64Array<ArrayBuffer>, { dtype: np.float64 }),
+      constantJoint,
     );
 
     return { S1, ST };
@@ -82,20 +95,14 @@ export const jaxKernels: Kernels = {
 
       return { ...fit, diagnostics: fit.diagnostics && { ...fit.diagnostics, cvRmse: fit.diagnostics.cvRmse / scale, stdY: fit.diagnostics.stdY / scale } };
     }),
-  borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, small(y)),
+  borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
-    morris: (design, y, options) => {
-      const [ys, scale] = limited(y);
-      const { conf, droppedDraws } = bootstrapMorris(design, ys, options);
-      const back = ({ low, high }: Interval): Interval => ({ low: unscaled(low, scale), high: unscaled(high, scale) });
-
-      return { conf: { mu: back(conf.mu), mu_star: back(conf.mu_star), sigma: back(conf.sigma) }, droppedDraws };
-    },
+    morris: (design, y, options) => bootstrapMorris(design, y, options),
     kucherenko: (y, nParams, options) => bootstrapKucherenko(small(y), nParams, options),
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
-    borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, small(y), options),
+    borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
   },
 };

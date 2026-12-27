@@ -72,8 +72,8 @@ the model internally with automatic differentiation. Do not compare the wall
 times as if all rows included the same steps.
 
 HSIC and PAWN are given-data methods outside this comparison. They measure
-dependence or changes in the output distribution. See [Choosing a method](/guide/methods)
-for the full method comparison and assumptions behind each choice.
+dependence or changes in the output distribution. See [Methods](/guide/methods)
+for all methods and their assumptions.
 
 ## Figures
 

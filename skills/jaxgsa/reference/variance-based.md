@@ -240,7 +240,7 @@ Signature:
 
 ```python
 jaxgsa.hdmr.analyze(problem, X, Y, *, order=2, max_iter=100, n_intervals=2,
-                    ridge=0.01, slice_chunk_size=None, batch_size=None,
+                    ridge=1e-6, slice_chunk_size=None, batch_size=None,
                     n_bootstrap=0, conf_level=0.95, ci_method="quantile",
                     key=None, on_invalid="raise", verbose=True,
                     keep_replicates=False)

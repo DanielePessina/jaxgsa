@@ -35,6 +35,7 @@ from numpy.typing import NDArray
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.engines import load_engine
+from jaxgsa._core.host import _RustSeed
 from jaxgsa._core.result import param_frame
 from jaxgsa._core.validation import to_device
 
@@ -410,11 +411,11 @@ def analyze_irregular(
         channel_kwargs = dict(kwargs)
         key = kwargs.get("key")
         if key is not None:
-            if kwargs.get("engine") != "blood":
-                channel_kwargs["key"] = jax.random.fold_in(key, i)
+            if kwargs.get("engine") == "rust":
+                rust = load_engine("jaxgsa")
+                channel_kwargs["key"] = _RustSeed(rust.split_seed(key, i + 1)[i])
             else:
-                blood = load_engine("blood", "jaxgsa")
-                channel_kwargs["key"] = blood.split_seed(key, i + 1)[i]
+                channel_kwargs["key"] = jax.random.fold_in(key, i)
         if design_based:
             channel = dataclasses.replace(channel_data, problem=sub_problem)
             results[name] = analyze_fn(channel, y3, verbose=False, **channel_kwargs)

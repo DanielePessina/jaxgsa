@@ -5,6 +5,7 @@
  */
 
 import type { GeneratedDesign, TimedIntervals } from "@/site/model";
+import { EngineStartError } from "@/site/engineStart";
 import type { AnalysisReply, AnalysisRequest } from "./analysis.worker";
 import type { Engine } from "./engineApi";
 import { ENGINES, type EngineKey } from "./engines";
@@ -33,7 +34,7 @@ export function createWorkerEngine(engine: EngineKey): Engine {
         settle();
       };
 
-      const fail = (text: string) => close(() => reject(new Error(text)));
+      const fail = (error: Error) => close(() => reject(error));
 
       stop = () => close(() => resolve(false));
 
@@ -42,17 +43,18 @@ export function createWorkerEngine(engine: EngineKey): Engine {
         if (!open) return;
         const reply = event.data;
 
-        if (reply.kind === "failed") fail(reply.message);
+        if (reply.kind === "failed") fail(new Error(reply.message));
+        else if (reply.kind === "load-failed") fail(new EngineStartError(reply.engine, reply.reason, reply.webAssembly && Boolean(globalThis.WebAssembly)));
         else if (onReply(reply)) close(() => resolve(true));
       };
 
-      worker.onerror = () => fail(CRASHED);
-      worker.onmessageerror = () => fail(CRASHED);
+      worker.onerror = () => fail(new Error(CRASHED));
+      worker.onmessageerror = () => fail(new Error(CRASHED));
 
       try {
         worker.postMessage(request);
       } catch {
-        fail(CRASHED);
+        fail(new Error(CRASHED));
       }
     });
   };

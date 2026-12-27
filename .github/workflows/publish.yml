@@ -83,10 +83,10 @@ jobs:
       - name: Run every test, including slow tests
         run: uv run pytest -m "" -q -n auto
 
-  # Builds the five files and tests each wheel on its own platform. Any failure stops the upload.
+  # Builds the six files and tests each wheel on its own platform. Any failure stops the upload.
   build:
     needs: resolve
-    uses: ./.github/workflows/blood-engine.yml
+    uses: ./.github/workflows/rust-engine.yml
     with:
       ref: ${{ needs.resolve.outputs.sha }}
 
@@ -105,8 +105,8 @@ jobs:
           name: dist
           path: dist/
 
-      - name: List the files, which must be five
-        run: ls -l dist && test "$(ls dist | wc -l)" -eq 5
+      - name: List the files, which must be six
+        run: ls -l dist && test "$(ls dist | wc -l)" -eq 6
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

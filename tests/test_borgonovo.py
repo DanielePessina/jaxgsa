@@ -544,7 +544,7 @@ class TestPlischkeHeuristic:
 
 
 class TestDeltaRegression:
-    """Regression coverage for confirmed code-review findings."""
+    """Regression tests for earlier faults."""
 
     def test_rare_event_indicator_is_a_discrete_output(self):
         """A 0/1 indicator is discrete, so the estimator refuses it.

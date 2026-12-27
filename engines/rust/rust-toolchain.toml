@@ -1,0 +1,6 @@
+# One version for every build, so that a new Rust changes no library and stops no release.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]

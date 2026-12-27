@@ -35,9 +35,11 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
+from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     check_scalars,
@@ -59,12 +61,13 @@ from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     YLayout,
     _layout_of,
+    _validate_output,
     _zero_variance_mask,
     row_count_message,
     to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
-from jaxgsa.efast import _blood
+from jaxgsa.efast import _compiled
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.efast._sampling import EFASTSamples, _frequency_plan
 
@@ -481,15 +484,13 @@ def indices(
     N = samples.n_per_curve
     M = samples.M
 
-    Y_arr = jnp.asarray(Y)
-    rank_ok = Y_arr.ndim in (1, 2, 3)
+    Y_arr = _validate_output(Y, None, None)
     check_scalars(
         (
             positive_int("slice_chunk_size", slice_chunk_size),
-            require(rank_ok, f"Y must have 1, 2 or 3 dimensions, got {Y_arr.ndim}"),
             require(
-                not rank_ok or Y_arr.shape[0] == samples.n_runs,
-                _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
+                Y_arr.shape[0] == samples.n_runs,
+                _row_count_message(Y_arr.shape[0], N, D, samples.n_runs),
             ),
         )
     )
@@ -510,7 +511,7 @@ def analyze(
     slice_chunk_size: int | None = None,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
-    engine: Literal["jax", "blood"] = "jax",
+    engine: Literal["jax", "rust"] = "jax",
 ) -> EFASTResult | IrregularResult:
     """Compute eFAST first- and total-order sensitivity indices.
 
@@ -556,8 +557,9 @@ def analyze(
             one from the active memory budget
             (:func:`jaxgsa.config.set_memory_budget`). An explicit value must
             be at least 1.
-        on_invalid: What to do about non-finite model outputs. Only
-            ``"raise"`` (the default) and ``"propagate"`` are available.
+        on_invalid: What to do about non-finite model outputs.
+            ``"raise"`` (the default), ``"propagate"`` and ``"skip"`` are
+            available.
             ``"drop"`` raises, because a search curve is an ordered sweep read
             by a discrete Fourier transform: removing a point changes what the
             estimator computes instead of shrinking the sample. See
@@ -565,11 +567,11 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
-        engine: Experimental; this keyword can still change. ``"jax"`` (default)
-            runs the JAX kernels. ``"blood"`` runs a compiled CPU kernel. The
-            indices agree to rounding. It has no slice chunks, so it refuses
-            ``slice_chunk_size``. It works in float64 for float32 outputs too.
-            :func:`indices` always uses JAX.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the JAX kernels. ``"rust"`` runs compiled CPU
+            kernels. The indices agree to rounding. The Rust engine has no
+            slice chunks, so it refuses ``slice_chunk_size``. It works in
+            float64 for float32 outputs too. :func:`indices` always uses JAX.
 
     Returns:
         An ``EFASTResult`` with ``S1`` and ``ST``, shape ``(D,)`` /
@@ -577,13 +579,13 @@ def analyze(
         ``invalid`` report.
 
     Raises:
-        ImportError: If ``engine="blood"`` and this installation has no
-            compiled engine or it does not load.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``Y``'s leading dimension does not equal
             ``samples.n_runs``, or ``Y`` has an invalid rank; if
-            ``on_invalid`` is not one of the three policies or is ``"drop"``;
+            ``on_invalid`` is not one of the four policies or is ``"drop"``;
             if ``slice_chunk_size`` is given and is not a positive integer; if
-            ``engine`` is not a known name, or is ``"blood"`` with a
+            ``engine`` is not a known name, or is a compiled engine with a
             ``slice_chunk_size``; or if the sample holds a non-finite value under
             ``on_invalid="raise"``.
     """
@@ -608,10 +610,10 @@ def analyze(
     D = problem.n_params
     N = samples.n_per_curve
 
-    Y_arr = host_array(Y) if engine == "blood" else jnp.asarray(Y)
+    Y_arr = host_array(Y) if engine == "rust" else jnp.asarray(cpu.native(Y))
     # A row-count complaint reads better in the design's own terms than in the
     # generic one, so it is phrased here and handed to prepare as a check.
-    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] == samples.n_runs
+    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] in (0, samples.n_runs)
 
     ctx = prepare(
         _SPEC,
@@ -624,10 +626,10 @@ def analyze(
                 rows_match,
                 _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
             ),
-            one_of("engine", engine, ("jax", "blood")),
+            one_of("engine", engine, ENGINE_NAMES),
             require(
                 engine == "jax" or slice_chunk_size is None,
-                "engine='blood' does not support slice_chunk_size; it has no slice batches",
+                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
             ),
         ),
         n_expected=samples.n_runs,
@@ -653,8 +655,8 @@ def analyze(
     omega_0 = plan.omega_0
 
     t0 = _verbose.tic()
-    if ctx.blood is not None:
-        S1, ST, no_variance = _blood.indices_from_outputs(
+    if ctx.rust is not None:
+        S1, ST, no_variance = _compiled.indices_from_outputs(
             ctx, omega=omega_0, harmonics=M, low=plan.analysis_max
         )
     else:
@@ -680,12 +682,13 @@ def analyze(
         invalid=invalid,
         omega_0=omega_0,
         M=M,
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        if engine == "blood":
-            engine_note = "engine: blood"
+        if engine != "jax":
+            engine_note = f"engine: {engine}"
         else:
             # Same resolver the kernel loop ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.

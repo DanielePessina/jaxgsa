@@ -381,11 +381,11 @@ export function sobolFromCoefficients(
   const D = mi.D;
   const nTerms = mi.nTerms;
 
-  // c2 = coeffs**2; total_var = sum(c2[1:]); inv_var = 1/total_var (NaN if 0).
+  // c2 = coeffs**2; total_var = sum(c2[1:]); inv_var = 1/total_var (NaN if 0 or below the normal numbers).
   const c2 = np.square(coeffs); // (n_terms,) — coeffs consumed
   const c2NonConst = c2.ref.slice([1]); // (n_terms - 1,) — slice consumes the ref, c2 stays alive
   const totalVar = np.sum(c2NonConst, 0); // 0-d — c2NonConst consumed
-  const isZero = np.equal(totalVar.ref, 0); // totalVar ref'd (two uses)
+  const isZero = np.less(totalVar.ref, 2 ** -1022); // totalVar ref'd (two uses)
   const invVar = np.where(isZero, np.nan, np.divide(1, totalVar)); // isZero, totalVar consumed
 
   // "Active" means variable d has nonzero degree in multi-index alpha.

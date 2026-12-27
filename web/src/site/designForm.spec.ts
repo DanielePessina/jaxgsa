@@ -5,6 +5,7 @@ import {
   designFormErrors,
   efastDefaultPoints,
   efastMinPoints,
+  morrisLevelsWarning,
   plannedRuns,
 } from "./designForm";
 
@@ -55,5 +56,17 @@ describe("designConfig and plannedRuns", () => {
 
   it("returns null for an invalid form", () => {
     expect(plannedRuns("sobol", form({ baseN: "100" }), 3)).toBeNull();
+  });
+});
+
+describe("morrisLevelsWarning", () => {
+  it("warns for odd levels of 3 or more, as Python does", () => {
+    expect(morrisLevelsWarning("3")).toContain("odd");
+    expect(morrisLevelsWarning(" 7 ")).toContain("even value is recommended");
+    expect(morrisLevelsWarning("4")).toBeNull();
+    expect(morrisLevelsWarning("2")).toBeNull();
+    expect(morrisLevelsWarning("1")).toBeNull();
+    expect(morrisLevelsWarning("3.5")).toBeNull();
+    expect(morrisLevelsWarning("")).toBeNull();
   });
 });

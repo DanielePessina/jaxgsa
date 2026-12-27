@@ -185,3 +185,30 @@ def test_which_fits_use_it():
         assert not _analyze._bootstrap_basis(problem, X, Y, slice_chunk_size=1)
         assert not _analyze._bootstrap_basis(problem, X[:60], Y[:60])  # more columns than rows
         assert not _analyze._bootstrap_basis(problem, X.astype("float32"), Y.astype("float32"))
+
+
+def test_an_undrawn_row_with_a_nan_basis_does_not_affect_the_refit():
+    """Zero weight must mask the basis row too, not multiply it by 0."""
+    with jax.enable_x64(True):
+        problem, X, Y = _data(shape=())
+        basis = _analyze._bootstrap_basis(problem, X, Y, order=2, n_intervals=2)
+        assert basis
+        B = basis[0]
+        rows = jnp.asarray(np.random.default_rng(0).integers(1, len(X), len(X)))
+        kwargs = {
+            "problem": problem,
+            "order": 2,
+            "max_iter": 50,
+            "n_intervals": 2,
+            "ridge": 1e-6,
+            "slice_chunk_size": None,
+            "batch_size": None,
+        }
+        want = _analyze._hdmr_replicate(rows, X, Y, B, **kwargs)
+        got = _analyze._hdmr_replicate(rows, X, Y, B.at[0].set(jnp.nan), **kwargs)
+        for name in FIELDS:
+            assert np.isfinite(np.asarray(got[name])).all(), name
+            np.testing.assert_allclose(got[name], want[name], atol=1e-12, err_msg=name)
+        drawn = _analyze._hdmr_replicate(rows.at[0].set(0), X, Y, B.at[0].set(jnp.nan), **kwargs)
+        for name in FIELDS:
+            assert np.isnan(np.asarray(drawn[name])).all(), name

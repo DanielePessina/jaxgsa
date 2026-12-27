@@ -117,7 +117,7 @@ summary.
 | `batch_size` | `None` | Rows of `X` per fit batch, passed to the backend. Both backends take it. It changes the peak memory, not the indices. |
 | `slice_chunk_size` | `None` | Output slices per fit chunk, passed to the HDMR backend. The PCE backend fits every slice in one shared solve, so `slice_chunk_size` with `backend="pce"` raises `ValueError`. |
 | `verbose` | `True` | Prints the summary block shown above. |
-| `engine` | `"jax"` | `"blood"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
+| `engine` | `"jax"` | `"rust"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `**backend_kwargs` | | Passed through unchanged to the selected backend's `analyze`: `order`, `ridge`, `fit_ratio` for PCE, `order`, `max_iter`, `n_intervals`, `ridge` for HDMR. A keyword the backend does not accept raises `TypeError`. |
 
 Python requires `**kwargs` to come last in a signature, which is why
@@ -137,6 +137,14 @@ The interval measures the sampling variability of `(X, Y)` propagated through
 the fit. It says nothing about how well the surrogate represents the model:
 every replicate shares the same basis and the same order, so a systematic misfit
 sits inside every interval. `explained_variance` is what reports that.
+
+With `backend="hdmr"`, resampling pushes the draws of a small index upwards, because the
+fitted variances cannot be negative. With `ci_method="quantile"`, `analyze` therefore
+shifts the draws of each index so that their mean equals the estimate, and then takes the
+quantiles. This removes the upward push. The lower bound of a small index can be
+negative. The shift does not correct the bias of the estimate itself.
+`result.ci.replicates` holds the draws before the shift. The intervals of
+`backend="pce"` use the draws without a shift.
 
 ## ShapleyResult
 

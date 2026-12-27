@@ -1,6 +1,6 @@
-"""Find the optional compiled engines behind ``engine="blood"``.
+"""Find the optional compiled engine behind ``engine="rust"``.
 
-``import jaxgsa`` loads them with :func:`preload_engines`, so that the first call
+``import jaxgsa`` loads it with :func:`preload_engine`, so that the first call
 does not wait for it. A library that is missing or does not fit this computer
 affects neither ``import jaxgsa`` nor ``engine="jax"``.
 """
@@ -13,44 +13,44 @@ from contextlib import suppress
 from importlib import import_module
 from types import ModuleType
 
-# The module of each engine name. An engine can move to its own package with a change here.
-_ENGINES = {"blood": "jaxgsa._engines.blood"}
+_MODULE = "jaxgsa._engines.rust"
+
+ENGINE_NAMES = ("jax", "rust")
+"""Every value that ``engine=`` takes."""
 
 
-def preload_engines() -> None:
-    """Import every engine that works here, and ignore the others.
+def preload_engine() -> None:
+    """Import the compiled engine if it works here, and ignore it otherwise.
 
     :func:`load_engine` imports a failed engine again, so its error has the reason.
     """
-    for module in _ENGINES.values():
-        with suppress(Exception):  # a broken library can raise anything
-            import_module(module)
+    with suppress(Exception):  # a broken library can raise anything
+        import_module(_MODULE)
 
 
-def load_engine(name: str, method: str) -> ModuleType:
-    """Import the compiled kernels of an engine.
+def load_engine(method: str) -> ModuleType:
+    """Import the compiled kernels of ``engine="rust"``.
 
     Args:
-        name: Name of the engine, as in ``engine="blood"``.
         method: Name of the calling method, for the message.
 
     Returns:
         The module with the kernel functions.
 
     Raises:
-        ImportError: If this installation has no such engine, or it does not
+        ImportError: If this installation has no compiled engine, or it does not
             load. jaxgsa never changes to JAX by itself.
     """
     try:
-        return import_module(_ENGINES[name])
+        return import_module(_MODULE)
     except ModuleNotFoundError as err:
         raise ImportError(
-            f"{method}: this installation of jaxgsa has no compiled engine {name!r}. It is "
-            "experimental and comes only with the wheels on PyPI for macOS on Apple silicon and "
-            "for Linux with glibc on x86-64 and arm64. This computer is "
-            f"{sys.platform} {platform.machine()}. Use engine='jax' instead."
+            f"{method}: this installation of jaxgsa has no compiled engine 'rust'. It is "
+            "experimental and comes only with the wheels on PyPI for macOS 11 or later on Apple "
+            "silicon, for Linux with glibc on x86-64 and arm64, and for Windows on x86-64. "
+            f"This computer is {sys.platform} {platform.machine()}. Use engine='jax' instead."
         ) from err
     except Exception as err:  # a broken library can raise anything, for example an OSError
         raise ImportError(
-            f"{method}: engine={name!r} does not load: {err} Use engine='jax' instead."
+            f"{method}: engine='rust' does not load: {err} Use engine='jax' instead."
         ) from err

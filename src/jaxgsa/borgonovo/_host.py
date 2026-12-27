@@ -689,12 +689,19 @@ def _block(
     return delta, variance, block, floored
 
 
+def _replicates_at_once(n_rows: int) -> int:
+    """Return how many resamples :func:`run` holds in memory at a time."""
+    # A resample holds its counts and their sums, and the sort keys for equal inputs.
+    return max(_MIN_REPLICATES, get_memory_budget() // (96 * n_rows))
+
+
 def column_block(
     n_rows: int, n_replicates: int, grid_size: int, itemsize: int, n_classes: int
 ) -> int:
     """Return how many output columns :func:`run` takes at a time, from the memory budget."""
     # The outputs with one temporary, the full-sample densities, and the terms of each class.
-    each = 16 * n_rows + n_replicates * (grid_size * itemsize + n_classes * 17)
+    at_once = min(n_replicates, _replicates_at_once(n_rows))
+    each = 16 * n_rows + at_once * (grid_size * itemsize + n_classes * 17)
     return int(max(1, min(_MAX_COLUMNS, get_memory_budget() // (2 * each))))
 
 
@@ -753,12 +760,9 @@ def run(
     degenerate[:, finite & flat] = True
 
     left = np.flatnonzero(finite & ~flat)
-    # A resample holds its counts and their sums, and the sort keys for equal inputs.
-    at_once = max(_MIN_REPLICATES, get_memory_budget() // (96 * N))
+    at_once = _replicates_at_once(N)
     most = max(len(x.edges) - 1 for x in inputs)
-    width = slice_chunk_size or column_block(
-        N, min(R, at_once), grid_size, settings.itemsize, most
-    )
+    width = slice_chunk_size or column_block(N, R, grid_size, settings.itemsize, most)
     for first in range(0, len(left), width):
         columns = left[first : first + width]
         # An integer beyond the digits of the dtype is rounded, as in the compiled kernel.

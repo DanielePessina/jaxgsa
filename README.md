@@ -1,6 +1,6 @@
 # jaxgsa
 
-**Global sensitivity analysis in JAX**
+**Global sensitivity analysis for Python**
 
 [![PyPI](https://img.shields.io/pypi/v/jaxgsa)](https://pypi.org/project/jaxgsa/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22099117.svg)](https://doi.org/10.5281/zenodo.22099117)
@@ -10,28 +10,33 @@
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org)
 
-jaxgsa helps you find which inputs drive variation in a model's output. You
-choose input distributions, evaluate your model at sample points, and use
-jaxgsa to estimate each input's effect. It does not run your model for you.
+jaxgsa finds which inputs of a model cause the variation in its outputs. You
+describe the inputs, run your model at sample points, and jaxgsa estimates the
+effect of each input.
+
+jaxgsa does not run your model. It gives you a NumPy array of input values and
+takes an array of outputs, one row per run. So the model can be Python code, a
+simulator in another language, or data that you already have.
 
 ## Why jaxgsa
 
-- **Many outputs in one call.** Time series and multi-output models are
-  analysed in one compiled JAX call, not one Python loop per output. On a
-  laptop CPU (Apple M1 Pro, float32), Sobol analysis of 1,000 time points
-  takes 78 ms, and sampling, evaluating and analysing 81,920 model runs with
-  1,000 outputs each takes 0.26 s
-  ([benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks)).
-- **Gradients come free.** DGSM gets model derivatives from JAX, and the
-  estimator cores are differentiable, so an index can sit inside a larger
-  JAX computation
-  ([differentiation guide](https://danielepessina.github.io/jaxgsa/guide/differentiation)).
 - **Fourteen methods behind one interface.** Variance-based, screening,
-  moment-independent, kernel and surrogate methods share the same `Problem`,
-  sample and result types.
-- **Dependent inputs.** Correlated, custom-sampled and categorical inputs are
-  supported, with methods whose indices keep their meaning under dependence.
-- **CPU, GPU or TPU.** The same code runs on any device JAX supports.
+  distribution-based, kernel and surrogate methods share the same `Problem`
+  and the same kind of result.
+- **Many outputs in one call.** Pass a time series or several outputs as one
+  array. You need no loop over the outputs.
+- **A fast compiled engine.** With `engine="rust"`, twelve methods run as
+  compiled code on the CPU. On an Apple M1 Pro, Sobol analysis of 4,608 model
+  runs with 1,000 outputs and 1,000 bootstrap resamples takes 0.34 s. The
+  default engine takes 1.2 s for the first call and 0.89 s for the next ones
+  ([benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks)).
+- **A studio in the browser.**
+  [jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) analyses a
+  table without an installation.
+- **Derivatives and GPUs.** The default engine is
+  [JAX](https://docs.jax.dev/), a library for numerical computing. With it you
+  can differentiate the indices and run on a GPU or a TPU. You do not need to
+  know JAX to use jaxgsa.
 
 ## Install
 
@@ -54,7 +59,8 @@ from jaxgsa.benchmarks.ishigami import PROBLEM, evaluate
 # Draw the structured input values Sobol analysis needs.
 design = jaxgsa.sobol.sample(PROBLEM, n_samples=4096, seed=42, verbose=False)
 
-# In your work, replace this call with your model evaluated at design.samples.
+# In your work, run your own model here. design.samples is a NumPy array with
+# one row per run and one column per input.
 Y = evaluate(design.samples)
 
 result = jaxgsa.sobol.analyze(design, Y, verbose=False)
@@ -63,74 +69,57 @@ print("ST:", result.ST)
 ```
 
 `S1` estimates how much output variation an input explains on its own.
-`ST` also counts its interactions with other inputs. For this run, `x3`
-has `S1` near zero but `ST` around 0.24: it matters through an interaction
-with `x1`. Looking at `S1` alone would miss it. These numbers are estimates,
-so check their uncertainty before making a close decision.
-
-The [getting-started tutorial](https://danielepessina.github.io/jaxgsa/guide/getting-started)
-explains each step and how to interpret the result.
+`ST` also counts its interactions with other inputs. Here `x3` has `S1` near
+zero but `ST` around 0.24: it matters through an interaction with `x1`. The
+[getting-started tutorial](https://danielepessina.github.io/jaxgsa/guide/getting-started)
+explains each step, and how to check the uncertainty of the estimates.
 
 ## Capabilities
-
-jaxgsa provides fourteen analysis methods. Which one fits depends on your
-model and your question. The table lists what the package supports and
-where to find a worked example:
 
 | Capability | Methods | Example |
 | --- | --- | --- |
 | Generate a sampling design | `sobol`, `efast`, `morris`, `kucherenko` | [Basic example](https://danielepessina.github.io/jaxgsa/examples/basic) |
 | Analyse existing `X`, `Y` with no special design | `borgonovo`, `hdmr`, `hsic`, `optimal_transport`, `pawn`, `pce`, `rank`, `shapley`, `vkoga` | [Existing data](https://danielepessina.github.io/jaxgsa/guide/existing-data) |
 | Drop failed or NaN model runs (`on_invalid="drop"`) | every method except `efast` | [Failed runs](https://danielepessina.github.io/jaxgsa/guide/failed-runs) |
-| Many outputs, or an output over time, in one call | all methods | [Multi-output example](https://danielepessina.github.io/jaxgsa/examples/multi-output) |
+| Many outputs, or an output over time, in one call | every method | [Multi-output example](https://danielepessina.github.io/jaxgsa/examples/multi-output) |
 | Correlated inputs | `borgonovo`, `hdmr`, `hsic`, `kucherenko`, `optimal_transport`, `pawn`, `rank`, `vkoga`, `shapley` with `backend="hdmr"` | [Dependent inputs](https://danielepessina.github.io/jaxgsa/guide/dependent-inputs) |
 | Categorical inputs | `borgonovo`, `optimal_transport`, `pawn`, `sobol` | [Categorical example](https://danielepessina.github.io/jaxgsa/examples/categorical-inputs) |
 | Lognormal, Weibull, triangular and beta inputs | every method except `dgsm`; `efast`, `hdmr` and `shapley` with `backend="hdmr"` take triangular and beta only | [Non-uniform inputs](https://danielepessina.github.io/jaxgsa/examples/non-uniform-inputs#lognormal-weibull-triangular-and-beta-inputs) |
-| Gradients of an index | differentiable estimator cores | [Differentiation guide](https://danielepessina.github.io/jaxgsa/guide/differentiation) |
+| Derivatives of an index | the `indices` function of every method except `kucherenko` and `vkoga`; the limits differ by method | [Differentiation guide](https://danielepessina.github.io/jaxgsa/guide/differentiation) |
 | Bootstrap confidence intervals (`n_bootstrap`) | every method except `efast` and `hsic` (HSIC reports permutation p-values) | [Bootstrap example](https://danielepessina.github.io/jaxgsa/examples/bootstrap) |
+| Outputs with different time grids | every method except `dgsm` | [Irregular outputs](https://danielepessina.github.io/jaxgsa/examples/irregular-outputs) |
+| Compiled engine (`engine="rust"`, experimental) | every method except `dgsm` and `kucherenko` | [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines) |
 
 The [methods guide](https://danielepessina.github.io/jaxgsa/guide/methods)
-describes what each method measures and its assumptions. The
+describes what each method measures and what it assumes. The
 [API reference](https://danielepessina.github.io/jaxgsa/api/) gives signatures
 and result fields.
 
-Scalar, multi-output, and time-series results are supported. Thirteen methods
-also accept output channels with separate, irregular time grids. See the
-[multi-output](https://danielepessina.github.io/jaxgsa/examples/multi-output)
-and [irregular-output](https://danielepessina.github.io/jaxgsa/examples/irregular-outputs)
-examples.
+`dgsm` also needs the derivatives of the model. It is the only method that can
+call your model: it computes the derivatives if the model is written in JAX. Otherwise you pass them as an array.
 
-## More to read
-
-- [Concepts](https://danielepessina.github.io/jaxgsa/guide/concepts): what
-  sensitivity indices mean.
-- [Ishigami example](https://danielepessina.github.io/jaxgsa/examples/basic):
-  sampling error and convergence.
-- [Configuration](https://danielepessina.github.io/jaxgsa/guide/configuration):
-  precision, memory budget, and compilation.
-- [Benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks):
-  measurement methods and performance results.
+The Rust engine comes with jaxgsa on macOS (Apple silicon), Linux (x86-64 and
+arm64) and Windows (x86-64). It is experimental: its keyword can still change.
+JAX stays the default. See the
+[engine guide](https://danielepessina.github.io/jaxgsa/guide/engines).
 
 ## jaxgsa studio
 
-The separate [jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/)
-runs ported analyses locally in the browser. Its source and development instructions
-are in `web/`. The Python
-package and documentation site have separate builds.
+[jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) runs eight of
+the methods in the browser. You open a table of inputs and outputs, load an
+example, or generate a sampling design for your own model. The studio shows the
+indices with 95% intervals (eFAST has none) and exports them. Your data stay on
+your computer.
 
 ## Use with a coding agent
 
-jaxgsa ships an [agent skill](skills/jaxgsa/SKILL.md). It tells a coding
-agent how to use the API and the caveats of each method. Install it with the
+An [agent skill](skills/jaxgsa/SKILL.md) tells a coding agent how to use the API
+and the limits of each method. Install it with the
 [skills](https://github.com/vercel-labs/skills) CLI:
 
 ```bash
 npx skills add DanielePessina/jaxgsa --skill jaxgsa
 ```
-
-The CLI asks which agents to install it for, such as Claude Code, Codex or
-Cursor. To install it for Claude Code in all your projects, add
-`-g -a claude-code`.
 
 ## Develop
 
@@ -141,12 +130,7 @@ uv sync --extra dev
 uv run pytest
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). To run the docs locally:
-
-```bash
-npm --prefix docs install
-npm --prefix docs run docs:dev
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Cite jaxgsa
 
@@ -156,8 +140,6 @@ method (see the
 For the software citation, use the general DOI
 [10.5281/zenodo.22099117](https://doi.org/10.5281/zenodo.22099117), which
 covers all versions:
-
-In BibTeX:
 
 ```bibtex
 @software{pessina2026jaxgsa,

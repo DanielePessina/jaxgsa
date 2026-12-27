@@ -46,6 +46,9 @@ jobs:
       - name: Run tests
         run: uv run pytest -q tests/test_feature_matrix.py tests/test_registry.py tests/test_imports.py
 
+      - name: Check the shared studio problem answers
+        run: uv run python web/scripts/shared_problems.py --check
+
   # The same package-only matrix in double precision.
   #
   # jaxgsa ships no x64 wrapper and sets no flag: it computes in whatever
@@ -186,6 +189,43 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-report
+          path: |
+            web/e2e/playwright-report
+            web/e2e/test-results
+          retention-days: 7
+
+  # The studio runs real numerics in WASM, so also check its engines on Windows
+  # in Chromium and in the installed Edge.
+  web-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [chromium, msedge]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24  # @jax-js/jax needs Float16Array (Node >= 24)
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Install the browser for the end-to-end tests
+        if: matrix.channel == 'chromium'
+        run: npx playwright install chromium
+      - name: Run the engine end-to-end tests
+        env:
+          E2E_CHANNEL: ${{ matrix.channel }}
+        run: npx playwright test -c e2e/playwright.config.ts engine.spec.ts intervals.spec.ts
+      - name: Upload the end-to-end report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-report-windows-${{ matrix.channel }}
           path: |
             web/e2e/playwright-report
             web/e2e/test-results

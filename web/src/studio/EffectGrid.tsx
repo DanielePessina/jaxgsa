@@ -61,7 +61,7 @@ function Missing({ state, output }: { state: MethodState; output: string }) {
   if (skipped) return <>Left out: {skipped}.</>;
   const failure = state.failures.get(output);
 
-  if (failure !== undefined && state.status !== "computing") return <><span role="alert" className="text-destructive-text">{failure}</span><Button variant="outline" size="xs" onClick={state.start}>Try again</Button></>;
+  if (failure !== undefined && state.status !== "computing") return <><span role="alert" className="text-destructive-text">{failure}</span><Button variant="outline" size="xs" onClick={state.retry}>Try again</Button></>;
 
   if (state.status === "offered" || state.status === "partly") return <>Takes about {timeText(state.seconds)}.<Button variant="outline" size="xs" onClick={state.start}>Compute</Button></>;
 

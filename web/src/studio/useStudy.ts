@@ -6,8 +6,8 @@
  * a sampling design made here (`recipe`), empty or filled in.
  */
 
-import { useEffect, useMemo, useState } from "react";
-import { hashKey, useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { parseOrder, parseResamples } from "@/site/analysisGuards";
 import { downloadBlob, downloadText } from "@/site/download";
@@ -23,7 +23,7 @@ import {
 import { openFile, openText } from "@/tables/openFile";
 import { readText } from "@/tables/readText";
 import {
-  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, matchRuns, readData, readRunOutputs,
+  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, findConstantColumns, inputExtents, looksLikeDesignCsv, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
 import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample, type Example } from "./examples";
@@ -41,6 +41,8 @@ interface View {
   /** Counts the opened tables, so results never move from one to the next. */
   opened: number;
   raw: RawTable | null;
+  /** A design CSV without its study, noted but not blocking. */
+  designCsv: boolean;
   /** The example whose table this is. The studio itself made that table. */
   example: Example | null;
   /** The model of the example fills the design as soon as it is there. */
@@ -59,7 +61,7 @@ interface View {
 
 const FRESH = {
   headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(),
-  leaveOut: false, orderAccepted: false, filling: false,
+  leaveOut: false, orderAccepted: false, filling: false, designCsv: false,
 } satisfies Partial<View>;
 
 const BLANK: View = { ...FRESH, opened: 0, raw: null, example: null, recipe: null, sheet: 0 };
@@ -78,8 +80,8 @@ function belongsTo(table: Interpretation, { problem, outputs }: DesignRecipe): b
 
 const columnKey = (t: Interpretation) => JSON.stringify(t.columns.map((c) => [c.index, c.name]));
 
-const open = (raw: RawTable, recipe: DesignRecipe | null, example: Example | null = null): View => ({
-  ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw),
+const open = (raw: RawTable, recipe: DesignRecipe | null, example: Example | null = null, designCsv = false): View => ({
+  ...FRESH, opened: 1, raw, recipe, example, sheet: guessSheet(raw), designCsv,
 });
 
 /** Pick `ids` from row-major inputs and from every output. */
@@ -111,6 +113,9 @@ export function useStudy(engine: EngineKey) {
   const [picked, setPicked] = useState<string | null>(null);
   const [rowOrder, setRowOrder] = useState<RowOrder | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [opening, setOpening] = useState<{ name: string; pending: boolean; error: string | null }>({ name: "", pending: false, error: null });
+  const openingId = useRef(0);
+  const openingReader = useRef<AbortController | null>(null);
   const { raw, recipe } = view;
   const patch = (next: Partial<View>) => setView((v) => ({ ...v, ...next }));
 
@@ -133,11 +138,14 @@ export function useStudy(engine: EngineKey) {
     [table, view.roles, guesses],
   );
 
-  const columnProblems = useMemo(() => (table ? findColumnProblems(table, roles, recipe !== null) : []), [table, roles, recipe]);
+  const chosenProblems = useMemo(
+    () => (table ? findColumnProblems(table, roles, recipe !== null, raw?.format === "text") : []),
+    [table, roles, recipe, raw],
+  );
 
   const rowProblems = useMemo(
-    () => (sheet && table && !recipe && columnProblems.length === 0 ? findRowProblems(sheet, table, roles) : []),
-    [sheet, table, roles, recipe, columnProblems],
+    () => (sheet && table && !recipe && chosenProblems.length === 0 ? findRowProblems(sheet, table, roles) : []),
+    [sheet, table, roles, recipe, chosenProblems],
   );
 
   // --------------------------------------------------------------- the study
@@ -164,33 +172,41 @@ export function useStudy(engine: EngineKey) {
 
   /** Rows of an ordinary table that can be used. */
   const data = useMemo(() => {
-    if (!sheet || !table || recipe || columnProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
+    if (!sheet || !table || recipe || chosenProblems.length > 0 || (rowProblems.length > 0 && !view.leaveOut)) return null;
     const d = readData(sheet, table, roles, new Set(rowProblems.map((p) => p.row)));
 
     return d.rows.length > 0 ? d : null;
-  }, [sheet, table, roles, recipe, columnProblems, rowProblems, view.leaveOut]);
+  }, [sheet, table, roles, recipe, chosenProblems, rowProblems, view.leaveOut]);
 
-  /** Every input column with its range: the user's, or the lowest and highest value seen. */
-  const inputRanges = useMemo(
-    () =>
-      (table?.columns ?? []).flatMap((c) => {
-        if (recipe || roles.get(c.index) !== "input" || c.kind !== "number") return [];
-        const own = view.ranges.get(c.name);
-        const range = own ?? { ...blankRow(), low: String(c.min), high: String(c.max) };
-
-        return [{ name: c.name, index: c.index, seen: { low: c.min, high: c.max }, range, guessed: own === undefined, ...rowToSpec(range) }];
-      }),
-    [table, roles, view.ranges, recipe],
+  const columnProblems = useMemo(
+    () => [...chosenProblems, ...(data ? findConstantColumns(data) : [])],
+    [chosenProblems, data],
   );
+
+  /** Every input with its range: the user's, or the lowest and highest value in the rows in use. */
+  const inputRanges = useMemo(() => {
+    if (!data || !table) return [];
+    const extents = inputExtents(data);
+
+    return table.columns.filter((c) => roles.get(c.index) === "input").map((c, j) => {
+      const seen = extents[j];
+      const own = view.ranges.get(c.name);
+      const range = own ?? { ...blankRow(), low: String(seen.low), high: String(seen.high) };
+
+      return { name: c.name, index: c.index, seen, range, guessed: own === undefined, ...rowToSpec(range) };
+    });
+  }, [table, roles, view.ranges, data]);
 
   const badRange = inputRanges.find((r) => r.error) ?? null;
 
   const problem = useMemo((): ProblemSpec | null => {
     if (recipe) return recipe.problem;
+
+    if (columnProblems.length > 0) return null;
     const marginals = inputRanges.flatMap((r) => (r.spec ? [r.spec] : []));
 
     return data && marginals.length === data.inputNames.length ? { names: data.inputNames, marginals } : null;
-  }, [recipe, data, inputRanges]);
+  }, [recipe, columnProblems, data, inputRanges]);
 
   const linked = useMemo(() => (data ? findLinkedInputs(data) : []), [data]);
 
@@ -208,9 +224,12 @@ export function useStudy(engine: EngineKey) {
       }),
       ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
       ...(table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
+      ...(view.designCsv && !view.recipe
+        ? ["This file has a run_id column. If it is a sampling design from the studio, open its runs.xlsx instead: the rows of a design are not a random sample, so these results can be wrong."]
+        : []),
       ...(match?.notes ?? []),
     ];
-  }, [table, guesses, view.roles, recipe, match, data, problem, linked]);
+  }, [table, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
 
   // ------------------------------------------------------------- calculation
 
@@ -250,7 +269,7 @@ export function useStudy(engine: EngineKey) {
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
-  const { methods, left } = useAnalyses(engine, job, output?.label ?? null);
+  const { methods, left, startError, retryStart } = useAnalyses(engine, job, output?.label ?? null);
   const inputs = problem?.names ?? [];
   // The first method with a result sorts the rows. One that still runs is waited for, unless it is late.
   const lead = methods.find((m) => (m.status === "computing" && !m.late) || sliceOf(m, output?.label));
@@ -278,47 +297,65 @@ export function useStudy(engine: EngineKey) {
 
   // ------------------------------------------------------------------ opening
 
-  const opening = useMutation({
-    mutationFn: async ({ read }: { name: string; read: () => Promise<RawTable> }) => {
-      const [next, { findRecipe, loadRecipe }] = await Promise.all([read(), import("./recipe")]);
-
-      return { next, found: findRecipe(next), remembered: loadRecipe() };
-    },
-  });
-
-  const startOpening = (name: string, read: () => Promise<RawTable>) =>
+  const startOpening = (name: string, read: (signal: AbortSignal) => Promise<RawTable>) => {
     // Only the last call gets its answer back, so an older file never lands on top of a newer one.
-    opening.mutate(
-      { name, read },
-      {
-        onSuccess: ({ next, found, remembered }) => {
-          const seen = interpretSheet(next.sheets[guessSheet(next)]);
-          const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
+    openingReader.current?.abort();
+    const controller = new AbortController();
+    openingReader.current = controller;
+    const id = ++openingId.current;
+    const current = () => openingId.current === id;
+    setOpening({ name, pending: true, error: null });
 
-          setView((v) => {
-            // A workbook made here names its study. A table with run numbers belongs to the last one.
-            const study =
-              found ??
-              (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
-              (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
+    void (async () => {
+      try {
+        const [next, { findRecipe, loadRecipe }] = await Promise.all([read(controller.signal), import("./recipe")]);
 
-            const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
+        if (!current()) return;
+        openingReader.current = null;
+        setOpening({ name: "", pending: false, error: null });
+        const found = findRecipe(next);
+        const remembered = loadRecipe();
+        const seenSheet = next.sheets[guessSheet(next)];
+        const seen = interpretSheet(seenSheet);
+        const hasIds = seen.columns.some((c) => matchName(c.name) === RUN_ID);
 
-            return {
-              ...open(next, study),
-              opened: v.opened + 1,
-              // A corrected copy of the same table keeps the choices made on it.
-              roles: same ? v.roles : FRESH.roles,
-              ranges: same ? v.ranges : FRESH.ranges,
-            };
-          });
-        },
-      },
-    );
+        setView((v) => {
+          // A workbook made here names its study. A table with run numbers belongs to the last one.
+          const study =
+            found ??
+            (v.recipe && belongsTo(seen, v.recipe) ? v.recipe : null) ??
+            (remembered && hasIds && remembered.outputs.some((n) => findColumn(seen.columns, n)) ? remembered : null);
+
+          const promptDesign = study === null && looksLikeDesignCsv(seen);
+
+          const same = !study && !v.recipe && table && columnKey(seen) === columnKey(table);
+
+          return {
+            ...open(next, study, null, promptDesign),
+            opened: v.opened + 1,
+            // A corrected copy of the same table keeps the choices made on it.
+            roles: same ? v.roles : FRESH.roles,
+            ranges: same ? v.ranges : FRESH.ranges,
+          };
+        });
+      } catch (err) {
+        if (!current() || controller.signal.aborted) return;
+        openingReader.current = null;
+        setOpening({ name: "", pending: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+  };
+
+  const cancelOpening = () => {
+    openingId.current += 1;
+    openingReader.current?.abort();
+    openingReader.current = null;
+    setOpening((old) => (old.pending || old.error !== null ? { name: "", pending: false, error: null } : old));
+  };
 
   /** Put something else on the page. A file that is still opening no longer counts. */
   const show = (next: View) => {
-    opening.reset();
+    cancelOpening();
     setSaveError(null);
     setView((v) => ({ ...next, opened: v.opened + 1 }));
   };
@@ -356,12 +393,12 @@ export function useStudy(engine: EngineKey) {
     engine: ENGINES[engine].title,
     view, raw, recipe, design, sheet, table, roles, guesses, match, complete,
     making: recipe !== null && (making.isPending || (view.filling && !making.isError)),
-    error: saveError ?? opening.error?.message ?? making.error?.message ?? null,
-    opening: opening.isPending ? opening.variables.name : null,
+    error: saveError ?? opening.error ?? making.error?.message ?? null,
+    opening: opening.pending ? opening.name : null,
     columnProblems, rowProblems, notes, inputRanges, badRange, problem, orderError: parsedOrder.ok ? null : parsedOrder.message,
 
-    openFile: (file: File) => startOpening(file.name, () => openFile(file)),
-    openText: (text: string) => startOpening("Pasted table", () => openText(text, "Pasted table")),
+    openFile: (file: File) => startOpening(file.name, (signal) => openFile(file, signal)),
+    openText: (text: string) => startOpening("Pasted table", (signal) => openText(text, "Pasted table", signal)),
     /** An example with its outputs. The reactor is an ordinary table. The others fill a Sobol design. */
     loadExample: (id: string) => {
       const found = EXAMPLES.find((e) => e.id === id);
@@ -397,6 +434,7 @@ export function useStudy(engine: EngineKey) {
         ranges: new Map([
           ...view.ranges,
           ...inputRanges.flatMap((r): [string, InputRange][] => {
+            if (!r.guessed) return [];
             const wide = roundOutward(r.seen);
 
             return r.range.dist === "uniform" ? [[r.name, { ...r.range, low: String(wide.low), high: String(wide.high) }]] : [];
@@ -415,7 +453,7 @@ export function useStudy(engine: EngineKey) {
 
     /** Null while something stands between the table and a result. */
     ready: job !== null,
-    outputs, output, showOutput: setShown, methods, left,
+    outputs, output, showOutput: setShown, methods, left, startError, retryStart,
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(engine, inputs.length, inputs.indexOf(name), name === input),

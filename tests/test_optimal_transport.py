@@ -1414,3 +1414,250 @@ def test_the_coding_of_a_rare_event_does_not_change_the_intervals(mode, x64):
         np.testing.assert_allclose(
             getattr(a, name), getattr(b, name), atol=1e-10 if x64 else 1e-4, err_msg=name
         )
+
+
+def _ordinary_ot_data(x64: bool, n: int = 64):
+    dtype = jnp.float64 if x64 else jnp.float32
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.uniform(0.05, 0.95, (n, 2)), dtype)
+    a = X[:, 0] + 0.3 * X[:, 1]
+    b = X[:, 1] ** 2 + 0.2 * X[:, 0]
+    c = jnp.sin(2.0 * X[:, 0]) + X[:, 1]
+    d = jnp.cos(2.0 * X[:, 1]) - 0.5 * X[:, 0]
+    Y = jnp.stack([jnp.stack([a, b], axis=-1), jnp.stack([c, d], axis=-1)], axis=1)
+    return X, Y.astype(dtype)
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+@pytest.mark.parametrize("standardize", [False, True])
+def test_a_huge_constant_slice_does_not_set_the_joint_scale(x64, standardize):
+    """A constant slice adds nothing to any distance, however large its value."""
+    with jax.enable_x64(x64):
+        dtype = jnp.float64 if x64 else jnp.float32
+        X, Y4 = _ordinary_ot_data(x64)
+        y = Y4[:, 0, 0]
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        options = {
+            "mode": "multivariate",
+            "n_classes": 4,
+            "standardize_outputs": standardize,
+            "max_iter": 200,
+            "tol": 1e-9 if x64 else 1e-6,
+            "verbose": False,
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            reference = analyze(problem, X, y, **options)
+            for big in [1e15] if not x64 else [1e120, 1e200, 1e300]:
+                Y = jnp.stack([y, jnp.full(y.shape, big, dtype)], axis=1)
+                result = analyze(problem, X, Y, **options)
+                core = jaxgsa.optimal_transport.indices(
+                    problem,
+                    X,
+                    Y,
+                    mode="multivariate",
+                    n_classes=4,
+                    standardize_outputs=standardize,
+                    max_iter=200,
+                    tol=options["tol"],
+                )
+                rtol, atol = (1e-8, 1e-10) if x64 else (1e-4, 1e-6)
+                for got, want in (
+                    (result.ot, reference.ot),
+                    (result.advective, reference.advective),
+                    (result.diffusive, reference.diffusive),
+                    (result.S1, reference.S1),
+                    (core.ot, reference.ot),
+                ):
+                    np.testing.assert_allclose(
+                        np.asarray(got), np.asarray(want), rtol=rtol, atol=atol
+                    )
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+@pytest.mark.parametrize("standardize", [False, True])
+def test_a_huge_varying_slice_keeps_its_scale_meaning(x64, standardize):
+    """Unstandardized, the larger output dominates; standardized, it does not."""
+    with jax.enable_x64(x64):
+        dtype = jnp.float64 if x64 else jnp.float32
+        rng = np.random.default_rng(1)
+        X = jnp.asarray(rng.uniform(0.05, 0.95, (64, 2)), dtype)
+        y0 = X[:, 0]
+        y1 = X[:, 1]
+        big = dtype(1e15 if not x64 else 1e200)
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        options = {
+            "mode": "multivariate",
+            "n_classes": 4,
+            "standardize_outputs": standardize,
+            "max_iter": 200,
+            "tol": 1e-9 if x64 else 1e-6,
+            "verbose": False,
+        }
+        rtol, atol = (1e-8, 1e-10) if x64 else (1e-4, 1e-6)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            result = analyze(problem, X, jnp.stack([y0, y1 * big], axis=1), **options)
+            if standardize:
+                reference = analyze(problem, X, jnp.stack([y0, y1], axis=1), **options)
+            else:
+                reference = analyze(problem, X, y1 * big, **options)
+                assert float(result.ot[1]) > float(result.ot[0])
+            np.testing.assert_allclose(
+                np.asarray(result.ot), np.asarray(reference.ot), rtol=rtol, atol=atol
+            )
+
+
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+@pytest.mark.parametrize("standardize", [False, True])
+def test_huge_constant_slice_leaves_joint_bootstrap_unchanged(x64, standardize):
+    """Point estimates and bootstrap intervals ignore a huge constant slice."""
+    with jax.enable_x64(x64):
+        dtype = jnp.float64 if x64 else jnp.float32
+        X, Y4 = _ordinary_ot_data(x64, n=48)
+        y = Y4[:, 0, 0]
+        big = dtype(1e15 if not x64 else 1e300)
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        options = {
+            "mode": "multivariate",
+            "n_classes": 4,
+            "standardize_outputs": standardize,
+            "max_iter": 200,
+            "tol": 1e-9 if x64 else 1e-6,
+            "n_bootstrap": 3,
+            "key": 0,
+            "verbose": False,
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            reference = analyze(problem, X, y, **options)
+            result = analyze(
+                problem, X, jnp.stack([y, jnp.full(y.shape, big, dtype)], axis=1), **options
+            )
+        rtol, atol = (1e-8, 1e-10) if x64 else (1e-4, 1e-6)
+        for name in (
+            "ot",
+            "advective",
+            "diffusive",
+            "S1",
+            "ot_conf",
+            "advective_conf",
+            "diffusive_conf",
+            "S1_conf",
+        ):
+            np.testing.assert_allclose(
+                np.asarray(getattr(result, name)),
+                np.asarray(getattr(reference, name)),
+                rtol=rtol,
+                atol=atol,
+            )
+
+
+@pytest.mark.parametrize("mode", ["univariate", "multivariate", "trajectory"])
+@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
+def test_drop_matches_analysis_of_kept_rows_multi_output(mode, x64):
+    """Ordinary multi-output results after a drop equal the kept-row analysis."""
+    with jax.enable_x64(x64):
+        X, Y = _ordinary_ot_data(x64)
+        keep = np.arange(X.shape[0]) != 7
+        poisoned = Y.at[7, 0, 0].set(jnp.nan)
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        options = {
+            "mode": mode,
+            "n_classes": 4,
+            "max_iter": 200,
+            "tol": 1e-9 if x64 else 1e-6,
+            "n_bootstrap": 3,
+            "key": 0,
+            "verbose": False,
+        }
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            result = analyze(problem, X, poisoned, on_invalid="drop", **options)
+            kept = analyze(problem, X[keep], Y[keep], **options)
+        rtol, atol = (1e-8, 1e-10) if x64 else (1e-4, 1e-6)
+        for name in (
+            "ot",
+            "advective",
+            "diffusive",
+            "S1",
+            "ot_conf",
+            "advective_conf",
+            "diffusive_conf",
+            "S1_conf",
+        ):
+            np.testing.assert_allclose(
+                np.asarray(getattr(result, name)),
+                np.asarray(getattr(kept, name)),
+                rtol=rtol,
+                atol=atol,
+                equal_nan=True,
+            )
+
+
+@pytest.mark.parametrize("big", [1e10, 1e100])
+def test_joint_bootstrap_rare_event_lost_matches_small_event(big):
+    """A float64 resample that loses a rare large event keeps the other output."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(0)
+        n = 96
+        X = rng.random((n, 2))
+        y = X[:, 0] + X[:, 1]
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        key = jax.random.key(0)
+        rows = np.asarray(draw_row_matrix(jax.random.split(key)[0], 8, n))
+        lost = np.all(rows != 0, axis=1)
+        assert lost.any()
+        options = {
+            "mode": "multivariate",
+            "n_classes": 4,
+            "standardize_outputs": False,
+            "n_bootstrap": 8,
+            "key": key,
+            "keep_replicates": True,
+            "max_iter": 2000,
+            "verbose": False,
+        }
+
+        def run(event):
+            ev = np.zeros(n)
+            ev[0] = event
+            Y = jnp.asarray(np.stack([y, ev], axis=1), dtype=jnp.float64)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+                return analyze(problem, jnp.asarray(X, dtype=jnp.float64), Y, **options)
+
+        small = run(1.0)
+        large = run(big)
+        assert small.ci is not None and small.ci.replicates is not None
+        assert large.ci is not None and large.ci.replicates is not None
+        ref = np.asarray(small.ci.replicates["ot"])[lost]
+        got = np.asarray(large.ci.replicates["ot"])[lost]
+        assert np.any(ref > 0.05)
+        np.testing.assert_allclose(got, ref, rtol=1e-3, atol=1e-4)
+
+
+def test_float32_equal_rows_stay_equal_in_the_standardized_cloud():
+    """A float32 resample of equal rows must stay constant in the joint cloud."""
+    with jax.enable_x64(False):
+        problem = jaxgsa.Problem.from_dict({"a": (0.0, 1.0), "b": (0.0, 1.0)})
+        X = np.random.default_rng(0).random((130, 2)).astype("f4")
+        Y = np.tile(np.array([1.74, -0.16], "f4"), (130, 1))
+        Y[0] = 2.7, -0.45
+        Y[1] = 1.01, 0.49
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
+            result = analyze(
+                problem,
+                X,
+                Y[:, None],
+                mode="multivariate",
+                n_classes=4,
+                n_bootstrap=20,
+                key=19,
+                verbose=False,
+            )
+    assert result.ot_conf is not None
+    conf = np.asarray(result.ot_conf)
+    assert np.all(np.isfinite(conf))
+    assert float(conf[1].max()) < 1.0

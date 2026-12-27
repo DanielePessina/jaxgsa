@@ -67,6 +67,7 @@ __all__ = [
     "overflow_scale",
     "power_of_two_scale",
     "shrink_large",
+    "shrink_scale",
     "undo_scale",
     "variance",
 ]
@@ -169,6 +170,32 @@ def shrink_large(x: Array, axis: int = 0) -> Array:
     return x * jnp.expand_dims(jnp.minimum(power_of_two_scale(x, axis=axis), 1), axis)
 
 
+def shrink_scale(x: Array, axis: int = 0) -> Array:
+    """Return a power of 2 that shrinks large magnitudes along ``axis``, or 1.
+
+    The scale follows the largest magnitude, not the spread, so a slice whose
+    values all have one sign is not missed. It only shrinks: a slice of small
+    values keeps its scale, so a variance that underflows stays zero. No
+    gradient flows through it.
+
+    Args:
+        x: Values, any shape, of a float dtype.
+        axis: The axis to reduce over.
+
+    Returns:
+        The scale in the dtype of ``x``, with ``axis`` removed.
+    """
+    x = jax.lax.stop_gradient(x)
+    if not jnp.issubdtype(x.dtype, jnp.floating):
+        return jnp.ones_like(jnp.max(x, axis=axis))
+    largest = jnp.max(jnp.abs(x), axis=axis, initial=0.0, where=jnp.isfinite(x))
+    _, exponent = jnp.frexp(largest)
+    info = jnp.finfo(x.dtype)
+    exponent = jnp.clip(exponent, -(info.maxexp - 1), -info.minexp)
+    scale = jnp.ldexp(jnp.ones_like(largest), -exponent)
+    return jnp.minimum(scale, 1.0)
+
+
 def scale_down(xp: Any, largest: Any) -> Any:
     """Return the scale of :func:`overflow_scale` for slices with this largest absolute value.
 
@@ -202,6 +229,12 @@ def overflow_scale(x: Array, axis: int = 0) -> Array:
     if isinstance(x, np.ndarray) and np.issubdtype(x.dtype, np.floating):
         return scale_down(np, np.max(np.abs(x), axis=axis, initial=0.0, where=np.isfinite(x)))
     if axis == 0 and jnp.issubdtype(x.dtype, jnp.floating):
+        view = cpu.view(x)
+        if view is not None and view.size:
+            # Ordinary data: one look at the whole array is cheaper than one per slice.
+            largest = np.maximum(np.abs(view.max()), np.abs(view.min()))
+            if np.isfinite(largest) and scale_down(np, largest) == 1:
+                return np.ones(x.shape[1:], dtype=view.dtype)  # ty: ignore[invalid-return-type]
         found = cpu.column_range(x)
         if found is not None and found.finite:
             largest = np.maximum(np.abs(found.low), np.abs(found.high))

@@ -151,6 +151,48 @@ function classLayout(N: number, M: number) {
   return { sizes, nPad, take };
 }
 
+/** The power of 2 that brings a spread into [0.5, 1), as in `_core.moments.power_of_two_scale`. */
+function powerOfTwoScale(low: number, high: number): number {
+  const spread = high - low;
+  // Half of an overflowing spread is finite.
+  const half = high / 2 - low / 2;
+  const useHalf = !Number.isFinite(spread) && Number.isFinite(half);
+  const size = useHalf ? half : Number.isFinite(spread) ? spread : 0;
+
+  if (!(size > 0)) return 1;
+  const exponent = Math.min(1022, Math.max(-1023, Math.floor(Math.log2(size)) + 1 + (useHalf ? 1 : 0)));
+
+  return 2 ** -exponent;
+}
+
+/**
+ * Scale and centre the output as the Python kernel does. Delta and S1 do not
+ * depend on the scale or shift of the output. A power of 2 keeps the product
+ * exact, and brings a spread of any size into [0.5, 1), so its squares and
+ * densities stay clear of the limits of float64.
+ */
+export function scaleAndCentre(y: Float64Array): Float64Array {
+  let low = y[0];
+  let high = y[0];
+
+  for (let i = 1; i < y.length; i++) {
+    if (y[i] < low) low = y[i];
+
+    if (y[i] > high) high = y[i];
+  }
+
+  const scale = powerOfTwoScale(low, high);
+  let mean = 0;
+
+  for (let i = 0; i < y.length; i++) mean += (y[i] * scale) / y.length;
+
+  const out = new Float64Array(y.length);
+
+  for (let i = 0; i < y.length; i++) out[i] = y[i] * scale - mean;
+
+  return out;
+}
+
 /** Sample standard deviation, ddof=1 (`jnp.std` with `ddof=1`). */
 function stdDdof1(values: Float64Array): number {
   const N = values.length;
@@ -194,6 +236,23 @@ function varPop(values: Float64Array): number {
 }
 
 /**
+ * True when the raw output is constant or its variance is below the smallest
+ * normal float64, 2**-1022, as Python sees on a CPU. Every index is then 0.
+ */
+export function negligibleVariance(y: Float64Array): boolean {
+  let low = y[0];
+  let high = y[0];
+
+  for (let i = 1; i < y.length; i++) {
+    if (y[i] < low) low = y[i];
+
+    if (y[i] > high) high = y[i];
+  }
+
+  return low === high || varPop(y) < 2 ** -1022;
+}
+
+/**
  * Borgonovo delta + given-data S1 for a scalar output. `x` is (N, D)
  * row-major; `y` is (N,). Mirrors `jaxgsa.borgonovo.analyze` with the
  * defaults (`n_bootstrap=0`, `grid_size=100`, Silverman bandwidth,
@@ -231,6 +290,9 @@ export function analyzeBorgonovo(
   const bwFactor = options.bandwidth ?? null;
   const M = options.nClasses ?? plischkeNClasses(N);
 
+  if (negligibleVariance(yf)) return { delta: new Float64Array(D), S1: new Float64Array(D) };
+  const ys = scaleAndCentre(yf);
+
   // Constant inputs are forced to exactly 0 (mirrors the Python warn+zero).
   const constInputs = new Uint8Array(D);
 
@@ -250,13 +312,13 @@ export function analyzeBorgonovo(
   }
 
   // Output grid over [y_min, y_max].
-  let yMin = yf[0];
-  let yMax = yf[0];
+  let yMin = ys[0];
+  let yMax = ys[0];
 
   for (let i = 1; i < N; i++) {
-    if (yf[i] < yMin) yMin = yf[i];
+    if (ys[i] < yMin) yMin = ys[i];
 
-    if (yf[i] > yMax) yMax = yf[i];
+    if (ys[i] > yMax) yMax = ys[i];
   }
 
   const grid = new Float64Array(gridSize);
@@ -288,15 +350,15 @@ export function analyzeBorgonovo(
   const yMean = (() => {
     let s = 0;
 
-    for (let i = 0; i < N; i++) s += yf[i];
+    for (let i = 0; i < N; i++) s += ys[i];
 
     return s / N;
   })();
 
-  const yVar = varPop(yf);
+  const yVar = varPop(ys);
   const safeVar = yVar > 0 ? yVar : 1.0;
-  const hFull = kdeBandwidth(N, stdDdof1(yf), bwFactor);
-  const fy = kdeFull(yf, grid, hFull);
+  const hFull = kdeBandwidth(N, stdDdof1(ys), bwFactor);
+  const fy = kdeFull(ys, grid, hFull);
 
   const gridStep = gridSize > 1 ? grid[1] - grid[0] : 0;
   const degenerateFloor = Math.max(DEGENERATE_BW_FRACTION * hFull, gridStep);
@@ -320,7 +382,7 @@ export function analyzeBorgonovo(
 
       for (let p = 0; p < nPad; p++) {
         if (p < count) {
-          members[p] = yf[clsIdx[(d * M + m) * nPad + p]];
+          members[p] = ys[clsIdx[(d * M + m) * nPad + p]];
           valid++;
         }
       }

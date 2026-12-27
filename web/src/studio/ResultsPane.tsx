@@ -12,8 +12,10 @@ import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
+import type { EngineStartError } from "@/site/engineStart";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
+import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { factsOf, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
@@ -146,7 +148,7 @@ function NoSlice({ state, output }: { state: MethodState; output: string }) {
       <Alert className="border-destructive/40 bg-destructive/10">
         <CircleAlert aria-hidden />
         <AlertTitle>{state.status === "failed" ? failure : `${state.title} has no result for ${output}: ${failure}`}</AlertTitle>
-        <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.start}>Try again</Button></AlertDescription>
+        <AlertDescription><Button variant="outline" size="sm" className="mt-2" onClick={state.retry}>Try again</Button></AlertDescription>
       </Alert>
     );
   }
@@ -278,7 +280,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         {state.failures.size > 0 && (
           <p>
             {plural(state.failures.size, "output")} {state.failures.size === 1 ? "has" : "have"} no result: {[...state.failures].slice(0, 3).map(([name, reason]) => `${name} (${reason})`).join("; ")}{state.failures.size > 3 && ` and ${state.failures.size - 3} more`}.{" "}
-            <Button variant="outline" size="sm" onClick={state.start}>Try again</Button>
+            <Button variant="outline" size="sm" onClick={state.retry}>Try again</Button>
           </p>
         )}
         {state.status === "stopped" && (
@@ -417,8 +419,38 @@ function AboutResults({ study, grid }: { study: Study; grid: boolean }) {
   );
 }
 
-function Results({ study }: { study: Study }) {
-  const { methods, output, problem, input, points } = study;
+/** One short message when the chosen engine could not start, with the reason kept below. */
+function EngineStart({ failure, onEngine, onRetry }: { failure: EngineStartError; onEngine: (engine: EngineKey) => void; onRetry: () => void }) {
+  const noWebAssembly = !failure.webAssembly;
+
+  const useJax = () => {
+    onEngine("jax");
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[aria-label="Engine"] [role="radio"]')?.focus();
+    });
+  };
+
+  return (
+    <Alert className="border-destructive/40 bg-destructive/10">
+      <CircleAlert aria-hidden />
+      <AlertTitle>{noWebAssembly ? "This browser cannot run WebAssembly, so neither engine can compute." : failure.message}</AlertTitle>
+      <AlertDescription className="text-foreground/80">
+        <div className="flex flex-col items-start gap-2">
+          {!noWebAssembly && (
+            <span className="flex gap-2">
+              {failure.engine !== "jax" && <Button variant="outline" size="sm" onClick={useJax}>Use JAX</Button>}
+              <Button variant="outline" size="sm" onClick={onRetry}>Try again</Button>
+            </span>
+          )}
+          <p className="text-xs break-words">{failure.reason}</p>
+        </div>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineKey) => void }) {
+  const { methods, output, problem, input, points, startError } = study;
   /** The method whose page is open. Null for the grid. */
   const [detail, setDetail] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -428,6 +460,7 @@ function Results({ study }: { study: Study }) {
   const open = methods.find((m) => m.method === detail);
   const busy = methods.some((m) => m.status === "computing");
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
+  const hasResults = methods.some((m) => m.result !== null);
 
   const saveImage = async () => {
     setFailed(false);
@@ -453,7 +486,7 @@ function Results({ study }: { study: Study }) {
       <PaneHead title={<OutputPick study={study} />}>
         <Settings study={study} />
         <DropdownMenu>
-          <DropdownMenuTrigger data-tour="export" render={<Button variant="outline" size="sm" disabled={busy || methods.every((m) => m.result === null)} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
+          <DropdownMenuTrigger data-tour="export" render={<Button variant="outline" size="sm" disabled={busy || !hasResults} />}><Download aria-hidden /> Export</DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
@@ -464,38 +497,43 @@ function Results({ study }: { study: Study }) {
       </PaneHead>
       <div className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4" tabIndex={0} role="region" aria-label="Results of the methods">
         {failed && <p role="alert" className="text-sm text-destructive-text">The image could not be made. Export the results as Excel or CSV.</p>}
-        <div ref={picture} className="flex shrink-0 grow flex-col gap-3">
-          {open ? (
-            <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
-              <div className="flex items-center gap-3">
-                <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
-                {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
-                <MethodHelpButton method={open.method} />
-              </div>
-              {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
-            </Tabs>
-          ) : (
-            <>
-              {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
-              {input !== null && points && (
-                <div data-tour="plot" className="flex flex-1 flex-col gap-3">
-                  <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
-                    <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
-                    <span className="truncate">{output.label} against {input}</span>
-                  </h3>
-                  <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
-                </div>
+        {startError && <EngineStart failure={startError} onEngine={onEngine} onRetry={study.retryStart} />}
+        {(!startError || hasResults) && (
+          <>
+            <div ref={picture} className="flex shrink-0 grow flex-col gap-3">
+              {open ? (
+                <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
+                  <div className="flex items-center gap-3">
+                    <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
+                    {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+                    <MethodHelpButton method={open.method} />
+                  </div>
+                  {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}
+                </Tabs>
+              ) : (
+                <>
+                  {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+                  {input !== null && points && (
+                    <div data-tour="plot" className="flex flex-1 flex-col gap-3">
+                      <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
+                        <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
+                        <span className="truncate">{output.label} against {input}</span>
+                      </h3>
+                      <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
+                    </div>
+                  )}
+                </>
               )}
-            </>
-          )}
-        </div>
-        <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-          <Progress study={study} />
-          {methods.filter((m) => m.status === "computing").length > 0 && methods.map((m) => m.canStop && (
-            <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
-          ))}
-        </div>
-        <AboutResults study={study} grid={!open} />
+            </div>
+            <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+              <Progress study={study} />
+              {methods.filter((m) => m.status === "computing").length > 0 && methods.map((m) => m.canStop && (
+                <Button key={m.method} variant="outline" size="sm" onClick={m.stop}>Stop {m.title}</Button>
+              ))}
+            </div>
+            <AboutResults study={study} grid={!open} />
+          </>
+        )}
       </div>
     </>
   );
@@ -545,11 +583,11 @@ function NextSteps({ study, onOpen, onEdit }: { study: Study; onOpen: () => void
 }
 
 /** A new `visit` shows the grid again. */
-export function ResultsPane({ study, visit, onOpen, onEdit }: { study: Study; visit: number; onOpen: () => void; onEdit: () => void }) {
+export function ResultsPane({ study, visit, onOpen, onEdit, onEngine }: { study: Study; visit: number; onOpen: () => void; onEdit: () => void; onEngine: (engine: EngineKey) => void }) {
   return (
     <section aria-label="Results" className="flex h-full flex-col">
       {study.ready ? (
-        <Results key={`${study.view.opened} ${visit}`} study={study} />
+        <Results key={`${study.view.opened} ${visit}`} study={study} onEngine={onEngine} />
       ) : (
         <>
           <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />

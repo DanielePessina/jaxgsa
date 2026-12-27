@@ -25,7 +25,7 @@ from jaxgsa._core.batching import get_memory_budget
 
 # Shared recurrence in _core.legendre; the VKOGA component fit uses it too.
 from jaxgsa._core.legendre import legendre_orthonormal as _legendre_1d
-from jaxgsa._core.moments import overflow_scale
+from jaxgsa._core.moments import shrink_scale
 from jaxgsa._core.precision import default_float_dtype, unit_clip_bounds
 
 # Nominal gap the leverage clip keeps between h_i and 1. The value the clip
@@ -495,13 +495,16 @@ def sobol_from_coefficients(
     D = mi.shape[1]
     # Orthonormality ensures each c_alpha^2 equals the partial variance
     # contributed by the basis function Psi_alpha (Parseval's identity).
-    # The scale cancels in every index. It keeps the squares of large values finite.
+    # The scale cancels in every index. It keeps the squares of large values
+    # finite and the division in the reverse pass out of underflow.
     coefficients = jnp.asarray(coefficients)
-    c2 = (coefficients * overflow_scale(coefficients, axis=-1)[..., None]) ** 2
+    rest = coefficients[..., 1:]
+    scale = shrink_scale(rest, axis=-1)
+    c2 = (rest * scale[..., None]) ** 2
 
     # Total variance = sum of all c_alpha^2 excluding the constant term
     # (alpha=0), per output slice.
-    total_var = jnp.sum(c2[..., 1:], axis=-1)
+    total_var = jnp.sum(c2, axis=-1)
     zero = total_var == 0
     if is_constant is not None:
         zero = zero | is_constant
@@ -509,7 +512,7 @@ def sobol_from_coefficients(
     inv_var = jnp.where(zero, jnp.nan, 1.0 / total_var)
 
     # "Active" means variable d has nonzero degree in multi-index alpha.
-    active = mi > 0  # (n_terms, D) bool
+    active = mi[1:] > 0  # (n_terms, D) bool
     active_count = np.sum(active, axis=1)  # (n_terms,)
 
     # Sobol indices from PCE coefficients (Sudret, 2008):
@@ -544,7 +547,7 @@ def sobol_from_coefficients(
     iu, ju = np.triu_indices(D, k=1)  # (n_pairs,) each
     n_pairs = iu.shape[0]
     pair2 = (active_count == 2)[:, None]  # (n_terms, 1)
-    n_terms = mi.shape[0]
+    n_terms = active.shape[0]
     n_slices = int(np.prod(c2.shape[:-1], dtype=np.int64))
     itemsize = jnp.dtype(c2.dtype).itemsize
     bytes_per_pair = itemsize * (2 * n_terms + n_slices)
@@ -700,6 +703,19 @@ def resolve_ridge(ridge: float | None, R: Array) -> tuple[Array, Array]:
     return default_ridge_rel(share) * mean_diag, share
 
 
+def _qr_side_by_side(A: Array, B: Array) -> tuple[Array, Array]:
+    """Return ``R`` and ``Q^T B`` of ``A = Q R`` from one QR of ``[A B]``.
+
+    LAPACK factors a block of columns at a time. A NaN in one column of ``B`` would
+    reach the columns of later blocks, so such a column is left out and is NaN in
+    the result.
+    """
+    p = A.shape[1]
+    bad = ~jnp.isfinite(B).all(axis=0)
+    full = jnp.linalg.qr(jnp.concatenate([A, jnp.where(bad, 0, B)], axis=1), mode="r")
+    return full[:p, :p], jnp.where(bad, jnp.nan, full[:p, p:])
+
+
 def fold_ridge(R: Array, z: Array, lam: Array) -> tuple[Array, Array]:
     """Add the ridge rows ``sqrt(lam) * I`` to a QR factorisation.
 
@@ -718,13 +734,10 @@ def fold_ridge(R: Array, z: Array, lam: Array) -> tuple[Array, Array]:
         ``(R_new, z_new)`` with ``R_new^T R_new = R^T R + lam * I``.
     """
     n_terms = R.shape[1]
-    lower = jnp.concatenate(
-        [jnp.sqrt(lam).astype(R.dtype) * jnp.eye(n_terms, dtype=R.dtype), jnp.zeros_like(z)],
-        axis=1,
+    ridge = jnp.sqrt(lam).astype(R.dtype) * jnp.eye(n_terms, dtype=R.dtype)
+    return _qr_side_by_side(
+        jnp.concatenate([R, ridge], axis=0), jnp.concatenate([z, jnp.zeros_like(z)], axis=0)
     )
-    top = jnp.concatenate([R, z], axis=1)
-    full = jnp.linalg.qr(jnp.concatenate([top, lower], axis=0), mode="r")
-    return full[:n_terms, :n_terms], full[:n_terms, n_terms:]
 
 
 def qr_with_rhs(A: Array, B: Array) -> tuple[Array, Array]:
@@ -747,8 +760,7 @@ def qr_with_rhs(A: Array, B: Array) -> tuple[Array, Array]:
     """
     p = A.shape[1]
     if 2 * B.shape[1] <= p:
-        full = jnp.linalg.qr(jnp.concatenate([A, B], axis=1), mode="r")
-        return full[:p, :p], full[:p, p:]
+        return _qr_side_by_side(A, B)
     Q, R = jnp.linalg.qr(A, mode="reduced")
     return R, Q.T @ B
 
