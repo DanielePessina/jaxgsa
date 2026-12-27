@@ -479,7 +479,7 @@ export function guessRoles(
   }
 
   const firstNamed = open.findIndex((c) => soundsLikeOutput(c.name));
-  const lostResult = table.columns.some((c) => soundsLikeOutput(c.name) && roles.get(c.index)?.doubt);
+  const lostResult = table.columns.some((c) => soundsLikeOutput(c.name) && roles.get(c.index)?.role === "ignore");
 
   open.forEach((c, i) => {
     let guess: RoleGuess;

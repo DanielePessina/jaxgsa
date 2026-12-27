@@ -117,7 +117,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
   }
 
   if (design && independentRuns(design).length === 0) {
-    return `the rows of a ${METHOD_FACTS[design.method].title} sampling design follow paths, so they are not a random sample`;
+    return `the rows of ${design.method === "efast" ? "an" : "a"} ${METHOD_FACTS[design.method].title} sampling design follow paths, so they are not a random sample`;
   }
 
   const N = sample.ids.length;

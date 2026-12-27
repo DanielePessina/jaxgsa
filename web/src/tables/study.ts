@@ -120,7 +120,7 @@ export function findColumnProblems(
 
   if (outputs.length === 0) out.push("Choose at least one output column.");
 
-  if (returned && outputs.length > 0 && outputs.every((c) => c.numbers === 0)) {
+  if (returned && outputs.length > 0 && outputs.every((c) => c.kind === "empty")) {
     return ["The result column is still empty. Run your model once per row, write each result in that column, and add the table again."];
   }
 
@@ -143,7 +143,7 @@ export function findColumnProblems(
 
   for (const c of returned ? outputs : [...inputs, ...outputs]) {
     if (c.kind !== "number") {
-      out.push(`"${c.name}" does not hold numbers. The studio can only use number columns. Ignore it to continue.`);
+      out.push(`"${c.name}" does not hold numbers. The studio can only use plain numbers, without units, % signs or thousands marks. Correct your file, or ignore the column.`);
     } else if (c.constant) {
       out.push(`"${c.name}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
     }

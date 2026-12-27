@@ -188,7 +188,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   );
 
   return (
-    <div data-tour="grid" className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
+    <div data-tour="grid" className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none in-data-whole:[container-type:normal] overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
       <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * (narrow ? 120 : 128) }}>
         <thead className="sticky top-0 z-10 bg-card">
           <tr>

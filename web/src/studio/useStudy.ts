@@ -223,13 +223,13 @@ export function useStudy(engine: EngineKey) {
         return rows > 0 ? [`${count(rows)} a value of ${problem?.names[j]} outside the range you gave.`] : [];
       }),
       ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
-      ...(table?.decimalUnclear ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
+      ...(table?.decimalUnclear && raw?.format === "text" ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
       ...(view.designCsv && !view.recipe
         ? ["This file has a run_id column. If it is a sampling design from the studio, open its runs.xlsx instead: the rows of a design are not a random sample, so these results can be wrong."]
         : []),
       ...(match?.notes ?? []),
     ];
-  }, [table, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
+  }, [table, raw, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
 
   // ------------------------------------------------------------- calculation
 
