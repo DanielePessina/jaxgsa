@@ -4,6 +4,7 @@
  * page shows the reasons and never says which method to prefer.
  */
 
+import { discreteValues } from "@/jaxgsa/borgonovo/analyze";
 import { findDependentInput } from "@/jaxgsa/pce/dependence";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
@@ -61,19 +62,6 @@ export function independentRuns(design: GeneratedDesign): number[] {
 /** Links that are strong, and too strong to be chance in a table this small. */
 export function strongLinks(linked: LinkedPair[], rows: number): LinkedPair[] {
   return linked.filter((l) => Math.abs(l.correlation) >= Math.max(0.3, 3 / Math.sqrt(rows)));
-}
-
-/** A result with few different values, by the same rule as `jaxgsa.borgonovo` in Python. */
-export function isDiscrete(values: Float64Array): boolean {
-  const different = new Set<number>();
-
-  for (const v of values) {
-    different.add(v);
-
-    if (different.size > 20) return false;
-  }
-
-  return different.size > 1 && different.size * 5 <= values.length;
 }
 
 /** The input with too few filled PAWN slices, when the ranges are much wider than the data. */
@@ -160,7 +148,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 export function whyNotOutput(method: MethodKey, { values }: YColumn): string | null {
   if ((method === "pce" || method === "shapley") && values.every((v) => v === values[0])) return "this output has the same value in every row, so it has no variance to share out";
 
-  return method === "borgonovo" && isDiscrete(values) ? "this output has only a few different values, and delta needs a continuous output" : null;
+  return method === "borgonovo" && discreteValues(values) > 0 ? "this output has only a few different values, and delta needs a continuous output" : null;
 }
 
 /**

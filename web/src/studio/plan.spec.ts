@@ -1,10 +1,11 @@
 import { describe, expect, it, beforeAll } from "vitest";
+import { discreteValues } from "@/jaxgsa/borgonovo/analyze";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { analyzeCloud, generateDesign } from "@/site/engine";
 import { initJax, jaxKernels } from "@/site/jaxKernels";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
-import { independentRuns, isDiscrete, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
+import { independentRuns, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 const problem: ProblemSpec = {
   names: ["a", "b", "c"],
@@ -102,9 +103,9 @@ describe("which methods fit a table", () => {
   });
 
   it("finds an output with few different values by the rule of the Python package", () => {
-    expect(isDiscrete(Float64Array.from({ length: 100 }, (_, i) => i % 20))).toBe(true);
-    expect(isDiscrete(Float64Array.from({ length: 99 }, (_, i) => i % 20))).toBe(false);
-    expect(isDiscrete(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(false);
+    expect(discreteValues(Float64Array.from({ length: 100 }, (_, i) => i % 20))).toBe(20);
+    expect(discreteValues(Float64Array.from({ length: 99 }, (_, i) => i % 20))).toBe(0);
+    expect(discreteValues(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(0);
   });
 
   it("leaves an output with one value out of PCE and Shapley", () => {
