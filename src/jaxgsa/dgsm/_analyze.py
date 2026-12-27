@@ -735,7 +735,7 @@ def analyze(
     Raises:
         TypeError: ``X`` is a callable. The model goes in ``fn=...``.
         ValueError: In any of these cases. ``on_invalid`` is not one of the
-            three policies, or the non-finite policy refuses the sample.
+            four policies, or the non-finite policy refuses the sample.
             ``fn`` was given together with ``Y`` or ``dfdx``. Neither ``fn`` nor
             ``(Y, dfdx)`` was given. Only one of ``Y`` and ``dfdx`` was
             given. ``fn`` takes a batch

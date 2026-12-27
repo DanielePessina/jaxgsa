@@ -975,7 +975,7 @@ def analyze(
             does not have that engine, or it does not load.
         ValueError: If ``Y`` does not have 1, 2, or 3 dimensions; if ``Y``'s
             first axis does not match ``samples.n_runs``; if
-            ``on_invalid`` is not one of the three policies; if the sample
+            ``on_invalid`` is not one of the four policies; if the sample
             holds a non-finite value under ``on_invalid="raise"``; if fewer
             than 2 trajectories survive; if ``ci_method`` is invalid; if
             ``n_bootstrap`` is negative; if ``conf_level`` is not in

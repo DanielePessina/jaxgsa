@@ -582,7 +582,7 @@ def analyze(
             does not have that engine, or it does not load.
         ValueError: If ``Y``'s leading dimension does not equal
             ``samples.n_runs``, or ``Y`` has an invalid rank; if
-            ``on_invalid`` is not one of the three policies or is ``"drop"``;
+            ``on_invalid`` is not one of the four policies or is ``"drop"``;
             if ``slice_chunk_size`` is given and is not a positive integer; if
             ``engine`` is not a known name, or is a compiled engine with a
             ``slice_chunk_size``; or if the sample holds a non-finite value under

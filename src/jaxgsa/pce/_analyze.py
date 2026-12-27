@@ -1691,7 +1691,7 @@ def analyze(
             Wiener-Askey basis is orthogonal only under independent
             inputs), or ``problem`` has categorical parameters (a
             polynomial in an unordered level code has no meaning),
-            ``on_invalid`` is not one of the three policies,
+            ``on_invalid`` is not one of the four policies,
             ``on_invalid="raise"`` (the default) and ``X`` or ``Y`` holds a
             non-finite value, ``n_bootstrap > 0`` without a ``key``,
             ``fit_ratio`` is above 1, or too few rows survive

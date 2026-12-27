@@ -1267,7 +1267,7 @@ def analyze(
             ``(0, 1)``; ``slice_chunk_size`` is not a positive integer;
             ``degenerate_tol`` is not in ``[0, 1)``; or
             ``degenerate_bandwidth`` is neither ``"auto"`` nor a positive
-            float; or ``on_invalid`` is not one of the three policies. It
+            float; or ``on_invalid`` is not one of the four policies. It
             is also raised when the non-finite policy refuses the sample,
             and when an output column is discrete,
             because the estimator supports a continuous output only; see

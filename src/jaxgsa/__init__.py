@@ -1,4 +1,13 @@
-"""Global sensitivity analysis in JAX."""
+"""Global sensitivity analysis for Python.
+
+jaxgsa finds which inputs of a model cause the variation in its outputs. You
+describe the inputs, run your model at sample points, and jaxgsa estimates the
+effect of each input. The model can be any code: jaxgsa gives you a NumPy array
+of input values and takes an array of outputs.
+
+JAX is the default engine. Twelve methods can also run in an experimental
+engine compiled from Rust, with ``engine="rust"``.
+"""
 
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version

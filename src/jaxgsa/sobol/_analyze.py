@@ -1513,7 +1513,7 @@ def analyze(
             does not have that engine, or it does not load.
         ValueError: If ``estimator`` is not a known name, or needs the BA
             blocks and the design has none; if ``on_invalid`` is not one of
-            the three policies; if
+            the four policies; if
             ``ci_method`` is not ``"quantile"`` or ``"gaussian"``; if
             ``n_bootstrap`` is negative; if ``slice_chunk_size`` is below 1;
             if ``conf_level`` is not in ``(0, 1)``; if the sample holds a
