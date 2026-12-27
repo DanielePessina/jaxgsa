@@ -19,11 +19,14 @@ mod cpu;
 #[cfg(any(target_arch = "wasm32", test))]
 mod dense;
 mod design;
+mod dgsm;
+mod draws;
 mod efast;
 mod hdmr;
 mod hsic;
 mod intervals;
 mod kde;
+mod kucherenko;
 mod morris;
 mod order;
 mod ot;
@@ -138,6 +141,35 @@ macro_rules! scan_export {
 scan_export!(gsa_scan, f64);
 #[cfg(not(target_arch = "wasm32"))]
 scan_export!(gsa32_scan, f32);
+
+macro_rules! spread_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            n: u64,
+            mean: *const $t,
+            mean_len: usize,
+            out: *mut $t,
+            out_len: usize,
+        ) -> i32 {
+            guard(|| unsafe {
+                scan::spread(
+                    as_slice(y, y_len),
+                    n as usize,
+                    as_slice(mean, mean_len),
+                    as_slice_mut(out, out_len),
+                )
+            })
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+spread_export!(gsa_spread, f64);
+#[cfg(not(target_arch = "wasm32"))]
+spread_export!(gsa32_spread, f32);
 
 macro_rules! point_export {
     ($name:ident, $t:ty) => {
@@ -628,6 +660,39 @@ pub unsafe extern "C" fn gsa_efast(
     })
 }
 
+/// The Kucherenko indices on resamples of the base points.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn gsa_kucherenko(
+    y: *const f64,
+    y_len: usize,
+    n: u64,
+    s: u64,
+    joint: u64,
+    closed: *const i32,
+    closed_len: usize,
+    total: *const i32,
+    total_len: usize,
+    rows: *const i32,
+    rows_len: usize,
+    out: *mut f64,
+    out_len: usize,
+) -> i32 {
+    guard(|| unsafe {
+        kucherenko::kucherenko(
+            as_slice(y, y_len),
+            n as usize,
+            s as usize,
+            joint as usize,
+            as_slice(closed, closed_len),
+            as_slice(total, total_len),
+            as_slice(rows, rows_len),
+            as_slice_mut(out, out_len),
+        )
+    })
+}
+
 /// The HSIC of each output with each input, the permutation counts and the total-index values.
 #[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
@@ -1034,3 +1099,47 @@ pub unsafe extern "C" fn gsa_hdmr_fit(
         )
     })
 }
+
+macro_rules! dgsm_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            jac: *const $t,
+            jac_len: usize,
+            rows: *const i32,
+            rows_len: usize,
+            poincare: *const $t,
+            poincare_len: usize,
+            spread: *const $t,
+            spread_len: usize,
+            n: u64,
+            standardize: u32,
+            out: *mut $t,
+            out_len: usize,
+            variances: *mut $t,
+            variances_len: usize,
+        ) -> i32 {
+            guard(|| unsafe {
+                dgsm::dgsm(
+                    as_slice(y, y_len),
+                    as_slice(jac, jac_len),
+                    as_slice(rows, rows_len),
+                    as_slice(poincare, poincare_len),
+                    as_slice(spread, spread_len),
+                    n as usize,
+                    standardize != 0,
+                    as_slice_mut(out, out_len),
+                    as_slice_mut(variances, variances_len),
+                )
+            })
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+dgsm_export!(gsa_dgsm, f64);
+#[cfg(not(target_arch = "wasm32"))]
+dgsm_export!(gsa32_dgsm, f32);

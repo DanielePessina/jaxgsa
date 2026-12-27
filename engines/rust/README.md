@@ -6,7 +6,7 @@ plus `jaxgsa_last_trap_code`). `src/jaxgsa/_engines/_loader.py` loads it and
 
 `engine="rust"` is experimental. The wheels on PyPI for the platforms below have it. The kernels:
 
-- Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
+- Sobol: `scan`, `spread`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
 - PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
 - HDMR: `hdmr_basis`, `hdmr`, `hdmr_fit` (which also brings Shapley through HDMR).
 - Morris: `morris`.
@@ -14,6 +14,8 @@ plus `jaxgsa_last_trap_code`). `src/jaxgsa/_engines/_loader.py` loads it and
 - PAWN: `pawn`.
 - Rank: `rank`.
 - eFAST: `efast`.
+- DGSM: `dgsm`.
+- Kucherenko: `kucherenko`.
 - HSIC: `hsic` and `near_ties`.
 - VKOGA: `vkoga_cv`, `vkoga_fit` and `vkoga_eval`.
 - Optimal transport: `ot` and `ot1d`.
@@ -126,7 +128,8 @@ links no crate today, because it does not use rayon, so there is no folder `crat
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
 | `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
 | `src/rows.rs` | Row loops, sums and squared sums |
-| `src/scan.rs` | The scan of outputs: finite rows, range and variance |
+| `src/scan.rs` | The scans of outputs: finite rows and range, and variance |
+| `src/draws.rs` | Means of columns over resamples of the rows, for DGSM and Kucherenko |
 | `src/quant.rs` | Selection and the linear-interpolation quantile |
 | `src/intervals.rs` | Percentile and normal intervals of the draws |
 | `src/design.rs` | Saltelli design sizes and accumulators |
@@ -140,7 +143,9 @@ links no crate today, because it does not use rayon, so there is no folder `crat
 | `src/rank.rs` | The rank estimates: lag-one autocovariance along each input |
 | `src/ot.rs` | Entropic optimal transport of a point cloud onto each class |
 | `src/ot1d.rs` | Optimal transport of one output by joining equal quantiles |
+| `src/dgsm.rs` | The DGSM moments and bounds, from given derivatives |
 | `src/efast.rs` | The eFAST indices: power of the search curves at a few frequencies |
+| `src/kucherenko.rs` | The Kucherenko indices from the blocks of a design. The studio also uses it |
 | `src/hsic.rs` | HSIC values, their permutation counts, and the near-tie check |
 | `src/vkoga.rs` | The VKOGA surrogate: cross-validation, fit and evaluation |
 | `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |

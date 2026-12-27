@@ -25,8 +25,8 @@ simulator in another language, or data that you already have.
   and the same kind of result.
 - **Many outputs in one call.** Pass a time series or several outputs as one
   array. You need no loop over the outputs.
-- **A fast compiled engine.** With `engine="rust"`, twelve methods run as
-  compiled code on the CPU. On an Apple M1 Pro, Sobol analysis of 4,608 model
+- **A fast compiled engine.** With `engine="rust"`, all fourteen methods run
+  as compiled code on the CPU. On an Apple M1 Pro, Sobol analysis of 4,608 model
   runs with 1,000 outputs and 1,000 bootstrap resamples takes 0.34 s. The
   default engine takes 1.2 s for the first call and 0.89 s for the next ones
   ([benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks)).
@@ -88,7 +88,7 @@ explains each step, and how to check the uncertainty of the estimates.
 | Derivatives of an index | the `indices` function of every method except `kucherenko` and `vkoga`; the limits differ by method | [Differentiation guide](https://danielepessina.github.io/jaxgsa/guide/differentiation) |
 | Bootstrap confidence intervals (`n_bootstrap`) | every method except `efast` and `hsic` (HSIC reports permutation p-values) | [Bootstrap example](https://danielepessina.github.io/jaxgsa/examples/bootstrap) |
 | Outputs with different time grids | every method except `dgsm` | [Irregular outputs](https://danielepessina.github.io/jaxgsa/examples/irregular-outputs) |
-| Compiled engine (`engine="rust"`, experimental) | every method except `dgsm` and `kucherenko` | [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines) |
+| Compiled engine (`engine="rust"`, experimental) | every method | [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines) |
 
 The [methods guide](https://danielepessina.github.io/jaxgsa/guide/methods)
 describes what each method measures and what it assumes. The

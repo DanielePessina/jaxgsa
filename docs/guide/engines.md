@@ -4,8 +4,8 @@ An engine is the code that does the calculations of `analyze`. jaxgsa has two:
 
 - **JAX** is the default. It covers every method, runs on a CPU, a GPU or a TPU,
   and gives derivatives. It compiles code on the first call.
-- **Rust** covers twelve methods on the CPU: all except `dgsm` and `kucherenko`.
-  It is compiled already, so the first call is almost as fast as the next one.
+- **Rust** covers every method, on the CPU. It is compiled already, so
+  the first call is almost as fast as the next one.
 
 You choose the engine with one keyword. The data, the checks and the result
 object stay the same. The Rust engine is experimental: the keyword and its
@@ -54,7 +54,8 @@ import still works and gives no message.
 
 On an Apple M1 Pro with 4 threads, a first call was 4 to 146 times as fast with Rust
 as with JAX, and a repeat call 1.2 to 7.4 times. These are averages per method over
-example models. Rust is not faster in every case: joint `optimal_transport` with
+example models, for twelve methods. `dgsm` and `kucherenko` were timed on their own
+data: with 100 outputs, repeat calls are 1.9 to 6.1 times as fast. Rust is not faster in every case: joint `optimal_transport` with
 4,096 outputs took 10.3 s with Rust and 3.4 s with JAX. The
 [benchmarks](/guide/benchmarks) give all times.
 
@@ -93,9 +94,14 @@ engine or in NumPy. The call compiles nothing in JAX.
 | `optimal_transport` | |
 | `rank` | `slice_chunk_size` |
 | `pawn` | `slice_chunk_size` |
+| `kucherenko` | `slice_chunk_size` |
+| `dgsm` | `batch_size` with given `dfdx` |
 
-JAX still runs in two cases: `hdmr` fits that the engine cannot factorize, and
-`predict` on a result, except after a `vkoga` fit of float32 data.
+JAX still runs in three cases:
+
+- `dgsm` with `fn=`: JAX differentiates your model. The engine does the rest.
+- `hdmr` fits that the engine cannot factorize.
+- `predict` on a result, except after a `vkoga` fit of float32 data.
 
 An option that is not supported raises an error.
 

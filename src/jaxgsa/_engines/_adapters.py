@@ -133,17 +133,27 @@ class Kernels:
         return code == 2
 
     def scan(self, Y):
-        """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
+        """Describe the columns of ``Y``, ``(N, S)``.
 
         Returns:
-            ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column,
-            ``(6, S)``: the lowest and the highest value, the variance about the rounded mean, the
-            variance, the number of NaN, which the range leaves out, and the largest finite size.
+            ``(ok, about)``: whether each row is finite, ``(N,)``, and five numbers per column,
+            ``(5, S)``: the lowest and the highest value, the mean, the number of NaN, which the
+            range leaves out, and the largest finite size.
         """
         Y = _columns(Y)
-        ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 6), Y.dtype)
+        ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 5), Y.dtype)
         self._call("scan", Y, Y.shape[0], ok, about)
         return ok.astype(bool), about.T
+
+    def spread(self, Y, mean):
+        """Return two variances of each column of ``Y``, ``(N, S)``, as ``(2, S)``.
+
+        They are the variance about ``mean``, the rounded mean from :meth:`scan`, and the variance.
+        """
+        Y = _columns(Y)
+        out = np.empty((Y.shape[1], 2), Y.dtype)
+        self._call("spread", Y, Y.shape[0], np.ascontiguousarray(mean, Y.dtype), out)
+        return out.T
 
     def draw_rows(self, seed, count, n, *, first=0, keep=None, shuffled=False):
         """Draw the rows of resamples, ``(count, keep)`` ``int32``.
@@ -829,3 +839,62 @@ class Kernels:
         if out.size:
             self._call("efast", Y, Y.shape[0] // d, d, omega, harmonics, low, least, out)
         return out[..., 0], out[..., 1], out[..., 2] != 0
+
+    def dgsm(self, Y, dfdx, rows, poincare, variances, *, standardize=False):
+        """Return the derivative-based measures and the bounds on resamples of the rows.
+
+        Args:
+            Y: Outputs, ``(N, S)``.
+            dfdx: Their derivatives, ``(N, S, D)``, of the type of ``Y``.
+            rows: Rows of each resample, ``(R, N)``.
+            poincare: Poincare constant of each input, ``(D,)``.
+            variances: Variance of each input, ``(D,)``.
+            standardize: Return the measures of the outputs over their standard deviation.
+
+        Returns:
+            Four arrays ``(R, S, D)``, which are the mean squared derivative, the mean derivative,
+            the upper bound and the lower bound, then the variance of the outputs, ``(R, S)``. It
+            is 0 for an output that is constant, or whose variance is below the smallest normal
+            number of its type, and the bounds are then NaN.
+        """
+        Y = _columns(Y)
+        n, s = Y.shape
+        dfdx, C, V = (np.ascontiguousarray(a, Y.dtype) for a in (dfdx, poincare, variances))
+        rows = np.ascontiguousarray(rows, np.int32)
+        if dfdx.shape != (n, s, len(C)) or rows.shape[1:] != (n,):
+            raise ValueError(
+                f"shapes do not fit: Y {Y.shape}, dfdx {dfdx.shape}, rows {rows.shape}"
+            )
+        _check_range(rows, 0, n)
+        out = np.empty((s, len(C), 4, len(rows)), Y.dtype)
+        found = np.empty((s, len(rows)), Y.dtype)
+        self._call("dgsm", Y, dfdx, rows, C, V, n, int(standardize), out, found)
+        return *(np.moveaxis(out[:, :, k], 2, 0) for k in range(4)), found.T
+
+    def kucherenko(self, Y, n, rows, *, closed, total, joint=1):
+        """Return the Kucherenko indices on resamples of the base points.
+
+        Args:
+            Y: Outputs, ``(blocks * n, S)``: the blocks of the design, ``n`` base points each. The
+                kernel runs in float64.
+            n: Number of base points.
+            rows: Base points of each resample, ``(R, n)``.
+            closed: Blocks whose covariance with block 0 gives an index, ``(A,)``.
+            total: Blocks whose squared change from block 0 gives an index, ``(B,)``.
+            joint: Number of first blocks that sample the joint distribution, 1 or 2. The variance
+                is that of all their rows.
+
+        Returns:
+            ``(closed, total, variance)``, shapes ``(R, A, S)``, ``(R, B, S)`` and ``(R, S)``. The
+            variance is 0 exactly when a resample draws one value only, and its indices are NaN.
+        """
+        rows, closed, total = _int32(rows, closed, total)
+        if n < 1 or Y.shape[0] % n or rows.shape[1:] != (n,):
+            raise ValueError(f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, n={n}")
+        _check_range(rows, 0, n)
+        Y = np.ascontiguousarray(Y, np.float64)
+        out = np.empty((closed.size + total.size + 1, Y.shape[1], rows.shape[0]))
+        if out.size:
+            self._call("kucherenko", Y, n, Y.shape[1], joint, closed, total, rows, out)
+        out = out.transpose(2, 0, 1)
+        return out[:, : closed.size], out[:, closed.size : -1], out[:, -1]

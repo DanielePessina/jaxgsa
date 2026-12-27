@@ -106,6 +106,7 @@
   },
   "dgsm@multi": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -135,6 +136,7 @@
   },
   "dgsm@scalar": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -162,6 +164,7 @@
   },
   "dgsm@series": {
     "attrs": [
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -494,6 +497,7 @@
   "kucherenko@multi": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -520,6 +524,7 @@
   "kucherenko@scalar": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],
@@ -544,6 +549,7 @@
   "kucherenko@series": {
     "attrs": [
       "dependence",
+      "engine",
       "jaxgsa_version",
       "method"
     ],

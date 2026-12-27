@@ -48,11 +48,9 @@ describe("roundTicks", () => {
 });
 
 describe("inputColour", () => {
-  it("gives each input a colour only when there are few, and only with JAX", () => {
-    expect(inputColour("jax", 6, 5, false)).toBe("var(--hue-6)");
-    expect(inputColour("jax", 7, 5, false)).toBe("var(--unselected)");
-    expect(inputColour("jax", 7, 5, true)).toBe("var(--selected)");
-    expect(inputColour("rust", 3, 0, true)).toBe("var(--selected)");
-    expect(inputColour("rust", 3, 0, false)).toBe("var(--unselected)");
+  it("gives each input a colour only when there are few", () => {
+    expect(inputColour(6, 5, false)).toBe("var(--hue-6)");
+    expect(inputColour(7, 5, false)).toBe("var(--unselected)");
+    expect(inputColour(7, 5, true)).toBe("var(--selected)");
   });
 });

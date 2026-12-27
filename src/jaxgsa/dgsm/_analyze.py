@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable, Iterator
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -28,16 +28,19 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import _bootstrap_ci_endpoints, report_dropped_draws
+from jaxgsa._core.engines import ENGINE_NAMES, load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
     check_scalars,
     gates,
+    one_of,
     positive_int,
     prepare,
+    require,
     validate_inputs,
 )
+from jaxgsa._core.host import host_array, on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import InvalidUnit, OnInvalid, resolve_policy
 from jaxgsa._core.irregular import _is_irregular_y
 from jaxgsa._core.result import CIInfo
@@ -46,10 +49,10 @@ from jaxgsa._core.validation import (
     _validate_output,
     _warn_zero_variance_slices,
     _zero_variance_stats_of,
-    as_key,
     to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.dgsm import _compiled
 from jaxgsa.dgsm._core import (
     _CANCELLED_FRACTION,
     _jac_bytes_per_row,
@@ -157,7 +160,7 @@ def _warn_lower_bound_condition(problem: Problem) -> None:
     )
 
 
-def _warn_vacuous_upper_bounds(upper: Array) -> None:
+def _warn_vacuous_upper_bounds(upper: Any, xp: Any) -> None:
     """Warn when the Poincare bound exceeds 1 for every parameter in a slice.
 
     A total Sobol index is a variance fraction, so it is at most 1 by
@@ -174,17 +177,18 @@ def _warn_vacuous_upper_bounds(upper: Array) -> None:
 
     Args:
         upper: Poincare upper bounds, shape ``(T, K, D)``.
+        xp: The array module of ``upper``.
 
     Warns:
         JaxgsaWarning: If some output slice has every bound above 1.
     """
-    finite = jnp.isfinite(upper)
+    finite = xp.isfinite(upper)
     # Per slice: every parameter finite and above 1. A slice holding a NaN is
     # not evidence either way, so it is not counted.
-    vacuous = jnp.all(finite & (upper > 1.0), axis=-1)
-    if not bool(jnp.any(vacuous)):
+    vacuous = xp.all(finite & (upper > 1.0), axis=-1)
+    if not bool(xp.any(vacuous)):
         return
-    worst = float(jnp.min(jnp.where(vacuous[..., None], upper, jnp.inf)))
+    worst = float(xp.min(xp.where(vacuous[..., None], upper, xp.inf)))
     warnings.warn(
         "jaxgsa.dgsm: every upper_bound exceeds 1 on at least one output slice "
         f"(the smallest is {worst:.2f}), and a total Sobol index is at most 1 by "
@@ -379,7 +383,7 @@ def _finite_flag(row_finite: Array | npt.NDArray[np.bool_]) -> npt.NDArray[np.fl
     return np.where(np.asarray(row_finite), 0.0, np.nan)[:, None]
 
 
-def _check_dfdx(dfdx: Array, Y: Array, D: int) -> Array:
+def _check_dfdx(dfdx: Any, Y: Any, D: int) -> Any:
     """Check a pre-computed Jacobian against ``Y``, and promote it to 4-D.
 
     The rules read against the validated ``Y``, so they run after any row
@@ -595,6 +599,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> DGSMResult:
     """Compute DGSM sensitivity indices and Sobol index bounds.
 
@@ -725,6 +730,19 @@ def analyze(
         keep_replicates: Keep the per-resample moments and bounds on
             ``DGSMResult.ci.replicates``. Off by default because they are
             large: ``n_bootstrap`` copies of four index arrays.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the JAX kernels. ``"rust"`` runs compiled CPU
+            kernels. The measures and the bounds agree to rounding. The
+            bootstrap of the Rust engine uses another random generator, so the
+            same ``key`` gives different draws, and the intervals agree
+            statistically, not digit by digit. With ``Y`` and ``dfdx``, the
+            whole call runs without JAX. It has no batches, so it refuses
+            ``batch_size``. With ``fn``, JAX still computes the outputs and
+            the derivatives, ``batch_size`` rows at a time. They are then all
+            in memory at once, ``N * T * K * D`` numbers, where ``"jax"`` holds
+            one batch. The Rust engine works in float64 for float32 data too.
+            :func:`jaxgsa.dgsm.indices` always uses JAX.
+
     Returns:
         A ``DGSMResult`` with ``nu``, ``mu``, ``upper_bound``, and
         ``lower_bound``, each of shape ``(D,)`` / ``(K, D)`` / ``(T, K, D)``
@@ -734,6 +752,8 @@ def analyze(
 
     Raises:
         TypeError: ``X`` is a callable. The model goes in ``fn=...``.
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: In any of these cases. ``on_invalid`` is not one of the
             four policies, or the non-finite policy refuses the sample.
             ``fn`` was given together with ``Y`` or ``dfdx``. Neither ``fn`` nor
@@ -747,7 +767,9 @@ def analyze(
             and a derivative along an unordered level code has no meaning.
             ``n_bootstrap`` is negative, ``conf_level`` is not in ``(0, 1)``,
             ``ci_method`` is not ``"quantile"`` or ``"gaussian"``, or
-            ``n_bootstrap > 0`` and no ``key`` was given.
+            ``n_bootstrap > 0`` and no ``key`` was given. ``engine`` is not a
+            known name, or is ``"rust"`` with ``batch_size`` and no ``fn``.
+
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes both
             bounds for that slice NaN. Under ``on_invalid="skip"`` the bounds
@@ -759,7 +781,7 @@ def analyze(
             bound only there; the warning names the marginals that fail the
             condition. ``upper_bound`` does not depend on this condition.
     """
-    key = as_key(key, "dgsm")
+    key = resolve_key(key, "dgsm", engine)
     _check_x_is_array(X)
     if _is_irregular_y(Y):
         raise NotImplementedError(
@@ -782,6 +804,11 @@ def analyze(
     checks = (
         positive_int("batch_size", batch_size),
         *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
+        one_of("engine", engine, ENGINE_NAMES),
+        require(
+            engine == "jax" or batch_size is None or fn is not None,
+            f"engine={engine!r} does not support batch_size without fn; it has no batches",
+        ),
     )
     unit = _SPEC.invalid_unit
     assert unit is not None  # dgsm declares InvalidUnit.ROW
@@ -793,6 +820,8 @@ def analyze(
     )
     check_scalars(checks, _METHOD)
     gates(_SPEC, problem, method=_METHOD)
+    if engine != "jax":
+        load_engine(_METHOD)  # a missing engine must not cost a differentiation sweep
     # Say once, before the expensive work, that lower_bound is only a proven
     # bound for untruncated Gaussian marginals. The gates above already
     # rejected categorical parameters, so the check only separates untruncated
@@ -810,13 +839,23 @@ def analyze(
     use_autodiff = _resolve_call_style(fn, Y, dfdx)
     # X is checked here rather than in the data half on the autodiff path,
     # because the model is about to be differentiated on it.
-    X = validate_inputs(problem, X)
+    if use_autodiff or engine == "jax":
+        X = validate_inputs(problem, X)
 
+    n_outputs = 0
     if use_autodiff:
         assert fn is not None  # guaranteed by _resolve_call_style
         # Free shape-only trace: catches a batch (N, D) callable here, instead
         # of as an IndexError from inside the autodiff.
         n_outputs = _check_point_callable(fn, X)
+        if engine != "jax":
+            # From here on, the call is the one with given derivatives.
+            Y, dfdx = _compiled.evaluate(fn, X, batch_size, n_outputs)
+
+    # Whether JAX sums the derivatives batch by batch while it computes them.
+    streamed = use_autodiff and engine == "jax"
+    if streamed:
+        assert fn is not None  # guaranteed by _resolve_call_style
         N = int(X.shape[0])
         # With a bootstrap, the resampling joins the Jacobian sweep itself, so
         # the model is not differentiated a second time. The draw is made for
@@ -887,8 +926,9 @@ def analyze(
         assert Y is not None and dfdx is not None  # guaranteed by _resolve_call_style
         # Pre-computed path: the caller supplies the Jacobian and the forward
         # outputs directly.
-        Y = _validate_output(Y, None, None)
-        dfdx_arr = to_device(dfdx)
+        convert = to_device if engine == "jax" else host_array
+        Y = _validate_output(Y, None, None, convert=convert)
+        dfdx_arr = convert(dfdx)
         n_x, n_y, n_d = (int(np.shape(a)[0]) if np.ndim(a) else 0 for a in (X, Y, dfdx_arr))
         if not n_x == n_y == n_d:
             raise ValueError(
@@ -911,6 +951,7 @@ def analyze(
             min_kept=_MIN_KEPT,
             source_names=_SOURCE_NAMES,
             warn_zero_variance=False,
+            engine=engine,
         )
         invalid = ctx.invalid
         Y_valid = ctx.Y
@@ -918,38 +959,56 @@ def analyze(
         # come after the data half. Row counts are settled before this point:
         # prepare() was told to expect one Y row per Jacobian row.
         dfdx_arr = _check_dfdx(ctx.extra["derivative"], Y_valid, D)
-        # The squares of very large values overflow. For ordinary values both
-        # scales are 1. bounds_from_moments scales the results back.
-        jac_scale = _moments.overflow_scale(dfdx_arr)  # (T, K, D)
-        y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
-        dfdx_arr = dfdx_arr * jac_scale
-        # One vectorized reduction over N covers every (t, k) slice at once.
-        mu = jnp.mean(dfdx_arr, axis=0)  # E[df/dx_i], (T, K, D)
-        nu = jnp.mean(dfdx_arr**2, axis=0)  # E[(df/dx_i)^2]
+        if ctx.rust is None:
+            # The squares of very large values overflow. For ordinary values both
+            # scales are 1. bounds_from_moments scales the results back.
+            jac_scale = _moments.overflow_scale(dfdx_arr)  # (T, K, D)
+            y_scale = _moments.overflow_scale(ctx.Y3)  # (T, K)
+            dfdx_arr = dfdx_arr * jac_scale
+            # One vectorized reduction over N covers every (t, k) slice at once.
+            mu = jnp.mean(dfdx_arr, axis=0)  # E[df/dx_i], (T, K, D)
+            nu = jnp.mean(dfdx_arr**2, axis=0)  # E[(df/dx_i)^2]
 
-    # Canonicalize Y to (N, T, K), then check the moments line up with it.
-    Y_3d = ctx.Y3 * y_scale
-    _check_moment_layout(mu, Y_3d)
+    if ctx.rust is not None:
+        run = _compiled.kernel(ctx, dfdx_arr, standardize_outputs)
+        *found, variance = on_sample(run, len(ctx.Y3))
+        points = dict(zip(_INTERVAL_FIELDS, found, strict=True))
+        zero_mask = variance.reshape(-1) == 0
+    else:
+        # Canonicalize Y to (N, T, K), then check the moments line up with it.
+        Y_3d = ctx.Y3 * y_scale
+        _check_moment_layout(mu, Y_3d)
 
-    # Var(Y) per (t, k) output slice, denominator of both bounds. A constant
-    # slice makes both bounds NaN, so say so rather than returning it silently.
-    # Two-pass centring: jnp.var centres on the rounded mean, and for a nearly
-    # constant slice that mean is off by about the spread, which inflates the
-    # variance and pushes the upper bound below ST (float32,
-    # Y = 1 + 1e-6 * x1, N = 256: 0.62 against 1.20 on the exact variance).
-    # The bootstrap below uses shifted raw moments, and computes the variance
-    # again from the rows where they cancel. See jaxgsa._core.moments.
-    variance = _moments.variance(Y_3d, axis=0)  # (T, K)
-    # One mask feeds both the warning and the bounds, so the slices the
-    # warning names are exactly the slices reported as NaN. Y_3d flattens
-    # to the same (t, k) column order as Y_valid. bounds_from_moments also
-    # gives NaN where this variance is exactly 0, which happens on a slice
-    # that varies but whose variance is below the smallest normal float
-    # (XLA on CPU flushes it to 0; float32, a standard deviation near
-    # 1e-19). The exact scan does not see that slice, so it is added here.
-    zero_mask = _zero_variance_stats_of(Y_3d)[0] | (variance.reshape(-1) == 0)
-    zero_stats = (zero_mask, jnp.sum(zero_mask))
-    zero_variance = zero_mask.reshape(Y_3d.shape[1:])
+        # Var(Y) per (t, k) output slice, denominator of both bounds. A constant
+        # slice makes both bounds NaN, so say so rather than returning it silently.
+        # Two-pass centring: jnp.var centres on the rounded mean, and for a nearly
+        # constant slice that mean is off by about the spread, which inflates the
+        # variance and pushes the upper bound below ST (float32,
+        # Y = 1 + 1e-6 * x1, N = 256: 0.62 against 1.20 on the exact variance).
+        # The bootstrap below uses shifted raw moments, and computes the variance
+        # again from the rows where they cancel. See jaxgsa._core.moments.
+        variance = _moments.variance(Y_3d, axis=0)  # (T, K)
+        # One mask feeds both the warning and the bounds, so the slices the
+        # warning names are exactly the slices reported as NaN. Y_3d flattens
+        # to the same (t, k) column order as Y_valid. bounds_from_moments also
+        # gives NaN where this variance is exactly 0, which happens on a slice
+        # that varies but whose variance is below the smallest normal float
+        # (XLA on CPU flushes it to 0; float32, a standard deviation near
+        # 1e-19). The exact scan does not see that slice, so it is added here.
+        zero_mask = _zero_variance_stats_of(Y_3d)[0] | (variance.reshape(-1) == 0)
+        zero_variance = zero_mask.reshape(Y_3d.shape[1:])
+        nu, mu, upper, lower, variance = bounds_from_moments(
+            problem,
+            nu=nu,
+            mu=mu,
+            variance=variance,
+            standardize_outputs=standardize_outputs,
+            jac_scale=jac_scale,
+            y_scale=y_scale,
+            zero_variance=zero_variance,
+        )
+        points = {"nu": nu, "mu": mu, "upper_bound": upper, "lower_bound": lower}
+
     # The mask applies under every policy. The warning follows prepare()'s
     # rule: on_invalid="skip" promises no zero-variance warning.
     if ctx.policy != "skip":
@@ -958,44 +1017,36 @@ def analyze(
             output_names=problem.output_names,
             method=_METHOD,
             stacklevel=_user_stacklevel(),
-            zero_stats=zero_stats,
+            zero_stats=(zero_mask, zero_mask.sum()),
         )
 
-    nu, mu, upper, lower, variance = bounds_from_moments(
-        problem,
-        nu=nu,
-        mu=mu,
-        variance=variance,
-        standardize_outputs=standardize_outputs,
-        jac_scale=jac_scale,
-        y_scale=y_scale,
-        zero_variance=zero_variance,
-    )
-
+    xp, upper, lower = ctx.xp, points["upper_bound"], points["lower_bound"]
     # The upper bound must sit at or above the lower bound. Check it within a
     # numerical tolerance and warn if it does not hold.
-    if jnp.any(jnp.isfinite(upper) & jnp.isfinite(lower) & (upper < lower * 0.9)):
+    if xp.any(xp.isfinite(upper) & xp.isfinite(lower) & (upper < lower * 0.9)):
         warnings.warn(
             "jaxgsa.dgsm: some upper bounds are below lower bounds, suggesting "
             "insufficient samples or numerical issues",
             stacklevel=2,
             category=JaxgsaWarning,
         )
-    _warn_vacuous_upper_bounds(upper)
+    _warn_vacuous_upper_bounds(upper, xp)
 
-    confs: dict[str, Array | None] = dict.fromkeys(_INTERVAL_FIELDS)
-    ci: CIInfo | None = None
-    if n_bootstrap > 0:
+    draws: dict[str, Any] | None = None
+    if n_bootstrap > 0 and ctx.rust is not None:
+        *found, _ = over_resamples(ctx.rust, key, n_bootstrap, len(ctx.Y3), run)
+        draws = dict(zip(_INTERVAL_FIELDS, found, strict=True))
+    elif n_bootstrap > 0:
         assert key is not None  # checked before the point estimate ran
         n_rows = int(Y_3d.shape[0])
-        if use_autodiff and keep.all():
+        if streamed and keep.all():
             # No row was dropped, so the sweep above already did the work.
             assert moments.resample is not None
             sums = moments.resample
         else:
             counts = draw_counts(key, n_bootstrap, n_rows)
             batches: Iterator[tuple[Array, Array]]
-            if use_autodiff:
+            if streamed:
                 assert fn is not None
                 # ctx.X is X with the dropped rows already removed, so the
                 # resample draws from the same rows the point estimate averaged.
@@ -1019,42 +1070,32 @@ def analyze(
             y_scale=y_scale,
             zero_variance=zero_variance,
         )
-        point = {"nu": nu, "mu": mu, "upper_bound": upper, "lower_bound": lower}
-        for name in _INTERVAL_FIELDS:
-            lo, hi = _bootstrap_ci_endpoints(
-                point[name], draws[name], conf_level=conf_level, ci_method=ci_method
-            )
-            # Stack [lower, upper] into a leading axis of size 2. The squeeze
-            # addresses the (T, K) axes from the end, so that axis survives.
-            confs[name] = ctx.squeeze(jnp.stack((lo, hi)))
-        ci = CIInfo(
+
+    # Drop the singleton axes the preamble inserted. The leading axis of the
+    # draws survives, because the squeeze addresses (T, K) from the end.
+    points = {name: ctx.squeeze(value) for name, value in points.items()}
+    confs: dict[str, Array | None] = dict.fromkeys(_INTERVAL_FIELDS)
+    ci: CIInfo | None = None
+    if draws is not None:
+        draws = {name: ctx.squeeze(value) for name, value in draws.items()}
+        ends, ci = ctx.interval(
+            points,
+            draws,
             level=conf_level,
             method=ci_method,
             n_bootstrap=n_bootstrap,
-            replicates=(
-                {name: ctx.squeeze(draws[name]) for name in _INTERVAL_FIELDS}
-                if keep_replicates
-                else None
-            ),
+            keep_replicates=keep_replicates,
         )
-        report_dropped_draws(
-            _METHOD, {name: draws[name] for name in _INTERVAL_FIELDS}, n_bootstrap
-        )
-
-    # Drop the singleton axes the preamble inserted; variance has no trailing
-    # param axis, so it passes n_trailing=0.
-    mu = ctx.squeeze(mu)
-    nu = ctx.squeeze(nu)
-    upper = ctx.squeeze(upper)
-    lower = ctx.squeeze(lower)
-    variance = ctx.squeeze(variance, n_trailing=0)
+        confs = {name: ctx.to_device(value) for name, value in ends.items()}
+        ctx.report_dropped_draws(draws, n_bootstrap)
 
     result = DGSMResult(
-        nu=nu,
-        mu=mu,
-        upper_bound=upper,
-        lower_bound=lower,
-        variance=variance,
+        nu=ctx.to_device(points["nu"]),
+        mu=ctx.to_device(points["mu"]),
+        upper_bound=ctx.to_device(points["upper_bound"]),
+        lower_bound=ctx.to_device(points["lower_bound"]),
+        # variance has no trailing parameter axis.
+        variance=ctx.to_device(ctx.squeeze(variance, n_trailing=0)),
         problem=problem,
         invalid=invalid,
         nu_conf=confs["nu"],
@@ -1062,6 +1103,7 @@ def analyze(
         upper_bound_conf=confs["upper_bound"],
         lower_bound_conf=confs["lower_bound"],
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -1089,7 +1131,7 @@ def analyze(
                 batch_size,
             )
             batching = f"batch_size: {b} ({origin})"
-        elif n_bootstrap > 0:
+        elif n_bootstrap > 0 and engine == "jax":
             b = resolve_batch_size(
                 _jac_bytes_per_row(T * K, D, jnp.dtype(dfdx_arr.dtype).itemsize),
                 int(Y_3d.shape[0]),
@@ -1098,6 +1140,9 @@ def analyze(
             batching = f"batch_size: {b} ({origin})"
         else:
             batching = "batch_size: not used (pre-computed dfdx, no bootstrap)"
+        notes = [gradients, batching]
+        if engine != "jax":
+            notes = [f"engine: {engine}", *(notes if use_autodiff else notes[:1])]
         _verbose.analysis_summary(
             method="jaxgsa.dgsm.analyze",
             problem=problem,
@@ -1106,7 +1151,7 @@ def analyze(
             K=K,
             invalid=ctx.invalid,
             timings=[(label, elapsed)],
-            notes=[gradients, batching],
+            notes=notes,
             index_name="nu",
             values=result.nu,
             conf=result.nu_conf,

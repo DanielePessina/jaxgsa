@@ -19,6 +19,12 @@ def _model(x: np.ndarray) -> np.ndarray:
     return np.stack([first, x[:, 2] - x[:, 0]], axis=1)
 
 
+def _slopes(x: np.ndarray) -> np.ndarray:
+    one = np.ones(len(x))
+    first = [3 * np.cos(3 * x[:, 0]) + x[:, 2], 4 * x[:, 1], x[:, 0]]
+    return np.stack([np.stack(first, axis=1), np.stack([-one, 0 * one, one], axis=1)], axis=1)
+
+
 # Method, its options, then for each field the power of the output's unit it has.
 METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
     "sobol": ("sobol", BOOT, {"S1": 0, "ST": 0, "S2": 0, "S1_conf": 0, "variance": 2}),
@@ -29,7 +35,13 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
         {"mu": 0, "mu_star": 0, "sigma": 0, "mu_star_conf": 0},
     ),
     "efast": ("efast", {}, {"S1": 0, "ST": 0}),
+    "kucherenko": ("kucherenko", BOOT, {"S1": 0, "ST": 0, "ST_conf": 0, "variance": 2}),
     "borgonovo": ("borgonovo", BOOT, {"delta": 0, "S1": 0, "delta_conf": 0}),
+    "dgsm": (
+        "dgsm",
+        BOOT,
+        {"nu": 2, "mu": 1, "upper_bound": 0, "lower_bound": 0, "nu_conf": 2, "variance": 2},
+    ),
     "pce": (
         "pce",
         BOOT,
@@ -67,14 +79,19 @@ def test_very_large_outputs(compiled_engine, name, dtype, exponent):
     module = getattr(jaxgsa, method)
     factor = 2.0**exponent
     with jax.enable_x64(True):
-        if method in ("sobol", "morris", "efast"):
+        if method in ("sobol", "morris", "efast", "kucherenko"):
             design = module.sample(PROBLEM, 256, seed=0, verbose=False)
             data, Y = (design,), _model(np.asarray(design.samples))
         else:
             data, Y = (PROBLEM, jnp.asarray(X, dtype)), _model(X)
         ordinary, large = (
             module.analyze(
-                *data, jnp.asarray(Y * f, dtype), engine=compiled_engine, verbose=False, **options
+                *data,
+                jnp.asarray(Y * f, dtype),
+                engine=compiled_engine,
+                verbose=False,
+                **options,
+                **({"dfdx": jnp.asarray(_slopes(X) * f, dtype)} if method == "dgsm" else {}),
             )
             for f in (1.0, factor)
         )

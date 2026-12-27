@@ -606,8 +606,10 @@ def prepare(
             unit_stride=unit_stride,
             row_labels=row_labels,
             min_kept=min_kept,
+            source_names=source_names,
             warn_zero_variance=warn_zero_variance,
             zero_variance_outcome=zero_variance_outcome,
+            extra=extra or {},
         )
     extra_arrays = {name: to_device(a) for name, a in (extra or {}).items()}
 
@@ -738,8 +740,10 @@ def _prepare_on_host(
     unit_stride: int | None,
     row_labels: npt.NDArray[np.intp] | None,
     min_kept: int,
+    source_names: tuple[str, str],
     warn_zero_variance: bool,
     zero_variance_outcome: str,
+    extra: Mapping[str, Any],
 ) -> Context:
     """Run steps 3 to 6 of :func:`prepare` on NumPy arrays, with the scans in the engine.
 
@@ -760,8 +764,10 @@ def _prepare_on_host(
         unit_stride: Rows per unit.
         row_labels: For each row, the row the caller holds.
         min_kept: Fewest units the estimator can work with.
+        source_names: What to call ``X`` and ``Y`` in the non-finite report.
         warn_zero_variance: Whether to check for a constant output slice.
         zero_variance_outcome: Which consequence the warning reports.
+        extra: Further arrays on the sample axis, checked and compacted with ``Y``.
 
     Returns:
         The :class:`Context`, with NumPy arrays.
@@ -774,15 +780,16 @@ def _prepare_on_host(
     Y = _validate_output(Y, n_expected, problem, source, convert=host_array)
     if expand is not None:
         Y = expand(Y)
+    extra = {name: host_array(a) for name, a in extra.items()}
 
     columns: Columns | None = None
 
     def finite_rows(array: np.ndarray) -> npt.NDArray[np.bool_]:
         nonlocal columns
-        found = Columns.of(rust, array)
-        if array is Y:
-            columns = found
-        return found.ok
+        if array is not Y:
+            return host.finite_rows(array)
+        columns = Columns.of(rust, array)
+        return columns.ok
 
     keep, invalid = check_invalid(
         policy=policy,
@@ -791,10 +798,12 @@ def _prepare_on_host(
         n_units=int(Y.shape[0]) if n_units is None else n_units,
         Y=Y,
         X=X,
+        extras=extra.values(),
         unit_of_row=unit_of_row,
         unit_stride=unit_stride,
         row_labels=row_labels,
         min_kept=min_kept,
+        source_names=source_names,
         finite_rows=finite_rows,
     )
     kept = Y
@@ -803,6 +812,7 @@ def _prepare_on_host(
         kept, columns = Y[rows], None
         if unit is InvalidUnit.ROW:
             Y, X = kept, None if X is None else X[rows]
+            extra = {name: a[rows] for name, a in extra.items()}
 
     zero_mask = None
     if policy != "skip":
@@ -829,6 +839,7 @@ def _prepare_on_host(
         keep=keep,
         invalid=invalid,
         policy=policy,
+        extra=extra,
         zero_mask=zero_mask,
         rust=rust,
         columns=columns if Y is kept else None,

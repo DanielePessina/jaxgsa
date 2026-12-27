@@ -4,9 +4,11 @@ use crate::par;
 use crate::real::Real;
 
 /// Numbers per column, in the order of `out` in [`scan`].
-const ABOUT: usize = 6;
+const ABOUT: usize = 5;
 /// Rows added up before they join the total, so that long sums keep their digits.
 const RUN: usize = 256;
+/// Arrays with fewer columns are read column by column, as a loop over a few of them is slow.
+const NARROW: usize = 8;
 /// Values per task. The split depends on the data only.
 const SCAN: usize = 131072;
 /// Bytes of part results held at once. Parts run in batches, so the column data does not grow with
@@ -24,6 +26,13 @@ struct Extent<T> {
     bad: Vec<usize>,
 }
 
+#[inline(always)]
+fn add<T: Real>(v: T, low: &mut T, high: &mut T, sum: &mut T) {
+    *low = if v < *low { v } else { *low };
+    *high = if v > *high { v } else { *high };
+    *sum = *sum + v;
+}
+
 fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
     let mut e = Extent {
         low: crate::alloc::filled(m, T::INF),
@@ -34,36 +43,44 @@ fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
         bad: Vec::new(),
     };
     let mut run = crate::alloc::filled(m, T::ZERO);
-    let rows = y.len() / m;
-    for i in 0..rows {
-        let x = &y[i * m..(i + 1) * m];
-        for s in 0..m {
-            let v = x[s];
-            let size = v.abs();
-            if v < e.low[s] {
-                e.low[s] = v;
-            }
-            if v > e.high[s] {
-                e.high[s] = v;
-            }
-            if size > e.most[s] && size < T::INF {
-                e.most[s] = size;
-            }
-            run[s] = run[s] + v;
-        }
-        // A row with a NaN or an infinite value is not finite.
-        if !x.iter().all(|v| v.is_finite()) {
-            e.bad.push(first + i);
+    for y in y.chunks(RUN * m) {
+        run.fill(T::ZERO);
+        if m < NARROW {
             for s in 0..m {
-                if x[s].is_nan() {
-                    e.nans[s] = e.nans[s] + T::ONE;
+                let (mut low, mut high, mut sum) = (e.low[s], e.high[s], T::ZERO);
+                for &v in y[s..].iter().step_by(m) {
+                    add(v, &mut low, &mut high, &mut sum);
+                }
+                (e.low[s], e.high[s], run[s]) = (low, high, sum);
+            }
+        } else {
+            for x in y.chunks_exact(m) {
+                let range = e.low.iter_mut().zip(&mut e.high);
+                for ((&v, (low, high)), run) in x.iter().zip(range).zip(&mut run) {
+                    add(v, low, high, run);
                 }
             }
         }
-        if (i + 1) % RUN == 0 || i + 1 == rows {
-            for s in 0..m {
-                e.sum[s] = e.sum[s] + run[s];
-                run[s] = T::ZERO;
+        for (sum, run) in e.sum.iter_mut().zip(&run) {
+            *sum = *sum + *run;
+        }
+    }
+    // Values with a finite sum are finite.
+    if e.sum.iter().all(|sum| sum.is_finite()) {
+        for (most, (low, high)) in e.most.iter_mut().zip(e.low.iter().zip(&e.high)) {
+            *most = low.abs().max_num(high.abs());
+        }
+        return e;
+    }
+    for (i, x) in y.chunks_exact(m).enumerate() {
+        if !x.iter().all(|v| v.is_finite()) {
+            e.bad.push(first + i);
+        }
+        for ((v, most), nans) in x.iter().zip(&mut e.most).zip(&mut e.nans) {
+            if v.is_nan() {
+                *nans = *nans + T::ONE;
+            } else if v.is_finite() {
+                *most = most.max_num(v.abs());
             }
         }
     }
@@ -74,58 +91,40 @@ fn extent_of<T: Real>(y: &[T], m: usize, first: usize) -> Extent<T> {
 fn spread_of<T: Real>(y: &[T], m: usize, mean: &[T]) -> Vec<T> {
     let mut sum = crate::alloc::filled(2 * m, T::ZERO);
     let mut run = crate::alloc::filled(2 * m, T::ZERO);
-    let rows = y.len() / m;
-    for i in 0..rows {
-        let x = &y[i * m..(i + 1) * m];
-        for s in 0..m {
-            let e = x[s] - mean[s];
-            run[s] = run[s] + e;
-            run[m + s] = run[m + s] + e * e;
-        }
-        if (i + 1) % RUN == 0 || i + 1 == rows {
-            for s in 0..2 * m {
-                sum[s] = sum[s] + run[s];
-                run[s] = T::ZERO;
+    for y in y.chunks(RUN * m) {
+        run.fill(T::ZERO);
+        let (shifts, squares) = run.split_at_mut(m);
+        for x in y.chunks_exact(m) {
+            let sums = shifts.iter_mut().zip(&mut *squares);
+            for ((&v, &mean), (shift, square)) in x.iter().zip(mean).zip(sums) {
+                let e = v - mean;
+                *shift = *shift + e;
+                *square = *square + e * e;
             }
+        }
+        for (sum, run) in sum.iter_mut().zip(&run) {
+            *sum = *sum + *run;
         }
     }
     sum
 }
 
-/// Joins the next `parts`, in row order, to the totals in `mean`, `ok` and `out`.
-fn add_extents<T: Real>(
-    parts: &[Extent<T>],
-    n: T,
-    mean: &mut [T],
-    ok: &mut [u8],
-    out: &mut [[T; ABOUT]],
-) {
-    for (s, about) in out.iter_mut().enumerate() {
-        for part in parts {
-            about[0] = about[0].min_num(part.low[s]);
-            about[1] = about[1].max_num(part.high[s]);
-            about[4] = about[4] + part.nans[s];
-            about[5] = about[5].max_num(part.most[s]);
-            mean[s] = mean[s] + part.sum[s] / n;
-        }
-    }
-    for &i in parts.iter().flat_map(|part| &part.bad) {
-        ok[i] = 0;
-    }
+/// The parts of the rows of `y`, `(n, m)`, in batches: the first row of each.
+fn batches(n: usize, m: usize) -> impl Iterator<Item = Vec<usize>> {
+    let per = (SCAN / m).max(1);
+    let batch = (HELD / (5 * m * size_of::<f64>())).max(LEAST);
+    (0..n)
+        .step_by(per * batch)
+        .map(move |at| (at..n).step_by(per).take(batch).collect())
 }
 
-/// Joins the next `parts`, in row order: the mean square to place 2 of `out`, the shift to place 3.
-fn add_spreads<T: Real>(parts: &[Vec<T>], n: T, out: &mut [[T; ABOUT]]) {
-    let m = out.len();
-    for (s, about) in out.iter_mut().enumerate() {
-        for part in parts {
-            about[2] = about[2] + part[m + s] / n;
-            about[3] = about[3] + part[s] / n;
-        }
-    }
+/// The rows of the part that starts at row `at`.
+fn part<T>(y: &[T], m: usize, at: usize) -> &[T] {
+    &y[at * m..][..(SCAN / m).max(1).min(y.len() / m - at) * m]
 }
 
-/// Marks the finite rows of `y`, `(n, m)`, in `ok` and describes each column in `out`, `(m, 6)`.
+/// Marks the finite rows of `y`, `(n, m)`, in `ok`. `out`, `(m, 5)`, receives for each column the
+/// lowest and the highest value, the mean, the number of NaN and the largest finite size.
 pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
     if n == 0 || y.is_empty() || !y.len().is_multiple_of(n) || ok.len() != n {
         return 1;
@@ -134,33 +133,47 @@ pub fn scan<T: Real>(y: &[T], n: usize, ok: &mut [u8], out: &mut [T]) -> i32 {
     if out.len() != ABOUT * m {
         return 1;
     }
-    let per = (SCAN / m).max(1);
-    let mut starts = Vec::new();
-    let mut at = 0;
-    while at < n {
-        starts.push(at);
-        at += per;
-    }
-    let part_bytes = 5 * m * size_of::<T>();
-    let batch = (HELD / part_bytes).max(LEAST);
-    let rows_of = |a: usize| &y[a * m..(a + per).min(n) * m];
-    let n_t = T::usz(n);
-
     ok.fill(1);
     let out = out.as_chunks_mut::<ABOUT>().0;
-    out.fill([T::INF, T::NEG_INF, T::ZERO, T::ZERO, T::ZERO, T::ZERO]);
-    let mut mean = crate::alloc::filled(m, T::ZERO);
-    for some in starts.chunks(batch) {
-        let parts = par::map(some, |&a| extent_of(rows_of(a), m, a));
-        add_extents(&parts, n_t, &mut mean, ok, out);
+    out.fill([T::INF, T::NEG_INF, T::ZERO, T::ZERO, T::ZERO]);
+    for starts in batches(n, m) {
+        let parts = par::map(&starts, |&at| extent_of(part(y, m, at), m, at));
+        for part in &parts {
+            for (s, about) in out.iter_mut().enumerate() {
+                about[0] = about[0].min_num(part.low[s]);
+                about[1] = about[1].max_num(part.high[s]);
+                about[2] = about[2] + part.sum[s] / T::usz(n);
+                about[3] = about[3] + part.nans[s];
+                about[4] = about[4].max_num(part.most[s]);
+            }
+        }
+        for &i in parts.iter().flat_map(|part| &part.bad) {
+            ok[i] = 0;
+        }
     }
-    for some in starts.chunks(batch) {
-        let parts = par::map(some, |&a| spread_of(rows_of(a), m, &mean));
-        add_spreads(&parts, n_t, out);
+    0
+}
+
+/// `out`, `(m, 2)`, receives for each column of `y`, `(n, m)`, the variance about `mean`, its mean
+/// as `scan` rounded it, and the variance.
+pub fn spread<T: Real>(y: &[T], n: usize, mean: &[T], out: &mut [T]) -> i32 {
+    let m = mean.len();
+    if n == 0 || m == 0 || y.len() != n * m || out.len() != 2 * m {
+        return 1;
+    }
+    let out = out.as_chunks_mut::<2>().0;
+    out.fill([T::ZERO; 2]);
+    for starts in batches(n, m) {
+        let parts = par::map(&starts, |&at| spread_of(part(y, m, at), m, mean));
+        for part in &parts {
+            for (s, about) in out.iter_mut().enumerate() {
+                about[0] = about[0] + part[m + s] / T::usz(n);
+                about[1] = about[1] + part[s] / T::usz(n);
+            }
+        }
     }
     for about in out {
-        let shift = about[3];
-        about[3] = about[2] - shift * shift;
+        about[1] = about[0] - about[1] * about[1];
     }
     0
 }

@@ -1,4 +1,4 @@
-/** Two parts, one engine at a time. The colours of the page follow the choice. */
+/** Two parts, one engine at a time. The accents of the page follow the choice. */
 
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
