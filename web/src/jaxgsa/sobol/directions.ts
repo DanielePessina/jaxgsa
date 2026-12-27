@@ -26,7 +26,7 @@ export const SOBOL_MAX_DIM = 40;
 export const SOBOL_BITS = 32;
 
 /** Raw published rows for dims 2..40: [d, s, a, m1, ..., ms]. */
-export const JOE_KUO_ROWS: ReadonlyArray<readonly number[]> = [
+const JOE_KUO_ROWS: ReadonlyArray<readonly number[]> = [
   // dim 2: s=1, a=0, m=1
   [2, 1, 0, 1],
   // dim 3: s=2, a=1, m=1 3
@@ -108,7 +108,7 @@ export const JOE_KUO_ROWS: ReadonlyArray<readonly number[]> = [
 ];
 
 /** Bratley-Fox / scipy-identical recurrence. Returns v[d] for Sobol' dim `dim`. */
-export function buildDirectionNumbers(dim: number): Uint32Array {
+function buildDirectionNumbers(dim: number): Uint32Array {
   const v = new Uint32Array(SOBOL_BITS);
 
   if (dim < 1 || dim > SOBOL_MAX_DIM) {

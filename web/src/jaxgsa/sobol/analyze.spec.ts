@@ -3,7 +3,8 @@ import { defaultDevice, init } from "@jax-js/jax";
 import { loadSobolGolden } from "../../goldens";
 import { analyzeSobol } from "./analyze";
 import { bootstrapSobol } from "./bootstrap";
-import { sample, type ProblemSpec } from "./sample";
+import type { ProblemSpec } from "../sampling";
+import { sample } from "./sample";
 
 // ---------------------------------------------------------------------------
 // Helpers

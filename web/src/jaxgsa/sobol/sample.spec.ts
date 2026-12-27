@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ProblemSpec } from "./sample";
-import { buildExpandedSamples, sample, saltelliStep, transformValue } from "./sample";
+import { transformValue, type ProblemSpec } from "../sampling";
+import { buildExpandedSamples, sample, saltelliStep } from "./sample";
 import { sobolSequence } from "./sampler";
 
 // ---------------------------------------------------------------------------
