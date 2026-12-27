@@ -172,6 +172,7 @@ export default defineConfig({
             { text: 'Screen first, then quantify', link: '/examples/advanced-workflow' },
             { text: 'Method comparison', link: '/examples/method-comparison' },
             { text: 'Bootstrap intervals', link: '/examples/bootstrap' },
+            { text: 'Compiled engine (Rust)', link: '/examples/rust-engine' },
             { text: 'Fit input ranges', link: '/examples/inverse-sobol-bounds' },
             { text: 'Population PK (NLME)', link: '/examples/nlme' },
             { text: 'Save and reload', link: '/examples/save-load' },

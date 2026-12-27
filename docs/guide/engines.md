@@ -44,6 +44,9 @@ result = jaxgsa.borgonovo.analyze(
 )
 ```
 
+The [Rust example](/examples/rust-engine) runs one analysis on both engines and
+compares the time and the numbers.
+
 `engine="jax"` is the default. If this installation has no compiled engine, or
 the engine does not load on this computer, `engine="rust"` raises an
 `ImportError` that says so. It never changes to JAX by itself. `import jaxgsa`
