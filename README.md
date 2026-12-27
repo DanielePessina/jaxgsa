@@ -95,8 +95,8 @@ describes what each method measures and what it assumes. The
 [API reference](https://danielepessina.github.io/jaxgsa/api/) gives signatures
 and result fields.
 
-`dgsm` also needs the derivatives of the model. It computes them if the model
-is written in JAX. Otherwise you pass them as an array.
+`dgsm` also needs the derivatives of the model. It is the only method that can
+call your model: it computes the derivatives if the model is written in JAX. Otherwise you pass them as an array.
 
 The Rust engine comes with jaxgsa on macOS (Apple silicon), Linux (x86-64 and
 arm64) and Windows (x86-64). It is experimental: its keyword can still change.

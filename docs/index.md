@@ -61,8 +61,8 @@ jaxgsa needs Python 3.12 or newer.
 [Concepts](/guide/concepts) explains what the numbers mean.
 
 You do not need to know JAX, the numerical library that jaxgsa uses. One method,
-[DGSM](/api/dgsm), needs derivatives of the model. It takes them from a model
-written in JAX, or from an array that you supply.
+[DGSM](/api/dgsm), needs derivatives of the model. It calls a model written in
+JAX to get them, or takes them from an array that you supply.
 
 ## Use with a coding agent
 
