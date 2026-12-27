@@ -11,7 +11,7 @@ unaffordable against an expensive model but cheap against a kernel expansion.
 **This module has no pure core.** Stage two is a host NumPy/SciPy quasi-Monte
 -Carlo loop end to end, so there is no ``indices()`` here that returns bare
 arrays and survives ``jit``, ``vmap`` and ``jacrev``. That is a declared
-exemption (see ``jaxgsa._core.registry.MethodRecord.pure_core``), not a gap:
+exemption (see ``jaxgsa._core.registry.MethodSpec.pure_core``), not a gap:
 no traceable core exists to export.
 
 References:
@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import functools
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from functools import partial
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import jax
@@ -33,36 +35,38 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.bootstrap import interval
 from jaxgsa._core.dependence import Draws, draws_for
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
     at_least,
     bootstrap_checks,
+    engine_checks,
     positive_int,
     prepare,
     require,
 )
 from jaxgsa._core.fit_quality import check_degenerate_inputs
+from jaxgsa._core.host import Columns, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
-from jaxgsa._core.precision import x64_enabled
+from jaxgsa._core.precision import is_traced, x64_enabled
 from jaxgsa._core.result import CIInfo
 from jaxgsa._core.sampling import _next_power_of_2
 from jaxgsa._core.surrogate import _PredictPlan
-from jaxgsa._core.transforms import cdf_to_unit_interval
-from jaxgsa._core.validation import _zero_variance_mask, as_key
+from jaxgsa._core.transforms import cdf_to_unit_interval, host_unit_interval
+from jaxgsa._core.validation import _zero_variance_mask, to_device
 from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.problem import Problem
+from jaxgsa.vkoga import _compiled
 from jaxgsa.vkoga._engine import (
     GreedyUpdate,
     _content_digest,
@@ -73,27 +77,6 @@ from jaxgsa.vkoga._engine import (
 )
 from jaxgsa.vkoga._indices import estimate_correlated_indices, queue_rows
 from jaxgsa.vkoga._result import VKOGAResult
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "gamma",
-    "ridge",
-    "max_centers",
-    "greedy_update",
-    "n_folds",
-    "n_outer",
-    "n_inner",
-    "n_variance",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "batch_size",
-    "on_invalid",
-    "keep_replicates",
-)
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
 # output mean it freezes as closure constants (see
@@ -168,6 +151,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> VKOGAResult | IrregularResult:
     """Correlated variance-based sensitivity indices via a VKOGA surrogate.
 
@@ -264,7 +248,9 @@ def analyze(
             sensible default. Write ``jax.random.key(0)`` if you only want
             reproducibility. A key rather than an integer seed because a key
             can be split, so repeated or nested analyses draw independent
-            streams instead of silently correlated ones.
+            streams instead of silently correlated ones. Each engine makes its
+            own bootstrap resamples from the key, so the intervals of the two
+            engines agree only to within their Monte-Carlo error.
         batch_size: Sample rows per device call, at least 1. It bounds every
             row-wise step of the method: the surrogate evaluations behind
             :meth:`VKOGAResult.predict` and the nested conditional draws the
@@ -282,48 +268,63 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``S_TC``. Pass ``False`` for a silent run.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX kernels. ``"rust"`` runs the cross-validation, the fit and the
+            surrogate evaluations in compiled CPU kernels. They work in
+            float64 for float32 data too, and so does
+            ``result.predict``, which returns float32. Inside ``jax.jit`` or
+            ``jax.grad``, ``result.predict`` runs in float32. With a small
+            ``gamma``, given or chosen by cross-validation, it can then be much
+            worse than ``rmse`` says: in one test at ``gamma=0.05`` its error
+            was 16.4 inside ``jax.jit`` and 2.6 outside. Float64 data avoids
+            this. The Rust engine does not take ``batch_size`` or
+            ``greedy_update="incremental"``. With an integer ``key`` below
+            ``2**32``, the point estimates of both engines agree to within
+            rounding while the kernel matrix is well conditioned. For float64
+            data with the default ``gamma``, the largest difference measured
+            was 1e-10. For a small ``gamma``, rounding decides the last centres
+            in either engine. The indices then differ more: by 1e-4 at
+            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
+            rows. For float32 data they can differ much more, because the JAX
+            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
+            0.384 with Rust at ``gamma=0.2``.
+
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
         ``S_IU`` shaped ``(D,)``, ``(K, D)``, or ``(T, K, D)`` to mirror ``Y``.
 
     Raises:
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``X``/``Y`` violate the output contract, if the problem
             has fewer than two parameters or any categorical parameter, if
             the custom sampler returns rows outside a declared bounded
             support, if ``gamma`` or
             ``ridge`` is not finite and positive, or if a size argument is out
             of range, if ``key`` is ``None``, if ``on_invalid`` is not one of
-            the three policies, or
+            the four policies, or
             if ``on_invalid="raise"`` (the default) and ``X`` or ``Y`` holds a
             non-finite value, or if an input column of ``X`` is constant,
             equal to another column, or a linear combination of the columns
             before it to within rounding error. Duplicate rows are allowed.
         RuntimeError: If every cross-validation score is non-finite. Non-finite
-            training data no longer reaches this check; it is now a genuine
-            solver failure.
+            training data never reaches this check, so it is a genuine solver
+            failure.
 
     Warns:
         JaxgsaWarning: In any of four cases. An output slice has zero variance.
-            The surrogate is fitted in single precision (float32 inputs, or
+            The JAX surrogate is fitted in single precision (float32 inputs, or
             JAX without x64), where the greedy centre selection stops early
-            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The cross-validated
+            for small ``gamma`` (see :mod:`jaxgsa.vkoga`). The Rust
+            engine always fits in float64 and does not warn. The cross-validated
             surrogate error is a large fraction of the output standard
             deviation, which makes every index untrustworthy. ``S_U`` had to be
             clipped to ``S_TU`` by a wide margin, which says the additive
             component functions cannot represent the model's interactions.
     """
-    key = as_key(key, "vkoga")
+    key = resolve_key(key, "vkoga", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.vkoga import _SPEC
@@ -340,9 +341,14 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
+            *engine_checks(engine),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
+            ),
+            require(
+                engine == "jax" or (greedy_update == "exact" and batch_size is None),
+                f"engine={engine!r} does not support batch_size or greedy_update='incremental'",
             ),
             require(
                 n_folds >= 2,
@@ -371,20 +377,23 @@ def analyze(
             ),
         ),
         min_kept=n_folds,
+        engine=engine,
     )
     # The index estimate needs a key even with no bootstrap. This check runs
     # after the preamble, so with n_bootstrap=0 a problem this method refuses
     # outright (categorical parameters) still reports that, not a missing key.
     if key is None:
         raise ValueError("key is required for the Monte-Carlo index estimate")
-    seed = _seed_from_key(key)
+    # The seed of a compiled engine is an integer already.
+    seed = key if isinstance(key, int) else _seed_from_key(key)
+    xp, rust = ctx.xp, ctx.rust
     assert ctx.X is not None  # a given-data method always passes X to prepare()
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
     # A constant, duplicated or linearly dependent input column is off the
     # manifold the surrogate is asked to extrapolate to, so its indices come
     # out wrong with no error. Skipped when non-finite rows were let through
     # (`on_invalid="propagate"`): the check reads the inputs and needs them finite.
-    if bool(jnp.all(jnp.isfinite(X))):
+    if bool(xp.all(xp.isfinite(X))):
         check_degenerate_inputs(_METHOD_ALIAS.get() or "jaxgsa.vkoga", X, problem.names)
     # The clock starts before the hyperparameter search and the greedy fit:
     # for this method the fit is the expensive work, not just the indices.
@@ -404,22 +413,49 @@ def analyze(
     # One fit dtype for the inputs and the outputs. Mixed float32/float64
     # inputs would otherwise meet in the greedy loop's carry and fail there.
     fit_dtype = jnp.result_type(X.dtype, Y_canonical.dtype)
+    if not jnp.issubdtype(fit_dtype, jnp.floating):
+        fit_dtype = jnp.result_type(float)
     Y_flat = Y_canonical.reshape(Y_canonical.shape[0], n_time * n_out).astype(fit_dtype)
+
+    # The squares of very large outputs overflow. Such an output is fitted at
+    # another scale, and the fields with its unit are scaled back at the end.
+    columns: Columns | None = None
+    if rust is None:
+        y_scale = np.asarray(_moments.overflow_scale(Y_flat))  # (S,)
+    else:
+        columns = ctx.columns
+        if columns is None or Y_canonical.dtype != fit_dtype:
+            columns = Columns.of(rust, Y_flat)
+        y_scale = columns.overflow_scale()
+    scaled = bool((y_scale != 1).any())
+    if scaled:
+        Y_flat = Y_flat * y_scale
+        if rust is not None:
+            columns = Columns.of(rust, Y_flat)
 
     # The RBF kernel is isotropic, so every column must share a scale; the
     # marginal CDF map is the same transform HDMR uses for its basis.
-    U = cdf_to_unit_interval(X, problem).astype(fit_dtype)
-    _warn_single_precision(fit_dtype)
+    if rust is None:
+        U = cdf_to_unit_interval(X, problem)
+    else:
+        U = host_unit_interval(X, problem.input_specs)
+    U = U.astype(fit_dtype)
+    if rust is None:
+        _warn_single_precision(fit_dtype)
     # The input draws are built once and shared by the point estimate and every
     # bootstrap replicate. The dependence comes from the problem alone, so the
     # result's ``dependence`` always equals ``problem.dependence``.
-    input_draws = draws_for(problem)
+    if rust is not None and problem.dependence == "custom":
+        input_draws = _compiled.HostCustomDraws(problem)
+    else:
+        input_draws = draws_for(problem)
 
     # VKOGA carries no constant term, so a non-zero output mean would have to
     # be reconstructed by the kernel expansion itself. Centring removes that
     # burden and measurably improves the fit.
-    y_mean = Y_flat.mean(axis=0)
-    Y_centered = Y_flat - y_mean
+    y_mean = _output_mean(Y_flat)
+    with np.errstate(invalid="ignore"):  # inf - inf, in a slice that is not fitted
+        Y_centered = Y_flat - y_mean
 
     # Non-finite data reaches this point only under on_invalid="propagate"
     # or "skip". All slices share one fit, so a NaN in one slice would poison
@@ -427,13 +463,18 @@ def analyze(
     # NaN, which is what those policies promise: the NaN flows into the
     # indices of the slice it is in. A non-finite input row touches every
     # slice.
-    fit_slices = np.asarray(jnp.all(jnp.isfinite(Y_flat), axis=0)) & bool(jnp.all(jnp.isfinite(U)))
+    finite_inputs = bool(xp.all(xp.isfinite(U)))
+    if columns is None:
+        fit_slices = np.asarray(jnp.all(jnp.isfinite(Y_flat), axis=0))
+    else:
+        fit_slices = np.isfinite(columns.low) & np.isfinite(columns.high)
+    fit_slices = fit_slices & finite_inputs
     # "skip" promises silence, so the slices are only masked there.
     if not fit_slices.all() and on_invalid != "skip":
         _warn_nonfinite_slices(
             fit_slices,
             on_invalid,
-            inputs=not bool(jnp.all(jnp.isfinite(U))),
+            inputs=not finite_inputs,
             stacklevel=_user_stacklevel(),
         )
     if not fit_slices.any():
@@ -446,7 +487,7 @@ def analyze(
             gamma=gamma,
             ridge=ridge,
             invalid=invalid,
-            y_mean=y_mean,
+            y_mean=y_mean / y_scale,
         )
     fit_cols = np.flatnonzero(fit_slices)
     n_slices = int(fit_slices.shape[0])
@@ -473,13 +514,17 @@ def analyze(
         greedy_update=greedy_update,
         n_folds=n_folds,
         seed=seed,
+        rust=rust,
     )
     _warn_poor_surrogate(cv_rmse, Y_centered[:, fit_cols])
     # A constant training slice has no variance to decompose. Its surrogate
     # variance is round-off (1.9e-34 for a constant 0.1 in float64), which
     # divided out would give indices near 1. Use the zero-variance warning's
     # own test, so the indices are NaN as that warning promises.
-    constant = np.asarray(_zero_variance_mask(Y_flat))
+    if columns is None:
+        constant = np.asarray(_zero_variance_mask(Y_flat))
+    else:
+        constant = columns.zero_variance()
     state, indices = _fit_and_estimate(
         U,
         Y_flat[:, fit_cols],
@@ -496,16 +541,24 @@ def analyze(
         entropy=seed,
         batch_size=batch_size,
         param_names=problem.names,
+        rust=rust,
     )
 
     _warn_nonfinite_coefficients(state.coefficients, stacklevel=_user_stacklevel())
+    exact_coefficients = None
+    if rust is not None:
+        # The kernel fits in float64. ``result.predict`` needs these digits at a small gamma.
+        if fit_dtype != jnp.float64:
+            exact_coefficients = _expand(state.coefficients, -1) / y_scale
+        with np.errstate(over="ignore"):  # a value that does not fit is infinite
+            state = state._replace(coefficients=state.coefficients.astype(fit_dtype))
     if cv_rmse is not None:
         cv_rmse = _expand(cv_rmse, -1)
     if not fit_slices.all():
         # The skipped slices predict NaN, like their indices.
         state = state._replace(
-            coefficients=jnp.asarray(_expand(state.coefficients, -1)),
-            rmse=jnp.asarray(_expand(state.rmse, -1)),
+            coefficients=xp.asarray(_expand(state.coefficients, -1)),
+            rmse=xp.asarray(_expand(state.rmse, -1)),
         )
         indices = indices._replace(
             **{name: _expand(getattr(indices, name), -2) for name in _INTERVAL_FIELDS},
@@ -529,12 +582,12 @@ def analyze(
 
     def _shape_index(flat: np.ndarray) -> Array:
         """Reshape an ``(..., S, D)`` index block to the output contract."""
-        arr = jnp.asarray(flat.reshape(*flat.shape[:-2], n_time, n_out, D), dtype=work_dtype)
+        arr = xp.asarray(flat.reshape(*flat.shape[:-2], n_time, n_out, D), dtype=work_dtype)
         return ctx.squeeze(arr, n_trailing=1)
 
     def _shape_slice(flat: np.ndarray) -> Array:
         """Reshape an ``(S,)`` per-slice diagnostic to the output contract."""
-        arr = jnp.asarray(flat.reshape(n_time, n_out), dtype=work_dtype)
+        arr = xp.asarray(flat.reshape(n_time, n_out), dtype=work_dtype)
         return ctx.squeeze(arr, n_trailing=0)
 
     confs: dict[str, Array | None] = dict.fromkeys(_INTERVAL_FIELDS)
@@ -557,6 +610,7 @@ def analyze(
             batch_size=batch_size,
             stacklevel=_user_stacklevel(),
             nan_by_design=constant[fit_cols],
+            rust=rust,
         )
         # _shape_index already squeezes to the caller's own rank; interval()
         # reads a shape only to broadcast [lower, upper], so it works the
@@ -566,7 +620,7 @@ def analyze(
             name: _shape_index(np.where(constant[:, None], np.nan, _expand(replicates[name], -2)))
             for name in _INTERVAL_FIELDS
         }
-        interval_confs, ci = interval(
+        interval_confs, ci = ctx.interval(
             points,
             draws,
             level=conf_level,
@@ -574,38 +628,50 @@ def analyze(
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
         )
-        confs.update(interval_confs)
+        confs.update({name: to_device(conf) for name, conf in interval_confs.items()})
 
     # 1 - in-sample MSE / output variance, from the training rows.
     with np.errstate(divide="ignore", invalid="ignore"):
         explained = 1.0 - np.asarray(state.rmse) ** 2 / np.asarray(Y_flat).var(axis=0)
     # A constant slice has no variance to explain; float32 var is ~1e-16, not 0.
     explained = np.where(constant, np.nan, explained)
-    output_shape = ctx.squeeze(jnp.zeros((n_time, n_out)), n_trailing=0).shape
+    variance = indices.variance
+    if scaled:
+        # A value that does not fit the dtype becomes infinite.
+        with np.errstate(over="ignore"):
+            variance = (variance / y_scale / y_scale).astype(work_dtype)
+            cv_rmse = None if cv_rmse is None else cv_rmse / y_scale
+            y_mean = y_mean / y_scale
+            state = state._replace(
+                coefficients=state.coefficients / y_scale, rmse=state.rmse / y_scale
+            )
+    output_shape = ctx.squeeze(xp.zeros((n_time, n_out)), n_trailing=0).shape
     result = VKOGAResult(
-        S_TC=_shape_index(indices.S_TC),
-        S_TU=_shape_index(indices.S_TU),
-        S_U=_shape_index(indices.S_U),
-        S_C=_shape_index(indices.S_C),
-        S_IU=_shape_index(indices.S_IU),
+        S_TC=to_device(_shape_index(indices.S_TC)),
+        S_TU=to_device(_shape_index(indices.S_TU)),
+        S_U=to_device(_shape_index(indices.S_U)),
+        S_C=to_device(_shape_index(indices.S_C)),
+        S_IU=to_device(_shape_index(indices.S_IU)),
         problem=problem,
-        variance=_shape_slice(indices.variance),
+        variance=to_device(_shape_slice(variance)),
         n_centers=int(state.n_centers),
         gamma=float(gamma_value),
         ridge=float(ridge_value),
         invalid=invalid,
-        rmse=_shape_slice(np.asarray(state.rmse)),
-        cv_rmse=None if cv_rmse is None else _shape_slice(cv_rmse),
-        explained_variance=_shape_slice(explained),
-        _fit=state,
-        _y_mean=y_mean,
+        rmse=to_device(_shape_slice(np.asarray(state.rmse))),
+        cv_rmse=None if cv_rmse is None else to_device(_shape_slice(cv_rmse)),
+        explained_variance=to_device(_shape_slice(explained)),
+        _fit=jax.tree.map(to_device, state),
+        _y_mean=to_device(y_mean),
         _output_shape=output_shape,
+        _exact_coefficients=exact_coefficients,
         S_TC_conf=confs["S_TC"],
         S_TU_conf=confs["S_TU"],
         S_U_conf=confs["S_U"],
         S_C_conf=confs["S_C"],
         S_IU_conf=confs["S_IU"],
         ci=ci,
+        engine=engine,
     )
 
     if verbose:
@@ -614,9 +680,11 @@ def analyze(
         elapsed = _verbose.stop(t0, result.S_TC)
         # The rows per surrogate call the index estimators queued, the
         # same resolver they ran.
-        rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-        origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-        batching = f"batch_size: {rows} ({origin})"
+        if engine != "jax":
+            batching = f"engine: {engine}"
+        else:
+            rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
+            batching = _verbose.width_note("batch_size", rows, batch_size)
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,
@@ -640,8 +708,8 @@ def analyze(
 
 
 def _fit_and_estimate(
-    U: Array,
-    Y_flat: Array,
+    U: Any,
+    Y_flat: Any,
     *,
     zero_variance: np.ndarray,
     gamma: float,
@@ -656,6 +724,7 @@ def _fit_and_estimate(
     entropy: int,
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
+    rust: ModuleType | None = None,
 ):
     """Fit one surrogate to one training set and read the indices off it.
 
@@ -683,6 +752,7 @@ def _fit_and_estimate(
         batch_size: Sample rows per device call, or ``None`` for the budget.
         param_names: Parameter names for the clip warning, or ``None`` on a
             bootstrap replicate, where the warning is suppressed anyway.
+        rust: The compiled engine that fits and evaluates the surrogate, or ``None`` for JAX.
 
     Returns:
         ``(state, indices)``: the fitted surrogate, sliced down to the centres
@@ -692,42 +762,49 @@ def _fit_and_estimate(
     # VKOGA carries no constant term, so a non-zero output mean would have to
     # be reconstructed by the kernel expansion itself. Centring removes that
     # burden and measurably improves the fit.
-    y_mean = Y_flat.mean(axis=0)
-    state = _fit_vkoga(
-        U,
-        Y_flat - y_mean,
-        gamma=gamma,
-        max_centers=max_centers,
-        greedy_update=greedy_update,
-        ridge=ridge,
-    )
-    # The fitted state is padded to the static max_centers size (rows past
-    # n_centers hold zero coefficients). Slice it down so predict and the
-    # index estimators pay only for about the centres the greedy selected.
-    # The width is rounded up to a multiple of _CENTER_BUCKET: the
-    # evaluators compile per width, and the greedy's stopping count varies
-    # from fit to fit (often in float32), so an exact slice would compile
-    # anew for every dataset and bootstrap replicate. The slice runs on the
-    # host for the same reason: an eager device slice compiles per width.
-    # The width is at least one bucket. When the centred output is exactly 0
-    # (a constant 0.0 or 1.0), the greedy selects no centre, and a width of 0
-    # breaks the reshape in _eval_group_means. The extra rows hold zero
-    # coefficients, so the surrogate is then exactly y_mean.
-    width = min(
-        int(state.centers.shape[0]),
-        max(1, -(-int(state.n_centers) // _CENTER_BUCKET)) * _CENTER_BUCKET,
-    )
-    state = state._replace(
-        centers=jnp.asarray(np.asarray(state.centers)[:width]),
-        coefficients=jnp.asarray(np.asarray(state.coefficients)[:width]),
-    )
+    y_mean = _output_mean(Y_flat)
+    if rust is not None:
+        state, predict, group_mean = _compiled.fit(
+            rust, U, Y_flat - y_mean, y_mean, gamma=gamma, ridge=ridge, max_centers=max_centers
+        )
+    else:
+        state = _fit_vkoga(
+            U,
+            Y_flat - y_mean,
+            gamma=gamma,
+            max_centers=max_centers,
+            greedy_update=greedy_update,
+            ridge=ridge,
+        )
+        # The fitted state is padded to the static max_centers size (rows past
+        # n_centers hold zero coefficients). Slice it down so predict and the
+        # index estimators pay only for about the centres the greedy selected.
+        # The width is rounded up to a multiple of _CENTER_BUCKET: the
+        # evaluators compile per width, and the greedy's stopping count varies
+        # from fit to fit (often in float32), so an exact slice would compile
+        # anew for every dataset and bootstrap replicate. The slice runs on the
+        # host for the same reason: an eager device slice compiles per width.
+        # The width is at least one bucket. When the centred output is exactly 0
+        # (a constant 0.0 or 1.0), the greedy selects no centre, and a width of 0
+        # breaks the reshape in _eval_group_means. The extra rows hold zero
+        # coefficients, so the surrogate is then exactly y_mean.
+        width = min(
+            int(state.centers.shape[0]),
+            max(1, -(-int(state.n_centers) // _CENTER_BUCKET)) * _CENTER_BUCKET,
+        )
+        state = state._replace(
+            centers=jnp.asarray(np.asarray(state.centers)[:width]),
+            coefficients=jnp.asarray(np.asarray(state.coefficients)[:width]),
+        )
+        predict = _make_unit_predictor(state, y_mean, batch_size)
+        group_mean = _make_group_mean(state, y_mean, batch_size)
     indices = estimate_correlated_indices(
         problem=problem,
         draws=input_draws,
-        predict=_make_unit_predictor(state, y_mean, batch_size),
+        predict=predict,
         n_outer=n_outer,
         n_inner=n_inner,
-        predict_group_mean=_make_group_mean(state, y_mean, batch_size),
+        predict_group_mean=group_mean,
         n_variance=n_variance,
         entropy=entropy,
         batch_size=batch_size,
@@ -737,9 +814,48 @@ def _fit_and_estimate(
     return state, indices
 
 
+def _output_mean(Y: Any) -> Any:
+    """Return the mean of each output, in the dtype of ``Y``.
+
+    The sum of a NumPy array runs in float64, because NumPy adds up a column
+    one number after the other, which loses digits in float32.
+
+    Args:
+        Y: Outputs, shape ``(N, S)``, a NumPy array with a compiled engine.
+
+    Returns:
+        The means, shape ``(S,)``, of the same array type.
+    """
+    if isinstance(Y, np.ndarray):
+        with np.errstate(invalid="ignore"):  # inf - inf, in a slice that is not fitted
+            return Y.mean(axis=0, dtype=np.float64).astype(Y.dtype)
+    return Y.mean(axis=0)
+
+
+def _resamples(key: Array, n_bootstrap: int, n_rows: int) -> Iterator[tuple[Array, int]]:
+    """Draw what each bootstrap replicate needs.
+
+    Args:
+        key: PRNG key the per-replicate streams are folded out of.
+        n_bootstrap: Number of replicates.
+        n_rows: Number of training rows.
+
+    Yields:
+        The training rows of a replicate, shape ``(n_rows,)``, and the root
+        entropy of its index integration.
+    """
+    for replicate in range(n_bootstrap):
+        stream = jax.random.fold_in(key, replicate)
+        row_key, index_key = jax.random.split(stream)
+        rows = jax.random.randint(
+            row_key, shape=(n_rows,), minval=0, maxval=n_rows, dtype=jnp.int32
+        )
+        yield rows, _seed_from_key(index_key)
+
+
 def _bootstrap_replicates(
-    U: Array,
-    Y_flat: Array,
+    U: Any,
+    Y_flat: Any,
     *,
     gamma: float,
     ridge: float,
@@ -750,11 +866,12 @@ def _bootstrap_replicates(
     n_outer: int,
     n_inner: int,
     n_variance: int,
-    key: Array,
+    key: Array | int,
     n_bootstrap: int,
     batch_size: int | None,
     stacklevel: int = 2,
     nan_by_design: np.ndarray | None = None,
+    rust: ModuleType | None = None,
 ) -> dict[str, np.ndarray]:
     """Refit the surrogate on resampled training rows, once per replicate.
 
@@ -764,8 +881,8 @@ def _bootstrap_replicates(
     integration-only resample would leave out entirely.
 
     Each replicate gets its own quasi-random stream, split off the caller's
-    key with :func:`jax.random.fold_in` rather than by adding to a seed, so
-    the streams are independent rather than merely different.
+    key rather than made by adding to a seed, so the streams are independent
+    rather than merely different (:func:`_resamples` and its version for a compiled engine).
 
     The point estimate has already warned about a poor fit or a wide ``S_U``
     clip. A replicate warning about the same thing tells the caller nothing
@@ -786,7 +903,8 @@ def _bootstrap_replicates(
         n_outer: Outer (conditioning) sample size per parameter.
         n_inner: Inner (conditional) sample size per outer point.
         n_variance: Sample size for the variance and the component fit.
-        key: PRNG key the per-replicate streams are folded out of.
+        key: PRNG key the per-replicate streams are folded out of, or the seed
+            of a compiled engine's stream.
         n_bootstrap: Number of replicates.
         batch_size: Sample rows per device call, or ``None`` for the budget.
         stacklevel: ``stacklevel`` for the replicate warnings, from
@@ -794,6 +912,7 @@ def _bootstrap_replicates(
         nan_by_design: Boolean mask over the slices, ``True`` for a slice
             whose indices are NaN anyway (a constant output). Those slices do
             not count towards the replicate warnings.
+        rust: The compiled engine that fits and evaluates the surrogates, or ``None`` for JAX.
 
     Returns:
         Mapping from index name to an ``(n_bootstrap, S, D)`` array.
@@ -807,18 +926,17 @@ def _bootstrap_replicates(
     n_rows = int(U.shape[0])
     draws: dict[str, list[np.ndarray]] = {name: [] for name in _INTERVAL_FIELDS}
     zero_slices: list[np.ndarray] = []
-    for replicate in range(n_bootstrap):
-        stream = jax.random.fold_in(key, replicate)
-        row_key, index_key = jax.random.split(stream)
-        rows = jax.random.randint(
-            row_key, shape=(n_rows,), minval=0, maxval=n_rows, dtype=jnp.int32
-        )
+    resamples = _resamples if rust is None else partial(_compiled.resamples, rust)
+    for rows, entropy in resamples(cast(Any, key), n_bootstrap, n_rows):
         Y_rows = Y_flat[rows]
         # The exact test on the rows this replicate drew. A resample of equal
         # outputs has no variance even where the full sample has some: a
         # two-valued output (0.1 or 0.3) whose resample draws only 0.1, say.
         # Its surrogate variance is round-off, so the test decides, not that.
-        zero_variance = np.asarray(_zero_variance_mask(Y_rows))
+        if rust is None:
+            zero_variance = np.asarray(_zero_variance_mask(Y_rows))
+        else:
+            zero_variance = Columns.of(rust, Y_rows).zero_variance()
         zero_slices.append(zero_variance)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", JaxgsaWarning)
@@ -835,8 +953,9 @@ def _bootstrap_replicates(
                 n_outer=n_outer,
                 n_inner=n_inner,
                 n_variance=n_variance,
-                entropy=_seed_from_key(index_key),
+                entropy=entropy,
                 batch_size=batch_size,
+                rust=rust,
             )
         for name in _INTERVAL_FIELDS:
             draws[name].append(np.asarray(getattr(indices, name)))
@@ -953,8 +1072,9 @@ def _all_nan_result(
         A :class:`VKOGAResult` of NaN fields.
     """
     D = problem.n_params
-    index = ctx.squeeze(jnp.full((n_time, n_out, D), jnp.nan, dtype=dtype), n_trailing=1)
-    per_slice = ctx.squeeze(jnp.full((n_time, n_out), jnp.nan, dtype=dtype), n_trailing=0)
+    full = ctx.xp.full
+    index = to_device(ctx.squeeze(full((n_time, n_out, D), np.nan, dtype=dtype), n_trailing=1))
+    per_slice = to_device(ctx.squeeze(full((n_time, n_out), np.nan, dtype=dtype), n_trailing=0))
     return VKOGAResult(
         S_TC=index,
         S_TU=index,
@@ -971,8 +1091,9 @@ def _all_nan_result(
         cv_rmse=None if gamma is not None and ridge is not None else per_slice,
         explained_variance=per_slice,
         _fit=None,
-        _y_mean=y_mean,
+        _y_mean=to_device(y_mean),
         _output_shape=per_slice.shape,
+        engine=ctx.engine,
     )
 
 
@@ -1035,8 +1156,8 @@ def _warn_single_precision(dtype: Any) -> None:
 
 
 def _resolve_hyperparameters(
-    U: Array,
-    Y: Array,
+    U: Any,
+    Y: Any,
     *,
     gamma: float | None,
     ridge: float | None,
@@ -1044,6 +1165,7 @@ def _resolve_hyperparameters(
     greedy_update: GreedyUpdate = "exact",
     n_folds: int,
     seed: int,
+    rust: ModuleType | None = None,
 ) -> tuple[float, float, np.ndarray | None]:
     """Return ``(gamma, ridge, cv_rmse)``, cross-validating what was not given.
 
@@ -1060,6 +1182,7 @@ def _resolve_hyperparameters(
         max_centers: Maximum kernel centres the greedy may select.
         n_folds: Folds for the cross-validation.
         seed: Seed for the fold assignment.
+        rust: The compiled engine that computes the scores, or ``None`` for JAX.
 
     Returns:
         The chosen ``gamma`` and ``ridge``, plus the out-of-sample RMSE of the
@@ -1080,16 +1203,28 @@ def _resolve_hyperparameters(
     gammas = np.asarray([gamma]) if gamma is not None else _GAMMA_GRID
     default_ridges = _RIDGE_GRID_F64 if jnp.finfo(U.dtype).bits == 64 else _RIDGE_GRID
     ridges = np.asarray([ridge]) if ridge is not None else default_ridges
-    per_slice_jax, pooled_jax = _cross_validate(
-        U,
-        Y,
-        gammas=gammas,
-        ridges=ridges,
-        max_centers=max_centers,
-        greedy_update=greedy_update,
-        n_folds=n_folds,
-        seed=seed,
-    )
+    if rust is not None:
+        per_slice_jax, pooled_jax = _compiled.cross_validate(
+            rust,
+            U,
+            Y,
+            gammas=gammas,
+            ridges=ridges,
+            max_centers=max_centers,
+            n_folds=n_folds,
+            seed=seed,
+        )
+    else:
+        per_slice_jax, pooled_jax = _cross_validate(
+            U,
+            Y,
+            gammas=gammas,
+            ridges=ridges,
+            max_centers=max_centers,
+            greedy_update=greedy_update,
+            n_folds=n_folds,
+            seed=seed,
+        )
     per_slice = np.asarray(per_slice_jax)
     # The grid choice uses the pooled score computed on device.
     scores = np.asarray(pooled_jax)
@@ -1133,7 +1268,12 @@ def _warn_poor_surrogate(cv_rmse: np.ndarray | None, Y_centered: Array) -> None:
     """
     if cv_rmse is None:
         return
-    scale = float(jnp.sqrt(jnp.mean(Y_centered**2)))
+    if isinstance(Y_centered, np.ndarray):
+        mean_square = float(np.mean(Y_centered**2))
+        # JAX on a CPU takes a number below the smallest normal one for 0.
+        scale = mean_square**0.5 if mean_square >= np.finfo(Y_centered.dtype).tiny else 0.0
+    else:
+        scale = float(jnp.sqrt(jnp.mean(Y_centered**2)))
     pooled = float(np.sqrt(np.mean(np.asarray(cv_rmse) ** 2)))
     if scale <= 0.0 or not np.isfinite(pooled):
         return
@@ -1245,7 +1385,7 @@ def _make_unit_predictor(state, y_mean: Array, batch_size: int | None):
     compiled kernel for repeated analyses (bootstrap / parameter sweep /
     interactive re-runs), while a genuinely new fit -- new centres,
     coefficients or output mean -- still builds and compiles its own
-    predictor, exactly as before.
+    predictor.
 
     Args:
         state: Fitted (sliced) surrogate state.
@@ -1409,6 +1549,12 @@ def _vkoga_predict_plan(result: VKOGAResult, X_new: Array) -> _PredictPlan:
 
     U = cdf_to_unit_interval(X_new, result.problem).astype(state.centers.dtype)
     unit_kernel, bytes_per_row = _unit_evaluator(state, result._y_mean)
+    exact = result._exact_coefficients
+    if exact is not None and not is_traced(U):
+        try:
+            unit_kernel = _compiled.exact_kernel(state, exact, result._y_mean, result.gamma)
+        except ImportError:  # a pickled result on a computer without the engine
+            _warn_single_precision(state.centers.dtype)
     output_shape = result._output_shape
 
     def kernel(U_batch: Array) -> Array:

@@ -4,8 +4,8 @@
 #
 # This exists because it has already gone wrong twice. #47 declared itself the
 # base of #48 but was never in the chain, and #51 was a sibling of #52 rather
-# than its parent. Both were found by accident, days later, by a subagent
-# reporting that a feature it expected was missing. A stack kept to 1.0 makes
+# than its parent. Both were found by accident, days later, when a
+# feature was missing. A stack kept to 1.0 makes
 # that failure more likely, not less, so it is checked rather than watched for.
 set -euo pipefail
 git fetch -q origin

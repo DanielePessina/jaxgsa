@@ -12,6 +12,7 @@ from functools import lru_cache, partial
 import jax
 import jax.numpy as jnp
 from jax import Array
+from scipy.special import fdtri
 
 # ---------------------------------------------------------------------------
 # B-spline basis
@@ -142,36 +143,13 @@ def _build_B3(B1: Array, c3: Array, beta: Array) -> Array:
 
 
 def _f_ppf(q: float, d1: float, d2: float) -> float:
-    """Compute F-distribution percent point function via bisection on betainc.
+    """Return the ``q`` quantile of the F-distribution with ``(d1, d2)`` degrees of freedom.
 
-    Pure JAX, no scipy dependency. The arguments are the degrees of freedom,
-    which come from the basis size and the sample count, so every value here
-    is a Python float known before any array is touched.
-
-    The bisection reads its own comparison on the host, and that would raise
-    inside a trace, because a ``jnp`` call on a constant returns a tracer
-    there. ``jax.ensure_compile_time_eval`` is what states the intent: these
-    are compile-time constants, so evaluate them eagerly wherever this runs.
-    Without it, ``hdmr.indices`` could not be jitted. With it, the value is
-    the same one the eager path computes, bit for bit.
+    The arguments come from the basis size and the sample count, so they are
+    Python floats, inside a trace too. SciPy runs on the host and compiles
+    nothing.
     """
-    # The F-distribution CDF can be written as I_x(d1/2, d2/2) where
-    # x = d1*F / (d1*F + d2) and I_x is the regularized incomplete beta.
-    # Bisection on x in [0, 1] inverts that relationship.
-    a, b = d1 / 2.0, d2 / 2.0
-    lo, hi = 0.0, 1.0
-    with jax.ensure_compile_time_eval():
-        for _ in range(100):
-            mid = (lo + hi) / 2.0
-            if float(jax.scipy.special.betainc(a, b, mid)) < q:
-                lo = mid
-            else:
-                hi = mid
-            if hi - lo < 1e-12:
-                break
-    # Convert from beta variable x back to F value: F = d2*x / (d1*(1-x)).
-    x = (lo + hi) / 2.0
-    return float(d2 * x / (d1 * (1.0 - x + 1e-30)))
+    return float(fdtri(d1, d2, q))
 
 
 @lru_cache(maxsize=128)
@@ -180,12 +158,9 @@ def _compute_f_crits(
 ) -> tuple[float, float, float]:
     """Precompute F critical values for each order (outside JIT).
 
-    Cached because it is expensive and it is pure. Each of the three values
-    costs up to 100 bisection steps, and every step reads a
-    ``jax.scipy.special.betainc`` back on the host, so the call takes about
-    9 ms -- for a small fit that was the single largest fixed cost of
-    ``analyze``, paid again on every call and on every bootstrap replicate
-    with the same arguments.
+    Each value is one SciPy quantile on the host (:func:`_f_ppf`). The cache
+    saves the repeat for calls and bootstrap replicates with the same
+    arguments.
 
     The cache key is five Python scalars and nothing else, which is what ADR
     0018 requires of anything reachable from a compilation cache: no array,

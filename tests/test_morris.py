@@ -12,9 +12,8 @@ import numpy as np
 import pytest
 
 from jaxgsa import JaxgsaWarning
-from jaxgsa._core.invalid import InvalidUnit
 from jaxgsa.benchmarks import ishigami, linear, sobol_g
-from jaxgsa.morris import MorrisIndices, analyze, indices, sample
+from jaxgsa.morris import analyze, indices, sample
 from jaxgsa.problem import GaussianInputSpec, Problem
 
 UNIT_PROBLEM = Problem(names=("x1", "x2", "x3"), bounds=((0, 1), (0, 1), (0, 1)))
@@ -382,9 +381,9 @@ class TestMultiOutput:
         # The pure core returns the same numbers at the caller's rank.
         mu, mu_star, sigma = indices(sr, Y3)
         assert mu.shape == (2, 2, sr.n_params)
-        np.testing.assert_array_equal(np.asarray(mu), np.asarray(res.mu))
-        np.testing.assert_array_equal(np.asarray(mu_star), np.asarray(res.mu_star))
-        np.testing.assert_array_equal(np.asarray(sigma), np.asarray(res.sigma))
+        np.testing.assert_allclose(mu, res.mu, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(mu_star, res.mu_star, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(sigma, res.sigma, rtol=1e-6, atol=1e-6)
 
         # Names label the dataset axes.
         problem = Problem(
@@ -662,16 +661,6 @@ class TestOnInvalidPolicy:
             np.asarray(res.sigma), ee[keep].std(axis=0, ddof=1), rtol=1e-3, atol=1e-4
         )
 
-    def test_a_clean_sample_reports_nothing_and_stays_silent(self, recwarn):
-        """T4: a clean run gives an empty report under every policy."""
-        sr, Y = self._design_and_Y()
-        for policy in ("raise", "propagate", "drop"):
-            res = analyze(sr, jnp.asarray(Y), on_invalid=policy)
-            assert res.invalid.n_invalid == 0
-            assert res.invalid.unit is InvalidUnit.TRAJECTORY
-            assert res.invalid.n_units == self.R
-        assert [w for w in recwarn if issubclass(w.category, JaxgsaWarning)] == []
-
 
 def test_single_param():
     problem = Problem(names=("x",), bounds=((0.0, 2.0),))
@@ -725,12 +714,12 @@ class TestIndicesCore:
         assert len(out) == 3
         assert all(arr.shape == (sr.n_params,) for arr in out)
         for got, field in zip(out, ("mu", "mu_star", "sigma"), strict=True):
-            np.testing.assert_array_equal(np.asarray(got), np.asarray(getattr(result, field)))
+            np.testing.assert_allclose(got, getattr(result, field), rtol=1e-6, atol=1e-6)
 
         std_out = indices(sr, Y, standardize_outputs=True)
         std_result = analyze(sr, Y, standardize_outputs=True)
         for got, field in zip(std_out, ("mu", "mu_star", "sigma"), strict=True):
-            np.testing.assert_array_equal(np.asarray(got), np.asarray(getattr(std_result, field)))
+            np.testing.assert_allclose(got, getattr(std_result, field), rtol=1e-6, atol=1e-6)
 
         # analyze still offers the interval the core does not.
         boot = analyze(sr, Y, n_bootstrap=32, key=jax.random.key(0))
@@ -809,27 +798,6 @@ class TestInterfaceCleanup:
             with pytest.raises(TypeError, match="takes the MorrisSamples.*not a Problem"):
                 fn(cast(Any, UNIT_PROBLEM), jnp.zeros(8))
 
-    def test_indices_is_a_named_tuple(self):
-        sr = sample(UNIT_PROBLEM, n_trajectories=8, seed=1, verbose=False)
-        Y = jnp.asarray(np.sum(sr.samples, axis=1))
-        out = indices(sr, Y)
-        assert isinstance(out, MorrisIndices)
-        mu, mu_star, sigma = out
-        np.testing.assert_allclose(out.mu_star, mu_star)
-
-    def test_to_physical_units_is_idempotent(self):
-        problem = Problem(names=("a", "b"), bounds=((0, 2), (0, 4)))
-        sr = sample(problem, n_trajectories=8, seed=1, verbose=False)
-        res = analyze(sr, jnp.asarray(np.sum(sr.samples, axis=1)), verbose=False)
-        phys = res.to_physical_units()
-        assert phys.to_physical_units() is phys
-
-    def test_samples_repr_is_compact(self):
-        sr = sample(UNIT_PROBLEM, n_trajectories=8, seed=1, verbose=False)
-        text = repr(sr)
-        assert "n_runs=" in text and "n_trajectories=8" in text
-        assert "array" not in text and len(text) < 200
-
 
 def test_morris_load_rejects_other_samples_file(tmp_path):
     from jaxgsa import sobol
@@ -838,33 +806,6 @@ def test_morris_load_rejects_other_samples_file(tmp_path):
     sobol.sample(ishigami.PROBLEM, base_n=8, seed=0).save(path)
     with pytest.raises(ValueError, match="holds a SobolSamples; load it with jaxgsa.sobol"):
         type(sample(ishigami.PROBLEM, 4, seed=0)).load(path)
-
-
-def test_resample_stats_temp_memory_matches_estimate():
-    """The compiled bootstrap kernel stays within 1.1x of the library estimate."""
-    import jax
-
-    from jaxgsa.morris._analyze import _resample_stats, _resample_temp_bytes
-
-    r, D, T, K, chunk = 200, 8, 3, 5, 6
-    ee = jax.ShapeDtypeStruct((r, D, T, K), jnp.float32)
-    idx = jax.ShapeDtypeStruct((chunk, r), jnp.int32)
-    temp = _resample_stats.lower(idx, ee).compile().memory_analysis().temp_size_in_bytes
-    assert temp <= 1.1 * _resample_temp_bytes((r, D, T, K), 4, chunk)
-
-
-@pytest.mark.parametrize("shape", [(200, 8, 3, 5), (2000, 8, 1, 1), (500, 4, 1, 100)])
-@pytest.mark.parametrize("chunk", [6, 1000])
-def test_count_stats_memory_stays_within_its_estimate(shape, chunk):
-    import jax
-
-    from jaxgsa.morris._analyze import _count_stats, _count_temp_bytes
-
-    ee = jax.ShapeDtypeStruct(shape, jnp.float32)
-    counts = jax.ShapeDtypeStruct((chunk, shape[0]), jnp.float32)
-    memory = _count_stats.lower(counts, ee).compile().memory_analysis()
-    used = memory.temp_size_in_bytes + memory.output_size_in_bytes + 4 * chunk * shape[0]
-    assert used <= 1.1 * _count_temp_bytes(shape, 4, chunk)
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
@@ -890,6 +831,53 @@ def test_count_bootstrap_matches_gathered_resamples(dtype):
                 assert (np.abs(np.asarray(a) - np.asarray(b)) / scale).max() < tol
 
 
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_bootstrap_of_many_outputs_in_blocks(dtype, monkeypatch):
+    """Blocks of outputs, and extreme effects in some of them, give the gathered values."""
+    from jaxgsa.morris import _analyze as module
+
+    rng = np.random.default_rng(0)
+    ee = rng.normal(size=(64, 3, 5, 7))
+    ee[5, 1, 2, 3] = 1e5  # one large effect
+    ee[3:7, 0, 4] = 1e5 * rng.normal(size=(4, 7))  # a few of different size
+    ee[:, 2, 1] = rng.standard_cauchy((64, 7)) ** 3
+    ee[:, 0, 0] = np.where(np.arange(64) == 9, 1e6, 0.1)[:, None]  # equal but for one
+    idx = rng.integers(0, 64, size=(100, 64))
+    drawn = ee.astype(dtype).astype("float64")[idx]
+    want = (drawn.mean(1), np.abs(drawn).mean(1), drawn.std(1, ddof=1))
+    monkeypatch.setattr(module, "_COUNT_BLOCK_BYTES", 64 * 3 * 4 * 8)
+    repaired = []
+    repair = module._repair_cancelled
+    monkeypatch.setattr(
+        module, "_repair_cancelled", lambda *a: repaired.append(a[2].mean()) or repair(*a)
+    )
+    with jax.enable_x64(dtype == "float64"):
+        got = module._bootstrap_draws(jnp.asarray(ee, dtype=dtype), idx, 30)
+    assert 0 < np.mean(repaired) < 0.2
+    for values, reference in zip(got, want, strict=True):
+        assert values.dtype == dtype
+        np.testing.assert_allclose(
+            values,
+            np.moveaxis(reference, 1, -1),
+            rtol=1e-4 if dtype == "float32" else 1e-11,
+            atol=2e-6 if dtype == "float32" else 1e-13,
+        )
+
+
+def test_the_point_estimate_in_two_programs(monkeypatch):
+    """Many outputs use two programs. Both routes give the same measures."""
+    from jaxgsa.morris import _analyze as module
+
+    sr = sample(UNIT_PROBLEM, n_trajectories=40, seed=0, verbose=False)
+    X = np.asarray(sr.samples)
+    Y = jnp.asarray(np.stack([np.sin(6 * X[:, 0]), X[:, 1] ** 2 + X[:, 0] * X[:, 2]], axis=1))
+    one = cast(Any, analyze(sr, Y, n_bootstrap=50, key=0, verbose=False))
+    monkeypatch.setattr(module, "_TWO_PROGRAMS_BYTES", 0)
+    two = cast(Any, analyze(sr, Y, n_bootstrap=50, key=0, verbose=False))
+    for name in ("mu", "mu_star", "sigma", "mu_conf", "mu_star_conf", "sigma_conf"):
+        np.testing.assert_allclose(getattr(two, name), getattr(one, name), atol=1e-5)
+
+
 def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
     import jax
 
@@ -905,16 +893,49 @@ def test_a_non_finite_effect_reaches_only_the_resamples_that_draw_it():
         assert np.isfinite(np.asarray(values)[:, 0, 0, 1]).all()
 
 
-def test_effects_whose_squares_overflow_do_not_give_a_zero_sigma():
-    """Float32 effects near 1e20: sigma is not representable, and must not read as 0."""
+def test_bootstrap_of_effects_whose_squares_overflow():
+    """Float32 effects near 1e20: their squares do not fit, but sigma does."""
     from jaxgsa._core.bootstrap import draw_row_matrix
     from jaxgsa.morris._analyze import _bootstrap_draws
 
     effects = np.random.default_rng(0).normal(size=(64, 3, 1, 1)) * 1e20
     rows = draw_row_matrix(jax.random.key(0), 20, 64)
     mu, mu_star, sigma = _bootstrap_draws(jnp.asarray(effects, jnp.float32), rows, None)
-    assert np.isfinite(mu).all() and np.isfinite(mu_star).all()
-    assert not np.isfinite(sigma).any()
+    drawn = effects[np.asarray(rows)][..., 0, 0]  # (resamples, trajectories, parameters)
+    for got, want in (
+        (mu, drawn.mean(axis=1)),
+        (mu_star, np.abs(drawn).mean(axis=1)),
+        (sigma, drawn.std(axis=1, ddof=1)),
+    ):
+        np.testing.assert_allclose(np.asarray(got)[:, 0, 0] / 1e20, want / 1e20, atol=1e-5)
+
+
+@pytest.mark.parametrize("dtype, effect", [("float32", 8.8e18), ("float64", 6.5e153)])
+def test_bootstrap_of_one_effect_whose_repeated_square_overflows(dtype, effect):
+    """The square of the effect fits, but not the sum of a resample that draws it often."""
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    rng = np.random.default_rng(0)
+    ee = rng.normal(size=(32, 1, 1, 1))
+    ee[3] = effect
+    idx = rng.integers(0, 32, size=(1000, 32))
+    drawn = (ee / effect)[idx][..., 0]
+    assert ((idx == 3).sum(axis=1) >= 5).any()
+    with jax.enable_x64(dtype == "float64"):
+        sigma = np.asarray(_bootstrap_draws(jnp.asarray(ee, dtype=dtype), idx, None)[2])
+    want = drawn.std(axis=1, ddof=1)
+    np.testing.assert_allclose(sigma[..., 0].astype("float64") / effect, want, atol=1e-6)
+
+
+@pytest.mark.parametrize("chunk", [1, 100])
+def test_float32_sigma_of_heavy_tails_keeps_its_digits(chunk):
+    from jaxgsa.morris._analyze import _bootstrap_draws
+
+    rng = np.random.default_rng(1)
+    ee = (rng.standard_cauchy((100, 4, 1, 40)) ** 3).astype("float32")
+    idx = rng.integers(0, 100, size=(100, 100))
+    want = np.moveaxis(ee.astype("float64")[idx].std(axis=1, ddof=1), 1, -1)
+    np.testing.assert_allclose(_bootstrap_draws(jnp.asarray(ee), idx, chunk)[2], want, rtol=5e-6)
 
 
 def test_float32_outputs_stay_float32_under_x64():

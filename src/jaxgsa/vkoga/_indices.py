@@ -263,8 +263,8 @@ def estimate_correlated_indices(
             :class:`numpy.random.SeedSequence` child spawned from it, never a
             seed derived by arithmetic.
         batch_size: Sample rows per device call, or ``None`` to derive one
-            from the memory budget. Required, with no default, because the
-            value used to be droppable: it bounds the nested conditional draws as
+            from the memory budget. Required, with no default, so that a
+            caller cannot drop it: it bounds the nested conditional draws as
             well as the surrogate evaluation: a chunk of outer points expands
             to ``chunk * n_inner`` rows, and that expansion is what the
             caller's value has to hold down.
@@ -975,7 +975,7 @@ def _total_uncorrelated_and_conditional(
     n_columns = draws.self_dimension + 3 * outer.shape[1] + n_slices
     chunk = _outer_chunk(n_outer, n_inner, n_columns, batch_size)
     # A fresh inner block per outer point (see _inner_noise). A single shared
-    # block (the old behaviour) freezes the inner sampling error into a
+    # block would freeze the inner sampling error into a
     # per-run bias that a mean over outer points cannot average away, because
     # S_TU is a mean of inner variances, not a variance of inner means
     # (contrast :func:`_total_correlated`, where the shared block is correct).

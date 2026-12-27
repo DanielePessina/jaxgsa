@@ -47,7 +47,13 @@ def _check_frame(df: pd.DataFrame, ds: xr.Dataset) -> None:
     assert df.attrs == dict(ds.attrs)
 
 
-@pytest.mark.parametrize(("name", "shape"), CASES, ids=[f"{n}@{s}" for n, s in CASES])
+# One case for each result class, and every shape for one of them.
+FRAMES = [c for c in CASES if c[0] == "sobol"] + list(
+    {name: (name, shape) for name, shape in CASES if name != "sobol"}.values()
+)
+
+
+@pytest.mark.parametrize(("name", "shape"), FRAMES, ids=[f"{n}@{s}" for n, s in FRAMES])
 def test_to_pandas_matches_to_dataset(name: str, shape: str) -> None:
     """Every result class and output shape gives a tidy copy of its dataset."""
     result = build(name, shape)

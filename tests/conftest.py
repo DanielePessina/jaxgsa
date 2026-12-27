@@ -3,6 +3,7 @@
 import contextlib
 import os
 import warnings
+from typing import Any
 
 # Under pytest-xdist every worker is its own process. XLA's CPU backend would
 # otherwise size its thread pool to every core in each of them, and the
@@ -25,6 +26,7 @@ os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES", "-1")
 
 import jax  # noqa: E402
 import pytest
+from _engine_support import needs_rust
 
 from jaxgsa import JaxgsaWarning
 from jaxgsa._core import verbose as _verbose
@@ -70,6 +72,18 @@ def _silence_verbose(request, monkeypatch):
     if request.node.get_closest_marker("verbose_output"):
         return
     monkeypatch.setattr(_verbose, "emit", lambda text: None)
+
+
+@pytest.fixture(params=[pytest.param("rust", marks=needs_rust)])
+def compiled_engine(request) -> Any:
+    """Name the compiled engine, for a test that runs it. Skip the test without its library."""
+    return request.param
+
+
+@pytest.fixture
+def x64() -> bool:
+    """Say if this run uses float64. CI runs the whole suite in both precisions."""
+    return bool(getattr(jax.config, "jax_enable_x64"))
 
 
 @contextlib.contextmanager

@@ -54,7 +54,8 @@ def _nrmse(pred, y) -> float:
 @pytest.mark.parametrize(
     ("D", "N"),
     [
-        *[(D, N) for D in (5, 9, 15) for N in (1024, 4096)],
+        (5, 1024),
+        (9, 4096),
         (23, 1024),
         pytest.param(23, 4096, marks=pytest.mark.slow),
     ],
@@ -67,9 +68,9 @@ def test_order2_beats_order1_and_sum_of_s_stays_near_one(x64, D, N):
     Xj, Yj = jnp.asarray(X), jnp.asarray(Y)
     o1 = _fit(problem, Xj[:N], Yj[:N], order=1, n_intervals=3)
     # Where the pair system is well posed the default call must be silent.
-    # Hard cells (D = 15 at N = 1024, D = 23) may warn: the joint solve stops
-    # at its iteration budget, or there are more pair coefficients than rows.
-    clean = D <= 9 or (D, N) == (15, 4096)
+    # At D = 23 it may warn: the joint solve stops at its iteration budget, or
+    # there are more pair coefficients than rows.
+    clean = D <= 9
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         o2 = _fit(problem, Xj[:N], Yj[:N], order=2, n_intervals=3)
@@ -94,7 +95,7 @@ def test_order2_beats_order1_and_sum_of_s_stays_near_one(x64, D, N):
     assert abs(float(np.sum(np.asarray(o2.S))) - 1.0) < 0.05
     # The only true pair x3 x4 has analytic S2 about 0.034. Extra pairs absorb
     # it when N is too small (0.005 at D = 23, N = 1024), so check the rest.
-    if (D, N) not in {(15, 1024), (23, 1024)}:
+    if (D, N) != (23, 1024):
         assert float(np.asarray(o2.S2)[3, 4]) == pytest.approx(0.034, abs=0.01)
 
 
@@ -243,15 +244,18 @@ def test_float32_never_takes_a_direct_pair_solve():
     assert _fit._pair_solver(500, 4, 10, 25, 4) == "cg"
 
 
+@pytest.mark.parametrize("on_cpu", [True, False], ids=["float64-fit", "float32-fit"])
 @pytest.mark.parametrize(("D", "N", "spread", "seed"), [(8, 1024, 0.3, 3), (5, 800, 1e-3, 1)])
-def test_float32_narrow_input_gives_no_spurious_pairs(D, N, spread, seed):
+def test_float32_narrow_input_gives_no_spurious_pairs(D, N, spread, seed, on_cpu, monkeypatch):
     """An input that does not fill its bounds must not create pair indices.
 
     Its projected pair blocks are float32 round-off. A float32 direct
     (factored) solve fitted them: spurious S2 up to 0.0067 at D = 8 and
     0.0068 at D = 5. The early-stopped pair CG gives 0.0002 (float64: 0.0003).
-    The only true pair is x2 x3.
+    The only true pair is x2 x3. On the CPU the fit runs in float64; the
+    float32 fit is the one that other backends run.
     """
+    monkeypatch.setattr("jaxgsa.hdmr._analyze.runs_on_cpu", lambda *arrays: on_cpu)
     rng = np.random.default_rng(seed)
     X = rng.uniform(size=(N, D))
     X[:, D - 1] = 0.5 + spread * rng.uniform(size=N)

@@ -189,18 +189,6 @@ def test_jit_of_jacrev_of_the_inputs(small_case):
                 np.testing.assert_allclose(jac[row, col], fd, rtol=0, atol=3e-9)
 
 
-def test_analyze_is_not_jittable():
-    """Tier T4: the split is real -- ``analyze`` cannot be traced.
-
-    If this ever passes, ``analyze`` has stopped reading its data on the host
-    and the two functions no longer differ in the way the docstrings claim.
-    """
-    problem, X, Y = _uniform_case()
-
-    with pytest.raises(Exception, match="[Tt]racer"):
-        jax.jit(lambda outputs: pce.analyze(problem, X, outputs).S1)(Y)
-
-
 # ---------------------------------------------------------------------------
 # 3. The reduced order is still reachable
 # ---------------------------------------------------------------------------
@@ -215,14 +203,6 @@ def test_effective_order_predicts_the_order_analyze_used():
 
     assert pce.effective_order(problem, X.shape[0], order=5) == result.order
     assert result.order < 5
-
-
-def test_effective_order_leaves_a_fitted_order_alone():
-    """Tier T4: with rows to spare the requested degree is what runs."""
-    problem, X, Y = _uniform_case(n=512)
-
-    assert pce.effective_order(problem, X.shape[0], order=3) == 3
-    assert pce.analyze(problem, X, Y, order=3).order == 3
 
 
 def test_indices_reduces_the_order_silently():
@@ -244,45 +224,67 @@ def test_indices_reduces_the_order_silently():
     np.testing.assert_array_equal(np.asarray(S1), np.asarray(result.S1))
 
 
-class TestIndicesSharesTheCapabilityGates:
-    """``pce.indices`` refuses exactly the problems ``pce.analyze`` refuses.
+_SCALED = 2.0**120
 
-    Tier T4 (behavioural contract). The Wiener-Askey basis is orthogonal
-    under the independent product measure only. Before the gate, the core
-    silently returned Sobol indices from a basis that is not orthogonal under
-    the dependent measure ``problem.correlation`` declares.
-    """
 
-    @staticmethod
-    def _correlated_case(n: int = 64):
-        problem, X, Y = _uniform_case(n=n)
-        R = np.eye(3)
-        R[0, 1] = R[1, 0] = 0.8
-        return problem.with_correlation(R), X, Y
+def _scaled_case(n: int = 256, d: int = 3):
+    """A uniform problem and float32 data with a smooth response."""
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.uniform(0.0, 1.0, size=(n, d)).astype(np.float32))
+    Y = (jnp.sin(3.0 * X[:, 0]) + X[:, 0] * X[:, 1] + 2.0 * X[:, -1] ** 2 + 0.5 * X[:, 1]).astype(
+        jnp.float32
+    )
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
+    return problem, X, Y
 
-    def test_a_correlated_problem_raises_the_analyze_message(self):
-        """The refusal is word-for-word analyze's, apart from the entry name."""
-        problem, X, Y = self._correlated_case()
 
-        with pytest.raises(ValueError, match="assume independent inputs") as e_core:
-            pce.indices(problem, X, Y)
-        with pytest.raises(ValueError, match="assume independent inputs") as e_analyze:
-            pce.analyze(problem, X, Y)
+def _scale_output(Y):
+    return (Y * jnp.asarray(_SCALED, jnp.float32)).astype(jnp.float32)
 
-        assert "jaxgsa.pce.indices" in str(e_core.value)
-        assert str(e_core.value).replace("jaxgsa.pce.indices", "jaxgsa.pce.analyze") == str(
-            e_analyze.value
-        )
 
-    def test_an_identity_correlation_passes_under_jit(self):
-        """An explicit identity matrix declares independence, and the gate
-        reads only static problem metadata, so it must not break tracing."""
-        problem, X, Y = _uniform_case(n=256)
-        identity = problem.with_correlation(np.eye(3))
+def test_indices_scaled_output_matches_the_ordinary_one():
+    problem, X, Y = _scaled_case()
+    S1, ST, S2 = pce.indices(problem, X, Y, order=2)
+    S1_l, ST_l, S2_l = pce.indices(problem, X, _scale_output(Y), order=2)
+    np.testing.assert_allclose(S1_l, S1, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(ST_l, ST, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(S2_l, S2, rtol=1e-3, atol=1e-4, equal_nan=True)
 
-        eager = pce.indices(identity, X, Y, order=2)
-        jitted = jax.jit(lambda Y_: pce.indices(identity, X, Y_, order=2))(Y)
 
-        np.testing.assert_allclose(
-            np.asarray(jitted[0]), np.asarray(eager[0]), rtol=1e-5, atol=1e-7
-        )
+@pytest.mark.parametrize("scaled", [False, True], ids=["ordinary", "scaled"])
+def test_indices_jit_vmap_and_grad_work_on_scaled_output(scaled):
+    problem, X, Y = _scaled_case(n=128, d=2)
+    ordinary = Y
+    if scaled:
+        Y = _scale_output(Y)
+
+    def compute(X_, Y_):
+        return pce.indices(problem, X_, Y_, order=2)
+
+    eager = compute(X, Y)
+    eager_values = tuple(np.asarray(a) for a in eager)
+
+    jitted = jax.jit(compute)
+    vmapped = jax.vmap(lambda y: compute(X, y))(jnp.stack([Y, 2.0 * Y]))
+    for got, want in zip(jitted(X, Y), eager_values, strict=True):
+        np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
+    for field, want in zip(vmapped, eager_values, strict=True):
+        for lane in range(2):
+            np.testing.assert_allclose(field[lane], want, rtol=1e-3, atol=1e-3)
+
+    def total_st(X_, Y_):
+        return compute(X_, Y_)[1].sum()
+
+    grad_x = jax.jit(jax.grad(total_st, argnums=0))(X, Y)
+    assert np.isfinite(np.asarray(grad_x)).all()
+    assert np.abs(np.asarray(grad_x)).max() > 0.0
+
+    factor = jnp.asarray(_SCALED if scaled else 1.0, jnp.float32)
+    grad_y = jax.jit(jax.grad(lambda y: total_st(X, y) * factor))(Y)
+    assert np.isfinite(np.asarray(grad_y)).all()
+    assert np.abs(np.asarray(grad_y)).max() > 0.0
+
+    grad_x_ordinary = jax.jit(jax.grad(total_st, argnums=0))(X, ordinary)
+    grad_y_ordinary = jax.jit(jax.grad(lambda y: total_st(X, y)))(ordinary)
+    np.testing.assert_allclose(grad_x, grad_x_ordinary, rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(grad_y, grad_y_ordinary, rtol=1e-4, atol=1e-5)

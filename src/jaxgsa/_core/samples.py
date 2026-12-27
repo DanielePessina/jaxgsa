@@ -14,6 +14,7 @@ point is warranted.
 from __future__ import annotations
 
 import json
+import math
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Mapping, Self
 import jax.numpy as jnp
 import numpy as np
 
+from jaxgsa._core import cpu
+from jaxgsa._core.validation import to_device
 from jaxgsa.problem import (
     Problem,
     _canonical_correlation,
@@ -154,6 +157,46 @@ def _problem_from_meta(problem_meta: Mapping[str, Any]) -> Problem:
     )
 
 
+# Most elements that expand_outputs gathers in NumPy. The compiled gather is a little
+# faster, 0.16 ms against 0.21 ms at this size, and costs about 15 ms on a first call.
+_NUMPY_GATHER = 2**19
+
+
+def _design_header(cls: type, problem: Problem) -> dict[str, Any]:
+    """Return the metadata entries that every saved design starts with."""
+    return {
+        "jaxgsa_version": _jaxgsa_version(),
+        "samples_class": cls.__name__,
+        "samples_class_path": ".".join([*cls.__module__.split(".")[:2], cls.__name__]),
+        "problem": _problem_to_meta(problem),
+    }
+
+
+def _read_design_meta(data: Mapping[str, Any], cls: type) -> dict[str, Any]:
+    """Read the metadata of a saved design and check that ``cls`` wrote it.
+
+    Args:
+        data: The open NPZ file.
+        cls: The samples class that is loading the file.
+
+    Returns:
+        The metadata.
+
+    Raises:
+        ValueError: If the file holds another samples class. A file from an
+            older version has no class name and passes.
+    """
+    meta = json.loads(data["metadata"].item())
+    saved_class = meta.get("samples_class")
+    if saved_class is not None and saved_class != cls.__name__:
+        saved_path = meta.get("samples_class_path", saved_class)
+        raise ValueError(
+            f"this file holds a {saved_class}; load it with {saved_path}.load, "
+            f"not {cls.__name__}.load"
+        )
+    return meta
+
+
 class UniqueDesignSamples:
     """Shared machinery for unique-row sample designs (private base).
 
@@ -210,7 +253,7 @@ class UniqueDesignSamples:
         frozen dataclasses, so the warmed cache is stored with
         ``object.__setattr__``, which the frozen contract does not block.
         """
-        object.__setattr__(self, "_jax_expansion_map", jnp.asarray(self.expanded_to_unique))
+        object.__setattr__(self, "_jax_expansion_map", to_device(self.expanded_to_unique))
         # A design with no repeated row maps every expanded row to itself.
         # Its expansion would be a gather that writes a full copy of Y and
         # changes nothing, so expand_outputs skips it. Read once here, for
@@ -257,6 +300,10 @@ class UniqueDesignSamples:
             )
         if self._expansion_is_identity:
             return jnp.asarray(Y)
+        small = self.n_expanded * math.prod(Y.shape[1:]) <= _NUMPY_GATHER
+        host = cpu.view(Y) if small else None
+        if host is not None:
+            return cpu.put(self._expand_on_host(host), like=Y)
         # expanded_to_unique[i] gives the unique-row index for expanded
         # position i. The map was warmed at construction (see
         # __post_init__), so this read is a constant even under a jit trace.
@@ -265,6 +312,14 @@ class UniqueDesignSamples:
     # ------------------------------------------------------------------
     # Downsample mechanics (semantics stay per-class)
     # ------------------------------------------------------------------
+
+    def _expand_on_host(self, Y: np.ndarray) -> np.ndarray:
+        """Do the work of :meth:`expand_outputs` on a NumPy array."""
+        if self._expansion_is_identity:
+            return Y
+        # take copies whole rows faster, and indexing is faster for single values.
+        rows = self.expanded_to_unique
+        return Y[rows] if Y.ndim == 1 else np.take(Y, rows, axis=0)
 
     def _validate_downsample_Y(self, Y: np.ndarray | None) -> None:
         """Raise if optional co-sliced outputs are misaligned with ``samples``."""
@@ -399,12 +454,7 @@ class UniqueDesignSamples:
             )
         )
         meta = {
-            "jaxgsa_version": _jaxgsa_version(),
-            "samples_class": type(self).__name__,
-            "samples_class_path": ".".join(
-                [*type(self).__module__.split(".")[:2], type(self).__name__]
-            ),
-            "problem": _problem_to_meta(self.problem),
+            **_design_header(type(self), self.problem),
             "n_expanded": self.n_expanded,
             "identity_mapping": identity_mapping,
             **self._extra_metadata(),
@@ -441,14 +491,7 @@ class UniqueDesignSamples:
                 entries (i.e. it was not written by :meth:`save`).
         """
         with np.load(_npz_path(path), allow_pickle=False) as data:
-            meta = json.loads(data["metadata"].item())
-            saved_class = meta.get("samples_class")
-            if saved_class is not None and saved_class != cls.__name__:
-                saved_path = meta.get("samples_class_path", saved_class)
-                raise ValueError(
-                    f"this file holds a {saved_class}; load it with {saved_path}.load, "
-                    f"not {cls.__name__}.load"
-                )
+            meta = _read_design_meta(data, cls)
             problem = _problem_from_meta(meta["problem"])
             n_expanded = int(meta["n_expanded"])
             if meta["identity_mapping"]:

@@ -45,7 +45,7 @@ produce a comparable estimate.
 | --- | ---: | ---: | ---: | ---: |
 | Sobol | 0.0136 | 0.0243 | 4,096 | 1.14 |
 | eFAST | 0.0021 | 0.0106 | 12,288 | 0.37 |
-| HDMR | 0.0321 | 0.0421 | 2,000 | 2.14 |
+| HDMR | 0.0321 | 0.0327 | 2,000 | 2.14 |
 | PCE | 0.0271 | 0.0254 | 2,000 | 1.46 |
 | DGSM (bound gap) | — | 3.7270 | 10,000 | 0.71 |
 | Morris (screening) | — | — | 64 | 0.56 |
@@ -72,8 +72,8 @@ the model internally with automatic differentiation. Do not compare the wall
 times as if all rows included the same steps.
 
 HSIC and PAWN are given-data methods outside this comparison. They measure
-dependence or changes in the output distribution. See [Choosing a method](/guide/methods)
-for the full method comparison and assumptions behind each choice.
+dependence or changes in the output distribution. See [Methods](/guide/methods)
+for all methods and their assumptions.
 
 ## Figures
 

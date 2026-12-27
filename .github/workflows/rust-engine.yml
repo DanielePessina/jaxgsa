@@ -1,0 +1,302 @@
+# Builds and tests the files of a jaxgsa release: four wheels with the Rust engine of engines/rust,
+# the pure Python wheel and the source distribution. It publishes nothing. publish.yml calls it.
+#
+# By itself it runs on a push or a pull request that changes jaxgsa, the engine or the packaging,
+# and weekly.
+name: Rust engine
+
+on:
+  push:
+    branches: [master, dev]
+    # The ordinary CI skips the engine tests, so any change in jaxgsa counts.
+    paths:
+      - ".gitattributes"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/rust-engine.yml"
+      - "engines/hatch_build.py"
+      - "engines/rust/**"
+      - "goldens/v1.1.0/**"
+      - "LICENSE"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
+      - "web/tsconfig.json"
+      - "src/jaxgsa/**"
+      - "tests/conftest.py"
+      - "tests/_engine_support.py"
+      - "tests/test_engines.py"
+      - "tests/test_engine_wheel.py"
+      - "tests/test_engine_draws.py"
+      - "tests/test_engine_threads.py"
+      - "tests/test_*_engine.py"
+      - "tests/test_byte_order.py"
+      - "tests/test_core_fixes.py"
+      - "tests/test_hdmr_degenerate.py"
+      - "tests/test_interface_cleanup.py"
+      - "tests/test_shifted_draws.py"
+      - "tests/test_sobol_exact_nan.py"
+      - "tests/test_y_validation.py"
+      - "tests/test_result_schema.py"
+      - "tests/data/result_dataset_schema.json"
+      - "pyproject.toml"
+      - "uv.lock"
+  pull_request:
+    paths:
+      - ".gitattributes"
+      - ".github/workflows/publish.yml"
+      - ".github/workflows/rust-engine.yml"
+      - "engines/hatch_build.py"
+      - "engines/rust/**"
+      - "goldens/v1.1.0/**"
+      - "LICENSE"
+      - "scripts/check_dist.py"
+      - "scripts/release_smoke.py"
+      - "web/tsconfig.json"
+      - "src/jaxgsa/**"
+      - "tests/conftest.py"
+      - "tests/_engine_support.py"
+      - "tests/test_engines.py"
+      - "tests/test_engine_wheel.py"
+      - "tests/test_engine_draws.py"
+      - "tests/test_engine_threads.py"
+      - "tests/test_*_engine.py"
+      - "tests/test_byte_order.py"
+      - "tests/test_core_fixes.py"
+      - "tests/test_hdmr_degenerate.py"
+      - "tests/test_interface_cleanup.py"
+      - "tests/test_shifted_draws.py"
+      - "tests/test_sobol_exact_nan.py"
+      - "tests/test_y_validation.py"
+      - "tests/test_result_schema.py"
+      - "tests/data/result_dataset_schema.json"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        required: true
+        type: string
+  schedule:
+    # Mondays, 04:17 UTC. This finds a new runner or a new package that breaks the engine. A
+    # scheduled run starts on master, so the jobs check out dev, where changes arrive first.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  # A build that publish.yml calls has a group of its own, so no other run can cancel it.
+  group: rust-engine-${{ inputs.ref && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Builds the engine on each platform, runs every engine test and packs the wheel.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Apple silicon runner of GitHub. The engine itself needs macOS 11.
+          - { runner: macos-15, tag: macosx_11_0_arm64 }
+          - { runner: ubuntu-latest, tag: manylinux_2_27_x86_64 }
+          - { runner: ubuntu-24.04-arm, tag: manylinux_2_27_aarch64 }
+          - { runner: windows-latest, tag: win_amd64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Empty is the default: the commit that started the run.
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      # rustup reads engines/rust/rust-toolchain.toml.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
+      - name: Check the format
+        run: cargo fmt --check
+        working-directory: engines/rust
+      - name: Lint
+        run: cargo clippy --locked --release -- -D warnings
+        working-directory: engines/rust
+      # The module for the studio has linear algebra of its own. The other systems have no BLAS yet here.
+      - name: Compare the linear algebra of the module for the studio with Accelerate
+        if: matrix.runner == 'macos-15'
+        run: cargo test --locked --release
+        working-directory: engines/rust
+      - name: Build the engine
+        run: uv run --script engines/rust/build.py
+      - name: Build the wheel
+        run: |
+          rm -rf dist
+          JAXGSA_ENGINE_TAG=${{ matrix.tag }} uv build --wheel --out-dir dist
+      - name: Check the files of the wheel and show their sizes
+        run: uv run --no-project python engines/rust/check_wheel.py dist ${{ matrix.tag }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.tag }}
+          path: dist/*.whl
+          if-no-files-found: error
+      - name: Install jaxgsa and the test tools
+        run: uv sync --locked --extra dev
+      # The engine tests skip without the engine, so check first that it loads.
+      - name: Load the engine
+        run: uv run --no-sync python -c "from jaxgsa._core.engines import load_engine; print(load_engine('ci'))"
+      - name: Test how jaxgsa finds the engine
+        run: uv run --no-sync pytest -q tests/test_engines.py tests/test_engine_wheel.py tests/test_result_schema.py
+      - name: Test calls from many threads
+        run: uv run --no-sync pytest -q tests/test_engine_threads.py
+      - name: Test the kernels
+        run: uv run --no-sync pytest -q -n auto -c engines/rust/pytest.ini engines/rust/tests
+      - name: Test the engine keyword of jaxgsa
+        run: >-
+          uv run --no-sync pytest -q -n auto tests/test_engine_draws.py tests/test_*_engine.py
+          tests/test_byte_order.py tests/test_core_fixes.py tests/test_hdmr_degenerate.py
+          tests/test_interface_cleanup.py tests/test_shifted_draws.py tests/test_sobol_exact_nan.py
+          tests/test_y_validation.py
+
+  # The source distribution, the pure wheel that uv builds from it, and a check of all six files.
+  # The artifact `dist` holds exactly what a release uploads.
+  dist:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      # check_dist.py asks cargo which licences a wheel must have.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
+      - run: uv build
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/
+      - name: Check the six files
+        run: |
+          uv run --no-project python scripts/check_dist.py dist
+          uvx twine check --strict dist/*.whl dist/*.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  # Installs the wheels as a user does.
+  installed:
+    needs: dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { wheel: engine, runner: macos-15 }
+          - { wheel: engine, runner: ubuntu-latest }
+          - { wheel: engine, runner: ubuntu-24.04-arm }
+          - { wheel: engine, runner: windows-latest }
+          - { wheel: pure, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      # Every runner here fits a wheel with the engine, so leave only the pure one to install.
+      - name: Keep only the pure wheel
+        if: matrix.wheel == 'pure'
+        run: find dist -type f -not -name '*-none-any.whl' -delete
+      # uv chooses the wheel from the lock file, as for a user, but takes jaxgsa from dist only.
+      - name: Install jaxgsa in a fresh project and check the public workflows
+        run: |
+          mkdir smoke && cp scripts/release_smoke.py smoke && cd smoke
+          cat > pyproject.toml <<'END'
+          [project]
+          name = "smoke"
+          version = "0"
+          requires-python = ">=3.12"
+          dependencies = ["jaxgsa"]
+          [tool.uv.sources]
+          jaxgsa = { index = "dist" }
+          [[tool.uv.index]]
+          name = "dist"
+          url = "../dist"
+          format = "flat"
+          explicit = true
+          END
+          uv lock
+          test "$(grep -c 'jaxgsa-.*\.whl"' uv.lock)" -eq ${{ matrix.wheel == 'pure' && 1 || 5 }}
+          JAX_ENABLE_X64=0 uv run --locked release_smoke.py ${{ matrix.wheel }}
+          JAX_ENABLE_X64=1 uv run --locked release_smoke.py ${{ matrix.wheel }}
+      - name: Install the same wheel beside the test tools
+        run: |
+          uv sync --locked --extra dev --no-install-project
+          uv pip install --no-index --no-deps --find-links dist jaxgsa
+      - name: Run the engine of the wheel
+        run: uv run --no-sync python engines/rust/wheel_smoke.py ${{ matrix.wheel }}
+      - name: Test how jaxgsa finds the engine
+        run: uv run --no-sync pytest -q tests/test_engines.py
+      # auditwheel checks the tag, glibc 2.27. The image has 2.28, the oldest that is maintained.
+      - name: Check the platform tag and use the wheel on an old Linux
+        if: runner.os == 'Linux' && matrix.wheel == 'engine'
+        run: |
+          wheel="$(ls dist/*manylinux*_"$(uname -m)".whl)"
+          uvx auditwheel show "$wheel"
+          docker run --rm -v "$PWD:/repo:ro" "quay.io/pypa/manylinux_2_28_$(uname -m)" sh -c "
+            /opt/python/cp312-cp312/bin/pip install -q /repo/$wheel &&
+            /opt/python/cp312-cp312/bin/python /repo/engines/rust/wheel_smoke.py engine"
+
+  # The WebAssembly module for the studio. It is not a part of the Python package, so a release skips it.
+  wasm:
+    if: inputs.ref == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || (github.event_name == 'schedule' && 'dev') || '' }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      # rustup reads engines/rust/rust-toolchain.toml.
+      - name: Install the version of Rust that the engine uses
+        run: rustup toolchain install
+        working-directory: engines/rust
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24  # reads TypeScript without a build step
+      - name: Lint
+        run: cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
+        working-directory: engines/rust
+      - name: Check the types of the TypeScript code
+        run: npx --yes --package typescript@5.9.3 tsc --noEmit -p engines/rust/web/tsconfig.json
+      - name: Check the module in the repository
+        run: node engines/rust/web/test/check.mjs
+      # Another system can give another file, so a difference is not an error.
+      - name: Build the module
+        run: |
+          uv run --script engines/rust/web/build.py
+          git diff --stat -- engines/rust/web/wasm
+      # It prints the size of the module, its imports and its exports.
+      - name: Check the new module
+        run: node engines/rust/web/test/check.mjs

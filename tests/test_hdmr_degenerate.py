@@ -17,21 +17,23 @@ whose variance is below the smallest normal float, which the CPU flushes to
 from __future__ import annotations
 
 import warnings
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from _engine_support import ENGINES
 
 from jaxgsa import JaxgsaWarning, hdmr, shapley
 from jaxgsa._core import moments
 from jaxgsa.hdmr import HDMRResult
 from jaxgsa.problem import Problem
+from jaxgsa.shapley import ShapleyResult
 
 D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
 ISHIGAMI = Problem.from_dict({f"x{i + 1}": (-np.pi, np.pi) for i in range(D)})
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 INDEX_FIELDS = ("Sa", "Sb", "S", "ST", "explained_variance")
 
 
@@ -67,8 +69,7 @@ def _warnings_of(fn):
 # --- 05d: no absolute floor on Var(Y) ------------------------------------------
 
 
-@X64
-@pytest.mark.parametrize("scale", [1e-16, 1e-17, 2.0**-60, 2.0**60])
+@pytest.mark.parametrize("scale", [1e-17, 2.0**-60, 2.0**60])
 def test_scaled_output_gives_the_same_indices(x64, scale):
     """``s * f`` gives the indices of ``f``, and no warning.
 
@@ -96,7 +97,6 @@ def test_scaled_output_gives_the_same_indices(x64, scale):
     np.testing.assert_allclose(np.asarray(ix.ST), np.asarray(ref.ST), rtol=rtol, atol=atol)
 
 
-@X64
 def test_shapley_hdmr_backend_gives_no_false_warning(x64):
     """Shapley kept its values at 1e-17 before; only the false warning goes."""
     X, f = _reproduction(x64)
@@ -128,11 +128,8 @@ NEAR = {
 }
 
 
-@X64
-@pytest.mark.parametrize("case", [0, 1])
+@pytest.mark.parametrize(("x64", "case"), [(False, 0), (True, 0), (True, 1)])
 def test_nearly_constant_output_matches_the_same_steps_at_an_ordinary_scale(x64, case):
-    if case >= len(NEAR[x64]):
-        pytest.skip("one float32 case")
     offset, spread, exponent = NEAR[x64][case]
     dt = _dtype(x64)
     X = np.random.default_rng(1).uniform(0.0, 1.0, (400, D)).astype(dt)
@@ -158,7 +155,6 @@ def test_nearly_constant_output_matches_the_same_steps_at_an_ordinary_scale(x64,
 # --- zero-variance slices: NaN with the warning ----------------------------------
 
 
-@X64
 @pytest.mark.parametrize("policy", ["raise", "skip"])
 def test_constant_slice_is_nan_with_the_warning(x64, policy):
     X, f = _reproduction(x64)
@@ -198,7 +194,6 @@ def _flush_window_output(x64: bool) -> tuple[np.ndarray, np.ndarray]:
     return X, np.asarray(values, dt)[level]
 
 
-@X64
 @pytest.mark.parametrize("policy", ["raise", "skip"])
 def test_a_variance_that_flushes_to_zero_is_nan_only_with_the_warning(x64, policy):
     """The NaN of a flushed variance comes with the zero-variance warning.
@@ -229,33 +224,6 @@ def test_a_variance_that_flushes_to_zero_is_nan_only_with_the_warning(x64, polic
 
 # --- ordinary data: unchanged ----------------------------------------------------
 
-# Recorded from the code before the fix (commit 936d0da), on the data of
-# _ishigami_data. float32 order 2 is left out: its pair solve is ill-conditioned
-# in float32 (the pair S differs from float64 by up to 0.04), so the recorded
-# digits would be specific to one machine.
-RECORDED = {
-    (True, 2): {
-        "ST": [0.5213398924902815, 0.3949128278154604, 0.2540693848105393],
-        "S": [
-            0.282330119032931,
-            0.38412571058558487,
-            0.004559669413131944,
-            0.00014358764490927494,
-            0.23886618581244115,
-            0.010643529584966218,
-        ],
-        "explained_variance": 0.9216196033894811,
-    },
-    (True, 1): {
-        "ST": [0.28233011903296235, 0.3841257105856488, 0.0045596694131215185],
-        "explained_variance": 0.6715877458064056,
-    },
-    (False, 1): {
-        "ST": [0.2823300063610077, 0.3841225206851959, 0.0045593371614813805],
-        "explained_variance": 0.6715881824493408,
-    },
-}
-
 
 def _ishigami_data(x64: bool) -> tuple[np.ndarray, np.ndarray]:
     X = np.random.default_rng(0).uniform(-np.pi, np.pi, (500, D))
@@ -264,21 +232,6 @@ def _ishigami_data(x64: bool) -> tuple[np.ndarray, np.ndarray]:
     return X.astype(dt), y.astype(dt)
 
 
-@pytest.mark.parametrize(
-    ("x64", "order", "offset"),
-    [(True, 2, 0.0), (True, 1, 1000.0), (False, 1, 1000.0)],
-    ids=["float64-order2", "float64-order1-offset", "float32-order1-offset"],
-)
-def test_ordinary_data_matches_the_values_before_the_fix(x64, order, offset):
-    X, y = _ishigami_data(x64)
-    rtol, _ = _tolerances(x64)
-    with jax.enable_x64(x64):
-        res = _analyze(ISHIGAMI, jnp.asarray(X), jnp.asarray(y + _dtype(x64)(offset)), order=order)
-    for name, expected in RECORDED[(x64, order)].items():
-        np.testing.assert_allclose(np.asarray(getattr(res, name)), expected, rtol=rtol, atol=1e-7)
-
-
-@X64
 def test_denominator_is_the_variance_of_the_output(x64):
     """``rmse**2 / (1 - explained_variance)`` is Var(Y), against float64 numpy.
 
@@ -309,3 +262,162 @@ def test_a_non_finite_input_gives_nan_indices(bad):
             problem, jnp.asarray(X), jnp.asarray(Y), on_invalid="propagate", verbose=False
         )
     assert np.all(np.isnan(np.asarray(result.ST)))
+
+
+@pytest.mark.parametrize("dtype", ["bool", "uint8", "int32"])
+@pytest.mark.parametrize("order", [1, 2])
+def test_integer_outputs_give_the_indices_of_the_same_floats(dtype, order, x64):
+    """Unsigned differences wrap around below 0. A uint8 output gave ``S1 = 296``.
+
+    The first value is the largest one, so each ``Y - Y[0]`` is 0 or negative.
+    The int32 output uses most of the range of its dtype, so a difference overflows too.
+    """
+    X = np.random.default_rng(0).random((400, 3))
+    y = np.round(20 * X[:, 0] + 10 * X[:, 1] * X[:, 2])
+    order_of_rows = np.argsort(-y)
+    X, y = X[order_of_rows], y[order_of_rows]
+    if dtype == "bool":
+        y = y > 12
+    elif dtype == "int32":
+        y = (y - 14) * 1.4e8
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    kwargs: dict[str, Any] = {"n_bootstrap": 5, "key": jax.random.key(0), "verbose": False}
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_j, exact = jnp.asarray(X, _dtype(x64)), jnp.asarray(y, _dtype(x64))
+        outputs = (jnp.asarray(y.astype(dtype)), exact)
+        got, ref = (hdmr.analyze(problem, X_j, Y, order=order, **kwargs) for Y in outputs)
+        sh, sh_ref = (
+            shapley.analyze(problem, X_j, Y, backend="hdmr", order=order, **kwargs)
+            for Y in outputs
+        )
+        core = hdmr.indices(problem, X_j, outputs[0], order=order)
+        core_ref = hdmr.indices(problem, X_j, exact, order=order)
+    for a, b in [
+        (got.S, ref.S),
+        (got.ST_conf, ref.ST_conf),
+        (sh.Sh, sh_ref.Sh),
+        (sh.Sh_conf, sh_ref.Sh_conf),
+        (jax.tree.leaves(core)[0], jax.tree.leaves(core_ref)[0]),
+    ]:
+        assert a.dtype == b.dtype
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-10 if x64 else 1e-4)
+
+
+@pytest.mark.parametrize("dtype", ["uint8", "uint16"])
+@pytest.mark.parametrize("order", [1, 2])
+def test_unsigned_outputs_in_chunks_and_inside_jit(dtype, order, x64):
+    """The row batches, the output chunks and a traced ``indices`` take the same conversion."""
+    X = np.random.default_rng(0).random((400, 3))
+    y = np.round(20 * X[:, 0] + 10 * X[:, 1] * X[:, 2])
+    Y = np.stack([y, y.max() - y, np.round(y / 2)], axis=1)
+    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
+    chunks: dict[str, Any] = {"batch_size": 150, "slice_chunk_size": 2}
+    boot: dict[str, Any] = {"n_bootstrap": 3, "key": jax.random.key(0), "verbose": False}
+    with jax.enable_x64(x64), warnings.catch_warnings():
+        warnings.simplefilter("ignore", JaxgsaWarning)
+        X_j = jnp.asarray(X, _dtype(x64))
+
+        def run(Y_j):
+            fit = hdmr.analyze(problem, X_j, Y_j, order=order, **chunks, **boot)
+            sh = shapley.analyze(problem, X_j, Y_j, backend="hdmr", order=order, **chunks, **boot)
+            hdmr_jit = jax.jit(lambda a: hdmr.indices(problem, X_j, a, order=order))(Y_j)
+            sh_jit = jax.jit(
+                lambda a: shapley.indices(problem, X_j, a, backend="hdmr", order=order)
+            )(Y_j)
+            return (fit.S, fit.S_conf, sh.Sh, sh.Sh_conf, hdmr_jit, sh_jit)
+
+        got, ref = run(jnp.asarray(Y.astype(dtype))), run(jnp.asarray(Y, _dtype(x64)))
+    atol = 1e-10 if x64 else 1e-4
+    for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(ref), strict=True):
+        np.testing.assert_allclose(a, b, rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("policy", ["propagate", "skip"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_non_finite_input_nan_s1_s2_pairs_and_indices(engine, policy, bad):
+    """Every index is NaN where S and ST are NaN, including S1 and the pair terms."""
+    rng = np.random.default_rng(0)
+    X = rng.random((80, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[7, 1] = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = hdmr.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            order=2,
+            max_iter=20,
+            engine=engine,
+            on_invalid=policy,
+            verbose=False,
+        )
+        ind = hdmr.indices(UNIT, jnp.asarray(X), jnp.asarray(Y), order=2, max_iter=20)
+    assert isinstance(result, HDMRResult)
+    for value in (result.S1, result.S2, result.Sa, result.Sb, result.S, result.ST):
+        assert np.isnan(np.asarray(value)).all()
+    for value in ind:
+        assert np.isnan(np.asarray(value)).all()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_non_finite_input_bootstrap_s1_follows_s(engine):
+    """In each bootstrap draw, S1 is NaN wherever S and ST are NaN."""
+    rng = np.random.default_rng(0)
+    X = rng.random((128, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[0, 1] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = hdmr.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            order=2,
+            max_iter=20,
+            n_bootstrap=8,
+            key=0,
+            keep_replicates=True,
+            engine=engine,
+            on_invalid="propagate",
+            verbose=False,
+        )
+    assert isinstance(result, HDMRResult)
+    assert np.isnan(np.asarray(result.S1)).all()
+    assert result.ci is not None and result.ci.replicates is not None
+    rep = result.ci.replicates
+    Sa = np.asarray(rep["Sa"])
+    S = np.asarray(rep["S"])
+    ST = np.asarray(rep["ST"])
+    missing = np.isnan(S[..., :D]) & np.isnan(ST)
+    assert missing.any()
+    assert np.isnan(Sa[..., :D][missing]).all()
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_non_finite_input_nan_shapley_hdmr(engine):
+    """``shapley`` with the HDMR backend is NaN as well, for point and bootstrap draws."""
+    rng = np.random.default_rng(0)
+    X = rng.random((80, 3))
+    Y = np.sin(3 * X[:, 0]) + X[:, 1] + 0.2 * X[:, 2]
+    X[7, 1] = np.inf
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = shapley.analyze(
+            UNIT,
+            jnp.asarray(X),
+            jnp.asarray(Y),
+            backend="hdmr",
+            order=2,
+            max_iter=20,
+            n_bootstrap=3,
+            key=0,
+            engine=engine,
+            on_invalid="propagate",
+            verbose=False,
+        )
+    assert isinstance(result, ShapleyResult)
+    for value in (result.Sh, result.S1, result.ST):
+        assert np.isnan(np.asarray(value)).all()

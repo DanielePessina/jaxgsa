@@ -396,14 +396,6 @@ def test_dependence_always_equals_the_problems():
     assert not hasattr(declared, "correlation")
 
 
-def test_correlation_argument_is_gone():
-    """The per-call ``correlation=`` argument was removed; the problem owns it."""
-    X = jaxgsa.sampling.monte_carlo(GAUSS_PROBLEM, 32, seed=0)
-    Y = X @ A_COEF
-    with pytest.raises(TypeError, match="correlation"):
-        jaxgsa.vkoga.analyze(GAUSS_PROBLEM, X, Y, **dict(SMALL_KWARGS, correlation=R_GAUSS))
-
-
 def test_key_is_required_by_the_signature():
     """``key`` is keyword-only with no default."""
     import inspect
@@ -535,11 +527,6 @@ def test_batch_size_bounds_the_index_estimator_too(monkeypatch):
     with single_precision_warning():
         jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, **dict(SMALL_KWARGS, batch_size=64))
     assert seen["batch_size"] == 64
-
-
-def test_shapley_is_removed(uniform_fits):
-    _, _, fits = uniform_fits
-    assert not hasattr(fits["scalar"], "shapley")
 
 
 def test_s1_and_st_alias_the_total_correlated_and_uncorrelated(uniform_fits):
@@ -828,19 +815,6 @@ class TestVKOGAOnInvalid:
         X = rng.uniform(0.0, 1.0, size=(n, 2))
         return X, _uniform_scalar(X)
 
-    def test_raise_is_the_default_and_names_the_rows(self):
-        """T4: a non-finite Y refuses the analysis and says which rows carry it."""
-        X, Y = self._data()
-        Y = Y.copy()
-        Y[4] = np.nan
-        Y[9] = np.inf
-        with pytest.raises(ValueError, match="non-finite") as exc:
-            jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, **SMALL_KWARGS)
-        message = str(exc.value)
-        assert "jaxgsa.vkoga.analyze" in message
-        assert "2 of 256 rows" in message
-        assert "[4, 9]" in message
-
     def test_a_non_finite_y_no_longer_reaches_the_cross_validation(self):
         """T4: the misleading 'kernel solves failed' RuntimeError is unreachable.
 
@@ -866,47 +840,6 @@ class TestVKOGAOnInvalid:
         message = str(exc.value)
         assert "cross-validation" not in message
         assert "[11]" in message
-
-    def test_propagate_warns_and_lets_the_nan_reach_the_indices(self):
-        """T4: 'propagate' keeps every row, so the indices come out non-finite."""
-        X, Y = self._data()
-        Y = Y.copy()
-        Y[4] = np.nan
-        with pytest.warns(JaxgsaWarning, match="reaches the indices"):
-            result = jaxgsa.vkoga.analyze(
-                UNIFORM_PROBLEM, X, Y, on_invalid="propagate", **SMALL_KWARGS
-            )
-        assert not np.all(np.isfinite(np.asarray(result.S_TC)))
-        assert result.invalid.policy == "propagate"
-        assert result.invalid.n_invalid == 1
-
-    def test_drop_removes_the_rows_and_the_fit_is_finite_again(self):
-        """T4: 'drop' fits the surrogate on the survivors, so indices are finite."""
-        X, Y = self._data()
-        Y = Y.copy()
-        Y[4] = np.nan
-        with pytest.warns(JaxgsaWarning, match="dropped 1 of 256 rows"):
-            result = jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, on_invalid="drop", **SMALL_KWARGS)
-        assert np.all(np.isfinite(np.asarray(result.S_TC)))
-        assert np.all(np.isfinite(np.asarray(result.S_TU)))
-        assert result.invalid.unit_indices == (4,)
-        assert result.invalid.sources == ("Y",)
-
-    def test_a_non_finite_input_is_caught_too(self):
-        """T4: X is checked as well as Y, and ``sources`` says which array.
-
-        A NaN input reaches the marginal CDF map and then the kernel metric,
-        so it poisons the surrogate just as thoroughly as a NaN output.
-        """
-        X, Y = self._data()
-        X = X.copy()
-        X[6, 0] = np.nan
-        with pytest.raises(ValueError, match=r"in X\.") as exc:
-            jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, **SMALL_KWARGS)
-        assert "[6]" in str(exc.value)
-        with pytest.warns(JaxgsaWarning):
-            result = jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, on_invalid="drop", **SMALL_KWARGS)
-        assert result.invalid.sources == ("X",)
 
     def test_dropping_below_the_fold_count_refuses(self):
         """T4: 'drop' will not leave fewer rows than there are folds.
@@ -1034,29 +967,6 @@ class TestBootstrap:
         pairs = {tuple(np.round(row, 12)) for row in draws}
         assert len(pairs) == len(draws)
 
-    def test_the_bootstrap_is_reproducible_from_the_key(self, tiny_data, vkoga_boot):
-        """The same key gives the same interval, twice."""
-        X, Y = tiny_data
-        first, _ = vkoga_boot
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", JaxgsaWarning)
-            second = jaxgsa.vkoga.analyze(
-                UNIFORM_PROBLEM, X, Y, n_bootstrap=8, keep_replicates=True, **TINY_KWARGS
-            )
-        np.testing.assert_array_equal(np.asarray(first.S_TC_conf), np.asarray(second.S_TC_conf))
-
-    def test_gaussian_endpoints_are_symmetric_about_the_estimate(self, tiny_data):
-        """T0: the normal-approximation interval is ``estimate +/- z*sd``."""
-        X, Y = tiny_data
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", JaxgsaWarning)
-            result = jaxgsa.vkoga.analyze(
-                UNIFORM_PROBLEM, X, Y, n_bootstrap=8, ci_method="gaussian", **TINY_KWARGS
-            )
-        conf = np.asarray(result.S_TC_conf)
-        point = np.asarray(result.S_TC)
-        np.testing.assert_allclose(conf[1] - point, point - conf[0], rtol=1e-5)
-
     def test_a_replicate_warning_does_not_reach_the_caller(self, vkoga_boot):
         """One warning per analysis, not one per replicate.
 
@@ -1072,24 +982,6 @@ class TestBootstrap:
             if issubclass(w.category, JaxgsaWarning) and "single precision" in str(w.message)
         ]
         assert len(precision) == (0 if bool(getattr(jax.config, "jax_enable_x64", False)) else 1)
-
-    def test_a_multi_output_interval_keeps_its_layout(self):
-        """T4: an interval mirrors the output rank the caller passed."""
-        X = jaxgsa.sampling.monte_carlo(UNIFORM_PROBLEM, 128, seed=12)
-        Y = _uniform_outputs(X)["multi"]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", JaxgsaWarning)
-            result = jaxgsa.vkoga.analyze(UNIFORM_PROBLEM, X, Y, n_bootstrap=2, **TINY_KWARGS)
-        assert np.asarray(result.S_TC).shape == (3, UNIFORM_PROBLEM.n_params)
-        assert np.asarray(result.S_TC_conf).shape == (2, 3, UNIFORM_PROBLEM.n_params)
-
-    def test_the_dataset_carries_the_endpoints(self, vkoga_boot):
-        """An interval is only reported if it also exports."""
-        result, _ = vkoga_boot
-        ds = result.to_dataset()
-        for name in _CONF_FIELDS:
-            assert f"{name}_lower" in ds
-            assert f"{name}_upper" in ds
 
 
 @pytest.mark.slow

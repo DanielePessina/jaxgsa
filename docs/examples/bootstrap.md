@@ -265,7 +265,9 @@ bootstrap distribution when you suspect it is skewed rather than bell-shaped.
 
 The kept `S2` draws are symmetric with a NaN diagonal, matching the layout of
 `S2` and `S2_conf`. With `ci_method="quantile"`, you can take quantiles over
-the draws to reproduce the reported confidence bounds.
+the draws to reproduce the reported confidence bounds. `pawn`, `optimal_transport`,
+`hdmr`, and `shapley` with `backend="hdmr"` shift the draws first, and keep the raw
+ones. See [Endpoint rule and level](#endpoint-rule-and-level).
 
 They are not free. 1000 resamples of a `(T=100, K=5, D=20)` index array is
 80 MB, more than the rest of the result put together. Leave the flag off unless
@@ -277,7 +279,12 @@ you are going to use them.
 
 - `"quantile"` (default) takes the empirical 2.5% and 97.5% quantiles of the
   draws. It follows a skewed bootstrap distribution, which matters near the
-  boundaries where an index piles up against 0 or 1.
+  boundaries where an index piles up against 0 or 1. Some indices are built from terms
+  that cannot be negative, so resampling pushes the draws of a small index upwards.
+  `pawn`, `optimal_transport`, `hdmr`, and `shapley` with `backend="hdmr"` therefore
+  shift the draws so that their mean equals the estimate, and then take the quantiles.
+  The lower bound of a small index can be negative. The shift does not correct the bias
+  of the estimate itself.
 - `"gaussian"` takes the point estimate plus and minus 1.96 bootstrap standard
   deviations. It is symmetric by construction and closer to the way SALib
   builds its intervals.

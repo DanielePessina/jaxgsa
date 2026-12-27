@@ -11,28 +11,22 @@
  *   V = partial / sum(partial)                   normalized variance shares
  *   card = sum(membership, axis=1)               |u| per term
  *   Sh = (V / card) @ membership                 split evenly per participant
- *   S1 = V @ (membership & (card == 1))          singletons only
- *   ST = V @ membership                          full credit
  *
- * The aggregation matmuls run in jax-js `np` (float64); the membership masks
- * are built host-side from the multi-index. `analyzeShapleyPce` reuses the
- * exact same fit as `analyzePce` (shared `fitPce`), so its S1/ST are the
- * same quantities up to normalization rounding.
+ * The aggregation matmul runs in jax-js `np` (float64); the membership mask is
+ * built host-side from the multi-index. S1 and ST come from the same fit by
+ * `sobolFromCoefficients`, as in `analyzePce`.
  */
 
 import { numpy as np } from "@jax-js/jax";
 import type { ProblemSpec } from "../sampling";
-import { fitPce, type PceDiagnostics, type PceFitOptions } from "../pce/analyze";
-import { multiIndexColumns, sobolFromCoefficients, type MultiIndex } from "../pce/engine";
+import { fitPce, orUndefined, type PceDiagnostics, type PceFitOptions } from "../pce/analyze";
+import { activeInputs, sobolFromCoefficients, type MultiIndex } from "../pce/engine";
 
-export interface ShapleyIndices {
+/** Shapley effects and Sobol indices, with the PCE fit they were read from. */
+export interface ShapleyPceResult {
   Sh: Float64Array;
   S1: Float64Array;
   ST: Float64Array;
-}
-
-/** Shapley indices plus the PCE fit they were read from. */
-export interface ShapleyPceResult extends ShapleyIndices {
   /** Polynomial degree actually fitted (autoOrder may lower the request). */
   order: number;
   /** Present when `options.diagnostics` is true. */
@@ -40,89 +34,35 @@ export interface ShapleyPceResult extends ShapleyIndices {
 }
 
 /**
- * Shapley aggregation from PCE coefficients, mirroring the shared
- * `shapley_from_variances` tail. `coeffs` is the fitted expansion (host
- * Float64Array or a device np.Array from `fitPce`); `mi` is the multi-index
- * either as a `MultiIndex` or as its D columns (each length n_terms); `Sh`
- * sums to 1 per slice. When `coeffs` is an np.Array it is consumed (moved
- * in); pass `.ref` when the caller still needs it.
+ * Shapley effects from PCE coefficients, (D,), as the shared
+ * `shapley_from_variances` tail gives them. They sum to 1. `coeffs` is consumed
+ * (moved in); pass `.ref` when the caller still needs it.
  */
-export function shapleyFromPceCoefficients(
-  coeffs: Float64Array | np.Array,
-  mi: MultiIndex | Int32Array[],
-  nParams: number,
-): ShapleyIndices {
-  const D = nParams;
-  const miCols = Array.isArray(mi) ? mi : multiIndexColumns(mi);
-  const nTerms = miCols[0].length;
-
-  // SAFETY: coeffs is produced by the PCE fit as a host Float64Array.
-  const coeffsNp =
-    coeffs instanceof np.Array
-      ? coeffs
-      : np.array(coeffs as Float64Array<ArrayBuffer>, { dtype: np.float64 });
-
-  // partial = coeffs[1:]**2; V = partial / sum(partial)
-  const nonConst = coeffsNp.slice([1]); // (n_terms-1,) — coeffs consumed
+export function shapleyFromPceCoefficients(coeffs: np.Array, mi: MultiIndex): Float64Array {
+  // partial = coeffs[1:]**2; V = partial / sum(partial), NaN when the total is below the normal numbers.
+  const nonConst = coeffs.slice([1]); // (n_terms-1,) — coeffs consumed
   const partial = np.square(nonConst); // (n_terms-1,) — nonConst consumed
-  const V = np.divide(partial, np.sum(partial.ref, 0)); // partial consumed
+  const total = np.sum(partial.ref, 0); // 0-d — partial ref'd (two uses)
+  const isZero = np.less(total.ref, 2 ** -1022); // total ref'd (two uses)
+  const V = np.where(isZero, np.nan, np.divide(partial, total)); // isZero, partial, total consumed
 
   // membership = mi[1:] > 0 as 0/1 float64; card = |u| per term.
-  const membership = new Float64Array((nTerms - 1) * D);
-  const card = new Float64Array(nTerms - 1);
+  // SAFETY: the mask is a new host Float64Array.
+  const membership = np
+    .array(activeInputs(mi).slice(mi.D) as Float64Array<ArrayBuffer>, { dtype: np.float64 })
+    .reshape([mi.nTerms - 1, mi.D]); // (n_terms-1, D)
 
-  for (let t = 1; t < nTerms; t++) {
-    let c = 0;
+  const card = np.sum(membership.ref, 1); // (n_terms-1,) — membership ref'd (used once more)
+  const Sh = np.matmul(np.divide(V, card), membership); // (D,) — V, card, membership consumed
 
-    for (let d = 0; d < D; d++) {
-      if (miCols[d][t] > 0) {
-        membership[(t - 1) * D + d] = 1;
-        c++;
-      }
-    }
-
-    card[t - 1] = c;
-  }
-
-  // membership & (card == 1): singleton rows carry exactly one active entry.
-  const singletons = new Float64Array((nTerms - 1) * D);
-
-  for (let t = 1; t < nTerms; t++) {
-    if (card[t - 1] === 1) {
-      for (let d = 0; d < D; d++) singletons[(t - 1) * D + d] = membership[(t - 1) * D + d];
-    }
-  }
-
-  // SAFETY: membership is a host Float64Array built from the validated multi-index.
-  const membershipNp = np
-    .array(membership as Float64Array<ArrayBuffer>, { dtype: np.float64 })
-    .reshape([nTerms - 1, D]); // (n_terms-1, D)
-
-  // SAFETY: singletons is a host Float64Array built from the validated multi-index.
-  const singletonsNp = np
-    .array(singletons as Float64Array<ArrayBuffer>, { dtype: np.float64 })
-    .reshape([nTerms - 1, D]); // (n_terms-1, D)
-
-  const cardNp = np.sum(membershipNp.ref, 1); // (n_terms-1,) — membershipNp ref'd (used twice more)
-  const VoverCard = np.divide(V.ref, cardNp); // (n_terms-1,) — cardNp consumed; V ref'd (used twice more)
-  const Sh = np.matmul(VoverCard, membershipNp.ref); // (D,) — VoverCard consumed
-  const S1 = np.matmul(V.ref, singletonsNp); // (D,) — singletonsNp consumed
-  const ST = np.matmul(V, membershipNp); // (D,) — V, membershipNp consumed
-
-  return {
-    // SAFETY: jax-js dataSync returns float64 host buffers for float64 estimator outputs.
-    Sh: Sh.dataSync() as Float64Array,
-    // SAFETY: jax-js dataSync returns float64 host buffers for float64 estimator outputs.
-    S1: S1.dataSync() as Float64Array,
-    // SAFETY: jax-js dataSync returns float64 host buffers for float64 estimator outputs.
-    ST: ST.dataSync() as Float64Array,
-  };
+  // SAFETY: jax-js dataSync returns float64 host buffers for float64 estimator outputs.
+  return Sh.dataSync() as Float64Array;
 }
 
 /**
- * `analyzeShapleyPce`: run the same PCE fit as `analyzePce` (shared
- * `fitPce`) and aggregate the coefficients into Shapley effects plus the
- * matching S1/ST bounds. `x` is (N, D) row-major.
+ * `analyzeShapleyPce`: run the same PCE fit as `analyzePce` (shared `fitPce`)
+ * and read the Shapley effects and S1/ST from its coefficients. `x` is (N, D)
+ * row-major.
  */
 export function analyzeShapleyPce(
   problem: ProblemSpec,
@@ -131,13 +71,12 @@ export function analyzeShapleyPce(
   options: PceFitOptions = {},
 ): ShapleyPceResult {
   const fit = fitPce(problem, x, y, options);
-  const sobol = sobolFromCoefficients(fit.coeffs.ref, fit.mi); // coeffs ref'd; shapley consumes raw
-  const shapley = shapleyFromPceCoefficients(fit.coeffs, fit.mi, fit.mi.D);
+  const { S1, ST } = sobolFromCoefficients(fit.coeffs.ref, fit.mi); // coeffs ref'd; shapley consumes raw
 
   return {
-    Sh: shapley.Sh,
-    S1: sobol.S1,
-    ST: sobol.ST,
+    Sh: orUndefined(fit, shapleyFromPceCoefficients(fit.coeffs, fit.mi)),
+    S1: orUndefined(fit, S1),
+    ST: orUndefined(fit, ST),
     order: fit.order,
     diagnostics: fit.diagnostics,
   };

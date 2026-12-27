@@ -103,7 +103,7 @@ jaxgsa.kucherenko.sample(problem, n_samples=None, *, base_n=None,
                          scramble=True, seed=None, verbose=True)
 jaxgsa.kucherenko.analyze(samples, Y, *, n_bootstrap=0, conf_level=0.95,
                           ci_method="quantile", key=None, on_invalid="raise",
-                          verbose=True, keep_replicates=False)
+                          verbose=True, keep_replicates=False, engine="jax")
 ```
 
 Cost is `N(2D + 1)` model runs for `N` base points. `n_samples` is the minimum
@@ -255,7 +255,7 @@ Three things to hold on to:
 - **Only the `kucherenko` and `vkoga` indices are conditional-variance indices.** HDMR's `ST` under
   dependence is a term-membership sum, not a total-effect index. On
   `Y = X1 + X2 + X3` with `corr(X1, X2) = 0.95` and 8192 samples, HDMR reports
-  `ST = [0.398, 0.397, 0.207]` where the true conditional-variance totals are
+  `ST = [0.397, 0.399, 0.207]` where the true conditional-variance totals are
   `[0.020, 0.020, 0.204]`: right about the independent parameter, twenty times
   too high on the two coupled ones. The bias runs toward "cannot be fixed".
   `hdmr.analyze` warns on a correlated problem for this reason. The ANCOVA

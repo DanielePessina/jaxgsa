@@ -104,7 +104,13 @@ Data variables:
     S2_lower  (time, output, param_i, param_j) float32 2kB nan -0.07436 ... nan
     S2_upper  (time, output, param_i, param_j) float32 2kB nan 0.2051 ... nan
 Attributes:
-    estimator:  saltelli-jansen
+    method:          sobol
+    jaxgsa_version:  1.4.0
+    estimator:       saltelli-jansen
+    engine:          jax
+    ci_level:        0.95
+    ci_method:       quantile
+    ci_n_bootstrap:  100
 ```
 
 `param_i` and `param_j` are both the parameter list again. `S2` covers pairs, so
@@ -166,7 +172,7 @@ print((ds_sobol.ST_upper - ds_sobol.ST_lower).mean("time").to_pandas())
 ```text
 param         amplitude  frequency   damping
 output                                      
-displacement   0.060483   0.386648  0.053384
+displacement   0.060484   0.386648  0.053384
 velocity       0.052153   0.408886  0.054877
 ```
 
@@ -184,8 +190,8 @@ from a small sample.
 
 ## Provenance attributes
 
-`ds.attrs` carries the settings the analysis ran with, under the same names the
-result prints:
+`ds.attrs` carries the settings the analysis ran with. It also carries the
+method, the jaxgsa version that made the result, and the engine:
 
 ```python
 print(ds_sobol.attrs)
@@ -193,24 +199,26 @@ print(ds_hdmr.attrs)
 ```
 
 ```text
-{'estimator': 'saltelli-jansen'}
-{'streamed': False}
+{'method': 'sobol', 'jaxgsa_version': '1.4.0', 'estimator': 'saltelli-jansen', 'engine': 'jax', 'ci_level': 0.95, 'ci_method': 'quantile', 'ci_n_bootstrap': 100}
+{'method': 'hdmr', 'jaxgsa_version': '1.4.0', 'order': 2, 'streamed': 0, 'engine': 'jax'}
 ```
 
 Sobol records its `estimator`, because six estimator pairs are available and
 they disagree at finite sample size. A dataset without it is ambiguous.
 
-HDMR and PCE record `streamed`, and PCE adds the `order` it actually fitted,
-which can be below the one you asked for. eFAST records `omega_0` and `M`.
-Morris records its `space`. Optimal transport records its `mode`. Shapley
-records `backend`, `order` and `include_correlative`. Kucherenko and VKOGA
-record `dependence`, and VKOGA adds the fitted `n_centers`, `gamma`, `ridge`
-and `cv_rmse`.
+With a bootstrap, every method also records the level, the type and the number
+of resamples of the interval.
 
-Every value is a plain string, number or boolean, so `ds.to_netcdf(...)` writes
-them with no further work. A setting that did not apply leaves its key out
-rather than writing a null, because netCDF has no null attribute. VKOGA drops
-`cv_rmse` when you fixed both hyperparameters, since no cross-validation ran.
+HDMR and PCE record `streamed` and the `order` they actually fitted, which can
+be below the one you asked for. eFAST records `omega_0` and `M`.
+Morris records its `space`. Optimal transport records its mode as `ot_mode`. Shapley
+records `backend`, `order` and `include_correlative`. Kucherenko and VKOGA
+record `dependence`, and VKOGA adds the fitted `n_centers`, `gamma` and `ridge`.
+
+Every value is a plain string or number, so `ds.to_netcdf(...)` writes them with
+no further work. A boolean such as `streamed` is stored as 0 or 1, because netCDF
+has no boolean attribute. A setting that did not apply leaves its key out,
+because netCDF has no null attribute either.
 
 ## The HDMR dataset, and why you check `rmse` first
 
@@ -228,13 +236,13 @@ print(np.asarray(jnp.std(Y_hdmr, axis=0).mean(axis=0)))
 ```text
 [np.str_('amplitude'), np.str_('frequency'), np.str_('damping'), np.str_('amplitude/frequency'), np.str_('amplitude/damping'), np.str_('frequency/damping')]
 output
-displacement    0.493897
-velocity        0.504286
+displacement    0.492576
+velocity        0.503062
 Name: rmse, dtype: float32
 [0.5756984  0.58360267]
 ```
 
-The surrogate's RMSE is 0.494 against an output standard deviation of 0.576. It
+The surrogate's RMSE is 0.493 against an output standard deviation of 0.576. It
 explains about a quarter of the variance and leaves the rest as residual. This
 surrogate is not usable, and here is what that does to the indices:
 
@@ -250,14 +258,14 @@ frequency    0.969359
 damping      0.126892
 Name: ST, dtype: float32
 param
-amplitude    0.045463
-frequency    0.123723
-damping      0.016853
+amplitude    0.047921
+frequency    0.128951
+damping      0.024931
 Name: ST, dtype: float32
 ```
 
-HDMR puts frequency at 0.12 where Sobol puts it at 0.97, and its three indices
-sum to 0.19 rather than to something near 1. The ranking survives, but nothing
+HDMR puts frequency at 0.13 where Sobol puts it at 0.97, and its three indices
+sum to 0.20 rather than to something near 1. The ranking survives, but nothing
 else does.
 
 Neither number is a bug. A B-spline HDMR expansion at `order=2` cannot
@@ -279,14 +287,14 @@ print(ds_hdmr.select.to_pandas())
 ```
 
 ```text
-0.022534544
+0.020324854
 term
 amplitude               4.0
 frequency              38.0
 damping                 5.0
-amplitude/frequency     7.0
-amplitude/damping       1.0
-frequency/damping       0.0
+amplitude/frequency     9.0
+amplitude/damping       2.0
+frequency/damping       1.0
 Name: select, dtype: float32
 ```
 
@@ -294,7 +302,7 @@ Name: select, dtype: float32
 the matching `Sb` is the correlative part, which goes to zero when the inputs
 are independent. `select` counts how many of the 60 output slices kept each
 term after the backfitting selection. Frequency was kept in 38 and
-`frequency/damping` in none, which is another way of seeing that the fit
+`frequency/damping` in one, which is another way of seeing that the fit
 struggled.
 
 ## Practical caveats

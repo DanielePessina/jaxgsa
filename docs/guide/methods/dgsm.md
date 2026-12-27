@@ -14,16 +14,19 @@ The two measures it works from are
 
 and the two expressions built from them are
 
-- `upper_bound_i = C_i * nu_i / Var(Y)`. This is the Poincare inequality. It
-  holds for a model that is differentiable in `x_i` and whose derivative
-  `df/dx_i` is square-integrable: then `ST_i` is never above
-  `C_i * nu_i / Var(Y)`. A model with a jump, such as a threshold or a 0/1
-  flag, does not meet this condition. Its derivative does not see the jump, so
-  the bound can fall below `ST_i`. An output that takes only a few distinct
-  float values acts in the same way. The reported bound uses sample estimates
-  of `nu_i` and `Var(Y)`, so it has Monte Carlo error. `C_i` is the Poincare
-  constant of input `i`'s own marginal, the smallest factor for which
-  `Var(g(X_i)) <= C_i * E[g'(X_i)^2]` holds for every smooth `g`.
+- `upper_bound_i = C_i * nu_i / Var(Y)`. This is the Poincare inequality. For
+  a model that is differentiable in `x_i` and whose derivative `df/dx_i` is
+  square-integrable, `ST_i` is never above `C_i * nu_i / Var(Y)` with the
+  exact constant. With jaxgsa's constants it is proved for uniform and
+  untruncated Gaussian marginals; a truncated Gaussian's constant comes from a
+  finite-element solve and is not a proven bound. A model with a jump, such as
+  a threshold or a 0/1 flag, does not meet the differentiability condition. Its
+  derivative does not see the jump, so the bound can fall below `ST_i`. An
+  output that takes only a few distinct float values acts in the same way. The
+  reported bound uses sample estimates of `nu_i` and `Var(Y)`, so it has Monte
+  Carlo error. `C_i` is the Poincare constant of input `i`'s own marginal, the
+  smallest factor for which `Var(g(X_i)) <= C_i * E[g'(X_i)^2]` holds for
+  every smooth `g`.
 - `lower_bound_i = Var(x_i) * mu_i^2 / Var(Y)`. Kucherenko & Song (2016)
   prove this is a lower bound on `ST_i` when input `i`'s marginal is an
   untruncated Gaussian. Under a uniform or truncated marginal it is an
@@ -201,8 +204,10 @@ With one input the total Sobol index is 1 by definition, and the reported lower
 bound is 1.289. Any value above 1 is impossible.
 
 So the practical rule is short. Trust `upper_bound` for a differentiable model.
-The Poincare inequality holds for every marginal jaxgsa supports, and a small
-upper bound, clear of its Monte Carlo error, is safe to act on. Trust `lower_bound` as a floor only on a Gaussian input. On a
+With jaxgsa's constants it is proved for uniform and untruncated Gaussian
+marginals; a truncated Gaussian's constant comes from a finite-element solve,
+not a proven bound. For the proved marginals, a small upper bound, clear of its
+Monte Carlo error, is safe to act on. Trust `lower_bound` as a floor only on a Gaussian input. On a
 uniform or truncated input, read it as an estimate that is right for a nearly
 linear response and optimistic for a convex or concave one, and confirm
 anything that rests on it with Sobol.
@@ -471,6 +476,16 @@ The `gradients:` line reads `user-supplied dfdx`, and the bounds match the
 autodiff run at `n=2000` to every printed digit. That is the useful check when
 you are unsure your hand-derived Jacobian is right. Differentiate a simplified
 version of the model in JAX and compare the two.
+
+With given derivatives, `engine="rust"` runs the whole call in compiled code:
+
+```python
+fast = jaxgsa.dgsm.analyze(groundwater, X, Y, dfdx=dfdx, engine="rust")
+```
+
+It gives the same measures and bounds to rounding. It also works with `fn`, but
+JAX then still differentiates the model. This engine is experimental. See
+[Compiled engine](/guide/engines).
 
 `fn` and the `(Y, dfdx)` pair are alternatives, not a menu. Mix
 them and you get a `ValueError` naming what you passed:

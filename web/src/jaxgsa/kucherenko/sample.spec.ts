@@ -6,12 +6,11 @@
  */
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
-import { ishigami } from "@/jaxgsa/benchmarks";
+import { numpy as np } from "@jax-js/jax";
+import { ISHIGAMI, KUCHERENKO } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
-import { loadKucherenkoGolden } from "@/goldens";
 import { kucherenkoBaseN, kucherenkoRuns, sampleKucherenkoDesign } from "./sample";
-import { ISHIGAMI_PROBLEM } from "@/site/engine";
 
 /**
  * Verify the intended sharing structure of a block-major design:
@@ -62,11 +61,10 @@ function toRows(samples: Float64Array, D: number): number[][] {
 
 describe("kucherenko sampler: block-major sharing structure", () => {
   it("the python golden design satisfies the intended sharing", () => {
-    const golden = loadKucherenkoGolden();
-    const D = ISHIGAMI_PROBLEM.names.length;
-    const N = golden.x.length / (2 * D + 1);
+    const D = ISHIGAMI.problem.names.length;
+    const N = KUCHERENKO.x.length / (2 * D + 1);
     expect(Number.isInteger(N)).toBe(true);
-    const s = sharingStructure(golden.x, D, N);
+    const s = sharingStructure(KUCHERENKO.x, D, N);
     expect(s.firstOk).toBe(true);
     expect(s.firstOthersRedrawn).toBe(true);
     expect(s.totalOk).toBe(true);
@@ -74,7 +72,7 @@ describe("kucherenko sampler: block-major sharing structure", () => {
   });
 
   it("the TS design satisfies the same sharing", () => {
-    const design = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 512, 42);
+    const design = sampleKucherenkoDesign(ISHIGAMI.problem, 512, 42);
     const D = design.nParams;
     const s = sharingStructure(toRows(design.samples, D), D, design.baseN);
     expect(s.firstOk).toBe(true);
@@ -84,16 +82,16 @@ describe("kucherenko sampler: block-major sharing structure", () => {
   });
 
   it("has baseN * (2D+1) rows with a power-of-two base", () => {
-    const design = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 300, 1);
+    const design = sampleKucherenkoDesign(ISHIGAMI.problem, 300, 1);
     // ceil(300 / 7) = 43, next power of 2 is 64.
     expect(design.baseN).toBe(64);
     expect(design.samples.length / design.nParams).toBe(64 * 7);
   });
 
   it("is deterministic per seed and differs across seeds", () => {
-    const a = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 64, 7);
-    const b = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 64, 7);
-    const c = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 64, 8);
+    const a = sampleKucherenkoDesign(ISHIGAMI.problem, 64, 7);
+    const b = sampleKucherenkoDesign(ISHIGAMI.problem, 64, 7);
+    const c = sampleKucherenkoDesign(ISHIGAMI.problem, 64, 8);
     expect(Array.from(a.samples)).toEqual(Array.from(b.samples));
     expect(Array.from(a.samples)).not.toEqual(Array.from(c.samples));
   });
@@ -117,22 +115,13 @@ describe("kucherenko run budget (python: max(2, next_pow2(ceil(n_samples / n_blo
 });
 
 describe("kucherenko sampler: indices on a JS-sampled design", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
+  beforeAll(initJax);
 
   it("reaches the analytical Ishigami S1/ST", () => {
-    const design = sampleKucherenkoDesign(ISHIGAMI_PROBLEM, 512, 3);
+    const design = sampleKucherenkoDesign(ISHIGAMI.problem, 512, 3);
     const D = design.nParams;
     const nRuns = design.samples.length / D;
-    const y = new Float64Array(nRuns);
-    const row: number[] = Array.from({ length: D }, () => 0);
-
-    for (let r = 0; r < nRuns; r++) {
-      for (let j = 0; j < D; j++) row[j] = design.samples[r * D + j];
-      y[r] = ishigami(row);
-    }
+    const y = ISHIGAMI.evaluate(design);
 
     // SAFETY: sampler samples are stored as host Float64Array values.
     const xNp = np
@@ -141,7 +130,7 @@ describe("kucherenko sampler: indices on a JS-sampled design", () => {
 
     // SAFETY: the benchmark evaluator returns a host Float64Array.
     const yNp = np.array(y as Float64Array<ArrayBuffer>, { dtype: np.float64 });
-    const { S1, ST } = analyzeKucherenko(xNp, yNp);
+    const { S1, ST } = analyzeKucherenko(xNp, yNp, false);
 
     const s1Exp = [0.314, 0.443, 0.0];
     const stExp = [0.558, 0.443, 0.244];

@@ -137,7 +137,7 @@ against the p-values, and never against 1.
 
 `bandwidth` scales the median heuristic. It does not replace it. The
 Gaussian's standard deviation is `bandwidth * sqrt(m)`, where `m` is the
-median of the off-diagonal squared pairwise distances of that variable. So
+median of the non-zero squared pairwise distances of that variable. So
 `1.0` is the plain heuristic, `0.5` halves every width, and `2.0` doubles
 them. There is deliberately no way to pass an absolute width: one fixed
 number cannot be right for an input mapped to [0, 1] and an output measured
@@ -327,11 +327,14 @@ Data variables:
     p_values  (output, param) float32 24B 0.004975 0.004975 ... 0.004975
     hsic_raw  (output, param) float32 24B 0.004868 0.01734 ... 0.02192 0.02094
 Attributes:
-    bandwidth:  1.0
-    n_perms:    200
+    method:          hsic
+    jaxgsa_version:  1.4.0
+    bandwidth:       1.0
+    n_perms:         200
+    engine:          jax
 
 <xarray.DataArray 'R2' (output: 2)> Size: 8B
-array([0.05313455, 0.22435622], dtype=float32)
+array([0.05313454, 0.22435622], dtype=float32)
 Coordinates:
   * output   (output) <U9 72B 'linear' 'quadratic'
     param    <U2 8B 'x1'
@@ -362,11 +365,16 @@ D is always the last axis.
 
 ## Memory: reduce N, or screen first
 
-HSIC works on full `N x N` kernels. It holds only as many input kernels at
-once as the [memory budget](/guide/configuration#memory-budget) allows and
-builds the rest again when it needs them. It always needs about six `N x N`
-float arrays. At N = 10000 in float32 one such array is 400 MB, so a small
-budget cannot go below about 2.4 GB.
+On the CPU, from 512 samples on, `hsic.analyze` works through bands of kernel
+rows and usually stores no `N x N` matrix. It counts permutations from thin factors of
+the kernels. A kernel that no thin factor can hold, for example at a very
+narrow or very wide `bandwidth`, keeps the full `N x N` matrices for the
+permutation count. So do other devices and calls below 512 samples. Those
+calls hold only as many input kernels at once as the
+[memory budget](/guide/configuration#memory-budget) allows and build the rest
+again when they need them. They need about six `N x N` float arrays. At
+N = 10000 in float32 one such array is 400 MB, so a small budget cannot go
+below about 2.4 GB.
 
 **There is no `batch_size` keyword on `hsic.analyze`.** That is not an oversight. A row-blocked kernel build was
 implemented, measured, and removed: it bounded a transient of the build while

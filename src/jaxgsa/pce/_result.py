@@ -11,6 +11,7 @@ import numpy as np
 from jax import Array
 
 from jaxgsa._core.invalid import InvalidReport
+from jaxgsa._core.moments import overflow_scale
 from jaxgsa._core.result import (
     CIInfo,
     FieldSpec,
@@ -102,6 +103,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             endpoint rule, the resample count, and the draws themselves when
             the analysis ran with ``keep_replicates=True``. ``None`` without
             a bootstrap. See :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S1: Array
@@ -121,6 +123,7 @@ class PCEResult(SchemaResult, SurrogateResult):
     S2_conf: Array | None = None
     ci: CIInfo | None = None
     _aggregated: bool = field(default=False, repr=False, compare=False)
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="S1",
@@ -132,7 +135,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             FieldSpec("cv_rmse", "slice"),
             FieldSpec("explained_variance", "slice"),
         ),
-        meta=("order", "streamed"),
+        meta=("order", "streamed", "engine"),
     )
 
     def _require_surrogate(self, method: str) -> None:
@@ -188,7 +191,9 @@ class PCEResult(SchemaResult, SurrogateResult):
             raise ValueError("PCEResult does not contain explained-variance diagnostics")
         # Orthonormality makes each squared non-constant coefficient a
         # partial variance; multi_index[1:] > 0 IS the membership matrix.
-        partial = self.coefficients[..., 1:] ** 2
+        # Only their shares count, so a common factor keeps the squares finite.
+        scale = overflow_scale(self.coefficients, axis=-1)[..., None]
+        partial = (self.coefficients * scale)[..., 1:] ** 2
         membership = np.asarray(self.multi_index[1:] > 0)
         return _shapley_result_from_variances(
             partial,
@@ -198,6 +203,7 @@ class PCEResult(SchemaResult, SurrogateResult):
             backend="pce",
             order=self.order,
             invalid=self.invalid,
+            engine=self.engine,
         )
 
     def aggregate(self, *, weights: Literal["variance", "equal"] = "variance") -> Self:
@@ -259,6 +265,9 @@ class PCEResult(SchemaResult, SurrogateResult):
                 replicates, so the intervals are dropped.
         """
         coefficients = jnp.asarray(self.coefficients)
+        # The weights are shares, so one factor for all outputs cancels. It keeps
+        # the squares of large coefficients finite.
+        coefficients = coefficients * overflow_scale(coefficients.reshape(-1))
         variance = jnp.sum(coefficients[..., 1:] ** 2, axis=-1)
         # A constant output has NaN indices, but its fitted coefficients are
         # only near zero. Give it weight 0, as the exact variance would. A

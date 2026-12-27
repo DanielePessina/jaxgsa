@@ -3,30 +3,40 @@ layout: home
 
 hero:
   name: jaxgsa
-  text: Find which inputs matter
-  tagline: Global sensitivity analysis for computational models. Explore how changing your inputs changes the output, then choose a method that fits your question and data.
+  text: Global sensitivity analysis for Python
+  tagline: Find which inputs of your model cause the variation in its outputs. Your model can be any code that you can run at given input values.
   actions:
     - theme: brand
-      text: Get Started
+      text: Get started
       link: /guide/getting-started
     - theme: alt
-      text: Choose a Method
+      text: Compare the methods
       link: /guide/methods
     - theme: alt
-      text: API Reference
-      link: /api/problem
+      text: API reference
+      link: /api/
     - theme: alt
       text: jaxgsa studio
       link: https://danielepessina.github.io/jaxgsa/studio/
 features:
-  - title: Start with one result
-    details: Define the inputs, run the model, and read which inputs matter on their own or through interactions.
-  - title: Choose a useful measure
-    details: Screen many inputs, measure shares of output variation, or study how inputs change the output distribution.
-  - title: Use the data you have
-    details: Some methods choose new model runs. Others analyze input and output samples you already collected.
-  - title: Go beyond one output
-    details: Analyze several outputs or a time series, including channels measured on different time grids.
+  - title: Fourteen methods, one interface
+    details: Variance-based, screening, distribution-based and surrogate methods share the same problem definition and the same kind of result.
+    link: /guide/methods
+  - title: Many outputs in one call
+    details: Analyse several outputs or a time series as one array. The outputs can have different time grids.
+    link: /examples/multi-output
+  - title: A fast compiled engine
+    details: All methods can run as compiled Rust code on the CPU, with one keyword. This engine is experimental.
+    link: /guide/engines
+  - title: A studio in the browser
+    details: jaxgsa studio analyses a table of inputs and outputs. You install nothing, and your data stay on your computer.
+    link: https://danielepessina.github.io/jaxgsa/studio/
+  - title: Data that you already have
+    details: Nine methods need only the inputs and outputs that you have. Four others design the model runs for you.
+    link: /guide/existing-data
+  - title: Derivatives and GPUs
+    details: The default engine is JAX. With it you can differentiate the indices, and run on a GPU or a TPU.
+    link: /guide/differentiation
 ---
 
 ## Install
@@ -35,30 +45,38 @@ features:
 uv add jaxgsa        # or: pip install jaxgsa
 ```
 
-To let a coding agent (Claude Code, Codex, Cursor and others) set up and read
-analyses with jaxgsa, add its skill:
+jaxgsa needs Python 3.12 or newer.
+
+## How it works
+
+1. You describe the inputs: a range or a distribution for each one.
+2. jaxgsa gives you a NumPy array of input values. You can also use values that
+   you already have.
+3. You run your model for each row and put the outputs in an array. jaxgsa does
+   not call your model, so the model can be Python code, a simulator in another
+   language or a laboratory experiment.
+4. jaxgsa calculates how much each input matters.
+
+[Getting started](/guide/getting-started) does these steps with a small model.
+[Concepts](/guide/concepts) explains what the numbers mean.
+
+You do not need to know JAX, the numerical library that jaxgsa uses. One method,
+[DGSM](/api/dgsm), needs derivatives of the model. It calls a model written in
+JAX to get them, or takes them from an array that you supply.
+
+## Use with a coding agent
+
+A skill tells a coding agent (Claude Code, Codex, Cursor and others) how to use
+jaxgsa:
 
 ```bash
 npx skills add DanielePessina/jaxgsa --skill jaxgsa
 ```
 
-## Your first analysis
-
-Suppose a model has three uncertain inputs. You want to know which ones explain
-changes in its output. The [getting started guide](/guide/getting-started) takes
-you from defining those inputs to interpreting a Sobol result. In that result,
-`S1` measures an input's contribution on its own; `ST` also includes its
-interactions with other inputs. A large gap between them tells you that the
-input matters in combination with others.
-
-After the first run, [Concepts](/guide/concepts) explains the ideas behind
-those numbers. The [basic example](/examples/basic) shows how to check whether
-the estimates have settled as you add samples.
-
 ## Please cite
 
-If you use jaxgsa in research, please cite it. For the software citation, use
-the general DOI
+If you use jaxgsa in research, please cite it and the paper of each method that
+you use. For the software, use the general DOI
 [10.5281/zenodo.22099117](https://doi.org/10.5281/zenodo.22099117), which
 covers all versions:
 
@@ -73,43 +91,15 @@ covers all versions:
 }
 ```
 
-As a text citation:
-
-> Daniele Pessina and Maria M. Papathanasiou (2026). *jaxgsa: Global
-> Sensitivity Analysis in JAX*. Zenodo.
-> https://doi.org/10.5281/zenodo.22099117
-
-This DOI is the concept DOI. Use it to cite jaxgsa in general. It always
-resolves to the latest version.
-
-For reproducible work, cite the version you ran. Each release has its own
-version DOI. Find it on the Zenodo record of that release.
-
-## Where to go next
-
-- [Choose a method](/guide/methods) when you know the question but are unsure
-  which analysis to run.
-- [Use non-uniform inputs](/examples/non-uniform-inputs) when a range alone does
-  not describe how likely each input value is.
-- [Plan a larger study](/guide/scale) when model evaluations are expensive or
-  you have many inputs.
-- [Look up the API](/api/) for arguments, return values, and supported input
-  types.
-
-## Performance
-
-Performance depends on the method, sample count, number of inputs, and output
-shape. See the [benchmarks guide](/guide/benchmarks) for measured workloads and
-hardware.
-
-jaxgsa's Sobol sampling and analysis workflow follows
-[SALib](https://salib.readthedocs.io/), reimplemented for JAX.
+For reproducible work, cite the version that you ran. Each release has its own
+DOI on the [Zenodo record](https://doi.org/10.5281/zenodo.22099117).
 
 ## Acknowledgements
 
 jaxgsa is designed, written and maintained by Daniele Pessina, as part of his
 work in the [Papathanasiou Lab](https://www.papathanlab.com/) (Life Science
 and Process Systems Engineering Lab, Imperial College London). The lab
-supported and funded its development.
+supported and funded its development. The Sobol workflow follows
+[SALib](https://salib.readthedocs.io/).
 
 <a href="https://www.papathanlab.com/"><img src="/logos/papathanlab.svg" alt="Life Science and Process Systems Engineering Lab" style="height: 48px"></a>

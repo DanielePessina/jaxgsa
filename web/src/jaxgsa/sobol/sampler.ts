@@ -31,7 +31,7 @@ export function splitmix32(seed: number): () => number {
 }
 
 /** Derive the (mask, shift) pair for dimension `dim` from `seed`. */
-export function scrambleParams(seed: number, dim: number): [number, number] {
+function scrambleParams(seed: number, dim: number): [number, number] {
   // Mix the seed with the dimension so different dims get independent
   // parameters even for seed 0, then warm up the stream.
   const g = splitmix32((seed >>> 0) ^ Math.imul(dim + 1, 0x9e3779b9));

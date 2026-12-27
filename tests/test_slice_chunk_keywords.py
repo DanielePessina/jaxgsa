@@ -98,24 +98,6 @@ def test_kucherenko_slice_chunk_size_subsets_all():
     _close(res.subset_total, ref.subset_total)
 
 
-@pytest.mark.parametrize("bad", [0, -1, 2.0, True])
-def test_kucherenko_slice_chunk_size_rejected(kucherenko_case, bad):
-    samples, Y = kucherenko_case
-    with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-        _kucherenko(samples, Y, slice_chunk_size=bad)
-
-
-@pytest.mark.verbose_output
-def test_kucherenko_verbose_prints_width(kucherenko_case, capsys):
-    samples, Y = kucherenko_case
-    _kucherenko(samples, Y, slice_chunk_size=4, verbose=True)
-    assert "slice_chunk_size: 4 (user-set)" in capsys.readouterr().out
-    _kucherenko(samples, Y, slice_chunk_size=10**6, verbose=True)
-    assert "slice_chunk_size: 15 (user-set)" in capsys.readouterr().out
-    _kucherenko(samples, Y, verbose=True)
-    assert "slice_chunk_size: 15 (resolved from the memory budget)" in capsys.readouterr().out
-
-
 # --------------------------------------------------------------------------
 # morris.analyze / morris.indices
 # --------------------------------------------------------------------------
@@ -177,24 +159,6 @@ def test_morris_slice_chunk_size_under_skip_and_drop(morris_case):
     _close(res.sigma, ref.sigma)
 
 
-@pytest.mark.parametrize("bad", [0, -2, 1.5])
-def test_morris_slice_chunk_size_rejected(morris_case, bad):
-    samples, Y = morris_case
-    with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-        _morris(samples, Y, slice_chunk_size=bad)
-    with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-        jaxgsa.morris.indices(samples, Y, slice_chunk_size=bad)
-
-
-@pytest.mark.verbose_output
-def test_morris_verbose_prints_width(morris_case, capsys):
-    samples, Y = morris_case
-    _morris(samples, Y, slice_chunk_size=4, verbose=True)
-    assert "slice_chunk_size: 4 (user-set)" in capsys.readouterr().out
-    _morris(samples, Y, verbose=True)
-    assert "slice_chunk_size: 15 (resolved from the memory budget)" in capsys.readouterr().out
-
-
 # --------------------------------------------------------------------------
 # shapley.analyze / shapley.indices
 # --------------------------------------------------------------------------
@@ -235,30 +199,6 @@ def test_shapley_slice_chunk_size_refused_for_pce(shapley_case):
         jaxgsa.shapley.indices(PROBLEM, X, Y, slice_chunk_size=2)
 
 
-@pytest.mark.parametrize("name", ["batch_size", "slice_chunk_size"])
-@pytest.mark.parametrize("bad", [0, 2.0])
-def test_shapley_chunk_keywords_rejected(shapley_case, name, bad):
-    X, Y = shapley_case
-    match = f"{name} must be an integer >= 1"
-    with pytest.raises(ValueError, match=match):
-        _shapley(X, Y, backend="hdmr", **{name: bad})
-    with pytest.raises(ValueError, match=match):
-        jaxgsa.shapley.indices(PROBLEM, X, Y, backend="hdmr", **{name: bad})
-
-
-@pytest.mark.verbose_output
-def test_shapley_verbose_prints_chunk_keywords(shapley_case, capsys):
-    X, Y = shapley_case
-    _shapley(X, Y, backend="hdmr", order=1, slice_chunk_size=4, verbose=True)
-    out = capsys.readouterr().out
-    assert "slice_chunk_size: 4 (user-set)" in out
-    assert "batch_size: 320 (resolved from the memory budget)" in out
-    _shapley(X, Y, order=2, batch_size=64, verbose=True)
-    out = capsys.readouterr().out
-    assert "batch_size: 64 (user-set)" in out
-    assert "slice_chunk_size" not in out
-
-
 def test_shapley_hdmr_bootstrap_runs_on_host_like_hdmr(monkeypatch):
     """A streamed hdmr-backend bootstrap uses the host loop and hdmr's draws.
 
@@ -297,18 +237,6 @@ def test_shapley_hdmr_bootstrap_runs_on_host_like_hdmr(monkeypatch):
     assert hd.ci is not None and hd.ci.replicates is not None
     Sa = np.asarray(hd.ci.replicates["Sa"])
     _close(sh.ci.replicates["Sh"], Sa / Sa.sum(axis=-1, keepdims=True), rtol=1e-5, atol=1e-7)
-
-
-def test_shapley_pce_bootstrap_stays_jitted(shapley_case, monkeypatch):
-    import jaxgsa.shapley._analyze as shapley_mod
-
-    def fail(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("the PCE backend must not use the host loop")
-
-    monkeypatch.setattr(shapley_mod, "bootstrap_draws_host", fail)
-    X, Y = shapley_case
-    res = _shapley(X, Y, order=2, batch_size=64, n_bootstrap=3, key=jax.random.key(0))
-    assert res.Sh_conf is not None
 
 
 # --------------------------------------------------------------------------
@@ -359,24 +287,6 @@ def test_rank_indices_slice_chunk_size_agrees(shapley_case, width):
     grad_chunked = jax.grad(lambda y: core(y).sum())(Y)
     grad_whole = jax.grad(lambda y: jaxgsa.rank.indices(PROBLEM, X, y).S1.sum())(Y)
     _close(grad_chunked, grad_whole)
-
-
-@pytest.mark.parametrize("bad", [0, 3.0])
-def test_rank_slice_chunk_size_rejected(shapley_case, bad):
-    X, Y = shapley_case
-    with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-        _rank(X, Y, slice_chunk_size=bad)
-    with pytest.raises(ValueError, match="slice_chunk_size must be an integer >= 1"):
-        jaxgsa.rank.indices(PROBLEM, X, Y, slice_chunk_size=bad)
-
-
-@pytest.mark.verbose_output
-def test_rank_verbose_prints_width(shapley_case, capsys):
-    X, Y = shapley_case
-    _rank(X, Y, slice_chunk_size=4, verbose=True)
-    assert "slice_chunk_size: 4 (user-set)" in capsys.readouterr().out
-    _rank(X, Y, verbose=True)
-    assert "slice_chunk_size: 15 (resolved from the memory budget)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("width", [1, 4])

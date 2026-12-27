@@ -14,11 +14,13 @@ Those moments turn into two numbers that frame the total Sobol index:
   of input `i`'s marginal. The Poincare / Sobol-Kucherenko inequality
   ([Sobol' & Kucherenko, 2009](https://doi.org/10.1016/j.matcom.2009.01.023);
   [Lamboni et al., 2013](https://doi.org/10.1016/j.matcom.2013.02.002)) makes
-  this a cap for every marginal this package supports: `ST_i` is never above
-  it when the model is differentiable in `x_i` and `df/dx_i` is
-  square-integrable. A model with a jump (a threshold or a 0/1 flag) does not
-  meet this condition, and the bound can fall below `ST_i`. The reported bound
-  uses sample estimates, so it has Monte Carlo error.
+  this a cap when the model is differentiable in `x_i` and `df/dx_i` is
+  square-integrable. With jaxgsa's constants it is proved for uniform and
+  untruncated Gaussian marginals; for a truncated Gaussian the constant comes
+  from a finite-element solve and is not a proven bound. A model with a jump
+  (a threshold or a 0/1 flag) does not meet the differentiability condition,
+  and the bound can fall below `ST_i`. The reported bound uses sample
+  estimates, so it has Monte Carlo error.
 - `lower_bound_i = Var(x_i) * mu_i^2 / Var(Y)`, where
   `mu_i = E[df/dx_i]` is the mean signed derivative.
   [Kucherenko & Song (2016)](https://doi.org/10.1007/978-3-319-33507-0_23),
@@ -29,8 +31,9 @@ Those moments turn into two numbers that frame the total Sobol index:
   [DGSM guide page](/guide/methods/dgsm) works through a case where it reads 1.29 for
   an input whose `ST` is 1 by definition.
 
-An input whose `upper_bound` is near zero is provably negligible. That is a
-stronger statement than a small estimated index, and it is what DGSM is for.
+For the proved marginals, an input whose `upper_bound` is near zero is
+provably negligible. That is a stronger statement than a small estimated index,
+and it is what DGSM is for.
 Confirm anything that rests on `lower_bound` with `jaxgsa.sobol`.
 
 ## How to call it
@@ -52,6 +55,7 @@ analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> DGSMResult
 ```
 
@@ -165,6 +169,13 @@ peak memory. `None` derives a width from the memory budget, pricing each row at
 a few Jacobian-sized transients (`T*K*D` floats per row times a small live
 factor). Set it yourself when a large `T*K*D` blows up device memory.
 
+`engine="rust"` runs the means, the bounds and the bootstrap in compiled CPU
+kernels. It is experimental and not on every platform. See
+[Compiled engine](/guide/engines). With `Y` and `dfdx`, nothing runs in JAX, and
+`batch_size` raises an error, because the engine has no batches. With `fn`, JAX
+still differentiates the model, `batch_size` rows at a time, and all derivatives
+are then in memory at once: `N * T * K * D` numbers.
+
 `on_invalid` checks the derivative as well as the output, on both calling
 conventions. A derivative that blows up poisons `nu` even where the output
 itself is finite, so the report names `"Y or its derivative"` for a bad
@@ -182,11 +193,12 @@ unordered level code has no meaning.
 | --- | --- |
 | `nu` | `E[(df/dx_i)^2]`, shape `(D,)` / `(K, D)` / `(T, K, D)` |
 | `mu` | `E[df/dx_i]`, the mean signed derivative, same shape |
-| `upper_bound` | Poincare upper bound on `ST`, valid for every supported marginal when `df/dx_i` is square-integrable |
+| `upper_bound` | Poincare upper bound on `ST`, proved for uniform and untruncated Gaussian marginals when `df/dx_i` is square-integrable; for a truncated Gaussian the constant is a finite-element value, not a proven bound |
 | `lower_bound` | `Var(x_i) * mu_i^2 / Var(Y)`; a lower bound on `ST` for a Gaussian marginal, an estimate otherwise |
 | `variance` | output variance per slice, the denominator of both bounds |
 | `nu_conf`, `mu_conf`, `upper_bound_conf`, `lower_bound_conf` | `(2, ...)` for `[lower, upper]`, or `None` |
 | `ci`, `problem`, `invalid` | the interval record, the problem, the non-finite report |
+| `engine` | `"jax"` or `"rust"`: the engine that computed the result |
 
 A zero-variance output slice makes both bounds NaN for that slice and raises a
 `JaxgsaWarning` naming it. Under `on_invalid="skip"` the bounds are still NaN,

@@ -39,6 +39,7 @@ __all__ = [
     "sample_summary",
     "stop",
     "tic",
+    "width_note",
 ]
 
 # How many parameters the results section ranks. min(D, _TOP_K) are shown.
@@ -105,6 +106,21 @@ def format_value(x: float) -> str:
     if not np.isfinite(x):
         return str(x)
     return f"{x:.4g}"
+
+
+def width_note(name: str, width: int, given: int | None) -> str:
+    """Render the width of a batch or chunk, and where it comes from.
+
+    Args:
+        name: Name of the option, for example ``"slice_chunk_size"``.
+        width: The width that the analysis used.
+        given: The caller's value of the option, or ``None``.
+
+    Returns:
+        For example ``"slice_chunk_size: 8 (resolved from the memory budget)"``.
+    """
+    origin = "user-set" if given is not None else "resolved from the memory budget"
+    return f"{name}: {width} ({origin})"
 
 
 def _preview_names(names: Sequence[str]) -> str:
@@ -186,8 +202,8 @@ def analysis_summary(
             caller's own rank.
         conf: The matching ``(2, ..., D)`` [lower, upper] interval array, or
             ``None`` when the caller did not bootstrap.
-        notes: Extra lines for the timing section, already formatted, e.g.
-            ``"slice_chunk_size: 8 (resolved from the memory budget)"``.
+        notes: Extra lines for the timing section, already formatted, for
+            example by :func:`width_note`.
         dependence: Kind of input dependence to print. ``None`` uses
             ``problem.dependence``.
     """

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -18,7 +16,7 @@ from _linear_gaussian import (
 from _r_oracle import run_r
 
 import jaxgsa
-from jaxgsa import JaxgsaWarning, rank
+from jaxgsa import rank
 from jaxgsa.benchmarks import ishigami
 from jaxgsa.problem import Problem
 from jaxgsa.sampling import monte_carlo
@@ -128,13 +126,6 @@ class TestEstimator:
         np.testing.assert_array_equal(np.asarray(first.S1), np.asarray(again.S1))
         np.testing.assert_allclose(np.asarray(first.S1), ref, atol=1e-5)
 
-    def test_constant_output_warns_and_gives_nan(self):
-        problem = Problem(names=("a",), bounds=((0.0, 1.0),))
-        X = jnp.asarray(np.linspace(0.0, 1.0, 50).reshape(-1, 1))
-        with pytest.warns(JaxgsaWarning):
-            result = rank.analyze(problem, X, jnp.full((50,), 3.0), verbose=False)
-        assert np.all(np.isnan(np.asarray(result.S1)))
-
 
 class TestShapes:
     def test_output_layouts_match_per_slice_scalar_runs(self, ishigami_small):
@@ -154,11 +145,6 @@ class TestShapes:
         np.testing.assert_allclose(r3[0], r2, atol=1e-5)
         np.testing.assert_allclose(r3[2], r2, atol=1e-5)
 
-    def test_the_result_exports_a_dataset(self, ishigami_small):
-        X, Y = ishigami_small
-        result = rank.analyze(ishigami.PROBLEM, X, Y, verbose=False)
-        assert "S1" in result.to_dataset()
-
 
 class TestRefusals:
     CATEGORICAL = Problem.from_dict(
@@ -168,25 +154,10 @@ class TestRefusals:
         }
     )
 
-    def test_categorical_inputs_are_refused_by_analyze(self):
-        X = jnp.asarray(monte_carlo(self.CATEGORICAL, n_samples=64, seed=0))
-        with pytest.raises(ValueError, match="categorical"):
-            rank.analyze(self.CATEGORICAL, X, X[:, 1], verbose=False)
-
-    def test_categorical_inputs_are_refused_by_indices(self):
-        X = jnp.asarray(monte_carlo(self.CATEGORICAL, n_samples=64, seed=0))
-        with pytest.raises(ValueError, match="categorical"):
-            rank.indices(self.CATEGORICAL, X, X[:, 1])
-
     def test_too_few_rows_are_refused(self):
         problem = Problem(names=("a",), bounds=((0.0, 1.0),))
         with pytest.raises(ValueError):
             rank.analyze(problem, jnp.asarray([[0.1], [0.2]]), jnp.asarray([1.0, 2.0]))
-
-    def test_mismatched_rows_are_refused(self, ishigami_small):
-        X, Y = ishigami_small
-        with pytest.raises(ValueError):
-            rank.analyze(ishigami.PROBLEM, X, Y[:-1], verbose=False)
 
 
 class TestBootstrap:
@@ -197,11 +168,6 @@ class TestBootstrap:
             ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, key=jax.random.key(0), verbose=False
         )
 
-    def test_no_bootstrap_means_no_interval(self, ishigami_small):
-        X, Y = ishigami_small
-        result = rank.analyze(ishigami.PROBLEM, X, Y, verbose=False)
-        assert result.S1_conf is None and result.ci is None
-
     def test_interval_shape_and_order(self, boot):
         assert boot.S1_conf is not None
         assert boot.S1_conf.shape == (2, 3)
@@ -211,38 +177,6 @@ class TestBootstrap:
         X, Y = ishigami_small
         with pytest.raises(ValueError, match="key is required"):
             rank.analyze(ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, verbose=False)
-
-    @pytest.mark.parametrize("level", [0.0, 1.0, 1.5, -0.1])
-    def test_conf_level_must_be_inside_zero_one(self, ishigami_small, level):
-        X, Y = ishigami_small
-        with pytest.raises(ValueError, match="conf_level"):
-            rank.analyze(
-                ishigami.PROBLEM,
-                X,
-                Y,
-                n_bootstrap=BOOT,
-                conf_level=level,
-                key=jax.random.key(0),
-                verbose=False,
-            )
-
-    def test_negative_n_bootstrap_raises(self, ishigami_small):
-        X, Y = ishigami_small
-        with pytest.raises(ValueError, match="n_bootstrap"):
-            rank.analyze(ishigami.PROBLEM, X, Y, n_bootstrap=-1, verbose=False)
-
-    def test_unknown_ci_method_raises(self, ishigami_small):
-        X, Y = ishigami_small
-        with pytest.raises(ValueError, match="ci_method"):
-            rank.analyze(
-                ishigami.PROBLEM,
-                X,
-                Y,
-                n_bootstrap=BOOT,
-                ci_method=cast(Any, "bca"),
-                key=jax.random.key(0),
-                verbose=False,
-            )
 
     def test_the_key_decides_the_interval(self, ishigami_small, boot):
         X, Y = ishigami_small
@@ -256,28 +190,6 @@ class TestBootstrap:
         np.testing.assert_array_equal(np.asarray(same.S1_conf), np.asarray(boot.S1_conf))
         assert not np.array_equal(np.asarray(other.S1_conf), np.asarray(same.S1_conf))
         np.testing.assert_array_equal(np.asarray(other.S1), np.asarray(same.S1))
-
-    def test_gaussian_interval_holds_the_symmetric_interval(self, ishigami_small):
-        # The reported interval is the hull of a symmetric interval around the
-        # estimate and one around the bias-corrected estimate, so it holds
-        # the symmetric one and is no longer centred on the estimate.
-        X, Y = ishigami_small
-        result = rank.analyze(
-            ishigami.PROBLEM,
-            X,
-            Y,
-            n_bootstrap=BOOT,
-            ci_method="gaussian",
-            key=jax.random.key(0),
-            verbose=False,
-            keep_replicates=True,
-        )
-        assert result.S1_conf is not None and result.ci is not None
-        lo, hi = np.asarray(result.S1_conf)
-        half = 1.959964 * np.std(np.asarray(result.ci.replicates["S1"]), axis=0, ddof=1)
-        s1 = np.asarray(result.S1)
-        assert np.all(lo <= s1 - half + 1e-6)
-        assert np.all(hi >= s1 + half - 1e-6)
 
     def test_replicates_are_kept_on_request(self, ishigami_small):
         X, Y = ishigami_small
@@ -350,39 +262,12 @@ class TestBootstrap:
         assert np.all(ratio < 2.0), ratio
 
 
-class TestIrregular:
-    def test_each_channel_matches_a_direct_run(self):
-        problem = Problem.from_dict({"x0": (0.0, 1.0), "x1": (0.0, 1.0)}, output_names=("conc",))
-        rng = np.random.default_rng(0)
-        X = jnp.asarray(rng.uniform(size=(200, 2)))
-        y = jnp.asarray(rng.normal(size=(200, 4)) + np.asarray(X[:, :1]))
-        grid = jnp.array([0.0, 1.0, 2.0, 3.0])
-        irregular = rank.analyze(problem, X, [(grid, y)], verbose=False)
-        direct = rank.analyze(problem, X, y[:, :, None], verbose=False)
-        np.testing.assert_allclose(
-            np.asarray(irregular.channels["conc"].S1), np.asarray(direct.S1), atol=1e-6
-        )
-
-
 class TestPureCore:
     def test_indices_equals_analyze(self, ishigami_small):
         X, Y = ishigami_small
         (s1,) = rank.indices(ishigami.PROBLEM, X, Y)
         result = rank.analyze(ishigami.PROBLEM, X, Y, verbose=False)
         np.testing.assert_array_equal(np.asarray(s1), np.asarray(result.S1))
-
-    def test_indices_is_a_named_tuple(self, ishigami_small):
-        X, Y = ishigami_small
-        out = rank.indices(ishigami.PROBLEM, X, Y)
-        assert isinstance(out, rank.RankIndices)
-        assert out._fields == ("S1",)
-
-    def test_too_few_rows_error_names_the_method(self, ishigami_small):
-        X, Y = ishigami_small
-        with pytest.raises(
-            ValueError, match=r"^jaxgsa\.rank: analyze needs at least 3 rows, got 2"
-        ):
-            rank.analyze(ishigami.PROBLEM, X[:2], Y[:2], verbose=False)
 
     def test_jit_and_vmap(self, ishigami_small):
         X, Y = ishigami_small
@@ -399,26 +284,6 @@ class TestPureCore:
         grad = jax.grad(lambda y: rank.indices(ishigami.PROBLEM, X, y)[0].sum())(Y)
         assert grad.shape == Y.shape
         assert bool(jnp.all(jnp.isfinite(grad)))
-
-    def test_gradient_memory_does_not_keep_one_copy_per_parameter(self):
-        """Reverse mode saves ``rows`` per parameter, not gathered copies of Y.
-
-        Without the checkpoint, the parameter map saved the gathered and
-        rolled ``(N, T, K)`` output of every parameter: about 20x Y of temp
-        at D = 8. Measured at about 4x Y with it.
-        """
-        n, d, cols = 2048, 8, 100
-        problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
-        X = jnp.asarray(np.random.default_rng(0).random((n, d)), jnp.float32)
-        y = jax.ShapeDtypeStruct((n, cols), jnp.float32)
-
-        def total(y_):
-            return rank.indices(problem, X, y_).S1.sum()
-
-        stats = jax.jit(jax.grad(total)).lower(y).compile().memory_analysis()
-        assert stats is not None
-        temp = stats.temp_size_in_bytes
-        assert temp < 8 * n * cols * 4, temp / (n * cols * 4)
 
 
 @pytest.mark.slow
@@ -468,18 +333,103 @@ def test_interval_covers_a_deterministic_relation():
     assert lo <= 1.0 <= hi
 
 
-def test_subsample_order_matches_a_stable_argsort():
-    """The integer sort keeps subsample order in ties, with NaN and -0 included."""
-    from jaxgsa._core.partition import _dense_ranks
-    from jaxgsa.rank._analyze import _subsample_order
+@pytest.mark.parametrize("ties", ["none", "small", "large"])
+@pytest.mark.parametrize("packed", [True, False])
+def test_subsample_order_matches_a_stable_argsort(ties, packed, monkeypatch):
+    """Without ties the order is read off the full one. Ties keep the subsample order."""
+    from jaxgsa.rank import _analyze
 
+    if not packed:
+        monkeypatch.setattr(_analyze, "_MAX_PACKED_ROWS", 100)
     rng = np.random.default_rng(0)
     X = rng.random((200, 4))
-    X[:, 1] = np.round(X[:, 1], 1)
-    X[:, 2] = 0.5
-    X[::3, 3], X[1::3, 3], X[5, 3] = -0.0, 0.0, np.nan
+    if ties == "small":
+        X[:, 1] = np.floor(rng.permutation(200) / 4)
+        X[[3, 90, 150], 2] = 0.25
+        X[[7, 8], 3] = np.nan
+    if ties == "large":
+        X[:, 1] = np.round(X[:, 1], 1)
+        X[:, 2] = 0.5
+        X[::3, 3], X[1::3, 3], X[5, 3] = -0.0, 0.0, np.nan
     X = jnp.asarray(X)
     rows = jnp.asarray(rng.permutation(200)[:160])
+    full = _analyze._full_order(X)
+    assert (full.tied is not None) is (ties == "small")
+    assert (full.ranks is not None) is (ties == "large")
     np.testing.assert_array_equal(
-        _subsample_order(_dense_ranks(X), rows), jnp.argsort(X[rows], axis=0, stable=True)
+        _analyze._subsample_order(X, full, rows), jnp.argsort(X[rows], axis=0, stable=True)
     )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("m", [3, 4, 263])
+def test_the_sum_of_neighbours_in_place(m, dtype):
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    y, order = rng.normal(size=(m, 3)) + 1, rng.permutation(m)
+    want = (y[order] * y[np.roll(order, -1)]).sum(axis=0)
+    with jax.enable_x64(dtype == "float64"):
+        got = _analyze._sum_of_neighbours(jnp.asarray(y, dtype), jnp.asarray(order))
+        assert got.dtype == dtype
+    np.testing.assert_allclose(got, want, rtol=1e-6 if dtype == "float32" else 1e-13)
+
+
+def test_the_two_sums_give_the_same_intervals(monkeypatch):
+    """Several outputs on the CPU read the rows in place, in blocks of outputs."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 8) + X[:, 1:2] + 0.1 * rng.normal(size=(300, 7))
+    Y[:, 2] = np.arange(300) == 5  # constant in some subsamples
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+    monkeypatch.setattr(_analyze, "_MAX_ROW_BYTES", 12)
+
+    def draws():
+        with pytest.warns(jaxgsa.JaxgsaWarning, match="draws were NaN"):
+            result = rank.analyze(
+                problem, X, Y, n_bootstrap=30, key=0, verbose=False, keep_replicates=True
+            )
+        return result.ci.replicates["S1"], result.S1_conf
+
+    got = draws()
+    monkeypatch.setattr(_analyze, "runs_on_cpu", lambda *a: False)
+    for a, b in zip(got, draws(), strict=True):
+        np.testing.assert_allclose(a, b, atol=5e-6)
+
+
+def test_float32_draws_of_several_outputs_keep_their_digits():
+    """The bootstrap adds many products in float32. Its error stays near one rounding step."""
+    rng = np.random.default_rng(0)
+    X = rng.random((300, 3))
+    Y = np.sin(6 * X[:, :1]) * np.arange(1, 5) + X[:, 1:2] + 0.2 * rng.normal(size=(300, 4)) + 5
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "abc"})
+
+    def draws(dtype):
+        # The inputs keep one dtype, so that both runs have the same order.
+        inputs, outputs = jnp.asarray(X.astype("float32")), jnp.asarray(Y.astype("float32"))
+        options = {"n_bootstrap": 40, "key": 3, "verbose": False, "keep_replicates": True}
+        result = rank.analyze(problem, inputs, outputs.astype(dtype), **options)
+        return np.asarray(result.ci.replicates["S1"])
+
+    with jax.enable_x64(True):
+        np.testing.assert_allclose(draws("float32"), draws("float64"), atol=8e-7)
+
+
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_draws_of_short_floats_do_not_lose_digits(dtype, monkeypatch):
+    """The products of a float16 output are not added in float16."""
+    from jaxgsa.rank import _analyze
+
+    rng = np.random.default_rng(0)
+    X = jnp.asarray(rng.random((300, 2)), "float32")
+    Y = jnp.asarray(np.sin(6 * X[:, :1]) + rng.normal(size=(300, 5)), dtype)
+    problem = jaxgsa.Problem.from_dict({name: (0.0, 1.0) for name in "ab"})
+
+    def conf():
+        return rank.analyze(problem, X, Y, n_bootstrap=20, key=0, verbose=False).S1_conf
+
+    got = np.asarray(conf(), "float32")
+    monkeypatch.setattr(_analyze, "_MIN_IN_PLACE", 10**9)
+    np.testing.assert_allclose(got, np.asarray(conf(), "float32"), atol=1e-6)

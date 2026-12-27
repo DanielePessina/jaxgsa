@@ -12,7 +12,8 @@
  * one-sided spectrum.
  */
 
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
+import { numpy as np } from "@jax-js/jax";
+import { extent, powerOfTwoScale, varianceState } from "../moments";
 import type { EfastDesign } from "./sample";
 import { frequencyPlan } from "./sample";
 
@@ -26,19 +27,6 @@ interface CurveIndices {
   ST: number;
 }
 
-let fftReady: Promise<void> | null = null;
-
-function ensureFft(): Promise<void> {
-  if (fftReady === null) {
-    fftReady = (async () => {
-      await init();
-      defaultDevice("wasm");
-    })();
-  }
-
-  return fftReady;
-}
-
 /** Per-curve S1/ST from the output sweep (`_compute_indices`). */
 function computeIndices(
   curve: Float64Array,
@@ -47,73 +35,72 @@ function computeIndices(
   omega0: number,
   analysisMax: number,
 ): CurveIndices {
+  const [low, high] = extent(curve);
+  const scale = powerOfTwoScale(low, high);
+  const scaled = new Float64Array(N);
+  let sum = 0;
+
+  for (let i = 0; i < N; i++) {
+    scaled[i] = curve[i] * scale;
+    sum += scaled[i];
+  }
+
+  const mean = sum / N;
+
+  for (let i = 0; i < N; i++) scaled[i] -= mean;
+
   // One-sided power spectrum: P[k] = (|rfft[k]| / N)^2, bin index == frequency.
-  // SAFETY: curve is the caller's validated host Float64Array output slice.
-  const spec = np.fft.rfft(
-    np.array(curve as Float64Array<ArrayBuffer>, { dtype: np.float64 }),
-    0,
-  );
+  // SAFETY: scaled is a freshly allocated host Float64Array of length N.
+  const spec = np.fft.rfft(np.array(scaled as Float64Array<ArrayBuffer>, { dtype: np.float64 }), 0);
+  // SAFETY: jax-js dataSync returns host Float64Arrays for the real and imaginary parts.
+  const real = spec.real.dataSync() as Float64Array;
+  // SAFETY: jax-js dataSync returns host Float64Arrays for the real and imaginary parts.
+  const imag = spec.imag.dataSync() as Float64Array;
+  const power = new Float64Array(real.length);
 
-  const mag = np.hypot(spec.real, spec.imag);
+  for (let k = 0; k < power.length; k++) {
+    const re = real[k] / N;
+    const im = imag[k] / N;
 
-  // SAFETY: jax-js dataSync returns a host Float64Array for the float64 magnitude.
-  const F = mag.dataSync() as Float64Array;
+    power[k] = re * re + im * im;
+  }
 
   // V = 2*sum_{k=1}^{floor((N-1)/2)} P[k] + (N even ? P[N/2] : 0).
   let V = 0;
 
-  for (let k = 1; k < N / 2; k++) V += F[k] * F[k];
+  for (let k = 1; k < N / 2; k++) V += power[k];
   V *= 2;
 
-  if (N % 2 === 0) V += F[N / 2] * F[N / 2];
+  if (N % 2 === 0) V += power[N / 2];
 
   // D1 = 2*sum_{p=1..M} P[p * omega_0].
   let D1 = 0;
 
-  for (let p = 1; p <= M; p++) {
-    const f = p * omega0;
-    D1 += F[f] * F[f];
-  }
-
+  for (let p = 1; p <= M; p++) D1 += power[p * omega0];
   D1 *= 2;
 
   // Dt = 2*sum_{k=1..analysis_max} P[k].
   let Dt = 0;
 
-  for (let k = 1; k <= analysisMax; k++) Dt += F[k] * F[k];
+  for (let k = 1; k <= analysisMax; k++) Dt += power[k];
   Dt *= 2;
 
-  const constant = minMaxEqual(curve);
+  const noVariance = low === high || V === 0;
 
   return {
-    S1: constant ? Number.NaN : D1 / V,
-    ST: constant ? Number.NaN : 1 - Dt / V,
+    S1: noVariance ? Number.NaN : D1 / V,
+    ST: noVariance ? Number.NaN : 1 - Dt / V,
   };
-}
-
-function minMaxEqual(curve: Float64Array): boolean {
-  let mn = curve[0];
-  let mx = curve[0];
-
-  for (let i = 1; i < curve.length; i++) {
-    if (curve[i] < mn) mn = curve[i];
-
-    if (curve[i] > mx) mx = curve[i];
-  }
-
-  return mn === mx;
 }
 
 /**
  * eFAST S1/ST for a scalar output. `y` is (n_per_curve * D,) in design row
  * order. Mirrors `jaxgsa.efast.analyze` for the scalar case (no diagnostics).
  */
-export async function analyzeEfast(
+export function analyzeEfast(
   design: EfastDesign,
   y: Float64Array | number[],
-): Promise<EfastIndices> {
-  await ensureFft();
-
+): EfastIndices {
   const yf = y instanceof Float64Array ? y : Float64Array.from(y);
   const D = design.nParams;
   const N = design.nPerCurve;
@@ -135,6 +122,13 @@ export async function analyzeEfast(
     const { S1: s1, ST: st } = computeIndices(curve, N, M, omega0, analysisMax);
     S1[i] = s1;
     ST[i] = st;
+  }
+
+  // An output that is constant or whose variance underflows to 0 has no index,
+  // as in `_mask_zero_slices` and the zero-variance check of analyze.
+  if (varianceState(yf)) {
+    S1.fill(Number.NaN);
+    ST.fill(Number.NaN);
   }
 
   return { S1, ST };

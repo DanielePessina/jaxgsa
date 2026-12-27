@@ -1,0 +1,128 @@
+# How jaxgsa studio works
+
+jaxgsa studio is one page: the user's table on the left, the results on the right. It starts without a table. There are three ways to get one.
+
+- **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
+- **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The others fill a Sobol design. For the benchmark functions, the page also shows the exact indices.
+- **Generate a sampling design.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
+
+The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
+
+The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. When the estimate lies outside its interval, the two ends stand in brackets, or one above the other when the line would be too long. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
+
+"About these results" under the plot holds the notes: how to read the columns, which rows are used, and which methods are left out and why. Its line always counts the rows and methods that are left out.
+
+The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
+
+- A bar compares the inputs within one column. Each column has its own scale.
+- With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
+- The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
+- The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
+- With up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
+- The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
+
+## Where the code is
+
+| Folder | Holds |
+| --- | --- |
+| `src/tables/` | Files to columns and numbers, checks, run matching, exports. No React. |
+| `src/studio/` | The page, its state (`useStudy.ts`), what runs (`plan.ts`, `useAnalyses.ts`), and the engine interface (`engineApi.ts`). |
+| `src/components/ui/` | Generated shadcn/ui components. Lint skips them. |
+| `src/site/engine.ts` | Sampling designs, and results from the numbers of an engine. The page does not import it. |
+| `src/site/kernels.ts` | What an engine must compute. `jaxKernels.ts` and `rustKernels.ts` do it. |
+| `src/site/model.ts` | Plain types that the page and the engine share. |
+| `src/jaxgsa/` | The method ports, checked against `../goldens` and the shared Python problems. |
+
+## Rules
+
+- No data leaves the browser. There is no server.
+- The page never computes. Every calculation gets its own worker (`studio/workerEngine.ts`), which ends with the calculation. Stop ends it at once.
+- An uploaded file is hostile: it opens in a worker, with limits on size, rows, columns and time (`tables/cells.ts`). Formulas never run. Text that looks like a formula is made harmless in exports.
+- Nothing is dropped or changed without a word. Every guess shows on the page. Rows are left out only when the user agrees.
+- Input ranges are a guess until the user confirms them.
+- The page says what each method measures and needs. It does not say which one to pick.
+- Colours come from the theme variables in `src/index.css`.
+
+## What runs by itself
+
+There is no Run button. The studio runs every method that fits the table. `plan.ts` decides, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
+
+- The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
+- PCE, Shapley, Borgonovo and PAWN accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE and Shapley need independent inputs, and no normal input with limits.
+- Borgonovo and PAWN need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
+
+`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Rust fits all outputs of a table at once.
+
+A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
+
+Time from opening a CSV file to all automatic results of the four methods that need no sampling design. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
+
+| Engine | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JAX | 400 | 0.4 s | 1.0 s | 0.4 s | 1.2 s |
+| JAX | 2,000 | 0.4 s | 1.2 s | 2.9 s | 19 s |
+| JAX | 10,000 | 0.6 s | 2.2 s | 0.9 s* | 2.6 s* |
+| Rust | 400 | 0.3 s | 0.6 s | 0.4 s | 0.7 s |
+| Rust | 2,000 | 0.4 s | 0.7 s | 0.8 s | 1.0 s |
+| Rust | 10,000 | 0.5 s | 1.3 s | 2.2 s | 2.8 s |
+
+\* PCE and Shapley wait for a click. The estimate is 15 s per output.
+
+## The PCE fit
+
+The fit follows the float64 rule of the Python package (`src/jaxgsa/pce/leastSquares.ts`). It uses a QR factorisation, and the ridge follows from the design. A fixed ridge gave wrong indices when the values filled a small part of the input ranges. The shared problems pin that case (`range-order-3` and `range-order-5` in `src/site/shared-problems.golden.json`).
+
+PCE and Shapley are left out when an input is a linear combination of others. They are also left out for an output with the same value in every row. The page warns when the design is near singular, and when the indices depend on the ridge.
+
+## Help and walkthrough
+
+`HelpPane.tsx` shows one topic at a time over the page. The words are in `helpText.ts`. They state what each method does, and do not recommend one. The "?" beside a method opens its topic. "Help" and "Show me around" stand in the header, with and without a table.
+
+`tour.ts` holds the walkthrough. It uses driver.js (MIT), which loads only when the walkthrough starts. Each stop points at an element with a `data-tour` attribute. A stop without its element is left out. Without a table, the walkthrough loads the first example. It never replaces a table.
+
+## Examples
+
+`examples.ts` holds the inputs, the outputs and the model of each example. `exampleModels.ts` holds the environmental model and Campbell2D. `examples.spec.ts` compares both with a Python version.
+
+The "i" beside the name of a loaded example opens `ExamplePane.tsx`. It gives the equation, the inputs, the outputs, the exact Sobol indices where they are known, and the reference. The words are in `exampleText.ts`. The panel covers the table only, so the results stay in use.
+
+The equations are LaTeX files in `src/studio/equations/`. The build turns them into MathML with Temml (MIT, `vite.config.ts`), so the page loads no maths library. A formula with a mistake stops the build. Chrome, Firefox and Safari draw MathML themselves.
+
+## Intervals
+
+Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
+
+The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/shared_problems.py` makes the Python numbers and stores them in `src/site/shared-problems.golden.json`.
+
+The intervals never hold up the results. They start when the results that start by themselves are there, and the output on screen goes first. The same limits apply: more than 5 s for one output waits for a click, and more than 60 s for all outputs together computes only the output on screen. `expectedIntervalSeconds` in `useAnalyses.ts` makes the estimate. The number of resamples is a setting (1,000 at the start, 100 to 10,000). The studio never lowers it by itself.
+
+Every PCE resample chooses its ridge from its own rows, as in Python. The page and the About sheet count the resamples with a near singular design, and those whose indices depend on the ridge. These resamples stay in the interval.
+
+In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
+
+## Shared test problems
+
+`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the eight studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
+
+`src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
+
+To add a case, add its input and output in `build()` in the Python script, call `add_case`, regenerate the file, and run `npm test` in `web/`. Adding an engine needs one line in `ENGINES` in `sharedProblems.spec.ts`.
+
+Regenerate with `uv run python web/scripts/shared_problems.py`. CI runs the same script with `--check`; it compares the fresh answers with the committed file using a tolerance and fails when the file is out of date. A change in `src/jaxgsa` that moves a number therefore forces a new file, and the new file makes the studio test fail until the studio follows.
+
+## Engines
+
+The user switches between JAX and Rust in the header. JAX is the default. The Rust kernels come from `engines/rust/web`, and load only when Rust is first used. The build also holds the licence texts of the Rust module (`vite.config.ts`), and the footer links them when Rust is on. The footer says that this engine is experimental. Both engines give the same numbers. `e2e/engine.spec.ts` checks this for every method. The sampling designs do not depend on the engine.
+
+If an engine module cannot load, the results pane shows one short message with the technical reason, and when WebAssembly is available it offers `Use JAX` and `Try again`; the table and existing results stay. When WebAssembly itself is missing, the message says that neither engine can compute.
+
+The accents follow the engine through `data-engine` on the root element (`src/index.css`): green with JAX, bronze with Rust. All other colours stay the same. Every problem also has an icon or text.
+
+`engines.ts` lists the engines and the methods each one has. The page passes one engine key to `useStudy`. The key goes with every calculation, and it is part of the query key, so a change of engine computes again. A method that the engine does not have is left out with a reason. It never moves to another engine. The page and the exports name the engine and the calculation time. That time leaves out the start of the worker.
+
+## Names in a table
+
+- `run_id` matches the rows of a returned sampling design. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.
+- `level_t10` is the output `level` at time 10. Any finite number can follow `_t`.
+- `runs.xlsx` holds the study settings on its second sheet, so the file reopens the study in any browser.

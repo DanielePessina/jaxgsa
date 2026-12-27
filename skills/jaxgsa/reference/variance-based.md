@@ -218,18 +218,18 @@ surrogate.
 result = jaxgsa.hdmr.analyze(PROBLEM, X, Y, order=2)
 
 result.terms   # ('x1', 'x2', 'x3', 'x1/x2', 'x1/x3', 'x2/x3')
-result.Sa      # [0.3004, 0.3638, 0.0006, 0.0013, 0.2313, 0.0020]
-result.Sb      # [0.0023, 0.0070, -0.0001, 0.0007, 0.0067, 0.0014]
-result.S       # [0.3027, 0.3708, 0.0006, 0.0020, 0.2380, 0.0035]
-result.S.sum() # 0.9174   <- read this first
-result.ST      # [0.5426, 0.3762, 0.2420]
-result.rmse    # 1.166
+result.Sa      # [0.3004, 0.3635, 0.0006, 0.0007, 0.2318, 0.0010]
+result.Sb      # [0.0021, 0.0018, 0.0, 0.0, -0.0001, -0.0001]
+result.S       # [0.3024, 0.3653, 0.0006, 0.0007, 0.2316, 0.0009]
+result.S.sum() # 0.9016   <- read this first
+result.ST      # [0.5347, 0.3669, 0.2331]
+result.rmse    # 1.154
 
 Y_pred = result.predict(X_new, batch_size=2048)
 effects = result.shapley()
 ```
 
-The per-term view is what HDMR is for. `x1/x3` carries 0.238 of the variance
+The per-term view is what HDMR is for. `x1/x3` carries 0.232 of the variance
 while `x3` alone carries 0.0006, which names the interaction rather than only
 implying it through an `ST - S1` gap.
 
@@ -240,7 +240,7 @@ Signature:
 
 ```python
 jaxgsa.hdmr.analyze(problem, X, Y, *, order=2, max_iter=100, n_intervals=2,
-                    ridge=0.01, slice_chunk_size=None, batch_size=None,
+                    ridge=1e-6, slice_chunk_size=None, batch_size=None,
                     n_bootstrap=0, conf_level=0.95, ci_method="quantile",
                     key=None, on_invalid="raise", verbose=True,
                     keep_replicates=False)
@@ -251,8 +251,8 @@ Keep in mind:
 - HDMR with fewer than 300 rows warns. It raises only below
   `(n_intervals + 3)**min(order, D) + 1` rows.
 - `cv_rmse` is `None` on an HDMR result. Read `explained_variance` and `rmse`.
-- **`result.S.sum()` must be near 1 before you rank anything.** The 0.9174 above
-  means 8% of the variance is unaccounted for, and `Sa`, `Sb`, `S` and `ST` all
+- **`result.S.sum()` must be near 1 before you rank anything.** The 0.9016 above
+  means 10% of the variance is unaccounted for, and `Sa`, `Sb`, `S` and `ST` all
   inherit that shortfall. `analyze` warns below 0.5 and above 1.3, which is the
   Li et al. (2010, Eq. 24) precondition. Raise `order` or `n_intervals`, or accept that
   this model does not decompose into low-order terms.
@@ -286,7 +286,7 @@ result.explained_variance  # 1.0    <- read this first
 
 # The HDMR backend, on the same data.
 jaxgsa.hdmr.analyze(PROBLEM, X, Y, order=2, verbose=False).shapley()
-# Sh [0.4633, 0.4063, 0.1304], explained_variance 0.8994
+# Sh [0.4639, 0.4058, 0.1303], explained_variance 0.8980
 
 # One-step convenience wrapper.
 jaxgsa.shapley.analyze(PROBLEM, X, Y, backend="pce", order=10)

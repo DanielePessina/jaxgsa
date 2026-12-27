@@ -198,10 +198,14 @@ shift: [-0.00623417 -0.00330436 -0.0053443 ]
 The correction moved every index down, by 0.0062, 0.0033 and 0.0053.
 Downward on every input, as the upward-bias argument predicts.
 
-Use `bias_correct=True` when the value matters and not only the ranking.
-Pair it with `n_bootstrap >= 100`. Keep `False` when you want the raw
-estimator, or when you compare against another implementation that does not
-correct.
+The correction removes the shift from sampling noise only. The kernel also
+smooths the densities, which makes `delta` too low for an input with a strong
+effect, and the correction then lowers it further. In a test on two models
+(a reactor model and `gaussian_linear`) with 200 random samples in total, of
+256 and 1,000 rows, `bias_correct=True` increased the typical error of every
+strong and medium input. It reduced the error of the weakest input in one of
+the two models. Other models and sample sizes were not tested. Pair
+`bias_correct=True` with `n_bootstrap >= 100`.
 
 `S1` is never bias-corrected, matching SALib. That is why `S1` is identical
 in the runs above.

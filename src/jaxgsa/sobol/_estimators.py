@@ -96,8 +96,7 @@ What is non-negative, exactly and on every sample:
 
 * the total order of ``saltelli-jansen`` and ``jansen``, both Jansen's
   mean of squares. In floating point it is non-negative or NaN, in every
-  order in which XLA can compile it (Lean:
-  ``JaxgsaLean.Float.zero_le_jansenTotal_of_productTree``). NaN comes from a
+  order in which XLA can compile it. NaN comes from a
   NaN input, a pooled variance that is zero in exact arithmetic (every A
   and B output is the same value) or not above zero after rounding, or
   overflow.
@@ -193,7 +192,7 @@ def requires_second_order_design(estimator: str) -> bool:
 
 #
 # An index is NaN exactly where its denominator is zero in exact arithmetic
-# (Lean: ``JaxgsaLean.isDefined``, ``firstDen`` and ``totalDen``). A rounded
+# (see :func:`_test_features`). A rounded
 # variance cannot answer that question. It is centred on a rounded mean, so
 # for outputs that are all one value it comes out tiny and positive, not 0.
 # Its reciprocal is then huge, and so is the index, with no warning: Jansen's
@@ -412,10 +411,8 @@ def _jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     ``E[(A - AB_j)^2] / 2 = V_Tj``. An inert input reads ``ST = 0``
     exactly, not merely on average, because the model then returns the same
     value for ``A`` and for ``AB_j``, so every squared difference is zero.
-    In floating point this holds if and only if ``1 / Var(Y)`` is finite
-    (Lean: ``JaxgsaLean.Float.jansenTotal_eq_zero_iff_of_inert``, and
-    ``jansenTotalScaledInvVar_eq_zero_iff_of_flush`` for the order XLA
-    compiles, with subnormals flushed), on the
+    In floating point this holds if and only if ``1 / Var(Y)`` is finite,
+    also in the order XLA compiles, with subnormals flushed, on the
     routes where this function receives the standardized outputs as finished
     arrays: the default ``analyze``, ``analyze(on_invalid="skip")`` with a
     multi-output ``Y``, ``indices`` and ``vmap(indices)`` without ``jit``,
@@ -559,9 +556,8 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
     after rounding, a NaN input, or quotients that
     overflow (``S1_j = -inf`` from a tiny denominator, or both sums
     ``+inf``, which gives a finite ``S1_j`` and ``ST_j = 0 + inf / inf``).
-    Lean proves this, for any summation order and with or without flush to
-    zero: ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_squares`` and
-    ``JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_flush``. (Summing
+    This holds for any summation order, with or without flush to zero.
+    (Summing
     ``u^2 + v^2`` directly rounds ``2 sum(uv)`` and ``sum(u^2 + v^2)``
     separately and breaks the bound by an ulp on some samples.) First order can still go negative,
     when the cross term is negative. The shared denominator also makes both
@@ -599,16 +595,8 @@ def _azzini_rosati(A: Array, AB: Array, BA: Array, B: Array) -> tuple[Array, Arr
 def _saltelli_jansen(A: Array, AB: Array, B: Array) -> tuple[Array, Array]:
     """The default pairing: Sobol'-Mauntz first order, Jansen total order.
 
-    Built from the two formulas this module already has, rather than a
-    separately maintained fused kernel: ``_mauntz_kucherenko``'s ``S1`` and
-    ``_jansen``'s ``ST`` are exactly the formulas ``saltelli-jansen`` uses.
-    An earlier version of this module hand-fused the two into one function
-    that computed the pooled variance once and shared it, and kept a comment
-    claiming that fusion was needed for the default scheme to produce
-    bit-for-bit its historical numbers. It was verified bitwise identical to
-    this construction, in float32 and float64, under ``jit``
-    (``scratchpad/fix/sobol/repro_fused_vs_generic.py``), so the fusion
-    bought nothing but a second place to keep the same two formulas in sync.
+    ``S1`` is the one of :func:`_mauntz_kucherenko` and ``ST`` the one of
+    :func:`_jansen`.
 
     Args:
         A: Model outputs from the A base matrix, shape ``(N,)``.
@@ -654,9 +642,6 @@ def first_total_kernel(
             Both entry points validate the name and the design before
             reaching here, so either is a programming error.
     """
-    # requires_second_order_design (backed by NEEDS_BA) is the one place that
-    # says which estimators need the BA blocks; this used to ask the same
-    # question a second way, by dict membership, which could drift from it.
     if requires_second_order_design(estimator):
         raise KeyError(
             f"{estimator!r} has no first-order-only kernel; use second_order_kernel for it"
@@ -728,7 +713,7 @@ def second_order_kernel(
 # difference ``E[x^2] - E[x]^2`` would lose digits for large output means.
 # Where an estimator can use a difference feature (``B (AB_j - A)``,
 # ``(A - AB_j)^2``), it does, so an inert input reads exactly 0 wherever
-# ``inv_var`` is finite (Lean: ``JaxgsaLean.Float.isZero_mul_div_iff``). The
+# ``inv_var`` is finite. The
 # resample kernel receives the standardized outputs as finished arrays, so
 # no fused rewrite reaches these differences (measured: 1200 of 1200 inert
 # Jansen ``ST`` draws were exactly 0, in float32 and in float64).
@@ -742,9 +727,7 @@ def second_order_kernel(
 #
 # * A variance that divides is used only where it is above zero. A zero, a
 #   negative value or a NaN gives a NaN index. So a bootstrap draw of the
-#   Jansen total order is at least 0 or NaN, like the point estimate (Lean:
-#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment`` and
-#   ``JaxgsaLean.Float.zero_le_jansenTotal_of_moment_flush``).
+#   Jansen total order is at least 0 or NaN, like the point estimate.
 # * An exact test finds the resamples whose denominator is zero in exact
 #   arithmetic, and gives them a NaN index. The test is part of the same
 #   matrix product, see :func:`_test_features`.
@@ -839,8 +822,7 @@ def _blocks_azzini_rosati(A: Array, AB: Array, B: Array, BA: Array | None) -> li
     u = AB - A[:, None]
     v = B[:, None] - BA
     # (u - v)^2, not u^2 + v^2: ST = S1 + mean((u - v)^2) / den keeps S1 <= ST
-    # in floating point wherever ST is not NaN, as in _azzini_rosati (Lean:
-    # JaxgsaLean.Float.azziniFirst_le_azziniTotal_of_weighted).
+    # in floating point wherever ST is not NaN, as in _azzini_rosati.
     return [u * v, (u - v) ** 2, (A - B)[:, None] ** 2 + (BA - AB) ** 2]
 
 
@@ -867,13 +849,13 @@ _N_BLOCKS: dict[str, int] = {
 def _value_labels(x: Array) -> Array:
     """Number the distinct values of ``x``: equal values get the same label.
 
-    The labels are ``0, 1, 2, ...`` in sorted order of the values. ``-0`` and
-    ``+0`` compare equal, so they get one label. XLA on CPU flushes
-    subnormal inputs to zero before it compares, so a subnormal compares
-    equal to 0 and gets the label of 0 too; the arithmetic sees it as 0 as
-    well. The sort is on the integer bit patterns, which is much faster than
-    a float sort on XLA CPU. Equal floats other than these have equal bit
-    patterns. A NaN gets a
+    The labels are ``0, 1, 2, ...`` with no gaps, ordered by the signed integer
+    bit patterns of the values, not by their number order. ``-0`` and ``+0``
+    compare equal, so they get one label. XLA on CPU flushes subnormal inputs
+    to zero before it compares, so a subnormal compares equal to 0 and gets
+    the label of 0 too; the arithmetic sees it as 0 as well. The sort is on
+    the integer bit patterns, which is much faster than a float sort on XLA
+    CPU. Equal floats other than these have equal bit patterns. A NaN gets a
     label too. A resample that draws only NaN rows then counts as constant,
     and its index is NaN, which a NaN variance gives anyway.
 
@@ -1234,7 +1216,7 @@ def moment_form(
 
     The last columns of ``F`` are the exact tests of :func:`_test_features`.
     A resample whose denominator is zero in exact arithmetic gives NaN, as
-    the point estimate does (Lean: ``JaxgsaLean.isDefined``). With ``C`` all
+    the point estimate does. With ``C`` all
     ones this reproduces the point kernel.
 
     Args:

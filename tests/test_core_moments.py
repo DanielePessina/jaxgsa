@@ -18,8 +18,6 @@ import pytest
 
 from jaxgsa._core import moments
 
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
-
 # (offset, spread) pairs that leave 2 to 20 distinct values at N = 256.
 NEAR = {
     False: [(0.1, 1e-7), (1.0, 1e-6), (1000.0, 1e-3), (0.3, 3e-8)],
@@ -38,7 +36,6 @@ def _exact_variance(y: np.ndarray) -> float:
     return float(sum(((v - mean) ** 2 for v in values), Fraction(0)) / len(values))
 
 
-@X64
 @pytest.mark.parametrize("case", range(4))
 def test_variance_of_a_nearly_constant_column_is_exact(x64, case):
     offset, spread = NEAR[x64][case]
@@ -51,7 +48,6 @@ def test_variance_of_a_nearly_constant_column_is_exact(x64, case):
     np.testing.assert_allclose(got, _exact_variance(y), rtol=1e-6 if x64 else 1e-4)
 
 
-@X64
 def test_variance_and_centre_match_a_float64_reference(x64):
     """Any axis, against float64 on the same values; and ``jnp.var`` on ordinary data."""
     dt = _dtype(x64)
@@ -81,7 +77,6 @@ def test_variance_and_centre_match_a_float64_reference(x64):
         )
 
 
-@X64
 def test_gradient_of_the_variance_is_the_usual_one(x64):
     dt = _dtype(x64)
     y = np.random.default_rng(1).normal(size=64).astype(dt) + 3.0
@@ -91,7 +86,6 @@ def test_gradient_of_the_variance_is_the_usual_one(x64):
     np.testing.assert_allclose(grad, expected, rtol=1e-6 if x64 else 1e-4, atol=1e-7)
 
 
-@X64
 def test_forward_mode_and_vmap_go_through_the_barrier(x64):
     """jacfwd and vmap of variance agree with the closed form and with jnp.var."""
     dt = _dtype(x64)
@@ -106,7 +100,6 @@ def test_forward_mode_and_vmap_go_through_the_barrier(x64):
     np.testing.assert_allclose(batched, y64.var(axis=1), rtol=rtol, atol=atol)
 
 
-@X64
 def test_power_of_two_scale_brings_each_spread_into_half_to_one(x64):
     """Spreads from 1e-30 to 1e30 (float32) or 1e-150 to 1e150 (float64) land in [0.5, 1).
 
@@ -130,7 +123,6 @@ def test_power_of_two_scale_brings_each_spread_into_half_to_one(x64):
     np.testing.assert_allclose(scale[-2:], 1.0)
 
 
-@X64
 def test_power_of_two_scale_of_a_spread_that_overflows(x64):
     """Finite values of both signs near the largest float are scaled too."""
     with jax.enable_x64(x64):

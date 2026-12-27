@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import warnings
 from enum import Enum
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Any, overload
 
 import jax
 import jax.numpy as jnp
@@ -20,11 +20,12 @@ import numpy as np
 from jax import Array
 from jax.core import Tracer
 
-from jaxgsa._core import moments
+from jaxgsa._core import cpu, moments
+from jaxgsa._core.dispatch import AnyArray
 from jaxgsa._core.warning_types import JaxgsaWarning
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from jaxgsa.problem import Problem
 
@@ -49,7 +50,7 @@ class YLayout(Enum):
     MULTI_OUTPUT = 2
     TIME_SERIES = 3
 
-    def squeeze(self, arr: Array, *, n_trailing: int = 1) -> Array:
+    def squeeze(self, arr: Any, *, n_trailing: int = 1) -> Any:
         """Undo the promotion, for one result field.
 
         The ``(T, K)`` slice axes sit immediately before ``n_trailing``
@@ -68,11 +69,11 @@ class YLayout(Enum):
         Returns:
             The array with the inserted singleton axes removed.
         """
-        tail = (slice(None),) * n_trailing
+        at = arr.ndim - n_trailing  # the first axis after K
         if self is YLayout.SCALAR:
-            return arr[(Ellipsis, 0, 0) + tail]
+            return _reshape_without_copy(arr, arr.shape[: at - 2] + arr.shape[at:])
         if self is YLayout.MULTI_OUTPUT:
-            return arr[(Ellipsis, 0, slice(None)) + tail]
+            return _reshape_without_copy(arr, arr.shape[: at - 2] + arr.shape[at - 1 :])
         return arr
 
 
@@ -93,7 +94,7 @@ def _default_output_names(K: int, problem: Problem) -> list[str]:
     return [f"y{i}" for i in range(K)]
 
 
-def _validate_x(problem: Problem, X: Array) -> None:
+def _validate_x(problem: Problem, X: AnyArray) -> None:
     """Validate the shared ``(N, D)`` input-matrix contract.
 
     Args:
@@ -114,10 +115,10 @@ def _validate_x(problem: Problem, X: Array) -> None:
         )
 
 
-def to_device(a: object) -> Array:
+def to_device(a: object, *, like: Any = None) -> Array:
     """Bring an array-like onto the device without compiling a copy.
 
-    ``jnp.asarray`` on a NumPy float array stages a small compiled program
+    ``jnp.asarray`` on a NumPy array stages a small compiled program
     for every new shape, which is a first-call compile. ``jax.device_put``
     moves the same bytes with no compile. With x64 off a float64 array is
     cast on the host first, which gives the same float32 values (both round
@@ -125,17 +126,20 @@ def to_device(a: object) -> Array:
 
     Args:
         a: Anything ``jnp.asarray`` accepts.
+        like: An array whose device a NumPy array goes to, see
+            :func:`jaxgsa._core.cpu.put`. ``None`` means the default device.
 
     Returns:
         The array on the device, in the dtype ``jnp.asarray`` would give it.
     """
+    a = cpu.native(a)
     # Only a plain ndarray: subclasses such as masked arrays keep the
     # jnp.asarray path, which refuses them instead of dropping the mask.
-    if type(a) is np.ndarray and a.dtype.kind == "f":
+    if type(a) is np.ndarray and a.dtype.kind in "fiub":
         target = jax.dtypes.canonicalize_dtype(a.dtype)
         if target != a.dtype:
             a = np.asarray(a, dtype=target)
-        return jax.device_put(a)
+        return cpu.put(a, like=like)
     return jnp.asarray(a)
 
 
@@ -179,6 +183,7 @@ def _validate_output(
     n_expected: int | None,
     problem: Problem | None = None,
     expected_from: str = "X",
+    convert: Callable[[Any], Any] = to_device,
 ) -> Array:
     """Validate a model output using the canonical jaxgsa axis layouts.
 
@@ -194,18 +199,24 @@ def _validate_output(
             the caller's input matrix. Any other value names the design
             attribute to evaluate, such as ``"design.samples"``, and the
             error then talks about the design.
+        convert: How to make the array. A compiled engine passes a function
+            that makes a NumPy array.
 
     Returns:
-        The validated JAX array.
+        The validated array.
 
     Raises:
         ValueError: If the rank or leading sample dimension is invalid.
     """
-    Y = to_device(Y)
+    Y = convert(Y)
     if Y.ndim not in (1, 2, 3):
         raise ValueError(f"Y must be 1-D (N,), 2-D (N, K), or 3-D (N, T, K), got ndim={Y.ndim}")
     if Y.shape[0] == 0:
         raise ValueError("Y must have at least one row, got 0")
+    if jnp.issubdtype(Y.dtype, jnp.complexfloating):
+        raise ValueError(f"indices are defined for real outputs, got Y with dtype {Y.dtype}")
+    if Y.ndim > 1 and Y.size == 0:
+        raise ValueError("Y has no outputs")
     if n_expected is not None and Y.shape[0] != n_expected:
         raise ValueError(row_count_message(int(Y.shape[0]), n_expected, expected_from))
     if problem is not None and problem.output_names is not None:
@@ -635,7 +646,7 @@ def _dims_and_coords(
     raise ValueError(f"Unexpected index array ndim={ndim}")
 
 
-def _layout_of(Y: Array) -> YLayout:
+def _layout_of(Y: AnyArray) -> YLayout:
     """Name the layout :func:`_prepare_Y` would record for ``Y``."""
     if Y.ndim == 1:
         return YLayout.SCALAR
@@ -644,7 +655,7 @@ def _layout_of(Y: Array) -> YLayout:
     return YLayout.TIME_SERIES
 
 
-def _reshape_without_copy(Y: Array, shape: tuple[int, ...]) -> Array:
+def _reshape_without_copy(Y: Any, shape: tuple[int, ...]) -> Any:
     """Reshape a concrete CPU array into a new array that shares its buffer.
 
     An eager ``jnp.reshape`` (or ``Y[:, None, :]``) outside ``jit`` runs as
@@ -893,12 +904,11 @@ def _slice_labels(
 def _warn_zero_variance_slices(
     Y: Array,
     output_names: tuple[str, ...] | None = None,
-    var_per_slice: Array | None = None,
     *,
     outcome: str = "nan",
     stacklevel: int = 2,
     method: str = "jaxgsa",
-    zero_stats: tuple[Array, Array] | None = None,
+    zero_stats: tuple[Any, Any] | None = None,
 ) -> None:
     """Check for zero-variance output slices before analysis and warn.
 
@@ -913,11 +923,6 @@ def _warn_zero_variance_slices(
         Y: Model output array with shape ``(n_expanded, ...)`` where
             trailing dims are ``()``, ``(K,)``, or ``(T, K)``.
         output_names: Optional names for the K output dimension.
-        var_per_slice: Deprecated and ignored. This value alone cannot
-            answer the question: a constant float32 slice rarely has a
-            bit-exact zero variance (see :func:`_is_constant_slice`), so the
-            check is made here instead. Kept only so callers that still pass
-            their own precomputed variance keep working; stop passing it.
         outcome: Which consequence to report, ``"nan"`` or ``"zero"``. See
             :data:`_ZERO_VARIANCE_OUTCOMES`.
         stacklevel: Frames to skip so the warning points at the user's
@@ -968,7 +973,7 @@ def _warn_zero_variance_slices(
         return
 
     # Materialize indices eagerly -- this is a rare warning path, not a hot loop.
-    zero_indices = [int(i) for i in jnp.where(zero_mask)[0]]
+    zero_indices = np.flatnonzero(np.asarray(zero_mask)).tolist()
 
     if len(trailing) == 1:  # single-timestep: flat index equals output index k
         labels = _slice_labels(zero_indices, trailing, output_names)
@@ -1058,9 +1063,10 @@ def as_key(key: object, method: str) -> Array | None: ...
 def as_key(key: object, method: str) -> Array | None:
     """Coerce a user-supplied ``key`` to a JAX PRNG key.
 
-    An ``int`` becomes ``jax.random.key(int)``. A typed key, or a raw
-    ``uint32`` key array, passes through unchanged. ``None`` stays ``None``,
-    so the caller keeps deciding whether a key is required.
+    An ``int`` becomes ``jax.random.key(int)``. One typed key, or one raw
+    ``uint32`` key as from ``jax.random.PRNGKey``, passes through unchanged. An array
+    that holds several keys is refused. ``None`` stays ``None``, so the caller
+    keeps deciding whether a key is required.
 
     Args:
         key: The value the user passed as ``key=``.
@@ -1070,16 +1076,30 @@ def as_key(key: object, method: str) -> Array | None:
         A JAX PRNG key, or ``None`` when ``key`` is ``None``.
 
     Raises:
-        TypeError: If ``key`` is not ``None``, an ``int``, or a JAX key
-            (a ``bool``, a float, a NumPy ``Generator`` and similar).
+        TypeError: If ``key`` is not ``None``, an ``int``, or one JAX key
+            (a ``bool``, a float, a NumPy ``Generator``, an array of keys and
+            similar).
     """
     if key is None:
         return None
     if isinstance(key, int | np.integer) and not isinstance(key, bool | np.bool_):
-        return jax.random.key(int(key))
+        return cpu.seed_key(int(key))
     dtype = getattr(key, "dtype", None)
     if isinstance(key, jax.Array | np.ndarray) and dtype is not None:
-        if jnp.issubdtype(dtype, jax.dtypes.prng_key) or dtype == np.uint32:
+        if jnp.issubdtype(dtype, jax.dtypes.prng_key):
+            if key.shape != ():
+                raise TypeError(
+                    f"jaxgsa.{method}: key must be one jax.random.key(...), "
+                    f"got an array of shape {key.shape}"
+                )
+            return key if isinstance(key, jax.Array) else jnp.asarray(key)
+        if dtype == np.uint32:
+            # The number of words depends on the generator: 2 for threefry, 4 for rbg.
+            if key.ndim != 1:
+                raise TypeError(
+                    f"jaxgsa.{method}: a legacy uint32 key must be one jax.random.PRNGKey(...), "
+                    f"got an array of shape {key.shape}"
+                )
             return key if isinstance(key, jax.Array) else jnp.asarray(key)
     raise TypeError(
         f"jaxgsa.{method}: key must be a jax.random.key(...) or an int, got {type(key).__name__}"

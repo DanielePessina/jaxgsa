@@ -8,6 +8,7 @@ jaxgsa.hsic.analyze(
     bandwidth=1.0,
     on_invalid="raise",
     verbose=True,
+    engine="jax",
 ) -> HSICResult | IrregularResult
 ```
 
@@ -79,24 +80,33 @@ significant and none of them is more significant than the others.
 `verbose=True` is the default and produced the block above. Pass
 `verbose=False` for a silent run.
 
-## Memory is quadratic in N, and the budget bounds it
+## Memory and time
 
-The estimator works on dense `N x N` kernels. It holds only as many input
-kernels at once as `jaxgsa.config.set_memory_budget` allows, and builds the
-rest again when it needs them. A smaller budget costs time, not accuracy. The
-estimator always needs about six `N x N` matrices, so at a large `N` a small
-budget is exceeded by that floor. At `N = 20000` in float64 one such matrix
-is 3.2 GB.
+The estimator sums over `N x N` kernel matrices. The time grows with `N * N`.
 
-**`analyze` takes no `batch_size`, on purpose.** A row-blocked kernel build was
-tried and removed: it bounded a transient of the build while the resident
-stacks stayed exactly as large, so it bought nothing. If the sample does not
-fit, cut `N` (HSIC converges quickly in `N`) or cut `D` by screening with a
-cheaper method first. Do not go looking for a batching keyword.
+On the CPU, from `N = 512` on, `analyze` usually stores no such matrix. It computes
+the sums from bands of rows, and it counts the permutations from thin factors
+of the kernels. With 4 inputs, `N = 16384` and 50 permutations, the process
+used 0.7 GB in float32. One `N x N` matrix would take 1.1 GB.
+
+In these cases the estimator still stores whole matrices:
+
+- `jaxgsa.hsic.indices` inside a JAX transform (`jit`, `vmap`, `jacrev`)
+- a GPU
+- `N` below 512
+- an input or output kernel that a thin factor cannot hold, for example with a
+  very narrow `bandwidth`
+
+It then needs at least about six `N x N` matrices. It holds as many more input
+kernels as `jaxgsa.config.set_memory_budget` allows, and builds the rest again
+when it needs them. A smaller budget costs time, not accuracy. At `N = 20000` in
+float64 one matrix is 3.2 GB. If they do not fit, cut `N`.
+
+`analyze` has no `batch_size`: it chooses the bands itself.
 
 ## No bootstrap either
 
-HSIC is the one analysis here without `n_bootstrap`. The `p_values` are already
+HSIC has no `n_bootstrap`. The `p_values` are already
 the uncertainty statement, and a row bootstrap would be worse than redundant.
 HSIC is a V-statistic, a double sum over all `N^2` row pairs. Resampling rows
 with replacement repeats rows, the repeats land on the kernel diagonal where the
@@ -113,9 +123,10 @@ own.
 | --- | --- | --- |
 | `n_perms` | `200` | Permutations behind the p-values. Cost is linear in it. The smallest reachable p-value is `1 / (n_perms + 1)`, so 200 bottoms out at 0.005. Raise it only when you need to separate parameters that all hit that floor. |
 | `key` | required, keyword-only | A `jax.random` key for the permutations. There is no default because the p-values are random. An `int` also works and jaxgsa converts it with `jax.random.key`. Pass a key if you want to split it for nested analyses. |
-| `bandwidth` | `1.0` | Multiplier on the Gaussian bandwidth, applied to every input and to the output. The width itself always comes from the median heuristic per variable: the Gaussian standard deviation is `bandwidth * sqrt(m)`, with `m` the median off-diagonal squared pairwise distance. `0.5` halves every width, `2.0` doubles them. There is no absolute-width setting, because one fixed number cannot be right for both a parameter on `[0, 1]` and an output in megapascals. |
+| `bandwidth` | `1.0` | Multiplier on the Gaussian bandwidth, applied to every input and to the output. The width itself always comes from the median heuristic per variable: the Gaussian standard deviation is `bandwidth * sqrt(m)`, with `m` the median of the non-zero squared pairwise distances. `0.5` halves every width, `2.0` doubles them. There is no absolute-width setting, because one fixed number cannot be right for both a parameter on `[0, 1]` and an output in megapascals. |
 | `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. `X` and `Y` are checked together, so a bad input takes its output with it. |
 | `verbose` | `True` | Prints the summary block shown above. |
+| `engine` | `"jax"` | `"rust"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 
 Because the bandwidth tracks the data, the indices are unchanged under
 `Y -> a*Y + b` and under any rescaling of an input. Rescaling an output of

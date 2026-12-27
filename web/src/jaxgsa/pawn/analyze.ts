@@ -16,8 +16,7 @@
 
 import type { MarginalSpec, ProblemSpec } from "@/jaxgsa/sampling";
 import { normalCdf } from "@/jaxgsa/sampling";
-
-const UNIT_CLIP = 1e-12;
+import { classEdges } from "../../../../engines/rust/web/src/pawnEdges";
 
 export interface PawnOptions {
   /** Number of equal-width bins (default 10). */
@@ -48,7 +47,7 @@ function cdfToUnitInterval(col: Float64Array, spec: MarginalSpec): Float64Array 
     throw new Error("pawn: categorical marginals are not yet ported");
   }
 
-  // gaussian (truncated or not): Phi((x - mu) / sigma), clipped to (0, 1).
+  // gaussian (truncated or not): Phi((x - mu) / sigma).
   const std = Math.sqrt(spec.variance);
   const a = spec.low === undefined ? -Infinity : (spec.low - spec.mean) / std;
   const b = spec.high === undefined ? Infinity : (spec.high - spec.mean) / std;
@@ -63,11 +62,7 @@ function cdfToUnitInterval(col: Float64Array, spec: MarginalSpec): Float64Array 
       u = (u - pa) / (pb - pa);
     }
 
-    // Clip in-range Gaussian CDF values off the exact 0/1 tails (Python
-    // clips to [1e-12, 1-1e-12] only where the value is already in range).
-    out[i] = u > UNIT_CLIP && u < 1 - UNIT_CLIP
-      ? Math.min(Math.max(u, UNIT_CLIP), 1 - UNIT_CLIP)
-      : u;
+    out[i] = u;
   }
 
   return out;
@@ -138,7 +133,7 @@ function pawnKs(
 }
 
 /** Aggregate bin KS values per parameter (`_aggregate_ks`). */
-function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: PawnOptions["statistic"]): Float64Array {
+export function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: PawnOptions["statistic"]): Float64Array {
   const out = new Float64Array(D);
 
   for (let d = 0; d < D; d++) {
@@ -177,6 +172,41 @@ function aggregate(ks: Float64Array, D: number, nClasses: number, statistic: Paw
   return out;
 }
 
+/** The bin of every row and input, (N, D) row by row. -1 for a value outside the marginal. */
+export function binRows(problem: ProblemSpec, xf: Float64Array, nClasses: number): Int32Array {
+  const D = problem.names.length;
+  const N = xf.length / D;
+  // Equal-width binning on the CDF-transformed unit interval.
+  const binIdx = new Int32Array(N * D);
+  const edges = classEdges(nClasses);
+
+  for (let d = 0; d < D; d++) {
+    const col = new Float64Array(N);
+
+    for (let i = 0; i < N; i++) col[i] = xf[i * D + d];
+
+    const u = cdfToUnitInterval(col, problem.marginals[d]);
+
+    for (let i = 0; i < N; i++) {
+      const value = u[i];
+
+      if (!(value >= 0 && value <= 1)) {
+        binIdx[i * D + d] = -1;
+        continue;
+      }
+
+      let k = Math.floor(value * nClasses);
+
+      if (k >= nClasses) k = nClasses - 1;
+      else if (value >= edges[k + 1]) k++;
+
+      binIdx[i * D + d] = k;
+    }
+  }
+
+  return binIdx;
+}
+
 /**
  * PAWN index for a scalar output. `x` is (N, D) row-major; `y` is (N,).
  * Mirrors `jaxgsa.pawn.analyze` with the defaults (`n_classes=10`,
@@ -207,25 +237,7 @@ export function analyzePawn(
     throw new Error(`pawn: n_classes must be >= 2, got ${nClasses}`);
   }
 
-  // Equal-width binning on the CDF-transformed unit interval.
-  const binIdx = new Int32Array(N * D);
-
-  for (let d = 0; d < D; d++) {
-    const col = new Float64Array(N);
-
-    for (let i = 0; i < N; i++) col[i] = xf[i * D + d];
-
-    const u = cdfToUnitInterval(col, problem.marginals[d]);
-
-    for (let i = 0; i < N; i++) {
-      const inRange = u[i] >= 0 && u[i] <= 1;
-      const idx = Math.floor(u[i] * nClasses);
-      const clipped = Math.min(Math.max(idx, 0), nClasses - 1);
-
-      binIdx[i * D + d] = inRange ? clipped : -1;
-    }
-  }
-
+  const binIdx = binRows(problem, xf, nClasses);
   const ks = pawnKs(yf, binIdx, D, nClasses);
   const pawn = aggregate(ks, D, nClasses, statistic);
 

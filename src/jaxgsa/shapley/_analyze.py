@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from functools import partial
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu, host
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.bootstrap import (
     bootstrap_draws,
@@ -26,28 +29,33 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
     method_alias,
     one_of,
     positive_int,
     require,
 )
+from jaxgsa._core.host import host_array, promote, resolve_key
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
+from jaxgsa._core.moments import overflow_scale, shrink_scale
+from jaxgsa._core.precision import in_float64
 from jaxgsa._core.validation import (
     _dependence_tolerant_methods,
     _is_constant_slice,
     _prepare_Y,
-    as_key,
+    _validate_output,
+    to_device,
 )
 from jaxgsa.shapley._engine import (
     _allocate_variances,
@@ -57,27 +65,18 @@ from jaxgsa.shapley._engine import (
 )
 from jaxgsa.shapley._result import ShapleyResult
 
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "backend",
-    "include_correlative",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "batch_size",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-)
-
 if TYPE_CHECKING:
+    from jaxgsa.hdmr import HDMRResult
+    from jaxgsa.pce import PCEResult
     from jaxgsa.problem import Problem
+
+_Result = TypeVar("_Result", "PCEResult", "HDMRResult")
 
 _INDEX_FIELDS = ("Sh", "S1", "ST")
 """The index arrays an interval is reported for, in ``indices`` order."""
+
+_HDMR_DEFAULTS: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
+"""The fit arguments that ``hdmr.analyze`` uses when the caller gives none."""
 
 
 class ShapleyIndices(NamedTuple):
@@ -149,16 +148,21 @@ def _pce_allocation(
     Returns:
         Tuple ``(Sh, S1, ST)``, each of shape ``(T, K, D)``.
     """
-    partial = coefficients[..., 1:] ** 2
+    # Scale the non-constant coefficients and the outputs by one power of two.
+    # The scale cancels in every share, keeps the squares of very large values
+    # finite and keeps the reverse pass out of underflow.
+    rest = coefficients[..., 1:]
+    scale = shrink_scale(rest, axis=-1)
+    partial = (rest * scale[..., None]) ** 2
     total = partial.sum(axis=-1)
-    total_var = jnp.var(Y_3d, axis=0)
+    total_var = jnp.var(Y_3d * scale, axis=0)
     # A constant slice's sample variance is almost never bit-exact zero
     # in float32 (the mean itself rounds), so gate on the slice being
     # numerically constant instead of on var == 0.
     is_constant = _is_constant_slice(Y_3d.reshape(Y_3d.shape[0], -1)).reshape(Y_3d.shape[1:])
     explained = jnp.where(is_constant, jnp.nan, total / total_var)
-    normalized = _normalize_partial_variances(partial, explained)
-    return shapley_from_variances(normalized, membership)
+    normalized = _normalize_partial_variances(jnp, partial, explained)
+    return shapley_from_variances(jnp, normalized, membership)
 
 
 def _raise_refused_hdmr_backend_marginals(problem: "Problem", method: str) -> None:
@@ -273,6 +277,11 @@ def _indices_3d(
         # coefficient extraction never touches. See _fit_pce_core's
         # diagnostics docstring; the coefficients are bit-identical either
         # way (verified on the benchmark shape).
+        # Fit on a scaled copy: the squares of very large outputs overflow in
+        # the fit, and the allocation below does not depend on the scale.
+        scale = overflow_scale(Y_3d)
+        if not (isinstance(scale, np.ndarray) and bool((scale == 1).all())):
+            Y_3d = Y_3d * scale
         fit = _fit_pce_core(problem, X, Y_3d, diagnostics=False, **backend_kwargs)
         # Orthonormality makes each squared non-constant coefficient a
         # partial variance; multi_index[1:] > 0 IS the membership matrix.
@@ -286,11 +295,11 @@ def _indices_3d(
 
 
 def _hdmr_allocation(
-    partial: Array,
+    partial: Any,
     D: int,
     c2: tuple[tuple[int, int], ...],
     c3: tuple[tuple[int, int, int], ...],
-) -> tuple[Array, Array, Array]:
+) -> tuple[Any, Any, Any]:
     """Allocate the HDMR partial variances ``(T, K, n_terms)`` to ``(Sh, S1, ST)``."""
     subsets: list[tuple[int, ...]] = [(i,) for i in range(D)]
     subsets.extend(c2)
@@ -311,7 +320,7 @@ def indices(
     slice_chunk_size: int | None = None,
     **backend_kwargs: Any,
 ) -> ShapleyIndices:
-    """Compute Shapley effects as plain arrays, with no diagnostics.
+    """Compute Shapley effects as plain arrays, with no checks of the data.
 
     This is the transformable core of :func:`analyze`. It fits the same
     surrogate on the same data and allocates the same variance, and it
@@ -330,6 +339,11 @@ def indices(
     one that matters most for Shapley effects: an allocation of a surrogate's
     variance is only as good as the surrogate, and nothing here tells you the
     fit was poor.
+
+    There is one warning, because it needs no array value: with
+    ``backend="hdmr"``, an ``order=2`` fit that runs in float32 can give
+    clearly wrong effects. It appears once per trace. See
+    :func:`jaxgsa.hdmr._analyze.warn_float32_pairs`.
 
     Tier T4 (behavioural contract): the returned arrays must equal the
     corresponding fields of ``analyze``'s result on clean outputs, and the
@@ -391,15 +405,22 @@ def indices(
         _raise_correlated_pce_backend(problem, "jaxgsa.shapley.indices")
     else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.indices")
+    X = jnp.asarray(cpu.native(X))
+    Y = _validate_output(Y, None, None)
     Y_3d, layout = _prepare_Y(Y)
     Sh, S1, ST = _indices_3d(
         problem,
-        jnp.asarray(X),
+        X,
         Y_3d,
         backend=backend,
         include_correlative=include_correlative,
         backend_kwargs=backend_kwargs,
     )
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import warn_float32_pairs
+
+        # The default order is that of _hdmr_core.
+        warn_float32_pairs("jaxgsa.shapley.indices", X, Y_3d, backend_kwargs.get("order", 2))
     return ShapleyIndices(Sh=layout.squeeze(Sh), S1=layout.squeeze(S1), ST=layout.squeeze(ST))
 
 
@@ -412,6 +433,7 @@ def _shapley_replicate(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: tuple[tuple[str, Any], ...],
+    scale_resamples: bool = True,
 ) -> tuple[Array, Array, Array]:
     """Refit the backend on the rows ``rows`` and return ``(Sh, S1, ST)``.
 
@@ -424,7 +446,15 @@ def _shapley_replicate(
         from jaxgsa.pce._engine import build_multi_index
 
         kwargs = dict(backend_kwargs)
-        coefficients = _resampled_fit(rows, X, Y_3d, *factors, problem=problem, **kwargs)[0]
+        coefficients = _resampled_fit(
+            rows,
+            X,
+            Y_3d,
+            *factors,
+            problem=problem,
+            scale_resamples=scale_resamples,
+            **kwargs,
+        )[0]
         N, D = X.shape
         order = _auto_order(D, N, kwargs.get("order", 3), kwargs.get("fit_ratio", 0.5))
         membership = np.asarray(build_multi_index(D, order)[1:] > 0)
@@ -432,12 +462,11 @@ def _shapley_replicate(
     if factors:
         from jaxgsa.hdmr._analyze import _get_hdmr_static_data, _hdmr_replicate
 
-        kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
-        kwargs |= {"slice_chunk_size": None, "batch_size": None}
+        kwargs: dict[str, Any] = {**_HDMR_DEFAULTS, "slice_chunk_size": None, "batch_size": None}
         kwargs |= dict(backend_kwargs)
         fields = _hdmr_replicate(rows, X, Y_3d, *factors, problem=problem, **kwargs)
         D = X.shape[1]
-        c2 = _get_hdmr_static_data(D, 2, kwargs["n_intervals"]).c2
+        c2 = _get_hdmr_static_data(D, min(kwargs["order"], D), kwargs["n_intervals"]).c2
         partial = fields["S"] if include_correlative else fields["Sa"]
         return _hdmr_allocation(partial, D, c2, ())
     return _indices_3d(
@@ -491,11 +520,27 @@ def _bootstrap_indices(
         One stacked draw array per index field, each with a leading axis of
         length ``n_bootstrap`` followed by the canonical ``(T, K, D)`` shape.
     """
+    if backend == "hdmr":
+        from jaxgsa.hdmr._analyze import _fit_dtype
+
+        if _fit_dtype(X, Y_3d, backend_kwargs.get("order", 2)) != jnp.result_type(X, Y_3d):
+            draws_f64 = partial(
+                _bootstrap_indices,
+                problem,
+                key=key,
+                n_bootstrap=n_bootstrap,
+                backend=backend,
+                include_correlative=include_correlative,
+                backend_kwargs=backend_kwargs,
+            )
+            return in_float64(draws_f64, X, Y_3d)
     run = bootstrap_draws
     operands: tuple[Array, ...] = (X, Y_3d)
+    scale_resamples = False
     if backend == "pce":
-        from jaxgsa.pce._analyze import _bootstrap_operands
+        from jaxgsa.pce._analyze import _bootstrap_operands, _needs_resample_scale
 
+        scale_resamples = _needs_resample_scale(Y_3d)
         fit_kwargs = {k: v for k, v in backend_kwargs.items() if k != "ridge"}
         operands = _bootstrap_operands(problem, X, Y_3d, **fit_kwargs)
     else:
@@ -530,9 +575,61 @@ def _bootstrap_indices(
             ("backend", backend),
             ("include_correlative", include_correlative),
             ("backend_kwargs", tuple(sorted(backend_kwargs.items()))),
+            ("scale_resamples", scale_resamples),
         ),
     )
     return dict(zip(_INDEX_FIELDS, draws, strict=True))
+
+
+def _rust_draws(
+    rust: ModuleType,
+    problem: "Problem",
+    X: np.ndarray,
+    Y_3d: np.ndarray,
+    seed: int,
+    *,
+    n_bootstrap: int,
+    backend: Literal["pce", "hdmr"],
+    include_correlative: bool,
+    backend_kwargs: dict[str, Any],
+) -> dict[str, np.ndarray]:
+    """Do the work of :func:`_bootstrap_indices` with the compiled engine.
+
+    The arguments are those of that function, as NumPy arrays and with a seed. The
+    point estimate has already checked that the engine serves the fit.
+    """
+    if backend == "pce":
+        from jaxgsa.pce import _compiled as pce_compiled
+
+        fit = pce_compiled.fit(rust, problem, X, Y_3d, second=False, **backend_kwargs)
+        draws = pce_compiled.bootstrap_indices(
+            rust, seed, n_bootstrap, fit, fields=("Sh", "S1", "ST")
+        )
+        return dict(zip(_INDEX_FIELDS, draws, strict=True))
+
+    from jaxgsa.hdmr import _compiled as hdmr_compiled
+    from jaxgsa.hdmr._analyze import _fit_dtype, _get_hdmr_static_data, _rust_zero_variance
+
+    options = _HDMR_DEFAULTS | backend_kwargs
+    order, n_intervals = options["order"], options["n_intervals"]
+    fit_dtype = _fit_dtype(X, Y_3d, order, engine="rust")
+    zero_var = _rust_zero_variance(rust, Y_3d, fit_dtype)
+    X, Y_3d = (a.astype(jnp.result_type(X, Y_3d, float), copy=False) for a in (X, Y_3d))
+    fields = hdmr_compiled.bootstrap_indices(
+        rust,
+        seed,
+        n_bootstrap,
+        problem,
+        X,
+        Y_3d,
+        hdmr_compiled.bases(rust, problem, X, order=order, n_intervals=n_intervals),
+        zero_var=zero_var,
+        **options,
+    )
+    D = X.shape[1]
+    c2 = _get_hdmr_static_data(D, min(order, D), n_intervals).c2
+    partial_variance = fields["S"] if include_correlative else fields["Sa"]
+    return dict(zip(_INDEX_FIELDS, _hdmr_allocation(partial_variance, D, c2, ()), strict=True))
 
 
 def analyze(
@@ -551,6 +648,7 @@ def analyze(
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
     keep_replicates: bool = False,
+    engine: Literal["jax", "rust"] = "jax",
     **backend_kwargs: Any,
 ) -> ShapleyResult | IrregularResult:
     """Fit a surrogate and return its Shapley effects (convenience wrapper).
@@ -603,6 +701,11 @@ def analyze(
         conf_level: Two-sided confidence level for the intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
+            With ``backend="hdmr"`` it first shifts the draws so that their
+            mean equals the point estimate, because resampling pushes a small
+            index upwards. The lower bound can then be negative. The shift
+            does not correct the bias of the estimate itself, and
+            ``ci.replicates`` keeps the raw draws.
             ``"gaussian"`` centres them on the point estimate and takes
             ``+/- z * sd`` of the draws.
         key: A ``jax.random`` key for the bootstrap resampling. Required when
@@ -625,6 +728,11 @@ def analyze(
             one summary.
         keep_replicates: Retain the per-replicate index arrays on
             ``result.ci``. Off by default: the draws are large.
+        engine: Experimental; this keyword can still change. ``"jax"`` runs the
+            JAX code. ``"rust"`` runs the fit and the bootstrap in compiled CPU
+            kernels, through the same keyword of the backend's ``analyze``. See
+            there for the fits that it serves and for its random draws. It does
+            not take ``batch_size`` or ``slice_chunk_size``.
         **backend_kwargs: Passed through unchanged to the selected backend's
             ``analyze`` (e.g. ``order``/``ridge``/``fit_ratio`` for PCE,
             ``order``/``n_intervals``/``ridge`` for HDMR). The two chunking
@@ -638,6 +746,8 @@ def analyze(
         method, plus the confidence intervals when ``n_bootstrap > 0``.
 
     Raises:
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``backend`` is unknown, ``include_correlative`` is
             requested with the PCE backend, ``problem.correlation`` declares
             a dependence structure with the PCE backend (use
@@ -648,8 +758,9 @@ def analyze(
             parameter with the HDMR backend (the open tail biases the HDMR
             fit; the PCE backend accepts them), ``batch_size`` or
             ``slice_chunk_size`` is not an integer of at least 1,
-            ``slice_chunk_size`` is set with the PCE backend, or the
-            underlying ``analyze`` rejects its inputs.
+            ``slice_chunk_size`` is set with the PCE backend, a compiled engine
+            does not serve the call, or the underlying ``analyze`` rejects its
+            inputs.
         TypeError: If ``backend_kwargs`` contains a keyword the selected
             backend's ``analyze`` does not accept.
 
@@ -673,21 +784,9 @@ def analyze(
             leaves them out, with the number of such draws. This warning runs
             under every ``on_invalid`` policy.
     """
-    key = as_key(key, "shapley")
+    key = resolve_key(key, "shapley", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            # The backend keyword arguments are re-expanded by the recursive
-            # call's own ``**backend_kwargs``, so they must be flattened here
-            # rather than forwarded as one nested ``backend_kwargs`` dict.
-            kwargs={**_fwd_kwargs(locals(), _IRREGULAR_KWARGS), **backend_kwargs},
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.shapley import _SPEC
@@ -701,9 +800,17 @@ def analyze(
         (
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("backend", backend, ("pce", "hdmr")),
+            *engine_checks(
+                engine,
+                "it fits all rows and outputs at once",
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
+            ),
         ),
         method="jaxgsa.shapley.analyze",
     )
+    # Before any work, in case it is missing.
+    rust = None if engine == "jax" else load_engine("jaxgsa.shapley.analyze")
     backend_kwargs = _chunk_kwargs(
         backend, batch_size, slice_chunk_size, backend_kwargs, "jaxgsa.shapley.analyze"
     )
@@ -711,6 +818,8 @@ def analyze(
     # block. A caller-supplied verbose inside backend_kwargs is stripped, not
     # refused, so the explicit verbose=False below always wins.
     backend_kwargs.pop("verbose", None)
+    options: dict[str, Any] = {**backend_kwargs, "engine": engine}
+    options |= {"on_invalid": on_invalid, "verbose": False}
     t0 = _verbose.tic()
     if backend == "pce":
         if include_correlative:
@@ -721,9 +830,7 @@ def analyze(
         # The alias makes the shared preamble name shapley, not pce, in the
         # warnings and errors it raises for the user's call.
         with method_alias("jaxgsa.shapley.analyze"):
-            pce_result = analyze_pce(
-                problem, X, Y, on_invalid=on_invalid, verbose=False, **backend_kwargs
-            )
+            pce_result = analyze_pce(problem, X, Y, **options)
         # Unreachable: the irregular path returned at the top of this
         # function, so Y is a regular array by the time the backend runs.
         # The guard keeps the union return type honest without a cast.
@@ -731,8 +838,10 @@ def analyze(
             raise AssertionError("shapley pce backend returned an irregular result")
         # No fit-quality warning here. jaxgsa.pce.analyze, one frame below,
         # already read both diagnostics off this fit and warned about them.
+        if rust is not None:
+            pce_result = _in_numpy(pce_result, "coefficients", "explained_variance")
         result = pce_result.shapley()
-    elif backend == "hdmr":
+    else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.analyze")
         from jaxgsa.hdmr import analyze as analyze_hdmr
 
@@ -740,14 +849,12 @@ def analyze(
         # lives on HDMRResult.shapley, which is the call below and is also
         # reachable on its own. Warning here as well would report it twice.
         with method_alias("jaxgsa.shapley.analyze"):
-            hdmr_result = analyze_hdmr(
-                problem, X, Y, on_invalid=on_invalid, verbose=False, **backend_kwargs
-            )
+            hdmr_result = analyze_hdmr(problem, X, Y, **options)
         if isinstance(hdmr_result, IrregularResult):
             raise AssertionError("shapley hdmr backend returned an irregular result")
+        if rust is not None:
+            hdmr_result = _in_numpy(hdmr_result, "Sa", "Sb")
         result = hdmr_result.shapley(include_correlative=include_correlative)
-    else:
-        raise ValueError(f"backend must be 'pce' or 'hdmr', got {backend!r}")
 
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the surrogate was fitted
@@ -764,7 +871,12 @@ def analyze(
             backend=backend,
             include_correlative=include_correlative,
             backend_kwargs=backend_kwargs,
+            rust=rust,
         )
+    if rust is not None:
+        fields = (*_INDEX_FIELDS, "explained_variance")
+        arrays = {name: to_device(getattr(result, name)) for name in fields}
+        result = dataclasses.replace(result, **arrays)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.Sh)
@@ -784,18 +896,15 @@ def analyze(
             T, K = 1, int(sh_shape[0])
         else:
             T, K = 1, 1
-        _verbose.analysis_summary(
-            method="jaxgsa.shapley.analyze",
-            problem=problem,
-            n_runs=n_runs,
-            T=T,
-            K=K,
-            invalid=result.invalid,
-            timings=[("backend fit + Shapley (includes compile on the first call)", elapsed)],
-            notes=[
-                f"backend: {backend}",
-                f"order: {result.order}",
-                *_chunk_notes(
+        notes = [
+            f"backend: {backend}",
+            f"order: {result.order}",
+        ]
+        if engine != "jax":
+            notes.append(f"engine: {engine}")
+        else:
+            notes.extend(
+                _chunk_notes(
                     backend,
                     problem,
                     X,
@@ -806,13 +915,28 @@ def analyze(
                     backend_kwargs=backend_kwargs,
                     batch_size=batch_size,
                     slice_chunk_size=slice_chunk_size,
-                ),
-            ],
+                )
+            )
+        _verbose.analysis_summary(
+            method="jaxgsa.shapley.analyze",
+            problem=problem,
+            n_runs=n_runs,
+            T=T,
+            K=K,
+            invalid=result.invalid,
+            timings=[("backend fit + Shapley (includes compile on the first call)", elapsed)],
+            notes=notes,
             index_name="Sh",
             values=result.Sh,
             conf=result.Sh_conf,
         )
     return result
+
+
+def _in_numpy(result: _Result, *names: str) -> _Result:
+    """Return a copy of a result whose fields ``names`` are NumPy arrays."""
+    arrays = {name: np.asarray(getattr(result, name)) for name in names}
+    return dataclasses.replace(result, **arrays)
 
 
 def _chunk_notes(
@@ -849,30 +973,28 @@ def _chunk_notes(
         One line per keyword the backend reads.
     """
 
-    def origin(value: int | None) -> str:
-        return "user-set" if value is not None else "resolved from the memory budget"
-
     dtype = jnp.result_type(jnp.asarray(X).dtype, jnp.asarray(Y).dtype, jnp.float32)
     if backend != "hdmr":
         from jaxgsa.pce._analyze import _batch_note
 
         fitted = order if order is not None else int(backend_kwargs.get("order", 3))
         return [_batch_note(problem, n_runs, n_slices, dtype, fitted, batch_size)]
-    from jaxgsa.hdmr._analyze import _resolved_widths
+    from jaxgsa.hdmr._analyze import _fit_dtype, _resolved_widths
 
+    fitted = order if order is not None else int(backend_kwargs.get("order", 2))
     b, cs = _resolved_widths(
         problem,
         n_runs,
         n_slices,
-        dtype,
-        order=order if order is not None else int(backend_kwargs.get("order", 2)),
+        _fit_dtype(jnp.asarray(X), jnp.asarray(Y), fitted),
+        order=fitted,
         n_intervals=int(backend_kwargs.get("n_intervals", 2)),
         batch_size=batch_size,
         slice_chunk_size=slice_chunk_size,
     )
     return [
-        f"batch_size: {b} ({origin(batch_size)})",
-        f"slice_chunk_size: {cs} ({origin(slice_chunk_size)})",
+        _verbose.width_note("batch_size", b, batch_size),
+        _verbose.width_note("slice_chunk_size", cs, slice_chunk_size),
     ]
 
 
@@ -881,7 +1003,7 @@ def _with_intervals(
     problem: "Problem",
     X: Array,
     Y: Array,
-    key: Array,
+    key: Any,
     *,
     n_bootstrap: int,
     conf_level: float,
@@ -890,6 +1012,7 @@ def _with_intervals(
     backend: Literal["pce", "hdmr"],
     include_correlative: bool,
     backend_kwargs: dict[str, Any],
+    rust: ModuleType | None,
 ) -> ShapleyResult:
     """Attach bootstrap intervals to a point-estimate Shapley result.
 
@@ -904,7 +1027,7 @@ def _with_intervals(
         problem: Parameter names and distributions.
         X: The caller's input samples, before any drop.
         Y: The caller's outputs, before any drop.
-        key: A ``jax.random`` key.
+        key: A ``jax.random`` key, or a seed for the compiled engine.
         n_bootstrap: Number of replicates.
         conf_level: Two-sided confidence level.
         ci_method: Endpoint rule.
@@ -912,43 +1035,49 @@ def _with_intervals(
         backend: Which surrogate to refit per replicate.
         include_correlative: HDMR-only allocation flag.
         backend_kwargs: Fit arguments for the backend.
+        rust: The compiled engine, if the caller asked for one.
 
     Returns:
         A copy of ``result`` carrying ``Sh_conf``, ``S1_conf``, ``ST_conf``
         and ``ci``.
     """
-    X_kept, Y_kept = jnp.asarray(X), jnp.asarray(Y)
+    kept = [host_array(a) if rust else jnp.asarray(a) for a in (X, Y)]
+    X_kept, Y_kept = cast("list[Any]", kept)
     if result.invalid.policy == "drop" and result.invalid.any_invalid:
         dropped = np.asarray(result.invalid.row_indices, dtype=int)
         keep = np.setdiff1d(np.arange(X_kept.shape[0]), dropped)
         X_kept, Y_kept = X_kept[keep], Y_kept[keep]
 
-    Y_3d, layout = _prepare_Y(Y_kept)
-    draws = _bootstrap_indices(
-        problem,
-        X_kept,
-        Y_3d,
-        key,
-        n_bootstrap=n_bootstrap,
-        backend=backend,
-        include_correlative=include_correlative,
-        backend_kwargs=backend_kwargs,
-    )
+    options: dict[str, Any] = {
+        "n_bootstrap": n_bootstrap,
+        "backend": backend,
+        "include_correlative": include_correlative,
+        "backend_kwargs": backend_kwargs,
+    }
+    if rust is None:
+        Y_3d, layout = _prepare_Y(Y_kept)
+        draws = _bootstrap_indices(problem, X_kept, Y_3d, key, **options)
+        summarize = interval
+    else:
+        Y_3d, layout = promote(Y_kept)
+        draws = _rust_draws(rust, problem, X_kept, Y_3d, key, **options)
+        summarize = partial(host.interval, rust)
     # The leading replicate axis survives the squeeze, which addresses the
     # T/K axes from the end.
     points = {name: getattr(result, name) for name in _INDEX_FIELDS}
     squeezed_draws = {name: layout.squeeze(draws[name]) for name in _INDEX_FIELDS}
-    confs, ci = interval(
+    confs, ci = summarize(
         points,
         squeezed_draws,
         level=conf_level,
         method=ci_method,
         n_bootstrap=n_bootstrap,
         keep_replicates=keep_replicates,
+        shift_draws=backend == "hdmr",
     )
     report_dropped_draws("jaxgsa.shapley.analyze", squeezed_draws, n_bootstrap)
     return dataclasses.replace(
         result,
-        **{f"{name}_conf": confs[name] for name in _INDEX_FIELDS},
+        **{f"{name}_conf": to_device(confs[name]) for name in _INDEX_FIELDS},
         ci=ci,
     )

@@ -264,10 +264,10 @@ Keep in mind:
   shows it changes which parameter comes first. The result carries `bandwidth`
   and `n_perms`, and `to_dataset()` writes both into the dataset attributes, so
   a stored index says what produced it.
-- Time and memory are O(N squared): about `2D+1` matrices of shape `(N, N)`.
-  Nothing chunks it, and `batch_size` raises `TypeError`. Above N of about
-  20,000 it is impractical, since N=20,000 with D=5 in float64 is roughly 35 GB.
-  Reduce `N`, or screen with a cheaper method first.
+- Time is O(N squared). On the CPU, from N=512 on, `analyze` usually stores no
+  `(N, N)` matrix. On a GPU, inside a JAX transform, or with a very narrow
+  `bandwidth`, it needs at least about six of them, and one is 3.2 GB at N=20,000 in
+  float64. `batch_size` raises `TypeError`.
 - `R2` has no units, does not sum to 1, and moves with the bandwidth. For a
   magnitude on a fixed [0, 1] scale use `optimal_transport` or `borgonovo`.
 - There is no bootstrap, deliberately. A row bootstrap duplicates rows onto the

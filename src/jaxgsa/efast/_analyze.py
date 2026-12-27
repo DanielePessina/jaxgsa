@@ -28,22 +28,30 @@ from __future__ import annotations
 
 import warnings
 from functools import lru_cache
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.entry import _user_stacklevel, check_scalars, positive_int, prepare, require
+from jaxgsa._core.entry import (
+    _user_stacklevel,
+    check_scalars,
+    engine_checks,
+    positive_int,
+    prepare,
+    require,
+)
+from jaxgsa._core.host import host_array
 from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -51,17 +59,15 @@ from jaxgsa._core.sampling import require_design
 from jaxgsa._core.validation import (
     YLayout,
     _layout_of,
+    _validate_output,
     _zero_variance_mask,
     row_count_message,
+    to_device,
 )
 from jaxgsa._core.warning_types import JaxgsaWarning
+from jaxgsa.efast import _compiled
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.efast._sampling import EFASTSamples, _frequency_plan
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = ("slice_chunk_size", "on_invalid")
 
 # Live length-N arrays the per-slice kernel holds at once: the padded curve
 # batch, the complex spectrum (two reals per element), its magnitude, and the
@@ -101,7 +107,8 @@ def _compute_indices(
     # curve.
     highest, lowest = jnp.max(Y_curve), jnp.min(Y_curve)
     Y_scaled = Y_curve * _moments.power_of_two_scale(jnp.stack([highest, lowest]))
-    f = jnp.fft.fft(Y_scaled - jnp.mean(Y_scaled))
+    # The curve is real, so the negative frequencies repeat the positive ones.
+    f = jnp.fft.rfft(Y_scaled - jnp.mean(Y_scaled))
     # The squares below use the real and imaginary parts, not jnp.abs: abs has
     # no finite gradient at 0, where a constant curve puts every bin.
     f = f / N
@@ -293,7 +300,7 @@ def _mask_zero_slices(
     )
 
 
-def _warn_zero_variance_curves(no_variance: Array, *, stacklevel: int) -> None:
+def _warn_zero_variance_curves(no_variance: Array | np.ndarray, *, stacklevel: int) -> None:
     """Warn about the search curves whose indices are NaN for lack of variance.
 
     The flags come from the kernel itself (:func:`_compute_indices`). The
@@ -311,7 +318,7 @@ def _warn_zero_variance_curves(no_variance: Array, *, stacklevel: int) -> None:
         stacklevel: ``stacklevel`` for the warning, from
             :func:`jaxgsa._core.entry._user_stacklevel`.
     """
-    n_zero_curves = int(jnp.sum(no_variance))
+    n_zero_curves = int(no_variance.sum())
     if n_zero_curves > 0:
         warnings.warn(
             f"jaxgsa.efast: {n_zero_curves} search-curve/output slice(s) have zero "
@@ -470,15 +477,13 @@ def indices(
     N = samples.n_per_curve
     M = samples.M
 
-    Y_arr = jnp.asarray(Y)
-    rank_ok = Y_arr.ndim in (1, 2, 3)
+    Y_arr = _validate_output(Y, None, None)
     check_scalars(
         (
             positive_int("slice_chunk_size", slice_chunk_size),
-            require(rank_ok, f"Y must have 1, 2 or 3 dimensions, got {Y_arr.ndim}"),
             require(
-                not rank_ok or Y_arr.shape[0] == samples.n_runs,
-                _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
+                Y_arr.shape[0] == samples.n_runs,
+                _row_count_message(Y_arr.shape[0], N, D, samples.n_runs),
             ),
         )
     )
@@ -499,6 +504,7 @@ def analyze(
     slice_chunk_size: int | None = None,
     on_invalid: OnInvalid = "raise",
     verbose: bool = True,
+    engine: Literal["jax", "rust"] = "jax",
 ) -> EFASTResult | IrregularResult:
     """Compute eFAST first- and total-order sensitivity indices.
 
@@ -544,8 +550,9 @@ def analyze(
             one from the active memory budget
             (:func:`jaxgsa.config.set_memory_budget`). An explicit value must
             be at least 1.
-        on_invalid: What to do about non-finite model outputs. Only
-            ``"raise"`` (the default) and ``"propagate"`` are available.
+        on_invalid: What to do about non-finite model outputs.
+            ``"raise"`` (the default), ``"propagate"`` and ``"skip"`` are
+            available.
             ``"drop"`` raises, because a search curve is an ordered sweep read
             by a discrete Fourier transform: removing a point changes what the
             estimator computes instead of shrinking the sample. See
@@ -553,31 +560,31 @@ def analyze(
         verbose: If ``True`` (default), print a short summary to stdout: the
             problem and the data, the wall-clock timing, and the top
             parameters by ``ST``. Pass ``False`` for a silent run.
+        engine: Experimental; this keyword can still change. ``"jax"``
+            (default) runs the JAX kernels. ``"rust"`` runs compiled CPU
+            kernels. The indices agree to rounding. The Rust engine has no
+            slice chunks, so it refuses ``slice_chunk_size``. It works in
+            float64 for float32 outputs too. :func:`indices` always uses JAX.
+
     Returns:
         An ``EFASTResult`` with ``S1`` and ``ST``, shape ``(D,)`` /
         ``(K, D)`` / ``(T, K, D)``, mirroring the layout of ``Y``, plus the
         ``invalid`` report.
 
     Raises:
+        ImportError: If ``engine`` is ``"rust"`` and this installation
+            does not have that engine, or it does not load.
         ValueError: If ``Y``'s leading dimension does not equal
             ``samples.n_runs``, or ``Y`` has an invalid rank; if
-            ``on_invalid`` is not one of the three policies or is ``"drop"``;
-            if ``slice_chunk_size`` is given and is not a positive integer; or
-            if the sample holds a non-finite value under
+            ``on_invalid`` is not one of the four policies or is ``"drop"``;
+            if ``slice_chunk_size`` is given and is not a positive integer; if
+            ``engine`` is not a known name, or is a compiled engine with a
+            ``slice_chunk_size``; or if the sample holds a non-finite value under
             ``on_invalid="raise"``.
     """
     require_design(samples, EFASTSamples, "jaxgsa.efast.analyze", "jaxgsa.efast.sample")
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.efast import _SPEC
@@ -587,10 +594,10 @@ def analyze(
     D = problem.n_params
     N = samples.n_per_curve
 
-    Y_arr = jnp.asarray(Y)
+    Y_arr = host_array(Y) if engine == "rust" else jnp.asarray(cpu.native(Y))
     # A row-count complaint reads better in the design's own terms than in the
     # generic one, so it is phrased here and handed to prepare as a check.
-    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] == samples.n_runs
+    rows_match = Y_arr.ndim not in (1, 2, 3) or Y_arr.shape[0] in (0, samples.n_runs)
 
     ctx = prepare(
         _SPEC,
@@ -603,6 +610,7 @@ def analyze(
                 rows_match,
                 _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
             ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
         ),
         n_expected=samples.n_runs,
         # The design lays the D search curves out contiguously, N rows each.
@@ -612,14 +620,13 @@ def analyze(
         unit_of_row=np.repeat(np.arange(D), N),
         # One search curve is one unit of N contiguous rows.
         unit_stride=N,
+        engine=engine,
     )
     invalid = ctx.invalid
     # The caller's own array, not ctx.Y3: for a rank-1 or rank-2 Y the
     # promoted copy is a full copy of it, and nothing below needs it.
     Y = ctx.Y
-    slice_zero = ctx.zero_mask
     _, T, K = ctx.Y3.shape
-    del ctx
 
     # Rebuild the frequency plan sample() used, from the design metadata that
     # travels inside EFASTSamples. Both sides read the same numbers, so the
@@ -628,9 +635,16 @@ def analyze(
     omega_0 = plan.omega_0
 
     t0 = _verbose.tic()
-    S1, ST, no_variance = _indices_from_outputs(
-        Y, D, N, M, omega_0, plan.analysis_max, slice_chunk_size, slice_zero
-    )
+    if ctx.rust is not None:
+        S1, ST, no_variance = _compiled.indices_from_outputs(
+            ctx, omega=omega_0, harmonics=M, low=plan.analysis_max
+        )
+    else:
+        slice_zero = ctx.zero_mask
+        del ctx
+        S1, ST, no_variance = _indices_from_outputs(
+            Y, D, N, M, omega_0, plan.analysis_max, slice_chunk_size, slice_zero
+        )
 
     # Per-curve zero-variance check. The global zero-variance warning that
     # prepare() ran (see _core/entry.py) cannot see a curve along which the
@@ -642,21 +656,24 @@ def analyze(
         _warn_zero_variance_curves(no_variance, stacklevel=_user_stacklevel())
 
     result = EFASTResult(
-        S1=S1,
-        ST=ST,
+        S1=to_device(S1),
+        ST=to_device(ST),
         problem=problem,
         invalid=invalid,
         omega_0=omega_0,
         M=M,
+        engine=engine,
     )
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
-        # Same resolver the kernel loop ran, on the same shapes: cheap
-        # arithmetic, reported rather than re-derived by hand.
-        cs = _slice_width(D, N, T * K, Y.dtype, slice_chunk_size)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        chunk_note = f"slice_chunk_size: {cs} ({origin})"
+        if engine != "jax":
+            engine_note = f"engine: {engine}"
+        else:
+            # Same resolver the kernel loop ran, on the same shapes: cheap
+            # arithmetic, reported rather than re-derived by hand.
+            cs = _slice_width(D, N, T * K, Y.dtype, slice_chunk_size)
+            engine_note = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.efast.analyze",
             problem=problem,
@@ -665,7 +682,7 @@ def analyze(
             K=K,
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
-            notes=[chunk_note, f"omega_0: {omega_0}, M: {M}"],
+            notes=[engine_note, f"omega_0: {omega_0}, M: {M}"],
             index_name="ST",
             values=result.ST,
         )

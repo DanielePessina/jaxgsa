@@ -1,21 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ProblemSpec } from "./sample";
-import { buildExpandedSamples, sample, saltelliStep, transformValue } from "./sample";
+import { ISHIGAMI } from "@/goldens";
+import { transformValue, type ProblemSpec } from "../sampling";
+import { buildExpandedSamples, sample, saltelliStep } from "./sample";
 import { sobolSequence } from "./sampler";
-
-// ---------------------------------------------------------------------------
-// Test problem: 3 independent uniforms on [-pi, pi] (the classic Saltelli
-// demo problem).
-// ---------------------------------------------------------------------------
-
-const PROBLEM: ProblemSpec = {
-  names: ["x1", "x2", "x3"],
-  marginals: [
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-  ],
-};
 
 const PI2 = 2 * Math.PI;
 
@@ -147,7 +134,7 @@ describe("Saltelli layout", () => {
   });
 
   it("public design exposes the expanded count and consistent dedup maps", () => {
-    const design = sample(PROBLEM, 1, {
+    const design = sample(ISHIGAMI.problem, 1, {
       baseN,
       calcSecondOrder: false,
       scramble: true,
@@ -180,7 +167,7 @@ describe("Saltelli layout", () => {
       expect(u).toBeLessThan(nRuns);
 
       for (let j = 0; j < D; j++) {
-        const physical = transformValue(raw[r * D + j], PROBLEM.marginals[j]);
+        const physical = transformValue(raw[r * D + j], ISHIGAMI.problem.marginals[j]);
         expect(design.samples[u * D + j]).toBe(physical);
       }
 
@@ -192,7 +179,7 @@ describe("Saltelli layout", () => {
 
     // A_1 == B_1 for the unscrambled design (every dim starts at x_1 = 0.5):
     // the first base point's A and B rows must dedup onto the same row.
-    const plain = sample(PROBLEM, 1, {
+    const plain = sample(ISHIGAMI.problem, 1, {
       baseN: 16,
       calcSecondOrder: false,
       scramble: false,
@@ -219,7 +206,7 @@ describe("Saltelli layout", () => {
 
 describe("marginal transforms", () => {
   it("keeps unit-cube values in [0, 1) and transformed uniforms inside the bounds", () => {
-    const design = sample(PROBLEM, 1, {
+    const design = sample(ISHIGAMI.problem, 1, {
       baseN: 128,
       calcSecondOrder: false,
       scramble: true,
@@ -245,7 +232,7 @@ describe("marginal transforms", () => {
   });
 
   it("gives empirically sane columns: mean ~ 0, variance ~ (2*pi)^2/12", () => {
-    const design = sample(PROBLEM, 1, {
+    const design = sample(ISHIGAMI.problem, 1, {
       baseN: 512,
       calcSecondOrder: false,
       scramble: true,
@@ -318,9 +305,9 @@ describe("marginal transforms", () => {
 describe("sample(): seed handling, validation, doubling loop", () => {
   it("same seed -> byte-identical designs; different seeds -> different A matrices", () => {
     const opts = { baseN: 256, calcSecondOrder: true, scramble: true, verbose: false } as const;
-    const a = sample(PROBLEM, 1, { ...opts, seed: 42 });
-    const b = sample(PROBLEM, 1, { ...opts, seed: 42 });
-    const c = sample(PROBLEM, 1, { ...opts, seed: 43 });
+    const a = sample(ISHIGAMI.problem, 1, { ...opts, seed: 42 });
+    const b = sample(ISHIGAMI.problem, 1, { ...opts, seed: 42 });
+    const c = sample(ISHIGAMI.problem, 1, { ...opts, seed: 43 });
     expect(a.samples.length).toBe(b.samples.length);
 
     for (let i = 0; i < a.samples.length; i++) expect(a.samples[i]).toBe(b.samples[i]);
@@ -343,18 +330,18 @@ describe("sample(): seed handling, validation, doubling loop", () => {
 
   it("rejects a non-power-of-2 base_n", () => {
     expect(() =>
-      sample(PROBLEM, 1, { baseN: 100, verbose: false }),
+      sample(ISHIGAMI.problem, 1, { baseN: 100, verbose: false }),
     ).toThrow(/power of 2/);
     expect(() =>
-      sample(PROBLEM, 1, { baseN: 0, verbose: false }),
+      sample(ISHIGAMI.problem, 1, { baseN: 0, verbose: false }),
     ).toThrow(/power of 2/);
-    expect(() => sample(PROBLEM, 1, { baseN: 512, verbose: false })).not.toThrow();
+    expect(() => sample(ISHIGAMI.problem, 1, { baseN: 512, verbose: false })).not.toThrow();
   });
 
   it("rejects correlated problems", () => {
     expect(() =>
       sample(
-        { names: PROBLEM.names, marginals: PROBLEM.marginals, correlation: { kind: "pearson" } },
+        { names: ISHIGAMI.problem.names, marginals: ISHIGAMI.problem.marginals, correlation: { kind: "pearson" } },
         1,
         { baseN: 32, verbose: false },
       ),
@@ -376,7 +363,7 @@ describe("sample(): seed handling, validation, doubling loop", () => {
   });
 
   it("n_samples path returns at least the requested unique rows (doubling loop)", () => {
-    const design = sample(PROBLEM, 500, { scramble: true, seed: 1, verbose: false });
+    const design = sample(ISHIGAMI.problem, 500, { scramble: true, seed: 1, verbose: false });
     const D = design.nParams;
     const nRuns = design.samples.length / D;
     expect(nRuns).toBeGreaterThanOrEqual(500);

@@ -165,7 +165,7 @@ def _bootstrap_indices(
     resample keys in chunks of ``resample_chunk_size``.
 
     Args:
-        keys: One PRNG key per resample, shape ``(R,)``, from
+        keys: One key per resample, the first axis, from
             :func:`jaxgsa._core.bootstrap.resample_keys`. Shared across
             slices, so every output sees the same resamples.
         A: Model outputs from sample matrix A, shape ``(S, N)``.
@@ -224,7 +224,7 @@ def _bootstrap_indices(
                 # Pad a ragged resample tail back to the compiled width with
                 # copies of the first key. The padded draws are sliced away
                 # below, and draw r depends on keys[r] alone.
-                key_chunk = jnp.concatenate([key_chunk, jnp.repeat(key_chunk[:1], rs - n_real)])
+                key_chunk = pad_slice_axis(key_chunk, rs)
             data = (key_chunk, A_chunk, AB_chunk, BA_chunk, B_chunk)
             s1, st, s2, sums = fast(*data)
             if not exact_only and _needs_exact_test(

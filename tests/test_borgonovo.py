@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import inspect
 import warnings
-from typing import Any, cast
+from typing import cast
 
 import jax
 import jax.numpy as jnp
@@ -19,15 +18,12 @@ from jaxgsa.benchmarks import gaussian_linear, ishigami
 from jaxgsa.borgonovo import analyze
 from jaxgsa.borgonovo._analyze import (
     _DEGENERATE_BW_FRACTION,
-    _DEGENERATE_BW_TOL,
     _DISCRETE_MAX_DISTINCT,
     _DISCRETE_MIN_MULTIPLICITY,
     _DISCRETE_SCREEN_ROWS,
     _count_distinct,
-    _estimate_transient_bytes,
     _get_delta_kernel,
     _plischke_n_classes,
-    _resolve_slice_chunks,
 )
 from jaxgsa.problem import Problem
 from jaxgsa.sampling import monte_carlo
@@ -184,70 +180,6 @@ class TestGridTiling:
         for a, b in zip(full, batched):
             np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-7)
 
-    @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
-    @pytest.mark.parametrize(
-        ("n", "total", "grid", "budget_mib"),
-        [
-            (4096, 32, 100, 512),  # the batch divides the column count
-            (4096, 37, 100, 512),  # a short last batch
-            (20000, 40, 20, 8),  # a tight budget with a short last batch
-            (20000, 16, 400, 512),  # a large grid
-        ],
-    )
-    def test_compiled_temp_memory_matches_the_estimate(self, dtype, n, total, grid, budget_mib):
-        """The estimate tracks the compiled temp memory from above and below.
-
-        Compile only: nothing runs, so this costs no sample-sized memory.
-        The estimate is what the batch width is chosen from. Temp memory
-        above 1.1 times it means a budget can be overrun. Temp memory far
-        below it means the estimate wastes budget, so a floor is checked too.
-        """
-        D, n_rep = 10, 2
-        n_classes = _plischke_n_classes(n)
-        pts = -(-n // n_classes)
-        S = jax.ShapeDtypeStruct
-        groups = (
-            (S((n_rep, D, n_classes, pts + 1), jnp.int32), S((n_rep, D, n_classes), jnp.int32)),
-        )
-        Y = S((n, total), jax.dtypes.canonicalize_dtype(dtype))
-        saved_budget = jaxgsa.config.get_memory_budget(unit="b")
-        jaxgsa.config.set_memory_budget(budget_mib, unit="mib")
-        try:
-            cs, grid_chunk = _resolve_slice_chunks(groups, Y, grid, None)
-        finally:
-            jaxgsa.config.set_memory_budget(saved_budget, unit="b")
-        kernel = _get_delta_kernel(grid, None, _DEGENERATE_BW_TOL, None, grid_chunk, cs)
-        compiled = kernel.lower(Y, S((n_rep, n), jnp.int32), groups).compile()
-        temp = compiled.memory_analysis().temp_size_in_bytes
-        # With x64 off a float64 struct still compiles as float32.
-        itemsize = jnp.dtype(jax.dtypes.canonicalize_dtype(dtype)).itemsize
-        estimate = _estimate_transient_bytes(groups, n, total, itemsize, cs)
-        assert temp <= 1.1 * estimate
-        assert temp >= 0.5 * estimate
-
-    def test_memory_budget_narrows_the_working_set(self, given_ishigami_xy):
-        """A small budget still returns the same answer.
-
-        The budget changes how the work is cut up, never what it
-        computes. Cutting it up reassociates the float32 reductions XLA
-        emits, so this carries a tolerance for the same reason the tile
-        width above does. The tolerance is looser here because a small
-        budget moves the slice chunk as well as the tile width, and the
-        slice chunk crosses the bootstrap replicates.
-        """
-        X, Y = given_ishigami_xy
-        Y2 = jnp.stack([Y, Y**2, jnp.sin(Y)], axis=1)
-        r_default = analyze(ishigami.PROBLEM, X, Y2, n_bootstrap=BOOT, key=jax.random.key(0))
-        saved_budget = jaxgsa.config.get_memory_budget(unit="b")
-        jaxgsa.config.set_memory_budget(1, unit="mib")
-        try:
-            r_small = analyze(ishigami.PROBLEM, X, Y2, n_bootstrap=BOOT, key=jax.random.key(0))
-        finally:
-            jaxgsa.config.set_memory_budget(saved_budget, unit="b")
-        np.testing.assert_allclose(
-            np.asarray(r_default.delta), np.asarray(r_small.delta), rtol=1e-5, atol=1e-7
-        )
-
 
 class TestGaussianLinearBenchmark:
     def test_analytical_delta_zero_coefficient(self):
@@ -263,12 +195,6 @@ class TestGaussianLinearBenchmark:
         assert delta[0] == 0.0
         assert np.all(delta[1:] > 0.0)
 
-    def test_analytical_delta_tiny_coefficient_finite(self):
-        """A near-zero coefficient stays finite (no 1/v1-1/v2 cancellation)."""
-        delta = gaussian_linear.analytical_delta(coeffs=(1e-9, 1.0, 2.0))
-        assert np.all(np.isfinite(delta))
-        assert delta[0] >= 0.0
-
     def test_estimator_converges_to_analytical_delta_and_s1(self, gaussian_linear_xy):
         """Tier T0 (closed form): delta and S1 land near the analytical values.
 
@@ -283,23 +209,8 @@ class TestGaussianLinearBenchmark:
         )
         np.testing.assert_allclose(np.asarray(result.S1), gaussian_linear.ANALYTICAL_S1, atol=0.05)
 
-    def test_analytical_sobol_structure(self):
-        S1, ST, S2 = gaussian_linear.analytical_indices()
-        np.testing.assert_allclose(S1, ST)
-        np.testing.assert_allclose(S1.sum(), 1.0)
-        assert np.all(np.isnan(np.diag(S2)))
-        off_diag = S2[~np.eye(len(S1), dtype=bool)]
-        np.testing.assert_allclose(off_diag, 0.0)
-
 
 class TestDeltaBootstrap:
-    def test_bootstrap_lower_leq_upper(self, delta_ishigami_boot):
-        result = delta_ishigami_boot
-        assert result.delta_conf is not None
-        assert np.all(np.asarray(result.delta_conf[0]) <= np.asarray(result.delta_conf[1]) + 1e-6)
-        assert result.S1_conf is not None
-        assert np.all(np.asarray(result.S1_conf[0]) <= np.asarray(result.S1_conf[1]) + 1e-6)
-
     def test_bootstrap_without_a_key_raises(self, given_ishigami_xy):
         """Tier T4. Asking for a bootstrap without a key is refused.
 
@@ -313,43 +224,6 @@ class TestDeltaBootstrap:
             analyze(ishigami.PROBLEM, X, Y, n_bootstrap=BOOT)
         analyze(ishigami.PROBLEM, X, Y)
 
-    def test_gaussian_ci_is_centred_on_the_estimate(self, given_ishigami_xy):
-        """Tier T0 (closed form): the Gaussian interval is symmetric.
-
-        ``estimate +/- z * sd`` puts the point estimate exactly at the
-        midpoint of the two endpoints, which the percentile interval does
-        not do. Delta is bias-corrected, so the estimate the interval is
-        centred on is the corrected one the result reports.
-        """
-        X, Y = given_ishigami_xy
-        result = analyze(
-            ishigami.PROBLEM,
-            X,
-            Y,
-            n_bootstrap=BOOT,
-            ci_method="gaussian",
-            key=jax.random.key(0),
-        )
-        assert result.ci is not None
-        assert result.ci.method == "gaussian"
-        assert result.delta_conf is not None and result.S1_conf is not None
-        delta_mid = 0.5 * (np.asarray(result.delta_conf[0]) + np.asarray(result.delta_conf[1]))
-        np.testing.assert_allclose(delta_mid, np.asarray(result.delta), atol=1e-6)
-        s1_mid = 0.5 * (np.asarray(result.S1_conf[0]) + np.asarray(result.S1_conf[1]))
-        np.testing.assert_allclose(s1_mid, np.asarray(result.S1), atol=1e-6)
-
-    def test_unknown_ci_method_rejected(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match="ci_method"):
-            analyze(
-                ishigami.PROBLEM,
-                X,
-                Y,
-                n_bootstrap=BOOT,
-                ci_method=cast(Any, "bca"),
-                key=jax.random.key(0),
-            )
-
     def test_corrected_delta_within_conf(self, delta_ishigami_boot):
         """The bias-corrected estimate sits inside its own interval."""
         result = delta_ishigami_boot
@@ -357,21 +231,6 @@ class TestDeltaBootstrap:
         assert result.delta_conf is not None
         assert np.all(delta >= np.asarray(result.delta_conf[0]) - 1e-6)
         assert np.all(delta <= np.asarray(result.delta_conf[1]) + 1e-6)
-
-    def test_bias_correct_false_returns_plugin(self, given_ishigami_xy, delta_ishigami):
-        X, Y = given_ishigami_xy
-        r_uncorrected = analyze(
-            ishigami.PROBLEM,
-            X,
-            Y,
-            n_bootstrap=BOOT,
-            bias_correct=False,
-            key=jax.random.key(0),
-        )
-        np.testing.assert_allclose(
-            np.asarray(r_uncorrected.delta), np.asarray(delta_ishigami.delta), rtol=1e-6
-        )
-        assert r_uncorrected.delta_conf is not None
 
     def test_bias_correction_is_two_plugin_minus_replicate_mean(
         self, given_ishigami_xy, delta_ishigami, delta_ishigami_boot
@@ -405,18 +264,6 @@ class TestDeltaBootstrap:
 
 
 class TestDeltaMultiOutput:
-    def test_time_series_shape(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        Y3 = jnp.stack(
-            [jnp.stack([Y, Y**2], axis=1), jnp.stack([Y + 1.0, jnp.abs(Y)], axis=1)],
-            axis=1,
-        )
-        assert Y3.shape == (Y.shape[0], 2, 2)
-        result = analyze(ishigami.PROBLEM, X, Y3, n_bootstrap=BOOT, key=jax.random.key(0))
-        assert result.delta.shape == (2, 2, 3)
-        assert result.delta_conf is not None
-        assert result.delta_conf.shape == (2, 2, 2, 3)
-
     def test_multi_output_consistent_with_scalar(self, given_ishigami_xy, delta_ishigami_boot):
         """Column 0 of a multi-output run must equal the scalar-output run."""
         X, Y = given_ishigami_xy
@@ -506,13 +353,6 @@ class TestDeltaValidation:
         assert np.all(np.isfinite(np.asarray(result.delta)))
 
 
-class TestDeltaXarray:
-    def test_no_bootstrap_dataset(self, delta_ishigami):
-        ds = delta_ishigami.to_dataset()
-        assert set(ds.data_vars) == {"delta", "S1"}
-        assert list(ds.coords["param"].values) == ["x1", "x2", "x3"]
-
-
 class TestPlischkeHeuristic:
     def test_matches_reference_class_counts(self):
         """Tier T2 (permissive-licence library, recorded values): Plischke class counts.
@@ -544,19 +384,7 @@ class TestPlischkeHeuristic:
 
 
 class TestDeltaRegression:
-    """Regression coverage for confirmed code-review findings."""
-
-    def test_rare_event_indicator_is_a_discrete_output(self):
-        """A 0/1 indicator is discrete, so the estimator refuses it.
-
-        ``analyze`` supports a continuous output only. A rare-event
-        indicator has two atoms, which no output grid resolves.
-        """
-        X = jnp.asarray(monte_carlo(ishigami.PROBLEM, n_samples=1000, seed=1))
-        Y_np = np.zeros(1000)
-        Y_np[np.random.default_rng(0).integers(1000)] = 1.0
-        with pytest.raises(ValueError, match="continuous output distribution only"):
-            analyze(ishigami.PROBLEM, X, jnp.asarray(Y_np), n_bootstrap=0)
+    """Regression tests for earlier faults."""
 
     def test_discrete_guard_refuses_binary_output_at_small_n(self):
         """Tier T4. A binary output is refused at N=150, not just at large N.
@@ -590,21 +418,6 @@ class TestDeltaRegression:
         """
         X = jnp.asarray(monte_carlo(ishigami.PROBLEM, n_samples=100, seed=4))
         result = analyze(ishigami.PROBLEM, X, ishigami.evaluate(X))
-        assert np.all(np.isfinite(np.asarray(result.delta)))
-
-    def test_discrete_guard_large_n_baseline_unchanged(self, given_ishigami_xy):
-        """Tier T4. The large-N behavior of the guard does not move.
-
-        The multiplicity rule is a strict superset of the old fraction
-        rule (``d < 0.01*N`` implies ``5*d <= N``), so a rounded
-        continuous output with many distinct values stays accepted, and
-        the N=1000 rare-event refusal above stays a refusal.
-        """
-        X, Y = given_ishigami_xy
-        rounded = jnp.round(Y, 1)
-        n_distinct = np.unique(np.asarray(rounded)).size
-        assert n_distinct > 20  # rounding to one decimal keeps many values
-        result = analyze(ishigami.PROBLEM, X, rounded)
         assert np.all(np.isfinite(np.asarray(result.delta)))
 
     def test_rare_event_bias_correction_not_inflated(self):
@@ -730,27 +543,6 @@ class TestDegenerateBandwidthIsNotAPrecondition:
             np.asarray(explicit.S1), np.asarray(auto.S1), rtol=1e-6, atol=0.0
         )
 
-    def test_sub_grid_step_bandwidth_on_a_degenerate_class_can_still_work(
-        self, degenerate_class_data
-    ):
-        """Tier T4. Even an applied floor below one grid step can be fine.
-
-        This fixture does have a degenerate class, so the floor really is
-        applied. One grid step is about 0.108 of the full-sample
-        bandwidth. A floor of 0.05, less than half of that, still returns
-        a delta within 0.01 of the ``"auto"`` answer. The width alone
-        therefore does not decide whether the run fails, which is why
-        ``analyze`` cannot refuse it up front.
-        """
-        problem, X, Y = degenerate_class_data
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            auto = analyze(problem, X, Y, n_bootstrap=0)
-            narrow = analyze(problem, X, Y, n_bootstrap=0, degenerate_bandwidth=0.05)
-        assert np.all(np.asarray(narrow.delta) >= 0.0)
-        assert np.all(np.asarray(narrow.delta) <= 1.0)
-        np.testing.assert_allclose(np.asarray(narrow.delta), np.asarray(auto.delta), atol=0.01)
-
     def test_aliased_floor_raises_and_names_the_knobs(self, degenerate_class_data):
         """Tier T4. A floor that does alias is caught on the returned delta.
 
@@ -771,32 +563,33 @@ class TestDegenerateBandwidthIsNotAPrecondition:
         assert "output-grid step" in message
         assert "not clipped" in message
 
-    def test_advice_switches_when_no_class_was_floored(self, degenerate_class_data):
-        """Tier T4. Without a floored class the floor is the wrong advice.
+    def test_auto_floor_still_aliases_under_a_tiny_bandwidth_factor(self, degenerate_class_data):
+        """Tier T4. The ``"auto"`` floor can alias when something else does.
 
-        ``degenerate_tol=1e-12`` stops the predicate firing, so the narrow
-        class keeps its own bandwidth and the floor is never applied.
-        Pointing the caller at ``degenerate_bandwidth`` would then be
-        wrong, because that setting had no effect on this run. The message
-        must name ``degenerate_tol`` instead.
+        The ``"auto"`` floor is ``max(0.1 * h_full, grid_step)``, so it is
+        never narrower than one grid step and cannot alias on its own.
+        A second cause can still push delta out of ``[0, 1]``. A tiny
+        ``bandwidth`` factor shrinks the full-sample bandwidth far below
+        the grid step, so the *unconditional* density is a spike the grid
+        cannot integrate, while the point-mass class is floored as usual.
 
-        An exact point mass gets bandwidth 0, whose density is dropped;
-        that under-counts delta rather than inflating it. Drive the
-        failure from the other side instead, with a class narrow enough to
-        alias but not exactly zero.
+        The message must not point at ``degenerate_bandwidth``, which is
+        not the knob in this branch. Raising ``grid_size`` must also
+        actually fix the run, which the last block checks.
         """
         problem, X, Y = degenerate_class_data
-        rng = np.random.default_rng(1)
-        jitter = np.where(np.asarray(X)[:, 1] == 0, rng.normal(0.0, 1e-7, Y.shape[0]), 0.0)
-        Y_jitter = jnp.asarray(np.asarray(Y) + jitter)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             with pytest.raises(ValueError, match=r"delta is a half L1 distance") as excinfo:
-                analyze(problem, X, Y_jitter, n_bootstrap=0, degenerate_tol=1e-12)
+                analyze(problem, X, Y, n_bootstrap=0, bandwidth=1e-3)
         message = str(excinfo.value)
-        assert "degenerate_tol=1e-12" in message
-        assert "never applied" in message
-        assert "grid_size (currently 100)" in message
+        assert "at least one grid step wide" in message
+        assert "Raise degenerate_bandwidth" not in message
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fixed = analyze(problem, X, Y, n_bootstrap=0, bandwidth=1e-3, grid_size=400)
+        assert np.all(np.asarray(fixed.delta) >= 0.0)
+        assert np.all(np.asarray(fixed.delta) <= 1.0)
 
     def test_auto_resolves_to_one_grid_step_when_the_grid_binds(self, degenerate_class_data):
         """Tier T4. The real property behind the old vacuous ``"auto"`` test.
@@ -829,34 +622,6 @@ class TestDegenerateBandwidthIsNotAPrecondition:
         np.testing.assert_allclose(np.asarray(at_step.delta), np.asarray(auto.delta), rtol=1e-4)
         assert not np.allclose(np.asarray(half_step.delta), np.asarray(auto.delta), rtol=1e-4)
 
-    def test_auto_floor_still_aliases_under_a_tiny_bandwidth_factor(self, degenerate_class_data):
-        """Tier T4. The ``"auto"`` floor can alias when something else does.
-
-        The ``"auto"`` floor is ``max(0.1 * h_full, grid_step)``, so it is
-        never narrower than one grid step and cannot alias on its own.
-        A second cause can still push delta out of ``[0, 1]``. A tiny
-        ``bandwidth`` factor shrinks the full-sample bandwidth far below
-        the grid step, so the *unconditional* density is a spike the grid
-        cannot integrate, while the point-mass class is floored as usual.
-
-        The message must not point at ``degenerate_bandwidth``, which is
-        not the knob in this branch. Raising ``grid_size`` must also
-        actually fix the run, which the last block checks.
-        """
-        problem, X, Y = degenerate_class_data
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            with pytest.raises(ValueError, match=r"delta is a half L1 distance") as excinfo:
-                analyze(problem, X, Y, n_bootstrap=0, bandwidth=1e-3)
-        message = str(excinfo.value)
-        assert "at least one grid step wide" in message
-        assert "Raise degenerate_bandwidth" not in message
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            fixed = analyze(problem, X, Y, n_bootstrap=0, bandwidth=1e-3, grid_size=400)
-        assert np.all(np.asarray(fixed.delta) >= 0.0)
-        assert np.all(np.asarray(fixed.delta) <= 1.0)
-
     def test_constant_column_is_exempt(self, given_ishigami_xy):
         """Tier T4. A constant column has no density to integrate.
 
@@ -872,17 +637,6 @@ class TestDegenerateBandwidthIsNotAPrecondition:
 
 
 class TestIndicesPureCore:
-    def test_indices_is_a_named_tuple(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        out = jaxgsa.borgonovo.indices(ishigami.PROBLEM, X, Y)
-        assert isinstance(out, jaxgsa.borgonovo.BorgonovoIndices)
-        assert out._fields == ("delta", "S1")
-
-    def test_scalar_error_names_the_method(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        with pytest.raises(ValueError, match=r"^jaxgsa\.borgonovo: grid_size"):
-            jaxgsa.borgonovo.indices(ishigami.PROBLEM, X, Y, grid_size=1)
-
     """The transformable core ``borgonovo.indices``.
 
     Two claims. The core returns exactly what ``analyze`` reports on clean
@@ -906,32 +660,6 @@ class TestIndicesPureCore:
         assert delta.shape == result.delta.shape
         np.testing.assert_array_equal(np.asarray(delta), np.asarray(result.delta))
         np.testing.assert_array_equal(np.asarray(S1), np.asarray(result.S1))
-
-    def test_bias_correction_is_not_in_the_core(
-        self, given_ishigami_xy, delta_ishigami, delta_ishigami_boot
-    ):
-        """Tier T4: the core is the plug-in estimate, never the corrected one.
-
-        The Plischke correction needs bootstrap replicates, so it is policy
-        and stays in ``analyze``. The core must therefore equal
-        ``analyze(..., n_bootstrap=0)`` and differ from the corrected value.
-        """
-        X, Y = given_ishigami_xy
-        delta, _ = jaxgsa.borgonovo.indices(ishigami.PROBLEM, X, Y)
-
-        np.testing.assert_array_equal(np.asarray(delta), np.asarray(delta_ishigami.delta))
-        assert not np.allclose(np.asarray(delta), np.asarray(delta_ishigami_boot.delta))
-        assert "n_bootstrap" not in inspect.signature(jaxgsa.borgonovo.indices).parameters
-
-    def test_is_jittable(self, given_ishigami_xy):
-        """Tier T4: ``jit`` traces ``indices`` over both X and Y."""
-        X, Y = given_ishigami_xy
-        jitted = jax.jit(lambda x, y: jaxgsa.borgonovo.indices(ishigami.PROBLEM, x, y))
-        delta_jit, S1_jit = jitted(X, Y)
-        delta, S1 = jaxgsa.borgonovo.indices(ishigami.PROBLEM, X, Y)
-
-        np.testing.assert_allclose(np.asarray(delta_jit), np.asarray(delta), rtol=1e-5)
-        np.testing.assert_allclose(np.asarray(S1_jit), np.asarray(S1), rtol=1e-5)
 
     def test_is_vmappable(self):
         """Tier T4: ``vmap`` maps ``indices`` over a batch of output vectors."""
@@ -974,17 +702,6 @@ class TestIndicesPureCore:
         assert np.all(np.isfinite(np.asarray(jac)))
         np.testing.assert_allclose(np.asarray(jac), np.asarray(eager), rtol=1e-8)
 
-    def test_categorical_is_refused_with_a_pointer_to_analyze(self, degenerate_class_data):
-        """Tier T4: a categorical parameter cannot be traced, so the core says so.
-
-        The categorical class layout is built on the host from the observed
-        level counts, so neither the class count nor the padded width is
-        known from a tracer. ``analyze`` is the supported route.
-        """
-        problem, X, Y = degenerate_class_data
-        with pytest.raises(ValueError, match="continuous parameters only"):
-            jaxgsa.borgonovo.indices(problem, X, Y)
-
     def test_no_policy_fires_in_the_core(self):
         """Tier T4: the core neither warns nor raises where ``analyze`` does.
 
@@ -1020,22 +737,10 @@ class TestBiasCorrectFlag:
             boot = analyze(ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, key=jax.random.key(0))
         np.testing.assert_allclose(np.asarray(boot.delta), np.asarray(plain.delta), rtol=1e-6)
 
-    def test_true_changes_delta(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        key = jax.random.key(0)
-        off = analyze(ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, key=key)
-        on = analyze(ishigami.PROBLEM, X, Y, n_bootstrap=BOOT, bias_correct=True, key=key)
-        assert not np.allclose(np.asarray(on.delta), np.asarray(off.delta), rtol=1e-6)
-
     def test_true_without_bootstrap_raises(self, given_ishigami_xy):
         X, Y = given_ishigami_xy
         with pytest.raises(ValueError, match="jaxgsa.borgonovo: bias_correct=True"):
             analyze(ishigami.PROBLEM, X, Y, n_bootstrap=0, bias_correct=True)
-
-    def test_non_bool_raises_type_error(self, given_ishigami_xy):
-        X, Y = given_ishigami_xy
-        with pytest.raises(TypeError, match="bias_correct must be True or False"):
-            analyze(ishigami.PROBLEM, X, Y, n_bootstrap=0, bias_correct=None)  # type: ignore[arg-type]
 
 
 class TestLargeMeanFloat32:

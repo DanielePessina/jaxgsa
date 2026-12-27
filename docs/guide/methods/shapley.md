@@ -36,10 +36,9 @@ decomposition, so there is no permutation Monte Carlo and no extra model runs.
 `S1` and `ST` come off the same fit, which makes the bracketing
 `S1 <= Sh <= ST` directly checkable.
 
-Reach for Shapley effects when you need a single ranked importance score that
-divides a fixed budget, or when interactions matter and you refuse both to
-drop them (`S1`) and to double-count them (`ST`). Your inputs must be
-independent; the caveats section covers what to do when they are not.
+Shapley effects give one ranked score that divides a fixed budget. They neither drop
+the interactions, as `S1` does, nor count them twice, as `ST` does. Your inputs must be
+independent. The caveats section covers dependent inputs.
 
 The full script is
 [`examples/shapley_gsa.py`](https://github.com/danielepessina/jaxgsa/blob/master/examples/shapley_gsa.py),
@@ -92,7 +91,7 @@ jaxgsa.shapley.analyze
     output: N=2000 runs, T=1 x K=1 output slice
     invalid: none found in 2000 rows (policy 'raise')
   timing:
-    backend fit + Shapley (includes compile on the first call): 2.112 s
+    backend fit + Shapley (includes compile on the first call): 0.7923 s
     backend: pce
     order: 8
     batch_size: 2000 (resolved from the memory budget)
@@ -100,10 +99,10 @@ jaxgsa.shapley.analyze
     1. x2  Sh=0.4418
     2. x1  Sh=0.4362
     3. x3  Sh=0.122
-Sh: [0.43615595 0.44182357 0.12202043]
-sum: 0.99999994
-S1: [3.1413427e-01 4.4180450e-01 9.9165698e-07]
-ST: [0.55818665 0.4418517  0.24404901]
+Sh: [0.43615565 0.44182378 0.12202042]
+sum: 0.9999998
+S1: [3.1413403e-01 4.4180459e-01 9.9169438e-07]
+ST: [0.55818665 0.44185188 0.24404891]
 explained_variance: 0.99969065
 ```
 
@@ -126,7 +125,7 @@ x2 is the purely additive input on Ishigami — it enters only through
 `Sh = 0.4418` and `ST = 0.4419` here, against an exact 0.4424. Where the three
 indices agree, the input acts alone and any one of them is the whole story.
 
-The sum prints 0.99999994 rather than 1. That is float32 rounding over a
+The sum prints 0.9999998 rather than 1. That is float32 rounding over a
 165-term expansion, not a modelling gap. Do not chase it.
 
 ![Shapley effects on Ishigami bracketed between S1 and ST for every input, from the PCE backend](../../examples/figures/shapley_gsa_ishigami-s-1-leq-mathrm-sh-leq-s-t-pce-backend-o.png)
@@ -214,7 +213,7 @@ describe a truncated surrogate, not the model. `order=3` under-fits here too,
 at `explained_variance = 0.476`, which is why the default order trips the
 below-0.5 warning on this benchmark. The allocation is only as good as the
 fit: `order=8` reproduces the analytical effects to 0.0006. Each result also
-reports the order it actually fit as `result.order` (`effective order: 8` in
+reports the order it actually fit as `result.order` (`order: 8` in
 the scalar run above), so a saved analysis records its own truncation.
 
 ![Shapley effect estimates converging onto the analytical values as the surrogate order is swept from 2 to 8](../../examples/figures/shapley_gsa_mathrm-sh-convergence-with-surrogate-order-dashe.png)
@@ -285,20 +284,22 @@ jaxgsa.shapley.analyze
     output: N=2000 runs, T=1 x K=2 output slices
     invalid: none found in 2000 rows (policy 'raise')
   timing:
-    backend fit + Shapley (includes compile on the first call): 2.266 s
+    backend fit + Shapley (includes compile on the first call): 1.567 s
     backend: hdmr
     order: 2
+    batch_size: 2000 (resolved from the memory budget)
+    slice_chunk_size: 2 (resolved from the memory budget)
   results: top 3 of 3 parameters by Sh, mean over 2 output slices
-    1. x2  Sh=0.3943
-    2. x1  Sh=0.3734
-    3. x3  Sh=0.2323
-Sh: [[0.4217161  0.45171946 0.12656444]
- [0.32505286 0.3369298  0.33801743]]
-row sums: [1.        1.0000001]
-explained_variance: [1.0094421 0.9541204]
+    1. x2  Sh=0.3938
+    2. x1  Sh=0.3756
+    3. x3  Sh=0.2306
+Sh: [[0.42614686 0.4506388  0.12321426]
+ [0.32505277 0.33692944 0.33801776]]
+row sums: [0.9999999  0.99999994]
+explained_variance: [0.99571055 0.9541124 ]
 ```
 
-Row 1 is Ishigami and reproduces the scalar answer to within 0.015. Row 2 is
+Row 1 is Ishigami and reproduces the scalar answer to within 0.011. Row 2 is
 the sum of squares and comes out `[0.325, 0.337, 0.338]`, within 0.01 of the
 1/3 the construction demands. The residual spread is finite-sample noise in a
 2000-row fit.
@@ -332,11 +333,14 @@ print("explained_variance:", low.explained_variance)
 ```
 
 ```text
-JaxgsaWarning: jaxgsa.shapley: surrogate explained_variance is below 0.5;
-Shapley effects may be unreliable
-Sh: [0.86724067 0.12359249 0.0091669 ]
-sum: 1.0000001
-explained_variance: 0.24137108
+JaxgsaWarning: jaxgsa.pce: explained_variance is 0.24 on at least one output
+slice, below 0.5, so the surrogate leaves more than half of the output variance
+unexplained. Every index is computed from the fit, so they describe the
+surrogate rather than your model. Raise order until cv_rmse stops falling, or
+use jaxgsa.hdmr for a response with kinks a polynomial cannot follow.
+Sh: [0.8672407  0.12359235 0.0091669 ]
+sum: 1.0
+explained_variance: 0.24186236
 ```
 
 The sum is still 1. The effects are still ordered, positive, and completely
@@ -371,20 +375,23 @@ Coordinates:
   * output              (output) <U2 16B 'y0' 'y1'
   * param               (param) <U2 24B 'x1' 'x2' 'x3'
 Data variables:
-    Sh                  (output, param) float32 24B 0.4217 0.4517 ... 0.338
-    S1                  (output, param) float32 24B 0.3006 0.4445 ... 0.338
-    ST                  (output, param) float32 24B 0.5428 0.4589 ... 0.338
-    explained_variance  (output) float32 8B 1.009 0.9541
+    Sh                  (output, param) float32 24B 0.4261 0.4506 ... 0.338
+    S1                  (output, param) float32 24B 0.3048 0.4506 ... 0.338
+    ST                  (output, param) float32 24B 0.5475 0.4506 ... 0.338
+    explained_variance  (output) float32 8B 0.9957 0.9541
 Attributes:
+    method:               shapley
+    jaxgsa_version:       1.4.0
     backend:              hdmr
     order:                2
-    include_correlative:  False
-[0.4217161  0.32505286]
+    include_correlative:  0
+    engine:               jax
+[0.42614686 0.32505277]
 ```
 
 `ds.Sh.sel(param="x1")` gives x1's share for each output. `explained_variance`
 carries no `param` dimension, so it prints one value per output. The
-attributes record which backend and truncation produced the numbers, which
+attributes record which backend, truncation and jaxgsa version produced the numbers, which
 matters when the dataset outlives the session. Set `problem.output_names` to
 replace `y0` and `y1` with real names, and pass `time_coords` to label a time
 dimension.

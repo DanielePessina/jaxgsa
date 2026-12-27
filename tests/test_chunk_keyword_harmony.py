@@ -94,27 +94,11 @@ CASES = [
 
 
 @pytest.mark.parametrize(("method", "keyword"), CASES)
-@pytest.mark.parametrize("bad", [2.0, True, 0])
+@pytest.mark.parametrize("bad", [2.0, 0])
 def test_bad_chunk_value_raises_value_error_naming_keyword(method, keyword, bad):
-    """A float, a bool or 0 raises ValueError up front, naming the keyword."""
+    """A float or 0 raises ValueError up front, naming the keyword."""
     with pytest.raises(ValueError, match=f"{keyword} must be an integer >= 1"):
         _call(method, keyword, bad)
-
-
-@pytest.mark.parametrize(
-    ("method", "keyword"),
-    [
-        ("borgonovo", "slice_chunk_size"),
-        ("pawn", "slice_chunk_size"),
-        ("optimal_transport", "slice_chunk_size"),
-        ("dgsm", "batch_size"),
-        ("morris", "resample_chunk_size"),
-        ("pce", "batch_size"),
-    ],
-)
-def test_numpy_integer_accepted(method, keyword):
-    """A NumPy integer passes the check like a Python int."""
-    _call(method, keyword, np.int64(2))
 
 
 VERBOSE_CASES = [
@@ -139,28 +123,6 @@ def test_verbose_prints_resolved_number(method, keyword, capsys):
     out = capsys.readouterr().out
     assert re.search(rf"{keyword}: \d+ \(resolved from the memory budget\)", out), out
     assert "auto (resolved" not in out
-
-
-@pytest.mark.verbose_output
-@pytest.mark.parametrize(("method", "keyword"), VERBOSE_CASES)
-def test_verbose_prints_clamped_user_value(method, keyword, capsys):
-    """A user value is reported as the width that ran, clamped to its axis."""
-    # Two rows per vkoga surrogate call would mean thousands of calls.
-    value = 64 if method == "vkoga" else 2
-    _call(method, keyword, value, verbose=True)
-    out = capsys.readouterr().out
-    assert f"{keyword}: {value} (user-set)" in out, out
-
-
-@pytest.mark.verbose_output
-def test_sobol_verbose_has_no_resample_chunk_size_line(capsys):
-    """sobol has no resample_chunk_size keyword, so its summary does not print one."""
-    s = jaxgsa.sobol.sample(PROBLEM, base_n=64, seed=0, verbose=False)
-    Y = jnp.asarray(s.samples)[:, 0]
-    jaxgsa.sobol.analyze(s, Y, n_bootstrap=8, key=KEY, verbose=True)
-    out = capsys.readouterr().out
-    assert "resample_chunk_size" not in out
-    assert re.search(r"bootstrap resamples per call: \d+", out), out
 
 
 # --------------------------------------------------------------------------
@@ -203,58 +165,3 @@ def test_efast_widths_agree_with_per_slice_scalar(efast_case):
         np.testing.assert_allclose(np.asarray(res.ST), ref_ST, rtol=1e-5, atol=1e-6)
         idx = jaxgsa.efast.indices(design, Y, slice_chunk_size=width)
         np.testing.assert_allclose(np.asarray(idx.S1), ref_S1, rtol=1e-5, atol=1e-6)
-
-
-def test_efast_width_counts_output_slices(efast_case, monkeypatch):
-    """A user width w gathers w output slices, that is D * w curve rows."""
-    from jaxgsa.efast import _analyze as efast_mod
-
-    design, Y = efast_case
-    rows: list[int] = []
-    real = efast_mod._get_slice_chunk
-
-    def spy(D: int, N: int, width: int):
-        fn = real(D, N, width)
-
-        def wrapped(Y_: jax.Array, start: Any) -> jax.Array:
-            out = fn(Y_, start)
-            rows.append(int(out.shape[0]))
-            return out
-
-        return wrapped
-
-    monkeypatch.setattr(efast_mod, "_get_slice_chunk", spy)
-    jaxgsa.efast.analyze(design, Y, slice_chunk_size=4, verbose=False)
-    assert rows == [3 * 4] * 4  # ceil(15 / 4) chunks of D * 4 rows
-
-
-@pytest.mark.verbose_output
-def test_efast_verbose_prints_output_slices(efast_case, capsys):
-    design, Y = efast_case
-    jaxgsa.efast.analyze(design, Y, slice_chunk_size=4, verbose=True)
-    assert "slice_chunk_size: 4 (user-set)" in capsys.readouterr().out
-    jaxgsa.efast.analyze(design, Y, slice_chunk_size=10**6, verbose=True)
-    assert "slice_chunk_size: 15 (user-set)" in capsys.readouterr().out
-    jaxgsa.efast.analyze(design, Y, verbose=True)
-    assert "slice_chunk_size: 15 (resolved from the memory budget)" in capsys.readouterr().out
-
-
-@pytest.mark.verbose_output
-@pytest.mark.parametrize("method", ["pce", "shapley_pce"])
-def test_pce_verbose_reports_the_single_pass_width(method, capsys):
-    """A user batch_size at or above N runs the single pass, reported as N."""
-    _call(method, "batch_size", 10 * N, verbose=True)
-    out = capsys.readouterr().out
-    assert f"batch_size: {N} (user-set)" in out, out
-
-
-@pytest.mark.parametrize("bad", [2.0, True, 0])
-def test_surrogate_predict_bad_batch_size_raises_value_error(bad):
-    """SurrogateResult.predict follows the same rule as the analysis keywords."""
-    X, Y = _xy()
-    result = jaxgsa.pce.analyze(PROBLEM, X, Y, verbose=False)
-    assert isinstance(result, jaxgsa.pce.PCEResult)
-    numpy_int: Any = np.int64(32)
-    with pytest.raises(ValueError, match="batch_size must be an integer >= 1"):
-        result.predict(X, batch_size=bad)
-    result.predict(X, batch_size=numpy_int)

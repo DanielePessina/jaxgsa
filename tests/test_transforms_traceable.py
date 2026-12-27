@@ -60,10 +60,27 @@ def test_the_transform_survives_jit_vmap_and_jacrev(problem):
     np.testing.assert_allclose(np.asarray(vmapped), np.asarray(eager), rtol=1e-6, atol=1e-7)
 
 
+@pytest.mark.parametrize("dtype", [np.int32, np.uint8])
+def test_an_integer_sample_maps_like_the_same_floats(dtype, x64):
+    """The bounds keep their fractions when ``X`` holds integers.
+
+    A width cut to the type of ``X`` turns 3.5 into 3 and 0.5 into 0, and 300 does
+    not fit into ``uint8``.
+    """
+    problem = jaxgsa.Problem.from_dict({"x1": (0.0, 3.5), "x2": (0.0, 0.5), "x3": (0.0, 300.0)})
+    X = np.random.default_rng(0).integers(0, 4, size=(16, 3))
+    with jax.enable_x64(x64):
+        of_floats = cdf_to_unit_interval(jnp.asarray(X, dtype=float), problem)
+        of_integers = cdf_to_unit_interval(jnp.asarray(X, dtype=dtype), problem)
+    np.testing.assert_allclose(np.asarray(of_integers), X / [3.5, 0.5, 300.0], rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(of_integers), np.asarray(of_floats), rtol=1e-6)
+
+
 def test_truncnorm_cdf_is_monotone_and_normalized():
     """The on-device CDF is ordered and spans the declared interval.
 
-    ``(5.0, 6.0)`` is the case that justifies the survival-function branch.
+    ``(9.0, 10.0)`` is the case that needs the survival-function branch: the
+    CDF rounds to 1 there.
     The endpoint checks ensure that the branch does not collapse a far-tail
     interval to a constant value.
     """
@@ -75,6 +92,7 @@ def test_truncnorm_cdf_is_monotone_and_normalized():
         (0.5, 3.0),
         (3.0, 4.0),
         (5.0, 6.0),
+        (9.0, 10.0),
     ]
     with jax.enable_x64():
         for a, b in cases:

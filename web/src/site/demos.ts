@@ -4,7 +4,7 @@
  * a pipeline end to end without writing a model.
  */
 
-import { gaussianLinear, ishigami, linear, sobolG } from "@/jaxgsa/benchmarks";
+import { gaussianLinear, ishigami, linear, SOBOL_G_A, sobolG } from "@/jaxgsa/benchmarks";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 
 export type DemoId = "ishigami" | "linear" | "gaussian_linear" | "sobol_g";
@@ -41,9 +41,7 @@ const PI = Math.PI;
 
 // Sobol' G analytical indices: V_j = 1/(3(1+a_j)^2), V = prod(1+V_j) - 1,
 // S1_j = V_j/V, ST_j = 1 - V_{-j}/V (Saltelli, Sobol' 1995).
-const G_A = [0, 1, 4.5, 9, 99, 99, 99, 99];
-
-const G_VJ = G_A.map((a) => 1 / (3 * (1 + a) ** 2));
+const G_VJ = SOBOL_G_A.map((a) => 1 / (3 * (1 + a) ** 2));
 
 const G_ONE_PLUS = G_VJ.map((v) => 1 + v);
 
@@ -127,12 +125,4 @@ export function demoById(id: DemoId): Demo {
   if (!demo) throw new Error(`unknown demo problem: ${id}`);
 
   return demo;
-}
-
-/** The demo whose problem definition matches `problem`, if any. */
-export function demoForProblem(problem: ProblemSpec | null): Demo | null {
-  if (!problem) return null;
-  const key = JSON.stringify(problem);
-
-  return DEMOS.find((d) => JSON.stringify(d.problem) === key) ?? null;
 }

@@ -6,10 +6,12 @@ private registry names and ``jaxgsa.sampling.transform``.
 """
 
 import importlib
+from typing import Literal
 
 import jax
 import numpy as np
 import pytest
+from _engine_support import ENGINES
 from scipy.stats import qmc
 
 import jaxgsa
@@ -168,3 +170,63 @@ def test_transform_validates_its_input():
         transform(problem, np.array([[0.5, 1.5]]))
     with pytest.raises(ValueError, match=r"in \[0, 1\]"):
         transform(problem, np.array([[0.5, np.nan]]))
+
+
+def test_as_key_refuses_an_array_of_several_keys():
+    many = jax.random.split(jax.random.key(0), 2)
+    with pytest.raises(TypeError, match="one jax.random.key"):
+        as_key(many, "pawn")
+    legacy_many = jax.numpy.stack([jax.random.PRNGKey(0), jax.random.PRNGKey(1)])
+    with pytest.raises(TypeError, match="shape.*2, 2"):
+        as_key(legacy_many, "pawn")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_legacy_key_of_the_rbg_generator_works(engine: Literal["jax", "rust"]):
+    """Its raw key has four words, not two."""
+    problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
+    X = monte_carlo(problem, 64, seed=0)
+    with jax.default_prng_impl("rbg"):
+        result = jaxgsa.pawn.analyze(
+            problem,
+            X,
+            X[:, 0],
+            n_bootstrap=2,
+            key=jax.random.PRNGKey(0),
+            engine=engine,
+            verbose=False,
+        )
+    assert result.pawn_conf is not None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        jax.random.key(0),
+        jax.random.PRNGKey(0),
+        np.asarray(jax.random.key_data(jax.random.key(0)), dtype=np.uint32),
+        0,
+        jax.random.key(0, impl="rbg"),
+    ],
+    ids=["typed", "legacy", "uint32-array", "int", "other-prng"],
+)
+@pytest.mark.parametrize("engine", ENGINES)
+def test_one_key_works_in_both_engines(key, engine: Literal["jax", "rust"]):
+    problem = Problem(("a", "b"), ((0.0, 1.0), (0.0, 1.0)))
+    X = jax.numpy.asarray(monte_carlo(problem, 64, seed=0))
+    Y = X[:, 0] + 2.0 * X[:, 1]
+    result = jaxgsa.pawn.analyze(
+        problem, X, Y, n_bootstrap=2, key=key, engine=engine, verbose=False
+    )
+    assert isinstance(result, jaxgsa.pawn.PAWNResult)
+    assert result.pawn.shape == (2,)
+    with pytest.raises(TypeError, match="one jax.random.key"):
+        jaxgsa.pawn.analyze(
+            problem,
+            X,
+            Y,
+            n_bootstrap=2,
+            key=jax.random.split(jax.random.key(0), 2),
+            engine=engine,
+            verbose=False,
+        )

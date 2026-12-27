@@ -24,10 +24,10 @@ import numpy as np
 
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.samples import (
-    _jaxgsa_version,
+    _design_header,
     _npz_path,
     _problem_from_meta,
-    _problem_to_meta,
+    _read_design_meta,
     _save_target,
 )
 from jaxgsa._core.sampling import _transform_samples, check_seed
@@ -131,12 +131,7 @@ class EFASTSamples:
                 exist. The directory is never created for you.
         """
         meta = {
-            "jaxgsa_version": _jaxgsa_version(),
-            "samples_class": type(self).__name__,
-            "samples_class_path": ".".join(
-                [*type(self).__module__.split(".")[:2], type(self).__name__]
-            ),
-            "problem": _problem_to_meta(self.problem),
+            **_design_header(type(self), self.problem),
             "n_per_curve": self.n_per_curve,
             "M": self.M,
         }
@@ -170,14 +165,7 @@ class EFASTSamples:
                 entries (i.e. it was not written by :meth:`save`).
         """
         with np.load(_npz_path(path), allow_pickle=False) as data:
-            meta = json.loads(data["metadata"].item())
-            saved_class = meta.get("samples_class")
-            if saved_class is not None and saved_class != cls.__name__:
-                saved_path = meta.get("samples_class_path", saved_class)
-                raise ValueError(
-                    f"this file holds a {saved_class}; load it with {saved_path}.load, "
-                    f"not {cls.__name__}.load"
-                )
+            meta = _read_design_meta(data, cls)
             return cls(
                 samples=data["samples"],
                 n_per_curve=int(meta["n_per_curve"]),

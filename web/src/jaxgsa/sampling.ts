@@ -1,15 +1,12 @@
 /**
- * Shared sampling helpers used by the Sobol' and Morris ports, moved here
- * from `sobol/sample.ts` so both methods reuse the same marginal-transform
- * and deduplication machinery (the "design layer" of `jaxgsa._core.sampling`
- * and `jaxgsa.sampling`).
+ * The problem, the marginal transforms and the deduplication that the design
+ * samplers share (the "design layer" of `jaxgsa._core.sampling` and
+ * `jaxgsa.sampling`).
  */
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-import { numpy as np } from "@jax-js/jax";
 
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }
@@ -42,7 +39,7 @@ export interface ProblemSpec {
 // ---------------------------------------------------------------------------
 
 /** Unit-cube coordinates are clipped before the inverse-CDF (Python: UNIT_CLIP = 1e-12). */
-export const UNIT_CLIP = 1e-12;
+const UNIT_CLIP = 1e-12;
 
 /**
  * Inverse standard-normal CDF, Acklam's rational algorithm (public domain,
@@ -50,7 +47,7 @@ export const UNIT_CLIP = 1e-12;
  * is machine-precision but bit parity with scipy is not required here).
  * `p` must lie in (0, 1).
  */
-export function normalInverseCdf(p: number): number {
+function normalInverseCdf(p: number): number {
   const A = [
     -3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2,
     1.38357751867269e2, -3.066479806614716e1, 2.506628277459239,
@@ -105,7 +102,7 @@ export function normalInverseCdf(p: number): number {
  * into the truncation window of a truncated Gaussian, where that accuracy
  * is ample.
  */
-export function erfComplement(x: number): number {
+function erfComplement(x: number): number {
   const z = Math.abs(x);
   const t = 1 / (1 + 0.5 * z);
 
@@ -148,7 +145,7 @@ export function normalCdf(x: number): number {
  * well-conditioned; this mirrors `_jax_transform_gaussian` in
  * src/jaxgsa/_core/sampling.py.
  */
-export function truncatedGaussianInverse(u: number, a: number, b: number): number {
+function truncatedGaussianInverse(u: number, a: number, b: number): number {
   if (a === -Infinity && b === Infinity) return normalInverseCdf(u);
   const reflect = b === Infinity || (a !== -Infinity && a + b > 0);
   const uu = reflect ? 1 - u : u;
@@ -276,18 +273,6 @@ export function dedupeDesign(
   return { samples, expandedToUnique, nExpanded: expandedUnit.length / D };
 }
 
-/** Wrap a host float64 buffer as a jax-js np array. */
-export function toNp64(arr: Float64Array): np.Array {
-  // SAFETY: arr is a host Float64Array owned by the caller.
-  return np.array(arr as Float64Array<ArrayBuffer>, { dtype: np.float64 });
-}
-
-/** Wrap a host int32 buffer as a jax-js np array. */
-export function toNp32(arr: Int32Array): np.Array {
-  // SAFETY: arr is a host Int32Array owned by the caller.
-  return np.array(arr as Int32Array<ArrayBuffer>, { dtype: np.int32 });
-}
-
 // ---------------------------------------------------------------------------
 // Deduplication (`_stable_unique_rows`)
 // ---------------------------------------------------------------------------
@@ -303,7 +288,7 @@ export function toNp32(arr: Int32Array): np.Array {
  * Keyed by a 32-bit hash of the raw row bytes with exact bitwise
  * verification on hash collision, so the semantics are exact at any size.
  */
-export function stableUniqueRows(
+function stableUniqueRows(
   samples: Float64Array,
   dim: number,
 ) {

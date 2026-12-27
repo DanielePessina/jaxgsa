@@ -231,8 +231,8 @@ hdmr_result = jaxgsa.hdmr.analyze(problem, X_hd, Y_hd, order=2, n_intervals=2)
 print(hdmr_result)
 ```
 
-The fitted terms sum to `S.sum() = 0.99`, and the HDMR values sit close to
-the analytical ones (x14: 0.1409 vs 0.1413). The comparison below uses only
+The fitted terms sum to `S.sum() = 0.996`, and the HDMR values sit close to
+the analytical ones (x14: 0.1432 vs 0.1413). The comparison below uses only
 the ranking.
 
 **DGSM: one autodiff sweep.** DGSM needs the unbatched wrapper, defined at

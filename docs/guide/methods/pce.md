@@ -20,10 +20,9 @@ If the polynomial misses the model, the indices describe the polynomial and
 you will publish them anyway unless you look at `cv_rmse`. The contrast
 further down is the most useful thing on this page.
 
-Reach for PCE when you already have `(X, Y)` pairs and cannot re-run the
-model, when you want S1, ST and S2 out of a single fit, or when you need an
-emulator for prediction. It pays off best on smooth responses, because that is
-where a polynomial of modest degree gets close.
+PCE works on existing `(X, Y)` pairs. One fit gives S1, ST, S2 and an emulator for
+prediction. A polynomial of modest degree comes close on smooth responses, and less
+close on others.
 
 ## Import style
 
@@ -318,9 +317,12 @@ Data variables:
     cv_rmse             float32 4B 0.0738
     explained_variance  float32 4B 0.9997
 Attributes:
-    order:     8
-    streamed:  0
-0.313967
+    method:          pce
+    jaxgsa_version:  1.4.0
+    order:           8
+    streamed:        0
+    engine:          jax
+0.3139671
 ```
 
 S1 and ST carry one `param` dimension. S2 is a matrix, so it needs `param_i`

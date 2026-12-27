@@ -3,6 +3,7 @@ updates:
   # Keep the GitHub Actions used by CI / publish workflows up to date.
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     groups:
@@ -14,6 +15,7 @@ updates:
   # public version floors declared in pyproject.toml.
   - package-ecosystem: "uv"
     directory: "/"
+    target-branch: "dev"
     schedule:
       interval: "weekly"
     groups:

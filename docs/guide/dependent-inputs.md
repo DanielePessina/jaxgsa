@@ -1,17 +1,15 @@
-# Choosing a method for dependent inputs
+# Dependent inputs
 
 When inputs are correlated, sensitivity is no longer one question. An input
 can matter because the model uses it directly, because it moves with another
 input, or both. Different methods separate those effects differently.
 
-This guide helps you choose among jaxgsa's methods. For a complete worked
+This guide explains what each method measures. For a complete worked
 analysis, see [Correlated Inputs](/examples/correlated-inputs).
 
-## Start with the decision
+## The questions and the methods
 
-Choose the method from the question you need to answer:
-
-| Question | Method |
+| Question | Method that answers it |
 | --- | --- |
 | What does each input explain, including what it carries through correlation? | Kucherenko $S_1$ or VKOGA $S_{TC}$ |
 | What can only this input explain, after accounting for the others? | Kucherenko $S_T$ or VKOGA $S_{TU}$ |
@@ -21,18 +19,9 @@ Choose the method from the question you need to answer:
 | How can I split the fitted variance into one number per input from existing data? | Shapley with the HDMR backend |
 | Does an input change the output distribution, rather than only its variance? | HSIC, PAWN, Borgonovo delta, or optimal transport |
 
-Then choose between a dedicated design and existing data:
-
-- If you can run the model at new points, use **Kucherenko** for
-  conditional-variance indices without a surrogate.
-- If you already have $(X, Y)$ data, use **VKOGA** for conditional-variance
-  indices, **HDMR** for a term-level ANCOVA split, or a distribution-based
-  method when variance is not the quantity you care about.
-- If you need one share per parameter and you can run the model, use
-  **Kucherenko Shapley effects or PME**. They are exact conditional-variance
-  quantities. The design needs $D \le 12$.
-- If you need one allocation per parameter from existing data, use **Shapley
-  with the HDMR backend**, but read its interpretation carefully.
+The Kucherenko quantities need new model runs, and no surrogate. The others read
+existing $(X, Y)$ data. VKOGA, HDMR and Shapley with the HDMR backend fit a
+surrogate to them.
 
 ## Why familiar indices split
 
@@ -51,7 +40,7 @@ That creates two useful views:
 Under independence these views coincide. Under dependence they can rank inputs
 very differently.
 
-## The four variance-based routes
+## The variance-based routes
 
 There is no single generalisation of Sobol' indices to dependent inputs.
 jaxgsa provides five routes, each with a different estimand.
@@ -66,10 +55,9 @@ jaxgsa provides five routes, each with a different estimand.
 
 ### Kucherenko
 
-Use Kucherenko when you can still evaluate the model and want the
-conditional-variance quantities directly. It samples conditionally from either
-the Gaussian copula declared on `Problem` or a custom sampler declared on the
-`Problem` with `with_sampler`. A custom sampler transforms uniform points into joint and conditional physical inputs,
+Kucherenko estimates the conditional-variance quantities directly from new model
+runs. It samples conditionally from either the Gaussian copula declared on
+`Problem` or a custom sampler declared on it with `with_sampler`. A custom sampler transforms uniform points into joint and conditional physical inputs,
 so it can express dependence beyond a pairwise correlation matrix. See the
 [custom-dependence example](/examples/correlated-inputs#custom-dependence-without-a-copula).
 
@@ -91,17 +79,16 @@ The design costs $N\,2^D$ runs and needs $D \le 12$.
   because it carries information about an input that the model reads.
 - PME ([Herin et al., 2024](#references)) gives zero to an input that the model
   does not use, even when that input is correlated with one the model uses.
-- Both sum to 1 and are nonnegative in expectation. Choose Shapley to credit
-  correlation. Choose PME to find the inputs the model uses.
+- Both sum to 1 and are nonnegative in expectation.
 
 See the [Kucherenko guide page](/guide/methods/kucherenko) and the broader
 [correlated-inputs example](/examples/correlated-inputs).
 
 ### VKOGA
 
-Use VKOGA when you have existing runs or want to reuse the same fitted model
-under several input-distribution assumptions. It fits a kernel surrogate, then
-samples that surrogate to estimate dependent-input variance indices. Declare
+VKOGA fits a kernel surrogate to existing runs. It then samples that surrogate to
+estimate dependent-input variance indices. One fitted model can serve several
+input distributions. Declare
 the integration distribution on the `Problem`, with a Gaussian-copula matrix or
 the same custom sampler used by Kucherenko. Neither is inferred from the
 training rows. The declared `Problem` marginals must still match the custom
@@ -124,8 +111,7 @@ See the [VKOGA guide page](/guide/methods/vkoga).
 
 ### HDMR
 
-Use HDMR when you care about *where* variance appears in the fitted model. Its
-ANCOVA decomposition follows [Li et al. (2010)](/api/hdmr#references) and
+HDMR shows *where* variance appears in the fitted model. Its ANCOVA decomposition follows [Li et al. (2010)](/api/hdmr#references) and
 separates every component function into:
 
 - $S_a$: the structural contribution that would remain without correlation;
@@ -138,23 +124,21 @@ Kucherenko and VKOGA.
 HDMR's $S_T$ needs special care under dependence. It sums every structural and
 correlative term containing the parameter. It is not the expected residual
 variance after fixing that parameter, so do not use it as a fixing measure.
-Use Kucherenko $S_T$ or VKOGA $S_{TU}$ for that question.
+Kucherenko $S_T$ and VKOGA $S_{TU}$ measure that quantity.
 
 See the [HDMR guide page](/guide/methods/hdmr).
 
 ### Shapley with the HDMR backend
 
-If you can run the model, prefer the exact route above. Use
-`shapley.analyze(backend="hdmr", include_correlative=True)` when you only have
-existing $(X, Y)$ data and want one allocation per parameter from the HDMR
-decomposition. It splits each term's
+`shapley.analyze(backend="hdmr", include_correlative=True)` gives one allocation
+per parameter from existing $(X, Y)$ data. It splits each HDMR term's
 $S_a + S_b$ among the parameters in that term, and the allocations sum to 1.
 
 This is an ANCOVA-based attribution. It is not the conditional-variance
 Shapley effect of Song et al. (2016), and its correlative shares can be
 negative. The Kucherenko route computes that conditional-variance Shapley
-effect. It should not be interpreted as the same quantity as Kucherenko or
-VKOGA.
+effect. The HDMR-backed allocation is not the same quantity as the Kucherenko
+or VKOGA indices.
 
 For the conditional-variance definition under dependence, see
 [Song, Nelson & Staum (2016)](https://doi.org/10.1137/15M1048070).
@@ -166,8 +150,7 @@ See the [Shapley guide page](/guide/methods/shapley).
 ## What a custom sampler must do
 
 A `subsets="all"` design asks the sampler for any subset of the inputs. The
-default design asks only for one input, or for all inputs but one. The
-`InputSampler` contract is now stronger. For any sorted set `fixed_indices` of
+default design asks only for one input, or for all inputs but one. For any sorted set `fixed_indices` of
 inputs, the sampler must keep those columns exactly. It must draw the other
 columns from their joint law given the fixed ones.
 
@@ -186,8 +169,13 @@ $F_2^{-1}(u_2 \mid x_1)$, and so on. Two rules follow.
 The built-in Gaussian copula meets this contract. Its conditional law is
 Gaussian in latent space, so the map is closed form. This is the Nataf
 transform ([Lebrun & Dutfoy, 2009](#references)): a Gaussian copula with the
-declared marginals. See also
-[supplying your own input distribution](/guide/methods#supplying-your-own-input-distribution).
+declared marginals.
+
+Declare the sampler with `problem.with_sampler(f, sampler_dimension=k)`.
+Kucherenko and VKOGA use it for the joint and the conditional rows, so a sampler
+of the joint distribution alone is not enough. For the other given-data methods,
+`jaxgsa.sampling.monte_carlo` draws `X` from it. See the
+[custom-dependence example](/examples/correlated-inputs#custom-dependence-without-a-copula).
 
 ## Distribution-based alternatives
 
@@ -195,12 +183,12 @@ Variance may be the wrong summary when the output is skewed, heavy-tailed,
 multimodal, or otherwise changes shape. The following given-data methods do
 not assume independent inputs:
 
-| Method | Use it when |
+| Method | What it gives |
 | --- | --- |
-| [HSIC](/api/hsic) | You want a kernel dependence measure and permutation significance tests |
-| [PAWN](/api/pawn) | You want a CDF-based, moment-independent measure |
-| [Borgonovo delta](/api/borgonovo) | You want a density-based measure on a fixed $[0, 1]$ scale |
-| [Optimal transport](/api/optimal-transport) | You want a Wasserstein measure split into mean-shift and shape-change components |
+| [HSIC](/api/hsic) | A kernel dependence measure and permutation significance tests |
+| [PAWN](/api/pawn) | A CDF-based, moment-independent measure |
+| [Borgonovo delta](/api/borgonovo) | A density-based measure on a fixed $[0, 1]$ scale |
+| [Optimal transport](/api/optimal-transport) | A Wasserstein measure split into mean-shift and shape-change components |
 
 These methods are correlation-inclusive: an input can score highly because it
 contains information about another input that drives the output. That is a
@@ -233,13 +221,10 @@ Keep these boundaries clear when interpreting results:
    specify dependence through either a Gaussian-copula correlation matrix or
    a custom sampler implementing joint and conditional transformations. For
    given-data methods, use rows representative of the target joint distribution.
-2. Decide whether your question is correlation-inclusive,
-   correlation-exclusive, term-level, allocative, or distribution-based.
-3. Decide whether you can run a dedicated design or must use existing data.
-4. Select the method from the table above.
-5. If the method uses a surrogate, check its fit before interpreting the
+2. Decide which quantity answers your question, with the first table above.
+3. If the method uses a surrogate, check its fit before interpreting the
    indices.
-6. Report the method and the meaning of its index, not only the numeric value.
+4. Report the method and the meaning of its index, not only the numeric value.
 
 For setup, code, and a side-by-side comparison, continue to
 [Correlated Inputs](/examples/correlated-inputs).

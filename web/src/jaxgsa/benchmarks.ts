@@ -29,14 +29,17 @@ export function gaussianLinear(x: number[]): number {
   return linear(x);
 }
 
+/** The number a of each input of `sobolG`. A small one means a large effect. */
+export const SOBOL_G_A = [0, 1, 4.5, 9, 99, 99, 99, 99];
+
 /**
  * Sobol' G-function over [0, 1]^8:
  *   f(x) = prod_j (|4 x_j - 2| + a_j) / (1 + a_j)
- * with a = (0, 1, 4.5, 9, 99, 99, 99, 99). Multiplicative — every subset of
+ * with a = `SOBOL_G_A`. Multiplicative — every subset of
  * inputs interacts; a_j = 0 makes x_j maximally influential.
  */
 export function sobolG(x: number[]): number {
-  const a = [0, 1, 4.5, 9, 99, 99, 99, 99];
+  const a = SOBOL_G_A;
   let p = 1;
 
   for (let j = 0; j < x.length; j++) {

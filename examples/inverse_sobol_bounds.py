@@ -1,7 +1,7 @@
 """Fit uncertainty ranges to target Sobol indices for an interacting toy model.
 
 Run with ``uv run --locked examples/inverse_sobol_bounds.py``. Outputs are saved
-under ``.scratch/inverse-sobol-bounds/`` by default. All model inputs and outputs
+under ``inverse-sobol-bounds/`` by default. All model inputs and outputs
 are dimensionless. This fits variance shares, rather than minimizing variance.
 """
 
@@ -93,7 +93,7 @@ def save_figure(history: FloatArray, report: dict, output_dir: Path) -> None:
 def main() -> None:
     """Check gradients, fit the widths, and verify against independent evidence."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=Path(".scratch/inverse-sobol-bounds"))
+    parser.add_argument("--output-dir", type=Path, default=Path("inverse-sobol-bounds"))
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
     problem = jaxgsa.Problem.from_dict({"x1": (-1.0, 1.0), "x2": (-2.0, 2.0)})
