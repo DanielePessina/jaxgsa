@@ -1,363 +1,254 @@
+---
+description: Measured times of the jaxgsa methods with the JAX and Rust engines, and with SALib.
+---
+
+<script setup>
+import chart from './benchmarks.svg?raw'
+</script>
+
 # Benchmarks
 
-This page gives measured analysis times for every jaxgsa method. The numbers
-show how time changes with the sample count, the number of time points, the
-number of outputs and the number of inputs. They apply to the machine and
-software below. They are not package limits.
-
-## What is timed
-
-Each case times one call to `analyze`. Sampling and model evaluation are not
-in the timed region. The end-to-end table is the only exception: it times
-sampling, model evaluation and analysis separately.
-
-The warm time is the median of five calls after the first call. The first
-call includes tracing and compilation, so it is reported separately. Each call
-waits until all its result arrays are ready before the clock stops.
-
-| Component | Value |
-| --- | --- |
-| Date | 25 October 2026 |
-| Machine | MacBook Pro, Apple M1 Pro, 8 CPU cores, 16 GiB memory, on mains power |
-| Operating system | macOS 15.6.1, arm64 |
-| Python | 3.12.13 |
-| jaxgsa | 1.3.1 development tree, commit `0750177` |
-| JAX | 0.11.2, CPU backend |
-| NumPy | 2.5.3 |
-| Precision | float32 and float64, each in a separate run |
-| Memory budget | 2048 MiB, the default of `jaxgsa.config.set_memory_budget` |
-| Isolation | One fresh subprocess per case, killed above 3 GiB resident memory or after 600 s |
-
-No GPU or TPU result follows from these CPU measurements.
-
-## Version 1.4 against 1.3.1
-
-The table shows the speedup of version 1.4.0 over 1.3.1, for calls with
-confidence intervals. Each value is the geometric mean over five example
-models: Ishigami, the reactor of the studio, the batch reactor, the damped
-oscillator, and Oakley and O'Hagan. They have 3 to 15 inputs and 1 to 80
-outputs.
-
-| Method | JAX, first call | JAX, repeat call |
-| --- | ---: | ---: |
-| `sobol` | 2.9× | 1.5× |
-| `morris` | 2.9× | 2.7× |
-| `pce` | 1.9× | 5.1× |
-| `shapley` | 1.7× | 4.6× |
-| `hdmr`, order 1 | 2.0× | 4.7× |
-| `hdmr`, order 2 <sup>1</sup> | 2.0× | 3.4× |
-| `pawn` | 4.0× | 15× |
-| `rank` | 2.0× | 8.3× |
-| `borgonovo` | 12× | 11× |
-| `optimal_transport`, univariate | 1.5× | 1.9× |
-| `optimal_transport`, multivariate <sup>2</sup> | > 79× | > 142× |
-
-TIMING: the same speedups for `engine="rust"`, first call and repeat call.
-
-<sup>1</sup> Four models. With 15 inputs, 1.3.1 and the JAX engine both took more than 200 s.
-
-<sup>2</sup> The three models with more than one output. 1.3.1 was stopped at 200 s, so the values are lower bounds.
-
-The next table shows the time of a first call, compilation included, for the
-Campbell2D function of [Marrel et al. (2011)](https://arxiv.org/abs/0911.1189).
-It has 8 inputs, uniform on [-1, 5], and its output is a map of 64 × 64 = 4,096
-points. The smaller cases use evenly spaced points of the map. A dash means that
-the case was not timed, because 1.3.1 would need an estimated 15 minutes or more.
-
-| Method | Version | 1 output | 10 | 100 | 1,000 | 4,096 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `sobol` | 1.3.1 | 794 ms | 780 ms | 888 ms | 1.6 s | 3.0 s |
-| `sobol` | 1.4.0, JAX | 248 ms | 326 ms | 310 ms | 532 ms | 1.2 s |
-| `morris` | 1.3.1 | 546 ms | 537 ms | 565 ms | 1.0 s | 4.1 s |
-| `morris` | 1.4.0, JAX | 224 ms | 221 ms | 239 ms | 319 ms | 650 ms |
-| `borgonovo` | 1.3.1 | 1.3 s | 11 s | 88 s | - | - |
-| `borgonovo` | 1.4.0, JAX | 261 ms | 485 ms | 2.3 s | 21 s | 84 s |
-| `hdmr`, order 1 | 1.3.1 | 1.5 s | 1.8 s | 2.7 s | 27 s | 114 s |
-| `hdmr`, order 1 | 1.4.0, JAX | 779 ms | 849 ms | 1.2 s | 3.7 s | 13 s |
-| `optimal_transport`, multivariate, 1,024 runs, no intervals | 1.3.1 | 24 s | 17 s | 19 s | 19 s | 20 s |
-| `optimal_transport`, multivariate, 1,024 runs, no intervals | 1.4.0, JAX | 1.0 s | 987 ms | 1.0 s | 1.1 s | 1.0 s |
-
-TIMING: the same rows for `engine="rust"`.
-
-Set-up: Apple M1 Pro, 4 threads, float64, each case in a new process. A call
-uses about 4,096 model runs and 200 bootstrap resamples. Multivariate
-`optimal_transport` uses 1,024 runs, with 20 resamples in the first table and
-no intervals in the second. The first table is the median of two rounds, the
-second is one round. Measured on 25 December 2026. The other tables on this
-page were measured with a 1.3.1 development version.
-
-## Results at a glance
-
-All figures are warm float32 times unless the text says otherwise.
-
-- Sobol analysis at $D=8$ and base $N=4096$ (40,960 runs, scalar output)
-  takes 0.7 ms.
-- Sobol analysis of 1000 time points at the same size takes 78 ms in float32
-  and 163 ms in float64.
-- A full Sobol study of 81,920 runs with 1000 outputs per run takes 0.26 s in
-  float32 and 0.44 s in float64. This time includes sampling, model evaluation
-  and analysis. The first run, with compilation, takes 0.44 s and 0.61 s.
-- With 5000 output slices per run ($N=4096$, $T=100$, $K=50$), the warm
-  analysis times are:
-
-| Method | Time for 5000 slices |
-| --- | ---: |
-| morris | 21 ms |
-| rank | 97 ms |
-| pce, shapley | 135 ms |
-| dgsm | 0.65 s |
-| efast | 0.74 s |
-| sobol | 1.03 s |
-| kucherenko | 1.10 s |
-| optimal_transport | 1.30 s |
-| pawn | 2.13 s |
-| borgonovo | 7.21 s |
-| vkoga | 42.5 s |
-| hdmr | killed above the 3 GiB cap |
-| hsic | timed out after 600 s |
-
-- The first call of a new shape takes between 0.06 s (kucherenko) and 3.8 s
-  (vkoga) at $N=4096$. Later calls with the same shapes reuse the compiled
-  code.
-
-## The model
-
-All cases use the Sobol G-function from `jaxgsa.benchmarks.sobol_g` with $D$
-inputs, each uniform on $[0, 1]$. The coefficients are
-$a = (0, 1, 4.5, 9, 99, 99, \ldots)$, so four inputs are important and the
-other inputs are almost inert.
-
-A wrapper adds $T$ time points and $K$ outputs per run:
-
-$$
-y(x, t, k) = g(x)\, e^{-t\,(0.2 + x_2)}\,(1 + 0.25\,k) + x_3 \sin(t + 0.5\,k)
-$$
-
-Here $t$ takes $T$ equally spaced values on $[0, 10]$ ($t = 1$ when $T = 1$),
-and $k = 0, 1, \ldots, K-1$. Each slice has its own indices, so no slice is a
-copy of another. The output has shape $(N,)$ for one slice, $(N, T)$ for
-$K = 1$, and $(N, T, K)$ otherwise.
-
-## Method settings
-
-$N$ has a different meaning for each family of methods:
-
-- **sobol, kucherenko:** $N$ is the base sample size. The design has
-  $N(D+2)$ runs. Sobol does not compute second-order indices.
-- **efast:** $N$ is the number of points per curve.
-- **morris:** the design has $N/16$ trajectories.
-- **Given-data methods:** $N$ is the number of Monte Carlo rows.
-
-Other settings are the defaults, except these:
-
-- hsic: 50 permutations.
-- pce: order 3.
-- hdmr: order 2.
-- shapley: PCE backend, order 3.
-- dgsm: the call receives the model function. The time includes the
-  derivatives that JAX computes from it.
+This page gives the time of one `analyze` call for the twelve methods that have
+two engines. It compares JAX, the default engine, with the experimental
+[Rust engine](/guide/engines) and with [SALib](https://salib.readthedocs.io/)
+where SALib has the method. The numbers apply to one computer. They are not
+limits of the package.
 
 ## Results
 
-All values are warm median analysis times. Values are in milliseconds unless
-they show a unit. The last column gives the float64 time at the largest size.
+- On average over the example models, a repeat call is 1.2 to 7.4 times as fast
+  with Rust as with JAX. A first call is 4 to 146 times as fast, because JAX
+  compiles code then and Rust does not.
+- Rust is not faster in every case. Joint `optimal_transport` with 4,096
+  outputs takes 3.4 s with JAX and 10.3 s with Rust. `efast` with one output and
+  8 or 15 inputs takes less than 1.2 ms with both, and JAX is faster.
+  `morris` and `pawn` with intervals take the same time in both engines at 4,096
+  outputs.
+- Repeat calls with JAX are 2.3 to 45 times as fast as SALib on average, without
+  counting the projected PAWN time.
+- JAX is slower than SALib in some cases. The first call is slower on average
+  for `morris`, `efast` and `hdmr`. For `hdmr` with `order=2` and 15 inputs,
+  repeat calls are slower too: 8.5 s against 2.3 s with 20 resamples, and
+  605 ms against 282 ms without. Rust takes 598 ms and 72 ms there.
 
-These words mark cells that did not give a time:
+<div v-html="chart" />
 
-- **skipped:** the case did not start. HSIC and VKOGA build $N \times N$
-  matrices, so the sweep skips them above $N = 8192$. Other skipped cases
-  had input and output arrays too large for the 3 GiB cap.
-- **timed out:** the case ran for more than 600 s. Each HSIC slice is a full
-  kernel analysis, so HSIC with many slices does not finish in this limit.
-- **over cap:** the case used more than 3 GiB of resident memory and was
-  stopped.
+The chart shows repeat calls with intervals. The tables below hold the numbers.
 
-### Sample count
+## Time per method
 
-$D=8$, scalar output.
+Each value is the geometric mean over the [example models](#models). "First call"
+is the first call in a new Python process. "Repeat" is the median of the calls
+after it. SALib compiles nothing, so its first call and its repeat calls take
+about the same time.
 
-| Method | $N=1024$ | $N=4096$ | $N=16384$ | $N=65536$ | float64, $N=65536$ |
+### With confidence intervals
+
+| Method | Resamples | JAX, first call | JAX, repeat | Rust, first call | Rust, repeat | SALib |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sobol | 1,000 | 311 ms | 9.89 ms | 4.48 ms | 3.09 ms | 441 ms |
+| Morris | 1,000 | 237 ms | 12.4 ms | 5.81 ms | 4.73 ms | 52.7 ms |
+| Borgonovo | 100 | 331 ms | 208 ms | 43.8 ms | 44.2 ms | 7.15 s |
+| PAWN | 100 | 383 ms | 23.4 ms | 10.3 ms | 8.28 ms | 36.7 s * |
+| Rank | 100 | 334 ms | 31.7 ms | 9.83 ms | 8.1 ms | - |
+| PCE, order 3 | 100 | 1.35 s | 83.8 ms | 42.1 ms | 37.2 ms | - |
+| Shapley, PCE backend | 100 | 1.38 s | 89.7 ms | 48.2 ms | 44.3 ms | - |
+| HDMR, order 1 | 100 | 1.01 s | 39.2 ms | 11.8 ms | 9.31 ms | 840 ms |
+| HDMR, order 2 | 20 | 2.37 s | 144 ms | 22.8 ms | 19.6 ms | 596 ms |
+| Optimal transport, each output | 100 | 651 ms | 160 ms | 31.9 ms | 29.7 ms | - |
+| Optimal transport, joint | 20 | 2.67 s | 1.47 s | 591 ms | 600 ms | - |
+| Optimal transport, trajectory | 20 | 3.51 s | 2.15 s | 826 ms | 846 ms | - |
+
+\* SALib has no intervals for PAWN. We timed 6 SALib calls and projected them to
+the 101 calls that 100 resamples need. Two full runs agreed with the projection
+to within 6%.
+
+A dash means that SALib does not have the method. The joint row uses the three
+models with more than one output. The trajectory row uses the two models with
+time points.
+
+### Without resamples
+
+| Method | JAX, first call | JAX, repeat | Rust, first call | Rust, repeat | SALib |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| sobol | 0.6 | 0.7 | 1.4 | 3.4 | 4.6 |
-| kucherenko | 0.6 | 0.8 | 2.0 | 6.2 | 6.1 |
-| efast | 0.5 | 0.6 | 1.4 | 4.2 | 5.3 |
-| morris | 0.6 | 0.5 | 0.6 | 0.6 | 0.7 |
-| dgsm | 1.4 | 1.4 | 1.9 | 3.4 | 4.8 |
-| borgonovo | 2.0 | 5.2 | 9.0 | 38.7 | 58.5 |
-| pawn | 1.8 | 3.0 | 7.0 | 27.1 | 27.1 |
-| hsic | 166.1 | 1.32 s | skipped | skipped | skipped |
-| optimal_transport | 1.5 | 5.3 | 8.1 | 28.9 | 30.1 |
-| rank | 0.9 | 3.7 | 5.0 | 16.1 | 16.7 |
-| pce | 3.7 | 9.1 | 27.8 | 108.1 | 229.7 |
-| hdmr | 22.1 | 43.6 | 198.0 | 801.7 | 937.2 |
-| shapley | 3.8 | 9.3 | 27.8 | 109.0 | 239.0 |
-| vkoga | 819.4 | 1.54 s | skipped | skipped | skipped |
+| eFAST | 152 ms | 1.59 ms | 2.53 ms | 1.38 ms | 3.62 ms |
+| PAWN | 213 ms | 7.24 ms | 3.93 ms | 2.5 ms | 345 ms |
+| HDMR, order 1 | 650 ms | 5.98 ms | 4.45 ms | 2.78 ms | 25.2 ms |
+| HDMR, order 2 | 1.19 s | 28.1 ms | 9.19 ms | 6.7 ms | 73.2 ms |
+| HSIC | 2.09 s | 354 ms | 62.1 ms | 62.9 ms | - |
+| VKOGA | 3.7 s | 1.31 s | 678 ms | 667 ms | - |
 
-At $N=4096$ in float64, hsic takes 2.25 s and vkoga takes 4.30 s.
+These calls give the indices only. HSIC also runs 50 permutations.
 
-### Time points
+## Time against the number of outputs
 
-$D=8$, $N=4096$, $K=1$.
+Repeat calls for the [Campbell2D model](#models), with 8 inputs. A dash means that
+the case was not run, or that it passed the limit of 300 s or 3 GB.
 
-| Method | $T=1$ | $T=10$ | $T=100$ | $T=1000$ | float64, $T=1000$ |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| sobol | 0.8 | 1.3 | 6.7 | 78.3 | 163.0 |
-| kucherenko | 0.8 | 2.5 | 17.9 | 171.2 | 121.1 |
-| efast | 0.6 | 1.5 | 7.4 | 94.7 | 162.5 |
-| morris | 0.4 | 0.5 | 1.0 | 4.4 | 7.3 |
-| dgsm | 1.5 | 2.3 | 7.0 | 54.7 | 133.6 |
-| borgonovo | 5.2 | 17.9 | 117.2 | 1.29 s | 2.56 s |
-| pawn | 3.0 | 9.4 | 55.8 | 674.6 | 648.4 |
-| hsic | 1.32 s | 7.68 s | 71.3 s | timed out | timed out |
-| optimal_transport | 5.3 | 9.3 | 27.0 | 234.6 | 258.8 |
-| rank | 3.7 | 4.0 | 5.5 | 20.9 | 35.7 |
-| pce | 9.3 | 10.2 | 19.0 | 35.8 | 81.3 |
-| hdmr | 41.3 | 119.7 | 403.6 | 2.50 s | 496.5 |
-| shapley | 9.1 | 9.8 | 19.5 | 36.6 | 83.0 |
-| vkoga | 1.52 s | 1.62 s | 2.05 s | 7.34 s | 12.38 s |
+### With confidence intervals {#outputs-with-intervals}
 
-PCE, Shapley and VKOGA fit one surrogate for all slices, so their time grows
-slowly with $T$. In float64, HSIC also timed out at $T=100$.
+| Method | Engine | 1 output | 10 | 100 | 1,000 | 4,096 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sobol | JAX | 4.21 ms | 17.2 ms | 95.2 ms | 889 ms | 4.33 s |
+| Sobol | Rust | 1.45 ms | 4.75 ms | 33.4 ms | 341 ms | 1.41 s |
+| Sobol | SALib | 212 ms | 853 ms | 8.22 s | 75.7 s | - |
+| Morris | JAX | 7.02 ms | 11.6 ms | 52.2 ms | 319 ms | 1.24 s |
+| Morris | Rust | 1.97 ms | 5.1 ms | 28.3 ms | 282 ms | 1.31 s |
+| Morris | SALib | 17.4 ms | 62.3 ms | 571 ms | 5.36 s | 21.6 s |
+| Borgonovo | JAX | 138 ms | 343 ms | 1.91 s | 17.4 s | 71.9 s |
+| Borgonovo | Rust | 23 ms | 117 ms | 631 ms | 6.18 s | 25.2 s |
+| Borgonovo | SALib | 4.14 s | 13 s | 121 s | - | - |
+| PAWN | JAX | 15.9 ms | 24 ms | 114 ms | 1 s | 4.09 s |
+| PAWN | Rust | 3.28 ms | 12.1 ms | 98.9 ms | 972 ms | 4.08 s |
+| PAWN | SALib | 17.6 s * | 56.1 s * | 515 s * | - | - |
+| Rank | JAX | 21 ms | 28 ms | 111 ms | 966 ms | 3.76 s |
+| Rank | Rust | 3.69 ms | 10.4 ms | 74.3 ms | 719 ms | 3.04 s |
+| PCE, order 3 | JAX | 268 ms | 270 ms | 421 ms | 1.85 s | 7.36 s |
+| PCE, order 3 | Rust | 76.6 ms | 82.4 ms | 138 ms | 664 ms | 3.47 s |
+| Shapley, PCE backend | JAX | 253 ms | 251 ms | 404 ms | 1.81 s | 7.92 s |
+| Shapley, PCE backend | Rust | 92 ms | 99.5 ms | 161 ms | 707 ms | 3.74 s |
+| HDMR, order 1 | JAX | 21.3 ms | 34.8 ms | 177 ms | 1.55 s | 6.31 s |
+| HDMR, order 1 | Rust | 7.55 ms | 10.8 ms | 33 ms | 284 ms | 1.17 s |
+| HDMR, order 1 | SALib | 508 ms | 1.68 s | - | - | - |
+| HDMR, order 2 | JAX | 669 ms | 697 ms | 841 ms | 2.36 s | - |
+| HDMR, order 2 | Rust | 46.1 ms | 49.4 ms | 74.2 ms | 337 ms | - |
+| HDMR, order 2 | SALib | 596 ms | 2.08 s | - | - | - |
+| Optimal transport, each output | JAX | 66.3 ms | 286 ms | 2.46 s | 23.8 s | 118 s |
+| Optimal transport, each output | Rust | 12.6 ms | 38.2 ms | 286 ms | 2.76 s | 11.3 s |
+| Optimal transport, joint | JAX | - | 2.91 s | 3.12 s | 3.14 s | 3.41 s |
+| Optimal transport, joint | Rust | - | 1.25 s | 1.43 s | 2.91 s | 10.3 s |
 
-### Outputs per time point
+\* Projected from 6 calls to 101, as above.
 
-$D=8$, $N=4096$, $T=100$. $K=50$ gives 5000 slices per run.
+In these tables, a first call with JAX takes 0.1 s to 2.2 s longer, for the
+compilation. With Rust it takes at most a few milliseconds longer.
 
-| Method | $K=1$ | $K=10$ | $K=50$ | float64, $K=50$ |
-| --- | ---: | ---: | ---: | ---: |
-| sobol | 6.4 | 103.4 | 1.03 s | skipped |
-| kucherenko | 17.0 | 190.3 | 1.10 s | skipped |
-| efast | 7.5 | 101.3 | 738.2 | skipped |
-| morris | 0.9 | 5.1 | 21.1 | 31.8 |
-| dgsm | 7.2 | 89.5 | 647.2 | 934.1 |
-| borgonovo | 114.0 | 1.29 s | 7.21 s | 13.30 s |
-| pawn | 53.6 | 663.5 | 2.13 s | 2.61 s |
-| hsic | 70.9 s | timed out | timed out | timed out |
-| optimal_transport | 27.1 | 243.6 | 1.30 s | 1.36 s |
-| rank | 5.4 | 22.0 | 97.0 | 180.4 |
-| pce | 19.8 | 38.8 | 134.6 | 293.1 |
-| hdmr | 399.7 | 2.52 s | over cap | over cap |
-| shapley | 19.6 | 38.6 | 135.4 | 282.8 |
-| vkoga | 2.05 s | 7.25 s | 42.5 s | 53.5 s |
+### Without resamples {#outputs-without-resamples}
 
-In float64 at $K=50$, the estimated design, output and temporary arrays need
-about 4.6 GiB for Sobol and Kucherenko and 3.7 GiB for eFAST. These cases did
-not start. In float64 at $K=10$, sobol takes
-189.1 ms and hdmr takes 517.0 ms.
+| Method | Engine | 1 output | 10 | 100 | 1,000 | 4,096 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| eFAST | JAX | 0.62 ms | 3.01 ms | 22.7 ms | 191 ms | - |
+| eFAST | Rust | 0.79 ms | 1.82 ms | 12.9 ms | 134 ms | - |
+| eFAST | SALib | 1.92 ms | 6.66 ms | 61.1 ms | 586 ms | - |
+| PAWN | JAX | 2.1 ms | 11.9 ms | 81 ms | 621 ms | 2.4 s |
+| PAWN | Rust | 1.23 ms | 2.25 ms | 11.3 ms | 103 ms | 473 ms |
+| PAWN | SALib | 162 ms | 525 ms | 4.75 s | - | - |
+| HDMR, order 1 | JAX | 3.71 ms | 5.51 ms | 16.5 ms | 110 ms | 526 ms |
+| HDMR, order 1 | Rust | 2.23 ms | 2.73 ms | 5.24 ms | 29.5 ms | 130 ms |
+| HDMR, order 1 | SALib | 14.6 ms | 47.1 ms | 420 ms | - | - |
+| HDMR, order 2 | JAX | 71.2 ms | 76.9 ms | 118 ms | 543 ms | - |
+| HDMR, order 2 | Rust | 11 ms | 12.2 ms | 17.4 ms | 71 ms | - |
+| HDMR, order 2 | SALib | 76.9 ms | 276 ms | 2.52 s | - | - |
+| HSIC | JAX | 139 ms | 458 ms | - | - | - |
+| HSIC | Rust | 30.5 ms | 75.7 ms | - | - | - |
+| VKOGA | JAX | 1.5 s | 1.66 s | - | - | - |
+| VKOGA | Rust | 988 ms | 1.02 s | - | - | - |
 
-### Number of inputs
+## What was measured
 
-$N=4096$, scalar output. At $D=128$, a Sobol design has 532,480 runs.
+| Component | Value |
+| --- | --- |
+| Date | 26 and 27 December 2026 |
+| Computer | MacBook Pro, Apple M1 Pro, 8 CPU cores, 16 GB memory, on mains power |
+| Operating system | macOS 15.6.1, arm64 |
+| Python | 3.12.13 |
+| Libraries | JAX 0.11.2 on the CPU, NumPy 2.5.3, SciPy 1.18.1, SALib 1.6.0 |
+| Precision | float64 |
+| Threads | 4 for each engine. SALib: 1 process, or 4 processes with one output each |
+| Isolation | A new process for each case. JAX starts without compiled code on disk |
+| Repeats | The faster of two rounds |
 
-| Method | $D=4$ | $D=8$ | $D=16$ | $D=32$ | $D=64$ | $D=128$ | float64, $D=128$ |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sobol | 0.6 | 0.8 | 1.0 | 1.2 | 1.7 | 2.9 | 3.6 |
-| kucherenko | 0.6 | 0.8 | 1.3 | 2.1 | 3.9 | 6.0 | over cap |
-| efast | 0.5 | 0.6 | 1.0 | 1.2 | 2.0 | 9.6 | 10.9 |
-| morris | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.7 | 0.8 |
-| dgsm | 1.4 | 1.4 | 1.7 | 1.9 | 2.7 | 3.6 | 4.7 |
-| borgonovo | 3.4 | 5.3 | 6.1 | 9.9 | 16.2 | 27.6 | 41.1 |
-| pawn | 2.2 | 3.1 | 4.8 | 5.3 | 9.0 | 15.9 | 20.0 |
-| hsic | 897.5 | 1.31 s | 2.45 s | 7.68 s | 12.00 s | 21.43 s | 45.49 s |
-| optimal_transport | 3.1 | 5.2 | 5.5 | 6.1 | 8.3 | 15.2 | 15.3 |
-| rank | 2.0 | 3.7 | 3.9 | 4.3 | 6.7 | 12.6 | 12.4 |
-| pce | 3.1 | 9.0 | 119.7 | 48.0 | 10.4 | 20.9 | 27.0 |
-| hdmr | 14.7 | 42.1 | 214.1 | 1.15 s | 16.74 s | 93.26 s | over cap |
-| shapley | 3.5 | 9.2 | 120.1 | 48.1 | 10.7 | 21.5 | 26.9 |
-| vkoga | 945.5 | 1.55 s | 2.61 s | 6.11 s | 19.66 s | 62.57 s | 69.07 s |
+The time covers `analyze` only. Sampling, model runs and imports are outside it.
+Each call waits until all results are ready.
 
-Read the PCE, Shapley and HDMR rows with these points:
+### Rows and settings
 
-- PCE and Shapley lower the polynomial order when the term count is too
-  large for $N$. The order falls from 3 to 2 at $D=32$ and to 1 at $D=64$.
-  This is why $D=16$ is the slowest case. At $D \geq 64$ both methods warn
-  that the fit explains less than half of the output variance.
-- HDMR of order 2 has more coefficients than samples at $D \geq 32$, and it
-  warns about this. The times at large $D$ measure a fit that $N=4096$
-  cannot support.
-- VKOGA warns at $D \geq 32$ that its surrogate misses most of the output
-  variation.
+- `sobol`: a design with second-order indices and 4,096 to 5,120 runs.
+- `morris`: up to 4,096 runs in trajectories of $D + 1$ runs.
+- `efast`: 4,097 runs per input.
+- `hsic`: 2,048 rows. `vkoga` and the joint and trajectory modes of
+  `optimal_transport`: 1,024 rows.
+- The other methods: 4,096 rows.
+- `pawn` uses 10 classes. All other settings are the defaults, except those that
+  the tables name.
 
-### First call
+### What SALib computed
 
-$D=8$, $N=4096$, scalar output. The first call includes tracing,
-compilation and one analysis.
+- SALib analyses one output per call. We called it once per output, with one
+  process and with four. The tables show the faster of the two. With one output,
+  only one process applies.
+- `sobol` and `morris` read the same runs as jaxgsa and make 1,000 resamples.
+- `efast` reads the same curves. The time leaves out SALib's intervals, because
+  jaxgsa has none for this method.
+- `borgonovo` makes 100 resamples, with the same number of classes and a density
+  grid of 100 points.
+- `pawn` uses 10 classes.
+- `hdmr` with intervals uses SALib's own scheme. It makes the same number of fits
+  as jaxgsa, but each fit reads half of the rows. Without intervals, both make
+  one fit on all rows.
 
-| Method | float32 | float64 |
+### Models
+
+| Model | Inputs | Outputs |
 | --- | ---: | ---: |
-| sobol | 167 ms | 143 ms |
-| kucherenko | 58 ms | 56 ms |
-| efast | 127 ms | 134 ms |
-| morris | 191 ms | 168 ms |
-| dgsm | 445 ms | 471 ms |
-| borgonovo | 324 ms | 316 ms |
-| pawn | 373 ms | 376 ms |
-| hsic | 2.08 s | 3.12 s |
-| optimal_transport | 275 ms | 263 ms |
-| rank | 214 ms | 117 ms |
-| pce | 946 ms | 1.01 s |
-| hdmr | 2.13 s | 2.02 s |
-| shapley | 1.02 s | 1.09 s |
-| vkoga | 3.78 s | 6.52 s |
+| Ishigami | 3 | 1 |
+| Reactor of jaxgsa studio | 4 | 2 |
+| [Batch reactor](/examples/batch_reactor) | 3 | 40 time points |
+| [Damped oscillator](/examples/multi-output) | 4 | 2 at 40 time points |
+| Oakley and O'Hagan | 15 | 1 |
+| Campbell2D, [Marrel et al. (2011)](https://arxiv.org/abs/0911.1189) | 8 | A map of 64 × 64 = 4,096 points |
 
-For most methods, the compilation part of the first call changes little
-across the sizes in this sweep. When the analysis itself is slow, the first
-call is approximately the warm time plus the compilation time.
+The first five are the example models of the averages. The size tables use evenly
+spaced points of the Campbell2D map.
 
-### End to end
+## Version 1.4 against 1.3.1
 
-Sobol, $D=8$, base $N=8192$ (81,920 runs), $T=1000$. The output has shape
-$(81920, 1000)$. The model is a jitted JAX function.
+This table shows how many times as fast version 1.4.0 is with the JAX engine, for
+calls with intervals. The values are geometric means over the five example models.
 
-| Precision | Sample | Evaluate | Analyze | Total | First run total |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| float32 | 13.5 ms | 39.8 ms | 205.0 ms | 258.4 ms | 436.3 ms |
-| float64 | 13.8 ms | 91.2 ms | 330.4 ms | 436.0 ms | 614.4 ms |
+| Method | First call | Repeat call |
+| --- | ---: | ---: |
+| `sobol` | 2.9 | 1.5 |
+| `morris` | 2.9 | 2.7 |
+| `pce` | 1.9 | 5.1 |
+| `shapley` | 1.7 | 4.6 |
+| `hdmr`, order 1 | 2.0 | 4.7 |
+| `hdmr`, order 2 <sup>1</sup> | 2.0 | 3.4 |
+| `pawn` | 4.0 | 15 |
+| `rank` | 2.0 | 8.3 |
+| `borgonovo` | 12 | 11 |
+| `optimal_transport`, univariate | 1.5 | 1.9 |
+| `optimal_transport`, multivariate <sup>2</sup> | more than 79 | more than 142 |
 
-### Memory
+<sup>1</sup> Four models. With 15 inputs and 200 resamples, 1.3.1 took more than
+200 s. Version 1.4.0 takes 10 s for the first call and 8.5 s for a repeat call with
+20 resamples.
 
-The memory budget controls how jaxgsa splits work into chunks. It is not a
-hard limit on process memory. Some HDMR, VKOGA and HSIC cases used more
-resident memory than the 2 GiB budget plus the input data, up to 2.9 GiB.
-The cases marked "over cap" used more than 3 GiB.
+<sup>2</sup> The three models with more than one output. 1.3.1 was stopped at 200 s,
+so the values are lower bounds.
 
-## What the benchmarks do not show
+We measured this table on 25 December 2026 on the same computer, with 4 threads,
+float64 and 200 resamples (20 for multivariate `optimal_transport`). The values are
+medians of two rounds.
 
-- Model evaluation and sampling are excluded. For an expensive simulator,
-  estimator speed may have little effect on total study time.
-- First calls include tracing and compilation. The warm figures apply after
-  compiled programs are reusable for the same shapes.
-- The sweep uses one model and fixed method settings. It does not rank the
-  scientific value or accuracy of different sensitivity measures.
-- Surrogate timings do not establish surrogate quality. Check the fit before
-  interpreting PCE, HDMR, Shapley, or VKOGA indices.
-- Results on other hardware and software versions will differ.
+## DGSM and Kucherenko
 
-## Reproduce the results
+These two methods have no second engine. We last measured them with a 1.3.1
+development version in float32, with 4,096 base rows, one output and no intervals.
+The times are repeat calls. For `dgsm`, they include the derivatives of the model.
 
-The sweep script is not part of the package. To repeat the measurement, use
-the model and method settings above. Sweep one size at a time from the base
-case $D=8$, $N=4096$, $T=1$, $K=1$. Run each case in a new Python process,
-so that the first call includes compilation and memory belongs to one case
-only. Time one call to `analyze`, then the median of five more calls, and
-block on every result array before you stop the clock. Use an idle machine on
-mains power. Record the commit, hardware, dependency versions, backend,
-precision and memory budget with the results.
+| Method | 8 inputs | 128 inputs |
+| --- | ---: | ---: |
+| `dgsm` | 1.4 ms | 3.6 ms |
+| `kucherenko` | 0.8 ms | 6.0 ms |
 
-## Analytical benchmark functions
+## What the numbers do not show
 
-`jaxgsa.benchmarks` ships five models with analytical or published reference
-indices. Use them to test estimator accuracy separately from runtime.
+- For an expensive model, the model runs can take most of the time of a study.
+- The times do not rank the methods. The methods measure different things.
+- A fast fit is not a good fit. Check the fit of PCE, HDMR, Shapley and VKOGA.
+- All runs used a CPU. There are no GPU or TPU timings.
 
-| Module | Parameters | Marginals | Useful check |
-| --- | ---: | --- | --- |
-| `ishigami` | 3 | Uniform $[-\pi, \pi]$ | Separates a zero first-order effect from a non-zero total effect |
-| `sobol_g` | 8 | Uniform $[0,1]$ | Provides clear influential and nearly inert parameter tiers |
-| `linear` | 3 | Uniform $[0,1]$ | Has equal first/total indices and zero interactions |
-| `gaussian_linear` | 3 | Gaussian | Includes analytical Borgonovo and optimal-transport indices |
-| `oakley_ohagan` | 15 | Gaussian | Tests a flatter, interaction-rich sensitivity profile |
-
-Each module provides a `PROBLEM`, batched `evaluate(X)`, and analytical or
-published arrays. Read the module API for non-default parameters and the
-[method comparison example](/examples/method-comparison) for a worked
-accuracy comparison.
+[Scaling to large problems](/guide/scale) explains what makes a study slow or
+large. The test models of the package are listed under
+[Benchmark functions](/api/#benchmarks).
