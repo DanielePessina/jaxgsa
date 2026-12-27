@@ -65,6 +65,7 @@ _BOTH = {
     "pce": "FFFIBuuuuufF",
     "pce_fit": "FFBuuuuufFFFF",
     "scan": "FuBF",
+    "spread": "FuFF",
     "dgsm": "FFIFFuwFF",
     "intervals": "FufwF",
 }

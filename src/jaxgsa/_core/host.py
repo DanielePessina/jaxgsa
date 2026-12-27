@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from types import ModuleType
 from typing import Any, Literal
 
@@ -35,9 +35,12 @@ from jaxgsa._core.validation import YLayout, _layout_of, as_key, to_device
 
 
 def host_array(a: Any) -> np.ndarray:
-    """Return ``a`` as a NumPy array of the dtype that JAX would give it."""
+    """Return ``a`` as a NumPy array in C order, of the dtype that JAX would give it.
+
+    Every step after this one can then read the array without a copy of its own.
+    """
     a = cpu.native(np.asarray(a))
-    return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), copy=False)
+    return a.astype(jax.dtypes.canonicalize_dtype(a.dtype), order="C", copy=False)
 
 
 def promote(Y: Any) -> tuple[np.ndarray, YLayout]:
@@ -71,30 +74,43 @@ def finite_rows(a: np.ndarray) -> npt.NDArray[np.bool_]:
 class Columns:
     """The finite rows of an array, and the range and the variance of each column.
 
-    Every field but ``ok`` has one value per column.
+    Every number but ``ok`` has one value per column.
 
     Attributes:
         ok: Whether each row is finite.
         low: The lowest value, NaN for a column that holds NaN.
         high: The highest value, NaN for a column that holds NaN.
-        rounded_variance: The variance about the mean as rounded, which ``jnp.var`` computes.
-        variance: The variance.
         largest: The largest finite size.
+        spread: Function that reads the rows again and returns both variances.
     """
 
     ok: npt.NDArray[np.bool_]
     low: np.ndarray
     high: np.ndarray
-    rounded_variance: np.ndarray
-    variance: np.ndarray
     largest: np.ndarray
+    spread: Callable[[], np.ndarray]
 
     @classmethod
     def of(cls, rust: ModuleType, a: Any) -> Columns:
         """Scan ``a``, samples first, with its other axes flattened."""
-        ok, (low, high, rounded, variance, nans, largest) = rust.scan(a.reshape(a.shape[0], -1))
+        rows = a.reshape(a.shape[0], -1)
+        ok, (low, high, mean, nans, largest) = rust.scan(rows)
         low, high = (np.where(nans > 0, np.nan, v) for v in (low, high))
-        return cls(ok, low, high, rounded, variance, largest)
+        return cls(ok, low, high, largest, partial(rust.spread, rows, mean))
+
+    @cached_property
+    def _variances(self) -> np.ndarray:
+        return self.spread()
+
+    @property
+    def rounded_variance(self) -> np.ndarray:
+        """The variance about the mean as rounded, which ``jnp.var`` computes."""
+        return self._variances[0]
+
+    @property
+    def variance(self) -> np.ndarray:
+        """The variance."""
+        return self._variances[1]
 
     @cached_property
     def constant(self) -> npt.NDArray[np.bool_]:

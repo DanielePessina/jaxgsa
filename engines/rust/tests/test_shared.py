@@ -12,7 +12,8 @@ def test_a_scan_describes_every_column(rust, dtype):
     y = rng.normal(size=(501, 6)).astype(dtype) * np.array([1, 1e-3, 1e3, 1, 1, 1], dtype)
     y[:, 3] = 0.1
     y[4, 4], y[5, 4], y[6, 5] = np.nan, np.inf, -np.inf
-    ok, (low, high, _, variance, nans, largest) = rust.scan(y)
+    ok, (low, high, mean, nans, largest) = rust.scan(y)
+    variance = rust.spread(y, mean)[1]
     np.testing.assert_array_equal(ok, np.isfinite(y).all(axis=1))
     np.testing.assert_array_equal(low, np.nanmin(y, axis=0))
     np.testing.assert_array_equal(high, np.nanmax(y, axis=0))

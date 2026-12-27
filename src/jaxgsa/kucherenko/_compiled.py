@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import jax
 import numpy as np
 
 from jaxgsa._core.entry import Context
-from jaxgsa._core.host import Columns, host_array, kernel_outputs, on_sample, over_resamples
+from jaxgsa._core.host import Columns, kernel_outputs, on_sample, over_resamples
 
 
 class Estimates(NamedTuple):
@@ -77,7 +78,6 @@ def estimates(
     # A variance that does not fit the dtype is infinite. Two steps, as the square underflows.
     with np.errstate(over="ignore"):
         variance = variance / scale / scale
-    rows = values[: joint * n]
-    # The variance is a float64 one, as in JAX, if JAX has float64.
-    zero = Columns.of(ctx.rust, host_array(rows.astype(np.float64, copy=False))).zero_variance()
-    return Estimates(first, second, variance, draws, rows, zero)
+    # JAX takes a variance below the smallest normal number for 0.
+    zero = variance < np.finfo(jax.dtypes.canonicalize_dtype(np.float64)).tiny
+    return Estimates(first, second, variance, draws, values[: joint * n], zero)

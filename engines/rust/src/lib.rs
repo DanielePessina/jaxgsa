@@ -20,6 +20,7 @@ mod cpu;
 mod dense;
 mod design;
 mod dgsm;
+mod draws;
 mod efast;
 mod hdmr;
 mod hsic;
@@ -140,6 +141,35 @@ macro_rules! scan_export {
 scan_export!(gsa_scan, f64);
 #[cfg(not(target_arch = "wasm32"))]
 scan_export!(gsa32_scan, f32);
+
+macro_rules! spread_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        pub unsafe extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            n: u64,
+            mean: *const $t,
+            mean_len: usize,
+            out: *mut $t,
+            out_len: usize,
+        ) -> i32 {
+            guard(|| unsafe {
+                scan::spread(
+                    as_slice(y, y_len),
+                    n as usize,
+                    as_slice(mean, mean_len),
+                    as_slice_mut(out, out_len),
+                )
+            })
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+spread_export!(gsa_spread, f64);
+#[cfg(not(target_arch = "wasm32"))]
+spread_export!(gsa32_spread, f32);
 
 macro_rules! point_export {
     ($name:ident, $t:ty) => {

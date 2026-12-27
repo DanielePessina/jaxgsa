@@ -70,6 +70,15 @@ def test_a_bad_output_reaches_only_its_own_indices(rust, bad):
         assert np.isfinite(index[:, 1 - own]).all() and np.isfinite(index[..., 1]).all()
 
 
+@pytest.mark.parametrize("many", [1, 3])
+def test_a_design_of_joint_blocks_alone_has_a_variance(rust, many):
+    _, Y = outputs(10, blocks=2)
+    rows = np.tile(np.arange(10), (many, 1))
+    closed, total, variance = rust.kucherenko(Y, 10, rows, closed=[], total=[], joint=2)
+    assert closed.size == total.size == 0
+    np.testing.assert_allclose(variance, np.tile(Y.var(0), (many, 1)), rtol=1e-12)
+
+
 def test_wrong_sizes_are_refused(rust):
     _, Y = outputs(10)
     for change in ({"closed": [7]}, {"joint": 3}, {"rows": np.full((1, 10), 10)}, {"n": 9}):

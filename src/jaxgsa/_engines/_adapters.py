@@ -133,17 +133,27 @@ class Kernels:
         return code == 2
 
     def scan(self, Y):
-        """Describe the columns of ``Y``, ``(N, S)``, in one pass over the rows and a second one.
+        """Describe the columns of ``Y``, ``(N, S)``.
 
         Returns:
-            ``(ok, about)``: whether each row is finite, ``(N,)``, and six numbers per column,
-            ``(6, S)``: the lowest and the highest value, the variance about the rounded mean, the
-            variance, the number of NaN, which the range leaves out, and the largest finite size.
+            ``(ok, about)``: whether each row is finite, ``(N,)``, and five numbers per column,
+            ``(5, S)``: the lowest and the highest value, the mean, the number of NaN, which the
+            range leaves out, and the largest finite size.
         """
         Y = _columns(Y)
-        ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 6), Y.dtype)
+        ok, about = np.empty(Y.shape[0], np.uint8), np.empty((Y.shape[1], 5), Y.dtype)
         self._call("scan", Y, Y.shape[0], ok, about)
         return ok.astype(bool), about.T
+
+    def spread(self, Y, mean):
+        """Return two variances of each column of ``Y``, ``(N, S)``, as ``(2, S)``.
+
+        They are the variance about ``mean``, the rounded mean from :meth:`scan`, and the variance.
+        """
+        Y = _columns(Y)
+        out = np.empty((Y.shape[1], 2), Y.dtype)
+        self._call("spread", Y, Y.shape[0], np.ascontiguousarray(mean, Y.dtype), out)
+        return out.T
 
     def draw_rows(self, seed, count, n, *, first=0, keep=None, shuffled=False):
         """Draw the rows of resamples, ``(count, keep)`` ``int32``.

@@ -14,6 +14,7 @@ _LIB = load_library(_LIBRARY)
 _KERNELS = Kernels(_LIB)
 
 scan = _KERNELS.scan
+spread = _KERNELS.spread
 draw_rows = _KERNELS.draw_rows
 split_seed = _KERNELS.split_seed
 classes = _KERNELS.classes

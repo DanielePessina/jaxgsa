@@ -4,18 +4,10 @@
 //! A block that keeps some inputs of the joint sample gives the closed index of these inputs, by the
 //! covariance with the joint sample, and the total index of the others, by the squared change.
 
-use crate::blas::{multiply, NO_TRANS};
+use crate::draws::{cancels, variance_of, Draws};
 use crate::par;
 
-/// Outputs of one block, or resamples of them, per task.
-const TASK: usize = 65536;
-/// Most values in the count matrix (64 MB).
-const MATRIX: usize = 8388608;
-/// `mean(ab) - mean(a) mean(b)` loses digits when the products are large against the variance. It is
-/// used where no squared distance from the mean is above this many variances.
-const ONE_PASS: f64 = 1e4;
-
-/// The blocks of a design, less the mean of each output over the first block.
+/// The blocks of a design, and the mean of each output over the first block.
 struct Design<'a> {
     y: &'a [f64],
     n: usize,
@@ -24,27 +16,16 @@ struct Design<'a> {
 }
 
 impl Design<'_> {
-    /// Output `k` at base point `i` of a block.
+    /// Output `k` at base point `i` of a block, less the mean.
     fn value(&self, block: usize, i: i32, k: usize) -> f64 {
         self.y[(block * self.n + i as usize) * self.s + k] - self.mean[k]
     }
 
-    /// The outputs `k..k + w` at base point `i` of a block, with their means still in them.
-    fn row(&self, block: usize, i: usize, k: usize, w: usize) -> &[f64] {
-        &self.y[(block * self.n + i) * self.s + k..][..w]
-    }
-
-    /// The variance of output `k` over the base points `rows` of the first `joint` blocks. It is 0
-    /// exactly when all these values are the same.
-    fn variance(&self, joint: usize, k: usize, rows: &[i32]) -> f64 {
-        let values = || (0..joint).flat_map(|b| rows.iter().map(move |&i| self.value(b, i, k)));
-        let first = self.value(0, rows[0], k);
-        if values().all(|v| v == first) {
-            return 0.0;
-        }
-        let count = (joint * rows.len()) as f64;
-        let mean = values().sum::<f64>() / count;
-        values().map(|v| (v - mean) * (v - mean)).sum::<f64>() / count
+    /// The outputs `k..k + w` of a block, with their means still in them, at the base points from
+    /// `i` on.
+    fn rows(&self, block: usize, i: usize, k: usize, w: usize) -> impl Iterator<Item = &[f64]> {
+        let from = &self.y[(block * self.n + i) * self.s..];
+        from.chunks_exact(self.s).map(move |row| &row[k..k + w])
     }
 
     /// The covariance of output `k` in block 0 and in `block` over the base points `rows`. `mean` is
@@ -55,25 +36,28 @@ impl Design<'_> {
         let product = |&i: &i32| (self.value(0, i, k) - mean) * (self.value(block, i, k) - own);
         rows.iter().map(product).sum::<f64>() / count
     }
+
+    /// The columns `start..start + w`, where column `c` is output `c % s` in block `blocks[c / s]`.
+    /// Each part is a block, its first output, its place in the columns and the number of outputs.
+    fn columns(&self, blocks: &[i32], start: usize, w: usize) -> Vec<(usize, usize, usize, usize)> {
+        let mut parts = crate::alloc::with_capacity(w);
+        let mut c = start;
+        while c < start + w {
+            let end = (start + w).min((c / self.s + 1) * self.s);
+            parts.push((blocks[c / self.s] as usize, c % self.s, c - start, end - c));
+            c = end;
+        }
+        parts
+    }
 }
 
-/// The largest square in each of the first `w` columns of `f`, or NaN for a column whose sum is not
-/// finite.
-fn peaks(f: &[f64], columns: usize, w: usize) -> Vec<f64> {
-    let mut most = crate::alloc::filled(w, 0.0f64);
-    let mut sum = crate::alloc::filled(w, 0.0f64);
-    for row in f.chunks_exact(columns) {
-        for ((most, sum), v) in most.iter_mut().zip(&mut sum).zip(row) {
-            *most = if v * v > *most { v * v } else { *most };
-            *sum += v;
-        }
+/// An index, or NaN where there is no variance to divide by or the block has a non-finite output.
+fn index(value: f64, variance: f64) -> f64 {
+    if variance > 0.0 && value.is_finite() {
+        value / variance
+    } else {
+        f64::NAN
     }
-    for (most, sum) in most.iter_mut().zip(&sum) {
-        if !sum.is_finite() {
-            *most = f64::NAN;
-        }
-    }
-    most
 }
 
 /// `y`, `(blocks n, s)`, holds the blocks of the design, `n` base points each. The first `joint`
@@ -124,67 +108,42 @@ pub fn kucherenko(
     let design = Design { y, n, s, mean };
     let (closed_out, rest) = out.split_at_mut(closed.len() * s * r);
     let (total_out, variance_out) = rest.split_at_mut(total.len() * s * r);
-    let wide = (TASK / n.max(r)).max(1);
-    let most = (MATRIX / n).clamp(1, r);
-    let mut counts = crate::alloc::filled(most * n, 0.0f64);
-    for first in (0..r).step_by(most) {
-        let len = most.min(r - first);
-        let drawn = |at: usize| &rows[(first + at) * n..][..n];
-        let counts = &mut counts[..len * n];
-        par::for_each_chunk(counts, n, |at, row| {
-            row.fill(0.0);
-            for &i in drawn(at) {
-                row[i as usize] += 1.0;
-            }
-        });
-        // The mean over each resample of each column of `f`, `(n, columns)`.
-        let means = |f: &[f64], columns: usize| {
-            let mut out = crate::alloc::filled(len * columns, 0.0f64);
-            let share = 1.0 / n as f64;
-            multiply(
-                NO_TRANS, NO_TRANS, len, columns, n, share, counts, n, f, columns, 0.0, &mut out,
-                columns,
-            );
-            out
-        };
-
-        // Per output and resample: the mean in block 0, the variance, and the largest square that
-        // the one-pass covariance takes.
-        let mut state = crate::alloc::filled(s * len, [f64::NAN; 3]);
+    for (first, draws) in Draws::blocks(rows, n) {
+        let len = draws.len();
+        // Per output and resample: the mean in block 0 and the variance.
+        let mut state = crate::alloc::filled(s * len, [f64::NAN; 2]);
+        let wide = draws.per_task(s);
         par::for_each_chunk(&mut state, wide * len, |task, part| {
             let (start, w) = (task * wide, part.len() / len);
             // The outputs in each joint block, and the sum of their squares.
             let columns = (joint + 1) * w;
-            let mut f = crate::alloc::filled(n * columns, 0.0f64);
-            for (i, row) in f.chunks_exact_mut(columns).enumerate() {
-                let (values, squares) = row.split_at_mut(joint * w);
+            let found = draws.means(columns, |i, f| {
+                f.fill(0.0);
                 let mean = &design.mean[start..start + w];
-                for (b, values) in values.chunks_exact_mut(w).enumerate() {
-                    let x = design.row(b, i, start, w);
-                    for c in 0..w {
-                        values[c] = x[c] - mean[c];
-                        squares[c] += values[c] * values[c];
+                for b in 0..joint {
+                    let rows = f.chunks_exact_mut(columns);
+                    for (row, x) in rows.zip(design.rows(b, i, start, w)) {
+                        let (values, squares) = row.split_at_mut(joint * w);
+                        let values = &mut values[b * w..][..w];
+                        for c in 0..w {
+                            values[c] = x[c] - mean[c];
+                            squares[c] += values[c] * values[c];
+                        }
                     }
                 }
-            }
-            let highest = peaks(&f, columns, joint * w);
-            let sums = means(&f, columns);
-            for (c, part) in part.chunks_exact_mut(len).enumerate() {
-                let peaks = [highest[c], highest[(joint - 1) * w + c]];
-                if peaks[0].is_nan() || peaks[1].is_nan() {
-                    continue;
-                }
-                let highest = peaks[0].max(peaks[1]);
-                for (at, part) in part.iter_mut().enumerate() {
-                    let sum = |b: usize| sums[at * columns + b * w + c];
-                    let centre = (0..joint).map(sum).sum::<f64>() / joint as f64;
-                    let mut variance = sum(joint) / joint as f64 - centre * centre;
-                    let limit = ONE_PASS * variance;
-                    let one_pass = highest <= limit;
-                    if !one_pass {
-                        variance = design.variance(joint, start + c, drawn(at));
+            });
+            for (at, found) in found.chunks_exact(columns).enumerate() {
+                for c in 0..w {
+                    let mean = (0..joint).map(|b| found[b * w + c]).sum::<f64>() / joint as f64;
+                    let mut variance = found[joint * w + c] / joint as f64 - mean * mean;
+                    if cancels(mean, variance) {
+                        let rows = draws.rows_of(at).iter();
+                        variance = variance_of((0..joint).flat_map(|b| {
+                            let design = &design;
+                            rows.clone().map(move |&i| design.value(b, i, start + c))
+                        }));
                     }
-                    *part = [sum(0), variance, if one_pass { limit } else { -1.0 }];
+                    part[c * len + at] = [found[c], variance];
                 }
             }
         });
@@ -194,90 +153,63 @@ pub fn kucherenko(
             }
         });
 
-        // Column `c` of the results is output `c % s` with block `c / s` of a list. A run is a part
-        // of the columns of a task with the same block: that block, the first output and the count.
-        let runs = |blocks: &[i32], start: usize, w: usize| {
-            let mut runs = crate::alloc::with_capacity(w);
-            let mut c = start;
-            while c < start + w {
-                let end = (start + w).min((c / s + 1) * s);
-                runs.push((blocks[c / s] as usize, c % s, end - c));
-                c = end;
-            }
-            runs
-        };
-        // Per column: its block, its output and its place in the state.
-        let source = |blocks: &[i32], c: usize| (blocks[c / s] as usize, c % s, c % s * len);
-        // The index, where there is a variance to divide by.
-        let index = |value: f64, variance: f64| {
-            if variance > 0.0 {
-                value / variance
-            } else {
-                f64::NAN
-            }
-        };
+        let wide = draws.per_task(closed.len() * s);
         par::for_each_chunk(closed_out, wide * r, |task, part| {
             let (start, w) = (task * wide, part.len() / r);
-            let runs = runs(closed, start, w);
+            let parts = design.columns(closed, start, w);
             // The outputs, and their products with those in block 0.
-            let mut f = crate::alloc::filled(n * 2 * w, 0.0f64);
-            for (i, row) in f.chunks_exact_mut(2 * w).enumerate() {
-                let (values, products) = row.split_at_mut(w);
-                let mut at = 0;
-                for &(block, k, w) in &runs {
-                    let (a, b) = (design.row(0, i, k, w), design.row(block, i, k, w));
-                    let mean = &design.mean[k..k + w];
-                    let (values, products) = (&mut values[at..at + w], &mut products[at..at + w]);
-                    for c in 0..w {
-                        values[c] = b[c] - mean[c];
-                        products[c] = (a[c] - mean[c]) * values[c];
+            let found = draws.means(2 * w, |i, f| {
+                for &(block, k, at, wide) in &parts {
+                    let mean = &design.mean[k..k + wide];
+                    let pairs = design
+                        .rows(0, i, k, wide)
+                        .zip(design.rows(block, i, k, wide));
+                    for (row, (a, b)) in f.chunks_exact_mut(2 * w).zip(pairs) {
+                        let (values, products) = row.split_at_mut(w);
+                        let values = &mut values[at..at + wide];
+                        let products = &mut products[at..at + wide];
+                        for c in 0..wide {
+                            values[c] = b[c] - mean[c];
+                            products[c] = (a[c] - mean[c]) * values[c];
+                        }
                     }
-                    at += w;
                 }
-            }
-            let highest = peaks(&f, 2 * w, w);
-            let sums = means(&f, 2 * w);
+            });
             for (c, part) in part.chunks_exact_mut(r).enumerate() {
-                let (block, k, own) = source(closed, start + c);
-                for at in 0..len {
-                    let [mean, variance, limit] = state[own + at];
-                    let sums = &sums[at * 2 * w..][..2 * w];
-                    let covariance = if highest[c].is_nan() {
-                        f64::NAN
-                    } else if highest[c] <= limit {
-                        sums[w + c] - mean * sums[c]
-                    } else {
-                        design.covariance(block, k, drawn(at), mean)
-                    };
-                    part[first + at] = index(covariance, variance);
+                let (block, k) = (closed[(start + c) / s] as usize, (start + c) % s);
+                for (at, out) in part[first..first + len].iter_mut().enumerate() {
+                    let [mean, variance] = state[k * len + at];
+                    let (own, product) = (found[2 * at * w + c], found[(2 * at + 1) * w + c]);
+                    let mut covariance = product - mean * own;
+                    if variance > 0.0 && (cancels(mean, variance) || cancels(own, variance)) {
+                        covariance = design.covariance(block, k, draws.rows_of(at), mean);
+                    }
+                    *out = index(covariance, variance);
                 }
             }
         });
+
+        let wide = draws.per_task(total.len() * s);
         par::for_each_chunk(total_out, wide * r, |task, part| {
             let (start, w) = (task * wide, part.len() / r);
-            let runs = runs(total, start, w);
-            let mut f = crate::alloc::filled(n * w, 0.0f64);
-            for (i, row) in f.chunks_exact_mut(w).enumerate() {
-                let mut at = 0;
-                for &(block, k, w) in &runs {
-                    let (a, b) = (design.row(0, i, k, w), design.row(block, i, k, w));
-                    for (square, (a, b)) in row[at..at + w].iter_mut().zip(a.iter().zip(b)) {
-                        *square = (a - b) * (a - b);
+            let parts = design.columns(total, start, w);
+            let found = draws.means(w, |i, f| {
+                for &(block, k, at, wide) in &parts {
+                    let pairs = design
+                        .rows(0, i, k, wide)
+                        .zip(design.rows(block, i, k, wide));
+                    for (row, (a, b)) in f.chunks_exact_mut(w).zip(pairs) {
+                        let squares = &mut row[at..at + wide];
+                        for c in 0..wide {
+                            squares[c] = (a[c] - b[c]) * (a[c] - b[c]);
+                        }
                     }
-                    at += w;
                 }
-            }
-            let highest = peaks(&f, w, w);
-            let sums = means(&f, w);
+            });
             for (c, part) in part.chunks_exact_mut(r).enumerate() {
-                let (_, _, own) = source(total, start + c);
-                for at in 0..len {
-                    let change = if highest[c].is_nan() {
-                        f64::NAN
-                    } else {
-                        0.5 * sums[at * w + c]
-                    };
-                    part[first + at] = index(change, state[own + at][1]);
+                let own = (start + c) % s * len;
+                for (at, out) in part[first..first + len].iter_mut().enumerate() {
+                    *out = index(0.5 * found[at * w + c], state[own + at][1]);
                 }
             }
         });

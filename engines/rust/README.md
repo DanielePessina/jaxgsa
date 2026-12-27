@@ -6,7 +6,7 @@ plus `jaxgsa_last_trap_code`). `src/jaxgsa/_engines/_loader.py` loads it and
 
 `engine="rust"` is experimental. The wheels on PyPI for the platforms below have it. The kernels:
 
-- Sobol: `scan`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
+- Sobol: `scan`, `spread`, `rows`, `seeds`, `intervals`, `point`, `bootstrap`, `draws`.
 - PCE: `basis`, `pce`, `pce_fit` (which also brings Shapley through PCE).
 - HDMR: `hdmr_basis`, `hdmr`, `hdmr_fit` (which also brings Shapley through HDMR).
 - Morris: `morris`.
@@ -128,7 +128,8 @@ links no crate today, because it does not use rayon, so there is no folder `crat
 | `src/par.rs` | Parallel loops: rayon on native targets, serial on wasm |
 | `src/rng.rs` | The splitmix64 stream and the rows of the resamples |
 | `src/rows.rs` | Row loops, sums and squared sums |
-| `src/scan.rs` | The scan of outputs: finite rows, range and variance |
+| `src/scan.rs` | The scans of outputs: finite rows and range, and variance |
+| `src/draws.rs` | Means of columns over resamples of the rows, for DGSM and Kucherenko |
 | `src/quant.rs` | Selection and the linear-interpolation quantile |
 | `src/intervals.rs` | Percentile and normal intervals of the draws |
 | `src/design.rs` | Saltelli design sizes and accumulators |
