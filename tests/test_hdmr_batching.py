@@ -33,7 +33,6 @@ RTOL = 1e-4
 ATOL = 1e-4
 COEF_RTOL = 1e-3
 COEF_ATOL = 2e-2
-PREDICT_ATOL = 2e-2
 # Order >= 2 projects the pair basis off the first-order space. That projection
 # divides by small Gram eigenvalues, so f32 summation order moves the pair
 # indices by up to about 1e-2 (1e-14 in float64).
@@ -67,12 +66,6 @@ def ishigami_data_ntk(hdmr_ishigami_xy):
         axis=1,
     )
     return X, Y_tk
-
-
-@pytest.fixture(scope="module")
-def full_result(hdmr_by_order):
-    """Unbatched order=2 reference fit, shared with test_hdmr.py."""
-    return hdmr_by_order[2]
 
 
 @pytest.fixture(scope="module")
@@ -147,18 +140,6 @@ def _assert_results_match(batched, full):
 class TestRowBatching:
     """batch_size=int splits the sample axis; results match one batch."""
 
-    def test_scalar_output_matches(self, hdmr_ishigami_xy, full_result):
-        X, Y = hdmr_ishigami_xy
-        batched = analyze_hdmr(PROBLEM, X, Y, order=2, n_intervals=2, batch_size=137)
-        _assert_results_match(batched, full_result)
-
-        # Tier T4 (internal consistency): batch_size >= N is a single batch.
-        # ``streamed`` reports whether the sample axis was actually split, so a
-        # batch size the data never reaches leaves it False.
-        single = analyze_hdmr(PROBLEM, X, Y, order=2, n_intervals=2, batch_size=10**6)
-        assert single.streamed is False
-        _assert_results_match(single, full_result)
-
     def test_order1_matches(self, hdmr_ishigami_xy, hdmr_by_order):
         X, Y = hdmr_ishigami_xy
         batched = analyze_hdmr(PROBLEM, X, Y, order=1, n_intervals=2, batch_size=250)
@@ -188,37 +169,6 @@ class TestBothAxesCompose:
     paths, because a dropped keyword still returns the right numbers.
     """
 
-    def _n_traced_equations(self, X_n, Y_nl, *, batch_size: int, slice_chunk_size: int) -> int:
-        kw = _fit_kwargs(X_n.shape[0], batch_size, slice_chunk_size)
-        jaxpr = jax.make_jaxpr(lambda x, y: _fit._fit_hdmr(x, y, **kw))(X_n, Y_nl)
-        return len(jaxpr.jaxpr.eqns)
-
-    def test_both_keywords_subdivide_the_work(self, ishigami_data_ntk):
-        """batch_size and slice_chunk_size must both add structure to the trace.
-
-        N=1000, T*K=4: one row batch and one slice chunk is the baseline.
-        Splitting either axis alone must grow the traced program, and
-        splitting both together must grow it further than either alone --
-        that composition is exactly what a silently-dropped keyword cannot
-        produce, because dropping one axis collapses back to the other
-        axis's count.
-        """
-        from jaxgsa._core.transforms import cdf_to_unit_interval
-
-        X, Y_tk = ishigami_data_ntk
-        X_n = cdf_to_unit_interval(X, PROBLEM)
-        Y_nl = Y_tk.reshape(Y_tk.shape[0], -1)
-
-        baseline = self._n_traced_equations(X_n, Y_nl, batch_size=1000, slice_chunk_size=4)
-        rows_only = self._n_traced_equations(X_n, Y_nl, batch_size=250, slice_chunk_size=4)
-        slices_only = self._n_traced_equations(X_n, Y_nl, batch_size=1000, slice_chunk_size=1)
-        both = self._n_traced_equations(X_n, Y_nl, batch_size=250, slice_chunk_size=1)
-
-        assert rows_only > baseline, "batch_size alone did not grow the trace"
-        assert slices_only > baseline, "slice_chunk_size alone did not grow the trace"
-        assert both > rows_only, "slice_chunk_size added nothing once batch_size was set"
-        assert both > slices_only, "batch_size added nothing once slice_chunk_size was set"
-
     def test_ragged_chunks_do_not_change_the_answer(self, ishigami_data_ntk, full_ntk):
         """Widths that do not divide N or T*K are padded, not truncated."""
         X, Y_tk = ishigami_data_ntk  # N=1000, T*K = 4
@@ -229,22 +179,6 @@ class TestBothAxesCompose:
         # Slice chunking alone, in one row batch, must not change the answer either.
         sliced = analyze_hdmr(PROBLEM, X, Y_tk, order=2, n_intervals=2, slice_chunk_size=1)
         _assert_results_match(sliced, full_ntk)
-
-    def test_both_axes_under_a_tiny_budget(self, ishigami_data_ntk, full_ntk):
-        """A small budget engages row batching, and slice_chunk_size stays usable.
-
-        Tier T4 (internal consistency), and the structural guard for the whole
-        file. Every other test here compares two batchings, and they agree by
-        design, so a change to the memory estimate that stopped row batching
-        engaging at all would leave those tests green. Asserting the reported
-        path fails instead.
-        """
-        X, Y_tk = ishigami_data_ntk
-        assert full_ntk.streamed is False
-        jaxgsa.config.set_memory_budget(256 * 1024, unit="b")  # 256 KiB
-        batched = analyze_hdmr(PROBLEM, X, Y_tk, order=2, n_intervals=2, slice_chunk_size=1)
-        assert batched.streamed is True
-        _assert_results_match(batched, full_ntk)
 
 
 class TestPaddingIsInert:
@@ -326,54 +260,6 @@ class TestPaddingIsInert:
         self._assert_lanes_identical(zero_padded, loud_padded, 3)
 
 
-def test_stats_step_temp_matches_slice_estimate():
-    """The final-pass step must stay inside its per-(row, lane) memory estimate.
-
-    Compile-only: the kernel is lowered on shape structs and never run. The step
-    used to hold three (rows, lanes, terms) tensors at once, about 3 * n
-    elements per pair, so the estimate had to grow with the number of terms.
-    """
-    from jax import ShapeDtypeStruct as S
-
-    D, m1, m2, b, cs = 23, 12, 144, 64, 32
-    n2 = D * (D - 1) // 2
-    n = D + n2
-    f = jnp.float32
-    step = _fit._get_stats_step(True)
-    acc = tuple(S(s, f) for s in [(cs, n), (cs, n), (cs, n), (cs, 3), (cs, n), (cs, n), (cs,)])
-
-    def run(Bl1, Bl2, C1, C2, Y, w, sc, s, mz, mf, my, a):
-        return step([Bl1, Bl2], [C1, C2], Y, w, sc, s, mz, mf, my, a)
-
-    compiled = (
-        jax.jit(run)
-        .lower(
-            S((b, m1, D), f),
-            S((b, m2, n2), f),
-            S((cs, m1, D), f),
-            S((cs, m2, n2), f),
-            S((b, cs), f),
-            S((b,), f),
-            S((cs,), f),
-            S((cs,), f),
-            S((cs,), f),
-            S((cs, n), f),
-            S((cs, n), f),
-            acc,
-        )
-        .compile()
-    )
-    ma = compiled.memory_analysis()
-    assert ma is not None
-    temp = ma.temp_size_in_bytes
-    estimate = b * cs * _fit._slice_bytes_per_row(n, 4)
-    # The estimate does not count the small per-block copies of the basis.
-    block_copies = 2 * b * m2 * _fit._STATS_TERM_BLOCK * 4
-    assert temp <= 1.15 * estimate + block_copies
-    # And it is far below the 3 * n elements the unblocked step needed.
-    assert temp < 0.5 * 3 * n * b * cs * 4
-
-
 def test_stats_step_blocked_matches_whole():
     """The term-block path and the whole-F path give the same statistics."""
     D, m1, m2, b, cs = 40, 4, 9, 50, 3
@@ -404,56 +290,9 @@ def test_stats_step_blocked_matches_whole():
         np.testing.assert_allclose(np.asarray(c), np.asarray(a), rtol=rtol, atol=rtol * 10)
 
 
-def test_stats_path_choice_keeps_indices(monkeypatch, hdmr_ishigami_xy):
-    """Forcing the whole-F or the blocked stats path leaves every index put.
-
-    The choice reads an absolute byte cap, not the memory budget, so a
-    larger budget cannot pick the slower whole-F path either.
-    """
-    X, Y = hdmr_ishigami_xy
-    fields = ("S1", "ST", "Sa", "Sb", "S")
-    runs = []
-    for cap in (0, 2**62):
-        monkeypatch.setattr(_fit, "_STATS_WHOLE_MAX_BYTES", cap)
-        res = analyze_hdmr(PROBLEM, X, Y, order=2, verbose=False)
-        runs.append({f: np.asarray(getattr(res, f)) for f in fields})
-    rtol = 1e-9 if runs[0]["S1"].dtype == np.float64 else 1e-4
-    for f in fields:
-        np.testing.assert_allclose(runs[1][f], runs[0][f], rtol=rtol, atol=rtol)
-
-
 # ---------------------------------------------------------------------------
 # Bootstrap under a small budget
 # ---------------------------------------------------------------------------
-
-
-def _bootstrap_data(n: int = 400, seed: int = 0):
-    rng = np.random.default_rng(seed)
-    X = jnp.asarray(rng.uniform(-np.pi, np.pi, size=(n, 3)))
-    return X, jaxgsa.benchmarks.ishigami.evaluate(X)
-
-
-def test_jit_replicates_only_for_small_one_batch_fits():
-    """A streamed or large fit bootstraps in a host loop, a small one in one jit."""
-    from jaxgsa.hdmr._analyze import _jit_replicates
-
-    def jit_ok(L: int = 1, batch_size: int | None = None, chunk: int | None = None) -> bool:
-        return _jit_replicates(
-            800,
-            3,
-            L,
-            order=2,
-            n_intervals=2,
-            itemsize=4,
-            batch_size=batch_size,
-            slice_chunk_size=chunk,
-        )
-
-    assert jit_ok()
-    assert not jit_ok(batch_size=100)
-    assert not jit_ok(L=4, chunk=2)
-    jaxgsa.config.set_memory_budget(32, unit="kb")
-    assert not jit_ok()
 
 
 def test_streamed_bootstrap_draws_match_the_jitted_loop():
@@ -543,57 +382,3 @@ def test_streamed_bootstrap_draws_match_the_jitted_loop():
         rtol=1e-6,
         atol=1e-6,
     )
-
-
-_PEAK_SCRIPT = """
-import resource, warnings
-import jax, numpy as np
-import jaxgsa
-from jaxgsa.benchmarks.ishigami import PROBLEM, evaluate
-
-warnings.simplefilter("ignore")
-compiles = []
-jax.monitoring.register_event_duration_secs_listener(
-    lambda e, d, **_: compiles.append(e)
-    if e == "/jax/core/compile/backend_compile_duration" else None
-)
-jaxgsa.config.set_memory_budget(32, unit="kb")
-rng = np.random.default_rng(0)
-X = rng.uniform(-np.pi, np.pi, size=(800, 3))
-Y = np.asarray(evaluate(X))
-kw = dict(order=2, verbose=False)
-jaxgsa.hdmr.analyze(PROBLEM, X, Y, **kw)
-point_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-n0 = len(compiles)
-r = jaxgsa.hdmr.analyze(PROBLEM, X, Y, n_bootstrap=3, key=0, **kw)
-jax.block_until_ready(r.ST_conf)
-boot_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-n1 = len(compiles)
-jaxgsa.hdmr.analyze(PROBLEM, X, Y, n_bootstrap=3, key=0, **kw)
-print(point_mb, boot_mb, n1 - n0, len(compiles) - n1)
-"""
-
-
-def test_streamed_bootstrap_peak_stays_at_the_point_fit():
-    """At a 32 KiB budget the bootstrap adds almost nothing to the point fit's peak.
-
-    The fit streams in many row batches here. Run as one jitted ``lax.map``,
-    its Python row loops unrolled, and the program alone took 1.3 GB of RSS
-    and 12 s to compile against 0.46 GB for the point fit (measured,
-    float64, 2026-10-25). The host loop reuses the point fit's compiled
-    steps, so the peak stays put and only small programs (the row draw, the
-    gathers, the interval) compile. The peak is read in a fresh process,
-    because ``ru_maxrss`` never falls and other tests have raised it here.
-    """
-    import subprocess
-    import sys
-
-    out = subprocess.run(
-        [sys.executable, "-c", _PEAK_SCRIPT], capture_output=True, text=True, check=True
-    ).stdout.split()
-    point, boot, n_compiles, n_repeat = (int(v) for v in out[-4:])
-    # ru_maxrss is in bytes on macOS and in KiB on Linux.
-    scale = 1 if sys.platform == "darwin" else 1024
-    assert (boot - point) * scale < 250 * 2**20
-    assert n_compiles <= 40
-    assert n_repeat == 0

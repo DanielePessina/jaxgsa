@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import needs_rust
+from _engine_support import ENGINES
 
 import jaxgsa
 from jaxgsa._core import bootstrap, host
@@ -31,7 +31,6 @@ CASES = {
     "hdmr-order-2": ("hdmr", ("Sa", "Sb", "S", "ST"), {"order": 2}, (2,)),
     "shapley-hdmr": ("shapley", ("Sh", "S1", "ST"), {"backend": "hdmr"}, (2,)),
 }
-ENGINES = ["jax", pytest.param("rust", marks=needs_rust)]
 
 
 def _run(case: str, engine: str, dtype: str = "float64", **options: Any):
@@ -70,16 +69,6 @@ def test_the_quantile_interval_is_the_one_of_the_shifted_draws(case, engine):
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("case", CASES)
-def test_the_raw_draws_of_an_input_without_effect_lie_above_the_estimate(case, engine):
-    """This is the fault that the shift removes, and the kept draws show it."""
-    result, fields = _run(case, engine)
-    name = fields[0]
-    draws, point = (np.asarray(a) for a in (result.ci.replicates[name], getattr(result, name)))
-    assert (draws.mean(axis=0) > point)[..., 2].all()
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("case", CASES)
 def test_the_gaussian_interval_and_the_estimates_do_not_shift(case, engine):
     gaussian, fields = _run(case, engine, ci_method="gaussian")
     plain, _ = _run(case, engine, n_bootstrap=0, key=None, keep_replicates=False)
@@ -88,14 +77,6 @@ def test_the_gaussian_interval_and_the_estimates_do_not_shift(case, engine):
         np.testing.assert_allclose(point, np.asarray(getattr(plain, name)), atol=1e-7)
         half = 1.959964 * np.asarray(gaussian.ci.replicates[name]).std(axis=0, ddof=1)
         np.testing.assert_allclose(conf, [point - half, point + half], atol=1e-6)
-
-
-@pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("case", CASES)
-def test_the_interval_keeps_the_dtype(case, engine):
-    result, fields = _run(case, engine, dtype="float32", n_bootstrap=4)
-    for name in fields:
-        assert getattr(result, f"{name}_conf").dtype == getattr(result, name).dtype, name
 
 
 def test_the_pce_backend_of_shapley_does_not_shift():

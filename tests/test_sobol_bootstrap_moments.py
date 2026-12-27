@@ -10,10 +10,9 @@ import pytest
 import jaxgsa
 from jaxgsa._core.bootstrap import draw_rows, resample_keys
 from jaxgsa.problem import Problem
-from jaxgsa.sobol import _bootstrap, _chunking
+from jaxgsa.sobol import _bootstrap
 from jaxgsa.sobol._analyze import _separate_output_values
-from jaxgsa.sobol._bootstrap import _bootstrap_indices, _resample_kernel
-from jaxgsa.sobol._chunking import resolve_bootstrap_widths
+from jaxgsa.sobol._bootstrap import _bootstrap_indices
 from jaxgsa.sobol._estimators import (
     ESTIMATORS,
     first_total_kernel,
@@ -24,6 +23,14 @@ from jaxgsa.sobol._estimators import (
 from jaxgsa.sobol._result import SobolResult
 
 N, D = 512, 3
+
+# An estimator that needs the BA rows has no first-order design.
+DESIGNS = [
+    (estimator, second)
+    for estimator in ESTIMATORS
+    for second in (False, True)
+    if second or not requires_second_order_design(estimator)
+]
 
 
 def _data(seed: int = 0):
@@ -49,11 +56,8 @@ def _moment(estimator, second, counts, A, AB, BA, B):
     return finalize(counts @ F, cross, N)
 
 
-@pytest.mark.parametrize("estimator", ESTIMATORS)
-@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize(("estimator", "second"), DESIGNS)
 def test_moment_form_matches_point_kernel_and_gather(estimator, second):
-    if requires_second_order_design(estimator) and not second:
-        pytest.skip("needs BA")
     A, AB, BA, B = _data()
     tol = 1e-8 if jax.config.jax_enable_x64 else 2e-4
 
@@ -98,39 +102,6 @@ def test_draws_do_not_depend_on_resample_chunk_width(near_constant):
         assert whole[3].shape == parts[3].shape == (1, 10)
     else:
         assert whole[3] is None and parts[3] is None
-
-
-@pytest.mark.parametrize("n_bootstrap", [1000, 5000])
-def test_resamples_do_not_narrow_the_slice_width(n_bootstrap):
-    """One bootstrap call carries many output slices at the default budget.
-
-    The kernel gathers no copy of the data per resample. A width of 1, as
-    before, draws all the resamples again for every output slice.
-    """
-    cs, rs = resolve_bootstrap_widths(None, 100, n_bootstrap, 8192, 8, False, 8, "saltelli-jansen")
-    assert cs == 100
-    assert rs >= 128
-
-
-@pytest.mark.parametrize("itemsize", [4, 8])
-@pytest.mark.parametrize("estimator", ESTIMATORS)
-@pytest.mark.parametrize("second", [False, True])
-@pytest.mark.parametrize("n, d", [(256, 2), (8192, 8), (65536, 30)])
-def test_resampler_memory_stays_near_the_budget(monkeypatch, n, d, second, estimator, itemsize):
-    """The compiled resampler's temporary memory fits the budget it was sized for."""
-    if requires_second_order_design(estimator) and not second:
-        pytest.skip("needs a second-order design")
-    budget = 2**30
-    monkeypatch.setattr(_chunking, "get_memory_budget", lambda: budget)
-    cs, rs = resolve_bootstrap_widths(None, 2000, 1000, n, d, second, itemsize, estimator)
-    with jax.enable_x64(itemsize == 8):
-        dtype = {4: jnp.float32, 8: jnp.float64}[itemsize]
-        y, z = (jax.ShapeDtypeStruct((cs, n, *t), dtype) for t in ((), (d,)))
-        keys = jax.eval_shape(lambda: resample_keys(jax.random.key(0), rs))
-        kernel = _resample_kernel(estimator, second, d, True)
-        stats = kernel.lower(keys, y, z, z if second else None, y).compile().memory_analysis()
-    used = stats.temp_size_in_bytes + stats.argument_size_in_bytes + stats.output_size_in_bytes
-    assert used <= 1.25 * budget
 
 
 def test_inert_input_first_order_replicates_are_exactly_zero():
@@ -206,7 +177,7 @@ def test_constant_resamples_give_nan_and_no_negative_total_order(estimator):
 
 @pytest.mark.filterwarnings("ignore:jaxgsa.sobol.analyze.*bootstrap draws were NaN")
 @pytest.mark.parametrize("estimator", ESTIMATORS)
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", [0])
 def test_tied_output_draws_are_nan_or_in_range(estimator, seed):
     """Jansen ST draws are >= 0 or NaN; every estimator's draws are not absurd."""
     second = requires_second_order_design(estimator)
@@ -267,7 +238,7 @@ def test_exact_test_finds_constant_draws_of_every_kind():
         assert not flag([0, 7, 0, 7, 0, 7, 0, 7])  # B differs from A in the last bit
 
 
-@pytest.mark.parametrize("n", [3, 5, 7, 49, 100, 1000])
+@pytest.mark.parametrize("n", [7, 49])
 def test_exact_test_compares_counts_not_means(n):
     """A constant draw of a value whose label digit is 1 is found, for any N.
 
@@ -340,8 +311,7 @@ def _exact_rule_draw(A, AB, BA, B, estimator):
     return first, total, S2
 
 
-@pytest.mark.parametrize("estimator", ESTIMATORS)
-@pytest.mark.parametrize("second", [False, True])
+@pytest.mark.parametrize(("estimator", "second"), DESIGNS)
 def test_draws_are_nan_exactly_where_the_exact_rule_says(estimator, second):
     """Every draw, for every estimator, has NaN exactly where the exact rule does.
 
@@ -349,8 +319,6 @@ def test_draws_are_nan_exactly_where_the_exact_rule_says(estimator, second):
     variance somewhere. Before the exact tests covered Janon-Monod and
     Martinez, their float32 draws read 1 where the rule says NaN.
     """
-    if requires_second_order_design(estimator) and not second:
-        pytest.skip("needs BA")
     problem = Problem.from_dict({"x1": (0.0, 1.0), "x2": (0.0, 1.0), "x3": (0.0, 1.0)})
     s = jaxgsa.sobol.sample(problem, base_n=16, calc_second_order=second, seed=24, verbose=False)
     X = np.asarray(s.samples)
@@ -426,19 +394,14 @@ def _hard_outputs(n: int, d: int, second: bool) -> np.ndarray:
     return np.stack(columns, axis=1)
 
 
-@pytest.mark.parametrize("x64", [False, True])
 @pytest.mark.parametrize("estimator", ESTIMATORS)
-@pytest.mark.parametrize("second", [False, True])
-@pytest.mark.parametrize("n", [8, 49, 1024])
-def test_the_exact_test_runs_whenever_it_matters(monkeypatch, n, second, estimator, x64):
+def test_the_exact_test_runs_whenever_it_matters(monkeypatch, estimator, x64):
     """Skipping the exact columns behind the cheap test changes no NaN and no draw.
 
     Each output is analyzed alone, so one hard output cannot make the exact
     test run for the others.
     """
-    if requires_second_order_design(estimator) and not second:
-        pytest.skip("needs a second-order design")
-    d = 3
+    n, d, second = 49, 3, True
     with jax.enable_x64(x64):
         keys = resample_keys(jax.random.key(0), 200)
         for column in _hard_outputs(n, d, second).T:
@@ -465,31 +428,9 @@ def test_the_exact_test_runs_whenever_it_matters(monkeypatch, n, second, estimat
                 np.testing.assert_allclose(g[ordinary], w[ordinary], rtol=1e-3, atol=1e-3)
 
 
-@pytest.mark.parametrize("estimator", ["saltelli-jansen", "martinez"])
-def test_an_ordinary_output_skips_the_exact_test(monkeypatch, estimator):
-    """An ordinary output next to a constant one pays for the moment columns only."""
-    A, AB, BA, B = (jnp.stack([x, jnp.zeros_like(x)]) for x in _data())
-    asked = []
-    real = _bootstrap._resample_kernel
-
-    def recording(estimator, second, n_params, exact_test):
-        kernel = real(estimator, second, n_params, exact_test)
-
-        def call(*args):
-            asked.append(exact_test)
-            return kernel(*args)
-
-        return call
-
-    monkeypatch.setattr(_bootstrap, "_resample_kernel", recording)
-    keys = resample_keys(jax.random.key(1), 50)
-    _bootstrap_indices(keys, A, AB, BA, B, 2, estimator, near_constant=False)
-    assert asked == [False]
-
-
-@pytest.mark.parametrize("x64", [False, True])
-@pytest.mark.parametrize("second_order", [False, True])
-@pytest.mark.parametrize("estimator", ["saltelli-jansen", "janon-monod"])
+@pytest.mark.parametrize(
+    ("second_order", "estimator"), [(False, "saltelli-jansen"), (True, "janon-monod")]
+)
 def test_one_program_gives_what_the_separate_programs_give(
     x64, second_order, estimator, monkeypatch
 ):

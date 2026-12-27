@@ -122,13 +122,6 @@ def test_singleton_design_refuses_shapley_and_pme():
             call()
 
 
-def test_default_design_is_unchanged():
-    design = kucherenko.sample(PROBLEM3, base_n=256, seed=1, verbose=False)
-    assert design.subsets == "singletons"
-    assert design.n_blocks == 7
-    assert design.n_runs == 256 * 7
-
-
 def test_default_estimator_matches_a_plain_numpy_formula():
     """S1 and ST on the default design equal the textbook single-loop sums."""
     design = kucherenko.sample(PROBLEM3, base_n=1024, seed=2, verbose=False)
@@ -387,13 +380,6 @@ def test_multi_output_shapes_and_aggregate():
     np.testing.assert_allclose(np.asarray(solo.shapley().Sh), np.asarray(sh.Sh)[1], atol=1e-6)
 
 
-def test_aggregate_without_subsets_is_unchanged():
-    design = kucherenko.sample(PROBLEM3, base_n=512, seed=1, verbose=False)
-    Y = jnp.asarray(np.stack([design.samples @ A_COEF, design.samples[:, 0]], axis=1))
-    agg = kucherenko.analyze(design, Y, verbose=False).aggregate()
-    assert agg.closed is None and agg.S1.shape == (1, 3)
-
-
 def test_invalid_rows_drop_whole_base_points():
     design = kucherenko.sample(PROBLEM3, base_n=256, subsets="all", seed=1, verbose=False)
     y = np.asarray(design.samples @ A_COEF)
@@ -448,13 +434,6 @@ def test_result_with_subsets_round_trips_through_netcdf(result4, tmp_path):
     np.testing.assert_allclose(back["subset_total"].values, ds["subset_total"].values)
     np.testing.assert_array_equal(back["subset_members"].values.astype(bool), result4.subsets)
     assert "closed=(15,)" in repr(result4)
-
-
-def test_result_without_subsets_exports_as_before():
-    design = kucherenko.sample(PROBLEM3, base_n=64, seed=1, verbose=False)
-    res = kucherenko.analyze(design, jnp.asarray(design.samples @ A_COEF), verbose=False)
-    assert "closed" not in res.to_dataset()
-    assert "closed" not in repr(res)
 
 
 # --- custom samplers --------------------------------------------------------

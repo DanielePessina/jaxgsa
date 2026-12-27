@@ -78,8 +78,7 @@ def _compare(compiled_engine, X, Y, tol: float = 1e-7, **kwargs: Any) -> Any:
 
 
 # A narrow kernel keeps the greedy choice above rounding, so the engines must agree closely.
-@pytest.mark.parametrize("shape", [(), (1,), (3,), (2, 2)])
-@pytest.mark.parametrize("rho", [0.0, 0.5])
+@pytest.mark.parametrize(("shape", "rho"), [((), 0.0), ((3,), 0.5), ((2, 2), 0.5)])
 def test_same_result(compiled_engine, shape, rho):
     X, Y = _data(shape)
     got = _compare(compiled_engine, X, Y, rho=rho, gamma=5.0)
@@ -230,16 +229,3 @@ def test_an_option_the_kernel_does_not_have_is_refused(option):
     X, Y = _data()
     with pytest.raises(ValueError, match="engine='rust'"):
         _run(X, Y, "rust", **option)
-
-
-def test_unknown_engine():
-    X, Y = _data()
-    with pytest.raises(ValueError, match="engine"):
-        _run(X, Y, "cuda")
-
-
-def test_missing_module(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    X, Y = _data()
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, "rust")

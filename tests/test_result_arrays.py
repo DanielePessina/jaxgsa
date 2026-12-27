@@ -34,23 +34,22 @@ def add(name, result):
         if isinstance(value, (np.ndarray, jax.Array)):
             found[f"{name}.{field}"] = value
 
-for n in (0, 4):
-    boot = quiet | ({"n_bootstrap": n, "key": 0, "keep_replicates": True} if n else {})
-    s = jaxgsa.sobol.sample(problem, n_samples=256, seed=0, **quiet)
-    add(f"sobol {n}", jaxgsa.sobol.analyze(s, place(model(s.samples)), **boot))
-    s = jaxgsa.morris.sample(problem, 20, seed=0, **quiet)
-    add(f"morris {n}", jaxgsa.morris.analyze(s, place(model(s.samples)), **boot))
-    s = jaxgsa.kucherenko.sample(problem, 256, seed=0, **quiet)
-    add(f"kucherenko {n}", jaxgsa.kucherenko.analyze(s, place(model(s.samples)), **boot))
-    data = problem, place(X), place(model(X))
-    for method in ("rank", "pawn", "borgonovo", "optimal_transport", "pce", "hdmr", "shapley"):
-        result = getattr(jaxgsa, method).analyze(*data, **boot)
-        add(f"{method} {n}", result)
-        if method in ("pce", "hdmr"):
-            add(f"{method} {n} shapley()", result.shapley())
-    add(f"shapley hdmr {n}", jaxgsa.shapley.analyze(*data, backend="hdmr", **boot))
-    slopes = place(np.random.default_rng(1).random((150, 2, 3)))
-    add(f"dgsm {n}", jaxgsa.dgsm.analyze(*data, dfdx=slopes, **boot))
+boot = quiet | {"n_bootstrap": 4, "key": 0, "keep_replicates": True}
+s = jaxgsa.sobol.sample(problem, n_samples=256, seed=0, **quiet)
+add("sobol", jaxgsa.sobol.analyze(s, place(model(s.samples)), **boot))
+s = jaxgsa.morris.sample(problem, 20, seed=0, **quiet)
+add("morris", jaxgsa.morris.analyze(s, place(model(s.samples)), **boot))
+s = jaxgsa.kucherenko.sample(problem, 256, seed=0, **quiet)
+add("kucherenko", jaxgsa.kucherenko.analyze(s, place(model(s.samples)), **boot))
+data = problem, place(X), place(model(X))
+for method in ("rank", "pawn", "borgonovo", "optimal_transport", "pce", "hdmr", "shapley"):
+    result = getattr(jaxgsa, method).analyze(*data, **boot)
+    add(method, result)
+    if method in ("pce", "hdmr"):
+        add(f"{method} shapley()", result.shapley())
+add("shapley hdmr", jaxgsa.shapley.analyze(*data, backend="hdmr", **boot))
+slopes = place(np.random.default_rng(1).random((150, 2, 3)))
+add("dgsm", jaxgsa.dgsm.analyze(*data, dfdx=slopes, **boot))
 s = jaxgsa.efast.sample(problem, 129, seed=0, **quiet)
 add("efast", jaxgsa.efast.analyze(s, place(model(s.samples)), **quiet))
 add("hsic", jaxgsa.hsic.analyze(*data, n_perms=5, key=0, **quiet))
@@ -71,8 +70,7 @@ if committed:
 """
 
 
-@pytest.mark.parametrize("x64", ["0", "1"])
-@pytest.mark.parametrize("committed", ["0", "1"])
+@pytest.mark.parametrize(("x64", "committed"), [("0", "1"), ("1", "0")])
 def test_every_array_field_is_a_jax_array_on_the_device_of_the_data(x64, committed):
     """It needs a process of its own, because the number of devices is fixed at the start."""
     code = (

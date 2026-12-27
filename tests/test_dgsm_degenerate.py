@@ -33,7 +33,6 @@ D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
 # Poincare constant of U(0, 1).
 C_UNIT = 1.0 / np.pi**2
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 
 # (offset, spread) for Y = offset + spread * x1, true ST_1 = 1. At N = 256
 # these leave 2 to 17 distinct values. The float32 rows are the ticket's.
@@ -64,7 +63,6 @@ def _X(x64: bool) -> np.ndarray:
     return np.random.default_rng(0).uniform(0.0, 1.0, (256, D)).astype(_dtype(x64))
 
 
-@X64
 @pytest.mark.parametrize("case", range(3))
 def test_given_path_variance_of_a_nearly_constant_output_is_exact(x64, case):
     offset, spread = NEAR[x64][case]
@@ -88,7 +86,6 @@ def test_given_path_variance_of_a_nearly_constant_output_is_exact(x64, case):
         np.testing.assert_allclose(float(upper[0]), C_UNIT * float(nu[0]) / exact, rtol=rtol)
 
 
-@X64
 @pytest.mark.parametrize("case", range(3))
 def test_fn_path_point_is_inside_its_bootstrap_interval(x64, case):
     offset, spread = NEAR[x64][case]
@@ -113,7 +110,6 @@ def test_fn_path_point_is_inside_its_bootstrap_interval(x64, case):
         assert upper >= 1.0 - 0.02
 
 
-@X64
 def test_a_variance_that_flushes_to_zero_is_nan_only_with_the_warning(x64):
     """As in test_rank_degenerate: four neighbouring float values, ordered by x1.
 
@@ -148,7 +144,6 @@ def test_a_variance_that_flushes_to_zero_is_nan_only_with_the_warning(x64):
     np.testing.assert_array_equal(np.isnan(np.asarray(out.upper_bound)), np.isnan(upper))
 
 
-@X64
 @pytest.mark.parametrize("path", ["fn", "given"])
 def test_ordinary_data_matches_the_plain_variance(x64, path):
     n = 512
@@ -197,7 +192,6 @@ def test_ordinary_data_matches_the_plain_variance(x64, path):
     np.testing.assert_allclose(np.asarray(std.upper_bound), upper, rtol=rtol, atol=atol)
 
 
-@X64
 @pytest.mark.parametrize(
     ("values", "n"),
     [((0.0, 1.0), 40), ((0.0, 1.0), 1000), ((0.1, 0.3), 100), ((20.0, 21.0), 100)],

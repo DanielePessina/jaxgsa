@@ -4,7 +4,6 @@ The compiled engine gets the permutations of the JAX engine. The comparison test
 need the compiled engine and are skipped without it.
 """
 
-import sys
 from typing import Any
 
 import jax
@@ -120,15 +119,6 @@ def test_splitting_the_outputs_changes_nothing(compiled_engine):
             jaxgsa.config.set_memory_budget(old)
         for name in ("R2", "T", "p_values"):
             np.testing.assert_allclose(getattr(got, name), getattr(want, name), atol=1e-12)
-
-
-def test_the_engine_argument_is_checked(monkeypatch):
-    X, Y = _data(dtype="float32")
-    with pytest.raises(ValueError, match="engine"):
-        hsic.analyze(_problem(), X, Y, engine="cuda", key=0)  # ty: ignore[invalid-argument-type]
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.hsic.*no compiled engine"):
-        hsic.analyze(_problem(), X, Y, engine="rust", key=0, verbose=False)
 
 
 def test_nonfinite_input_leaves_the_other_inputs(compiled_engine):

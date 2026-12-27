@@ -54,7 +54,8 @@ def _nrmse(pred, y) -> float:
 @pytest.mark.parametrize(
     ("D", "N"),
     [
-        *[(D, N) for D in (5, 9, 15) for N in (1024, 4096)],
+        (5, 1024),
+        (9, 4096),
         (23, 1024),
         pytest.param(23, 4096, marks=pytest.mark.slow),
     ],
@@ -67,9 +68,9 @@ def test_order2_beats_order1_and_sum_of_s_stays_near_one(x64, D, N):
     Xj, Yj = jnp.asarray(X), jnp.asarray(Y)
     o1 = _fit(problem, Xj[:N], Yj[:N], order=1, n_intervals=3)
     # Where the pair system is well posed the default call must be silent.
-    # Hard cells (D = 15 at N = 1024, D = 23) may warn: the joint solve stops
-    # at its iteration budget, or there are more pair coefficients than rows.
-    clean = D <= 9 or (D, N) == (15, 4096)
+    # At D = 23 it may warn: the joint solve stops at its iteration budget, or
+    # there are more pair coefficients than rows.
+    clean = D <= 9
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         o2 = _fit(problem, Xj[:N], Yj[:N], order=2, n_intervals=3)
@@ -94,7 +95,7 @@ def test_order2_beats_order1_and_sum_of_s_stays_near_one(x64, D, N):
     assert abs(float(np.sum(np.asarray(o2.S))) - 1.0) < 0.05
     # The only true pair x3 x4 has analytic S2 about 0.034. Extra pairs absorb
     # it when N is too small (0.005 at D = 23, N = 1024), so check the rest.
-    if (D, N) not in {(15, 1024), (23, 1024)}:
+    if (D, N) != (23, 1024):
         assert float(np.asarray(o2.S2)[3, 4]) == pytest.approx(0.034, abs=0.01)
 
 

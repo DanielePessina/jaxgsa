@@ -28,6 +28,13 @@ on:
       - "tests/test_engine_draws.py"
       - "tests/test_engine_threads.py"
       - "tests/test_*_engine.py"
+      - "tests/test_byte_order.py"
+      - "tests/test_core_fixes.py"
+      - "tests/test_hdmr_degenerate.py"
+      - "tests/test_interface_cleanup.py"
+      - "tests/test_shifted_draws.py"
+      - "tests/test_sobol_exact_nan.py"
+      - "tests/test_y_validation.py"
       - "tests/test_result_schema.py"
       - "tests/data/result_dataset_schema.json"
       - "pyproject.toml"
@@ -52,6 +59,13 @@ on:
       - "tests/test_engine_draws.py"
       - "tests/test_engine_threads.py"
       - "tests/test_*_engine.py"
+      - "tests/test_byte_order.py"
+      - "tests/test_core_fixes.py"
+      - "tests/test_hdmr_degenerate.py"
+      - "tests/test_interface_cleanup.py"
+      - "tests/test_shifted_draws.py"
+      - "tests/test_sobol_exact_nan.py"
+      - "tests/test_y_validation.py"
       - "tests/test_result_schema.py"
       - "tests/data/result_dataset_schema.json"
       - "pyproject.toml"
@@ -141,7 +155,11 @@ jobs:
       - name: Test the kernels
         run: uv run --no-sync pytest -q -n auto -c engines/rust/pytest.ini engines/rust/tests
       - name: Test the engine keyword of jaxgsa
-        run: uv run --no-sync pytest -q -n auto tests/test_engine_draws.py tests/test_*_engine.py
+        run: >-
+          uv run --no-sync pytest -q -n auto tests/test_engine_draws.py tests/test_*_engine.py
+          tests/test_byte_order.py tests/test_core_fixes.py tests/test_hdmr_degenerate.py
+          tests/test_interface_cleanup.py tests/test_shifted_draws.py tests/test_sobol_exact_nan.py
+          tests/test_y_validation.py
 
   # The source distribution, the pure wheel that uv builds from it, and a check of all six files.
   # The artifact `dist` holds exactly what a release uploads.

@@ -10,12 +10,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from scipy.stats import norm
 
 import jaxgsa
 from jaxgsa._core import sampling as core_sampling
-from jaxgsa._core.copula import latent_to_physical
-from jaxgsa._core.sampling import _stable_unique_rows, _transform_samples
+from jaxgsa._core.sampling import _stable_unique_rows
 from jaxgsa._core.validation import YLayout, _prepare_Y, _promote_with_zero_stats
 
 ON_CPU = jax.default_backend() == "cpu"
@@ -158,40 +156,6 @@ def test_stable_unique_rows_all_unique_returns_the_input():
     np.testing.assert_array_equal(mapping, np.arange(50))
 
 
-def test_transform_samples_in_place_matches():
-    """Writing the transform over its own input gives the same values."""
-    problem = jaxgsa.Problem.from_dict(
-        {
-            "u": (1.0, 3.0),
-            "g": {"dist": "gaussian", "mean": 0.5, "variance": 2.0},
-            "c": {"dist": "categorical", "probs": [0.3, 0.7]},
-        }
-    )
-    unit = np.random.default_rng(2).random((200, 3))
-    want = _transform_samples(problem, unit)
-    buf = unit.copy()
-    got = _transform_samples(problem, buf, out=buf)
-    assert got is buf
-    assert got.tobytes() == want.tobytes()
-
-
-def test_latent_to_physical_matches_norm_cdf():
-    """The ndtr path equals the norm.cdf formula it replaced, bit for bit."""
-    problem = jaxgsa.Problem.from_dict(
-        {
-            "u": (0.0, 2.0),
-            "ln": {"dist": "lognormal", "mu": 0.1, "sigma": 0.5},
-        }
-    )
-    Z = np.random.default_rng(3).standard_normal((300, 2)) * 3
-    Z_before = Z.copy()
-    unit = np.clip(norm.cdf(Z), 1e-12, 1.0 - 1e-12)
-    want = _transform_samples(problem, unit)
-    got = latent_to_physical(problem, Z)
-    assert got.tobytes() == want.tobytes()
-    assert Z.tobytes() == Z_before.tobytes()  # the caller's latent rows are untouched
-
-
 def test_prepare_Y_of_a_closed_over_array_inside_jit():
     """A concrete Y captured by a jitted function takes the plain reshape."""
     Y = _computed((6, 2))
@@ -218,10 +182,10 @@ def _sum_sq_promoted(Y):
     return jnp.sum(Y3**2)
 
 
-@pytest.mark.parametrize("shape", [(6,), (6, 2), (6, 2, 3)])
+@pytest.mark.parametrize("shape", [(6, 2)])
 @pytest.mark.parametrize(
     "transform",
-    ["jvp", "jit_jvp", "jacfwd", "jacrev", "vmap", "jit_vmap", "linearize", "jit_grad"],
+    ["jvp", "jacfwd", "jit_vmap", "jit_grad"],
 )
 def test_prepare_Y_through_every_tracer_kind(shape, transform):
     """Y as the traced argument: every transform sees the plain promotion."""

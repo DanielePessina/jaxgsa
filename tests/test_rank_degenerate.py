@@ -37,7 +37,6 @@ from jaxgsa.sampling import monte_carlo
 
 D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 
 # (offset, spread) for Y = offset + spread * x1. The model ignores x2 and x3.
 # At N = 256 these leave 2 to 19 distinct values. The float32 rows are the
@@ -87,7 +86,6 @@ def _near_data(x64: bool, offset: float, spread: float) -> tuple[np.ndarray, np.
 # --- 05b: nearly constant outputs -------------------------------------------
 
 
-@X64
 @pytest.mark.parametrize("case", range(4))
 def test_nearly_constant_output_matches_exact_arithmetic(x64, case):
     X, y = _near_data(x64, *NEAR[x64][case])
@@ -103,7 +101,6 @@ def test_nearly_constant_output_matches_exact_arithmetic(x64, case):
         np.testing.assert_allclose(got, exact, rtol=rtol, atol=atol)
 
 
-@X64
 def test_nearly_constant_columns_across_slice_chunks(x64):
     """Each column of a multi-output Y is centred on its own, in any chunk width."""
     cases = NEAR[x64]
@@ -118,7 +115,6 @@ def test_nearly_constant_columns_across_slice_chunks(x64):
             np.testing.assert_allclose(got, exact, rtol=rtol, atol=atol)
 
 
-@X64
 def test_ordinary_data_matches_a_float64_reference(x64):
     n = 1024
     X = np.asarray(monte_carlo(ishigami.PROBLEM, n_samples=n, seed=3), np.float64)
@@ -164,7 +160,6 @@ def _flush_window_output(x64: bool) -> tuple[np.ndarray, np.ndarray]:
     return X, np.asarray(values, dt)[level]
 
 
-@X64
 @pytest.mark.parametrize("policy", ["raise", "skip"])
 def test_a_variance_that_flushes_to_zero_is_nan_only_with_the_warning(x64, policy):
     """The NaN of a flushed variance comes with the zero-variance warning.
@@ -210,7 +205,6 @@ def _flag_data(x64: bool) -> tuple[np.ndarray, np.ndarray]:
     return X.astype(dt), flag.astype(dt)
 
 
-@X64
 @pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
 def test_a_constant_subsample_makes_only_its_own_draws_nan(x64, ci_method):
     X, y = _flag_data(x64)
@@ -237,7 +231,6 @@ def test_a_constant_subsample_makes_only_its_own_draws_nan(x64, ci_method):
     assert np.all(np.isfinite(np.asarray(res.S1_conf)))
 
 
-@X64
 def test_a_constant_output_still_gives_a_nan_interval(x64):
     dt = _dtype(x64)
     X = np.random.default_rng(2).uniform(0.0, 1.0, (40, D)).astype(dt)
@@ -281,7 +274,6 @@ def _written_out_interval(
     return point, plain, np.stack([np.minimum(a[0], b[0]), np.maximum(a[1], b[1])])
 
 
-@X64
 @pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
 def test_ordinary_data_interval_matches_the_written_out_estimator(x64, ci_method):
     n, n_boot = 500, 40

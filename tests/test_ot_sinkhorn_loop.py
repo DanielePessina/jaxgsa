@@ -320,7 +320,6 @@ def _outlier_problem(n, p, seed, size, epsilon):
     )
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 def test_a_step_that_lowers_the_dual_is_refused_next_to_an_outlier(x64):
     """T4: such a step can halve the residual, and the solve never came back from it."""
     with jax.enable_x64(x64):

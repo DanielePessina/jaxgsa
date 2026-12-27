@@ -39,7 +39,6 @@ def _fields(name, Y, **kwargs):
     return result, [np.asarray(getattr(result, field)) for field in fields]
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 @pytest.mark.parametrize("name", METHODS)
 def test_integer_and_boolean_outputs(name, x64):
     """T4: the same indices as the same values stored as floats."""
@@ -54,7 +53,6 @@ def test_integer_and_boolean_outputs(name, x64):
                 np.testing.assert_allclose(a, b, atol=1e-5)
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 @pytest.mark.parametrize("standardize", [False, True])
 def test_morris_of_integer_outputs(standardize, x64):
     """T4: the step must stay a fraction."""
@@ -70,7 +68,6 @@ def test_morris_of_integer_outputs(standardize, x64):
         assert float(jnp.min(got.mu_star)) > 0.0
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 @pytest.mark.parametrize("name", ["rank", "ot"])
 def test_very_large_outputs(name, x64):
     """T4: the squares overflow, and the indices do not depend on the scale."""
@@ -159,27 +156,22 @@ LARGE = {
 }
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 @pytest.mark.parametrize("name", LARGE)
 def test_very_large_outputs_in_every_unit(name, x64):
     """T4: an index does not change, and a field with the unit of Y is scaled with it."""
     run, fields = LARGE[name]
     with jax.enable_x64(x64):
         dtype = jnp.result_type(float)
-        # The square of the first factor fits the dtype, but a sum of squares does
-        # not. The square of the second factor does not fit.
-        factors = (2.0**510, 2.0**600) if x64 else (2.0**61, 2.0**80)
-        expected = run(1.0, dtype)
-        for factor in factors:
-            got = run(factor, dtype)
-            for field, power in fields:
-                want = np.asarray(getattr(expected, field))
-                for _ in range(power):
-                    with np.errstate(over="ignore"):
-                        want = want * want.dtype.type(factor)
-                np.testing.assert_allclose(
-                    getattr(got, field), want, rtol=1e-3, atol=1e-5, err_msg=field
-                )
+        factor = 2.0**600 if x64 else 2.0**80  # its square does not fit the dtype
+        expected, got = run(1.0, dtype), run(factor, dtype)
+        for field, power in fields:
+            want = np.asarray(getattr(expected, field))
+            for _ in range(power):
+                with np.errstate(over="ignore"):
+                    want = want * want.dtype.type(factor)
+            np.testing.assert_allclose(
+                getattr(got, field), want, rtol=1e-3, atol=1e-5, err_msg=field
+            )
 
 
 def test_surrogates_of_very_large_outputs_predict_and_aggregate():
@@ -247,7 +239,6 @@ def test_shrink_large_leaves_ordinary_and_small_slices():
     np.testing.assert_allclose(grad[1, 2], out[1, 2] / Y[1, 2], rtol=1e-6)
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["x64-off", "x64-on"])
 def test_vkoga_of_integer_inputs_and_outputs(x64):
     """T4: the same result as the same values stored as floats."""
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 50.0) for i in range(3)})

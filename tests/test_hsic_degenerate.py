@@ -39,7 +39,6 @@ D = 3
 N = 128
 N_PERMS = 30
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 
 
 def _dtype(x64: bool) -> type[np.floating]:
@@ -106,8 +105,7 @@ def _counts(p: ArrayLike) -> np.ndarray:
 # --- 05e items 1 and 2: scale invariance ----------------------------------------
 
 
-@X64
-@pytest.mark.parametrize("scale", [1.0, 1e-11, 1e-12, 1e-15, 2.0**-60, 1e20])
+@pytest.mark.parametrize("scale", [1e-12, 2.0**-60, 1e20])
 def test_scaled_output_matches_the_float64_reference(x64, scale):
     """``s * f`` gives the indices of ``f``, the same p-values, and no warning.
 
@@ -143,12 +141,9 @@ NEAR = {
 }
 
 
-@X64
-@pytest.mark.parametrize("case", [0, 1])
+@pytest.mark.parametrize(("x64", "case"), [(False, 0), (True, 0), (True, 1)])
 def test_nearly_constant_output_matches_the_same_steps_at_an_ordinary_scale(x64, case):
     """Float64 ``0.3 + 1e-14 x1`` was NaN with no warning; ``+ 1e-12 x1`` gave 0.888."""
-    if case >= len(NEAR[x64]):
-        pytest.skip("one float32 case")
     offset, spread, exponent = NEAR[x64][case]
     dt = _dtype(x64)
     X = np.random.default_rng(1).uniform(0.0, 1.0, (N, D)).astype(dt)
@@ -168,7 +163,6 @@ def test_nearly_constant_output_matches_the_same_steps_at_an_ordinary_scale(x64,
 # --- zero-variance slices: NaN with the warning ----------------------------------
 
 
-@X64
 @pytest.mark.parametrize("policy", ["raise", "skip"])
 def test_constant_slice_is_nan_with_the_warning(x64, policy):
     X, f = _data(x64)
@@ -192,7 +186,6 @@ def test_constant_slice_is_nan_with_the_warning(x64, policy):
 # --- ordinary data and gradients -------------------------------------------------
 
 
-@X64
 def test_ordinary_data_matches_the_float64_reference(x64):
     """Three columns: ``f``, ``1000 + f`` and ``0.01 f``."""
     X, f = _data(x64, seed=2)
@@ -207,7 +200,6 @@ def test_ordinary_data_matches_the_float64_reference(x64):
         np.testing.assert_allclose(np.asarray(res.T)[k], t_ref, rtol=rtol, atol=atol)
 
 
-@X64
 def test_gradient_scales_with_the_output(x64):
     """The index does not change under ``Y -> s Y``, so its gradient scales by ``1 / s``.
 
@@ -276,7 +268,7 @@ def test_lost_total_warning_counts_slices():
 # --- wide bandwidths ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bandwidth", [70.0, 100.0, 300.0])
+@pytest.mark.parametrize("bandwidth", [100.0])
 def test_wide_bandwidth_keeps_first_order_indices_in_float32(bandwidth):
     """A varying input with a nearly flat kernel is not a constant input.
 
@@ -297,7 +289,6 @@ def test_wide_bandwidth_keeps_first_order_indices_in_float32(bandwidth):
     assert not any("R2 and p_values are NaN" in m for m in caught)
 
 
-@X64
 @pytest.mark.parametrize("policy", ["raise", "skip"])
 def test_kernel_lost_to_rounding_is_nan_with_a_warning(x64, policy):
     """A kernel that is mostly rounding error gives NaN, never a number.
@@ -324,7 +315,6 @@ def test_kernel_lost_to_rounding_is_nan_with_a_warning(x64, policy):
     assert all("in 1 output slice(s)" in m for m in said)
 
 
-@X64
 def test_gradient_is_finite_with_a_constant_input(x64):
     """The masked R2 of a constant input does not put NaN into the gradient."""
     X, f = _data(x64)

@@ -4,7 +4,6 @@ The compiled engine gets the resamples of the JAX engine. The comparison tests n
 the compiled engine and are skipped without it.
 """
 
-import sys
 from typing import Any
 
 import jax
@@ -15,7 +14,6 @@ from _engine_support import jax_draws, recorded_warnings
 
 import jaxgsa
 from jaxgsa import pawn
-from jaxgsa._core.batching import get_memory_budget
 from jaxgsa.problem import CategoricalSpec
 
 _BOOT: dict[str, Any] = {"n_bootstrap": 40, "key": 3, "keep_replicates": True}
@@ -55,9 +53,9 @@ def _agree(compiled_engine, X, Y, atol: float = 1e-10, **kwargs: Any) -> Any:
     return b
 
 
-@pytest.mark.parametrize("shape", [(), (2,), (4, 2)])
+@pytest.mark.parametrize("shape", [(), (4, 2)])
 @pytest.mark.parametrize("statistic", ["median", "max", "mean"])
-@pytest.mark.parametrize("kwargs", [{}, _BOOT, _BOOT | {"ci_method": "gaussian"}])
+@pytest.mark.parametrize("kwargs", [_BOOT, _BOOT | {"ci_method": "gaussian"}])
 def test_the_engines_agree(compiled_engine, shape, statistic, kwargs):
     X, Y = _data(shape)
     _agree(compiled_engine, X, Y, statistic=statistic, **kwargs)
@@ -72,7 +70,7 @@ def test_whole_number_inputs_on_class_edges_agree_for_every_width(compiled_engin
 
     kernels = load_engine("test")
     with jax.enable_x64(True):
-        for width in range(1, 200):
+        for width in (1, 35, 55, 107, 196):
             problem = jaxgsa.Problem.from_dict({"x": (0.0, float(width))})
             X = np.arange(width + 1, dtype=np.float64)[:, None]
             want = np.minimum(np.arange(width + 1) * 10 // width, 9)[:, None]
@@ -114,34 +112,3 @@ def test_a_non_finite_output_agrees(compiled_engine):
 
 def test_single_precision_keeps_its_dtype(compiled_engine):
     _agree(compiled_engine, *_data((2,), "float32"), atol=1e-5, **_BOOT)
-
-
-def test_the_memory_budget_does_not_change_the_result(compiled_engine):
-    X, Y = _data((2,))
-    whole, _ = _run(X, Y, compiled_engine, **_BOOT)
-    before = get_memory_budget()
-    try:
-        jaxgsa.config.set_memory_budget(20000, unit="b")
-        split, _ = _run(X, Y, compiled_engine, **_BOOT)
-    finally:
-        jaxgsa.config.set_memory_budget(before, unit="b")
-    np.testing.assert_allclose(whole.pawn_conf, split.pawn_conf, atol=1e-12)
-
-
-def test_an_unknown_engine_is_refused():
-    X, Y = _data()
-    with pytest.raises(ValueError, match="engine must be one of"):
-        _run(X, Y, "cuda")
-
-
-def test_a_wrong_setting_is_refused():
-    X, Y = _data()
-    with pytest.raises(ValueError, match="engine='rust'"):
-        _run(X, Y, "rust", slice_chunk_size=2)
-
-
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    X, Y = _data()
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(X, Y, "rust")

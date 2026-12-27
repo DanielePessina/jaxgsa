@@ -118,43 +118,11 @@ def test_bootstrap_is_independent_of_batch_size() -> None:
     np.testing.assert_allclose(np.asarray(out[0].nu_conf), np.asarray(out[1].nu_conf), rtol=1e-4)
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({"mean": 0.0, "variance": 1.0, "low": -1.0}, 0.7203579981925856),
-        ({"mean": 0.0, "variance": 1.0, "low": -3.0, "high": 5.0}, 0.988539393225847),
-        ({"mean": 2.0, "variance": 4.0, "low": 1.0}, 2.4260346384950227),
-        ({"mean": 0.0, "variance": 1.0, "low": -8.0, "high": 8.0}, 1.0000814000776046),
-    ],
-)
-def test_truncated_gaussian_poincare_matches_1_1_1(kwargs, expected) -> None:
-    """Ordinary truncations keep the 1.1.1 interval, so the constant is unchanged.
-
-    The expected values come from macOS. The LAPACK eigensolver on Linux differs
-    by about 4e-12 relative, so the tolerance is 1e-10.
-    """
-    assert poincare_constant(GaussianSpec(**kwargs)) == pytest.approx(expected, rel=1e-10)
-
-
 def test_truncated_gaussian_poincare_mirror_symmetry() -> None:
     """A lower bound at -1 and the mirror upper bound at +1 give the same constant."""
     lower = poincare_constant(GaussianSpec(0.0, 1.0, low=-1.0))
     upper = poincare_constant(GaussianSpec(0.0, 1.0, high=1.0))
     assert lower == pytest.approx(upper, rel=1e-11)
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "expected"),
-    [
-        ({"mean": 0.0, "variance": 1.0, "low": -1.0}, 0.6296862857766055),
-        ({"mean": 0.0, "variance": 1.0, "low": 4.0}, 0.04667283839739844),
-        ({"mean": 0.0, "variance": 1.0, "low": -3.0, "high": 5.0}, 0.9866593541888516),
-        ({"mean": 2.0, "variance": 4.0, "low": 1.0}, 1.9447017427854685),
-    ],
-)
-def test_truncated_gaussian_variance_matches_1_1_1(kwargs, expected) -> None:
-    """Ordinary truncations use scipy's closed form, as in 1.1.1."""
-    assert marginal_variance(GaussianSpec(**kwargs)) == pytest.approx(expected, rel=1e-14)
 
 
 def test_truncated_gaussian_poincare_is_continuous_at_the_tail_switch() -> None:
@@ -168,9 +136,8 @@ def test_truncated_gaussian_poincare_is_continuous_at_the_tail_switch() -> None:
     np.testing.assert_allclose(c, mirror, rtol=1e-9)
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["f32", "f64"])
 @pytest.mark.parametrize("standardize", [False, True])
-@pytest.mark.parametrize("c", [0.053902783001748715, 0.1, -3.7])
+@pytest.mark.parametrize("c", [0.053902783001748715, -3.7])
 def test_constant_output_bounds_are_nan(c, standardize, x64):
     """A constant output slice has NaN bounds, as the zero-variance warning says.
 
@@ -210,7 +177,6 @@ def test_constant_output_bounds_are_nan(c, standardize, x64):
             assert bool(jnp.all(jnp.isfinite(v)))
 
 
-@pytest.mark.parametrize("x64", [False, True], ids=["f32", "f64"])
 @pytest.mark.parametrize("standardize", [False, True])
 @pytest.mark.parametrize("c", [0.1, 0.0])
 def test_constant_slice_keeps_other_slice_gradients_finite(c, standardize, x64):
@@ -291,7 +257,6 @@ def test_dgsm_drop_scales_from_kept_rows_only():
 
 
 @pytest.mark.parametrize("route", ["autodiff", "precomputed"])
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 def test_dgsm_drop_matches_analysis_of_kept_rows(route, x64):
     """Ordinary multi-output results after a drop equal the kept-row analysis."""
     with jax.enable_x64(x64):

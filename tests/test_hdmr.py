@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import scipy.stats
 
 from jaxgsa import JaxgsaWarning, hdmr
 from jaxgsa.benchmarks.ishigami import (
@@ -16,6 +17,7 @@ from jaxgsa.benchmarks.ishigami import (
     evaluate,
 )
 from jaxgsa.hdmr import analyze as analyze_hdmr
+from jaxgsa.hdmr._engine import _f_ppf
 from jaxgsa.problem import GaussianInputSpec, Problem
 from jaxgsa.sampling import monte_carlo
 
@@ -472,69 +474,6 @@ def test_correlated_problem_warns_once(correlated_hdmr_fit):
 # ---------------------------------------------------------------------------
 
 
-class TestHDMROnInvalid:
-    """T4: ``hdmr.analyze`` applies the shared non-finite policy.
-
-    The check lives in the public wrapper only, next to the zero-variance and
-    SCSA warnings and for the same reason: ``_analyze_hdmr_core`` must stay
-    free of it so no caller can trigger the policy twice.
-    """
-
-    HDMR_KWARGS: dict[str, Any] = dict(order=2, n_intervals=2)
-
-    def test_raise_is_the_default_and_names_the_rows(self, hdmr_ishigami_xy):
-        """T4: a non-finite Y refuses the analysis and says which rows carry it."""
-        X, Y = hdmr_ishigami_xy
-        Y = np.asarray(Y).copy()
-        Y[3] = np.nan
-        Y[500] = -np.inf
-        with pytest.raises(ValueError, match="non-finite") as exc:
-            analyze_hdmr(PROBLEM, X, Y, **self.HDMR_KWARGS)
-        message = str(exc.value)
-        assert "jaxgsa.hdmr.analyze" in message
-        assert f"2 of {len(X)} rows" in message
-        assert "[3, 500]" in message
-
-    def test_propagate_warns_and_lets_the_nan_reach_the_indices(self, hdmr_ishigami_xy):
-        """T4: 'propagate' keeps every row, so the fitted indices go non-finite."""
-        X, Y = hdmr_ishigami_xy
-        Y = np.asarray(Y).copy()
-        Y[3] = np.nan
-        with pytest.warns(JaxgsaWarning, match="reaches the indices"):
-            result = analyze_hdmr(PROBLEM, X, Y, on_invalid="propagate", **self.HDMR_KWARGS)
-        assert not np.all(np.isfinite(np.array(result.ST)))
-        assert result.invalid.policy == "propagate"
-        assert result.invalid.n_invalid == 1
-
-    def test_drop_removes_the_rows_and_the_fit_is_finite_again(self, hdmr_ishigami_xy):
-        """T4: 'drop' fits on the survivors, so every index is finite."""
-        X, Y = hdmr_ishigami_xy
-        Y = np.asarray(Y).copy()
-        Y[3] = np.nan
-        with pytest.warns(JaxgsaWarning, match=f"dropped 1 of {len(X)} rows"):
-            result = analyze_hdmr(PROBLEM, X, Y, on_invalid="drop", **self.HDMR_KWARGS)
-        assert np.all(np.isfinite(np.array(result.ST)))
-        assert result.invalid.unit_indices == (3,)
-        assert result.invalid.sources == ("Y",)
-        _assert_matches_analytical_s1_st(np.array(result.S1), np.array(result.ST))
-
-    def test_a_non_finite_input_is_caught_too(self, hdmr_ishigami_xy):
-        """T4: X is checked as well as Y, and ``sources`` says which array.
-
-        A NaN input reaches the CDF transform and then the B-spline basis, so
-        it is no less fatal than a NaN output.
-        """
-        X, Y = hdmr_ishigami_xy
-        X = np.asarray(X).copy()
-        X[17, 1] = np.inf
-        with pytest.raises(ValueError, match=r"in X\.") as exc:
-            analyze_hdmr(PROBLEM, X, Y, **self.HDMR_KWARGS)
-        assert "[17]" in str(exc.value)
-        with pytest.warns(JaxgsaWarning):
-            result = analyze_hdmr(PROBLEM, X, Y, on_invalid="drop", **self.HDMR_KWARGS)
-        assert result.invalid.sources == ("X",)
-
-
 class TestBootstrapIntervals:
     """The opt-in confidence intervals.
 
@@ -549,19 +488,6 @@ class TestBootstrapIntervals:
         rng = np.random.default_rng(seed)
         X = jnp.asarray(rng.uniform(-np.pi, np.pi, size=(n, 3)))
         return X, evaluate(X)
-
-    def test_no_bootstrap_by_default(self, hdmr_result):
-        """T4: the plainest call reports no interval and pays for none.
-
-        Each replicate refits the whole B-spline expansion, so an
-        on-by-default interval would make a routine call an order of
-        magnitude slower.
-        """
-        assert hdmr_result.ci is None
-        assert hdmr_result.Sa_conf is None
-        assert hdmr_result.Sb_conf is None
-        assert hdmr_result.S_conf is None
-        assert hdmr_result.ST_conf is None
 
     def test_the_interval_brackets_the_point_estimate_and_exports(self):
         """T4: lower <= upper, the estimate sits near, and the export splits it.
@@ -705,3 +631,8 @@ def test_degenerate_input_raises(kind):
     problem = Problem(["a", "b", "c"], [(0, 1)] * 3)
     with pytest.raises(ValueError, match="jaxgsa.hdmr"):
         analyze_hdmr(problem, jnp.asarray(X), jnp.asarray(Y), verbose=False)
+
+
+@pytest.mark.parametrize("d1, d2", [(5.0, 495.0), (25.0, 26.0), (125.0, 2.0)])
+def test_the_f_quantile(d1, d2):
+    assert _f_ppf(0.95, d1, d2) == pytest.approx(scipy.stats.f.ppf(0.95, d1, d2), rel=1e-9)

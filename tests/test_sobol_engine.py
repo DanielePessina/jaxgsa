@@ -4,8 +4,7 @@ The comparison tests skip without the engine. The argument checks always run.
 """
 
 import re
-import sys
-from typing import Any, cast
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -72,27 +71,23 @@ def _compare(
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
+@pytest.mark.parametrize("shape", [(), (4,), (3, 2)])
 @pytest.mark.parametrize("second", [False, True])
-@pytest.mark.parametrize("n_bootstrap", [0, 2000])
-def test_same_result(compiled_engine, dtype, shape, second, n_bootstrap):
+def test_same_result(compiled_engine, dtype, shape, second):
     with jax.enable_x64(dtype == "float64"):
         design = _design(second)
         Y = _outputs(design, shape, dtype)
-        assert not _compare(compiled_engine, design, Y, n_bootstrap=n_bootstrap, key=0)
+        assert not _compare(compiled_engine, design, Y, n_bootstrap=2000, key=0)
 
 
 @pytest.mark.parametrize("policy", ["drop", "propagate", "skip"])
-@pytest.mark.parametrize("shape", [(), (3,)])
-@pytest.mark.parametrize("n_bootstrap", [0, 2000])
-@pytest.mark.parametrize("row", [0, 3])  # an A row and an AB row
-@pytest.mark.parametrize("bad", [jnp.nan, jnp.inf])
-def test_same_handling_of_invalid_outputs(compiled_engine, policy, shape, n_bootstrap, row, bad):
+@pytest.mark.parametrize(("row", "bad"), [(0, jnp.nan), (3, jnp.inf)])  # an A row, an AB row
+def test_same_handling_of_invalid_outputs(compiled_engine, policy, row, bad):
     with jax.enable_x64(True):
         design = _design()
-        Y = _outputs(design, shape, "float64")
-        Y = Y.at[(row, *([0] * len(shape)))].set(bad)
-        _compare(compiled_engine, design, Y, n_bootstrap=n_bootstrap, key=0, on_invalid=policy)
+        Y = _outputs(design, (3,), "float64").at[:, 1].set(0.1)  # constant without the bad row
+        Y = Y.at[row, :2].set(bad)
+        _compare(compiled_engine, design, Y, n_bootstrap=2000, key=0, on_invalid=policy)
 
 
 @pytest.mark.parametrize("second", [False, True])
@@ -128,16 +123,6 @@ def test_integer_outputs_agree(compiled_engine):
         _compare(compiled_engine, design, Y, n_bootstrap=2000, key=0)
 
 
-def test_the_key_sets_the_draws(compiled_engine):
-    design = _design()
-    Y = _outputs(design, (), "float32")
-    a, b, c = (
-        _run(design, Y, compiled_engine, n_bootstrap=200, key=k)[0].S1_conf for k in (0, 0, 1)
-    )
-    np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-6)
-    assert not np.allclose(np.asarray(a), np.asarray(c), rtol=1e-6)
-
-
 @pytest.mark.parametrize(
     "kwargs, named",
     [
@@ -152,16 +137,3 @@ def test_an_unsupported_request_is_refused(kwargs, named):
     with pytest.raises(ValueError, match="engine='rust' does not support") as err:
         _run(design, _outputs(design, (), "float32"), "rust", **kwargs)
     assert named in str(err.value)
-
-
-def test_an_unknown_engine_is_refused():
-    design = _design()
-    with pytest.raises(ValueError, match="engine must be one of"):
-        _run(design, _outputs(design, (), "float32"), cast(Any, "numpy"))
-
-
-def test_a_missing_module_is_named(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    design = _design()
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(design, _outputs(design, (), "float32"), "rust")

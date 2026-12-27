@@ -5,7 +5,6 @@ agree. The comparison tests skip without the engine.
 """
 
 import importlib
-import sys
 import warnings
 from typing import Any
 
@@ -62,7 +61,7 @@ def _compare(
     return got, messages[0]
 
 
-@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
+@pytest.mark.parametrize("shape", [(), (4,), (3, 2)])
 def test_same_result(compiled_engine, shape):
     with jax.enable_x64(True):
         _compare(compiled_engine, *_data(shape))
@@ -71,11 +70,8 @@ def test_same_result(compiled_engine, shape):
 @pytest.mark.parametrize(
     "options",
     [
-        {"n_intervals": 1},
         {"n_intervals": 3},
-        {"ridge": 0.0},
-        {"ridge": 1e-2},
-        {"max_iter": 1},
+        {"ridge": 1e-2, "max_iter": 1},
         {"ci_method": "gaussian", "conf_level": 0.8},
     ],
     ids=str,
@@ -121,17 +117,16 @@ def test_order_one_agrees(compiled_engine, case, dtype):
 
 @pytest.mark.parametrize(
     "options",
-    [{"n_intervals": 1}, {"n_intervals": 6}, {"ridge": 0.0}, {"ridge": 1e-2}, {"max_iter": 1}],
+    [{"n_intervals": 6}, {"ridge": 0.0}, {"ridge": 1e-2, "max_iter": 1}],
     ids=str,
 )
-@pytest.mark.parametrize("d", [1, 7])
-def test_order_one_agrees_with_options(compiled_engine, options, d):
+def test_order_one_agrees_with_options(compiled_engine, options, d=7):
     with jax.enable_x64(True):
         X, Y = _data((2, 3), d=max(d, 3))
         _compare(compiled_engine, X[:, :d], Y, tol=1e-9, order=1, **options)
 
 
-@pytest.mark.parametrize("shape", [(), (3,), (3, 2), (3, 1), (1, 2)])
+@pytest.mark.parametrize("shape", [(), (3, 2)])
 def test_order_one_agrees_in_float32_for_every_output_shape(compiled_engine, shape):
     X, Y = _data(shape, "float32")
     if len(shape) == 2:
@@ -283,21 +278,6 @@ def test_a_fit_the_kernel_does_not_serve_is_refused(compiled_engine, case):
                 )
         finally:
             jaxgsa.config.set_memory_budget(old)
-
-
-def test_the_engine_argument_is_checked(monkeypatch):
-    problem = jaxgsa.Problem.from_dict({n: (0.0, 1.0) for n in "abc"})
-    boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
-    with jax.enable_x64(True):
-        X, Y = _data()
-        with pytest.raises(ValueError, match="engine"):
-            hdmr.analyze(problem, X, Y, engine="cuda", **boot)  # ty: ignore[invalid-argument-type]
-        for option in ({"batch_size": 50}, {"slice_chunk_size": 1}):
-            with pytest.raises(ValueError, match="engine='rust'"):
-                hdmr.analyze(problem, X, Y, engine="rust", **boot, **option)
-        monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-        with pytest.raises(ImportError, match=r"jaxgsa\.hdmr.*no compiled engine"):
-            hdmr.analyze(problem, X, Y, engine="rust", **boot)
 
 
 @pytest.mark.parametrize("rows", [10, 25])

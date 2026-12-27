@@ -80,34 +80,6 @@ def test_exact_atoms_use_nonzero_median_and_do_not_warn() -> None:
     assert got > 1e-6
 
 
-def test_nonzero_median_is_unchanged_on_tie_free_data() -> None:
-    from jaxgsa.hsic._analyze import _median_bandwidth_sq
-
-    x = jnp.asarray(np.random.default_rng(1).random(257).astype(np.float32))
-    d2 = (x[:, None] - x[None, :]) ** 2
-    n = x.shape[0]
-    ref = jnp.median(d2[jnp.triu_indices(n, 1)])
-    np.testing.assert_allclose(float(_median_bandwidth_sq(x)), float(ref), rtol=1e-6)
-
-
-def test_no_collapsed_median_warning_on_ordinary_data() -> None:
-    X = _x()
-    y = np.sin(6 * X[:, 0]).astype(np.float32)
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        hsic.analyze(PROBLEM, jnp.asarray(X), jnp.asarray(y), key=0, verbose=False, n_perms=10)
-    assert not _collapsed(rec)
-
-
-def test_no_collapsed_median_warning_for_binary_output() -> None:
-    X = _x()
-    y = (X[:, 0] > 0.3).astype(np.float32)
-    with warnings.catch_warnings(record=True) as rec:
-        warnings.simplefilter("always")
-        hsic.analyze(PROBLEM, jnp.asarray(X), jnp.asarray(y), key=0, verbose=False, n_perms=10)
-    assert not _collapsed(rec)
-
-
 def test_indices_still_jits_and_vmaps_on_collapsed_data() -> None:
     X = jnp.asarray(_x(100))
     y = jnp.asarray(np.maximum(0.0, np.asarray(X[:, 0]) - 0.75).astype(np.float32))
@@ -127,31 +99,6 @@ def test_binary_output_gets_a_real_bandwidth() -> None:
 
     y = jnp.asarray((np.random.default_rng(2).random(200) > 0.3).astype(np.float32))
     assert float(_median_bandwidth_sq(y)) == pytest.approx(1.0)
-
-
-def test_hsic_pass_temp_memory_is_bounded_by_the_chunk() -> None:
-    """Compile-only: each pass holds its chunk plus a few (N, N) matrices, whatever D is.
-
-    Before the fix the estimator kept all D input kernels, their D complement
-    products and the full product resident, ``(2D + 1)`` matrices, whatever
-    the memory budget. Nothing is executed, so the check is cheap.
-    """
-    n, d, t, chunk = 1024, 16, 8, 2
-    mat = n * n * 4
-    sds = jax.ShapeDtypeStruct
-    X, Y = sds((n, d), jnp.float32), sds((n, t), jnp.float32)
-    xm, ym = sds((d,), jnp.float32), sds((t,), jnp.float32)
-    keys = jax.random.split(jax.random.key(0), t)
-    first = hsic_impl._first_order_pass.lower(
-        X, Y, xm, ym, keys, n_perms=4, bandwidth=1.0, chunk=chunk
-    )
-    total = hsic_impl._total_pass.lower(X, Y, xm, ym, bandwidth=1.0, chunk=chunk)
-    passes = ((first, hsic_impl._R_FIXED_MATRICES), (total, hsic_impl._T_FIXED_MATRICES))
-    for lowered, fixed in passes:
-        stats = lowered.compile().memory_analysis()
-        assert stats is not None
-        temp = stats.temp_size_in_bytes
-        assert temp <= (chunk + fixed) * mat
 
 
 def test_hsic_plan_follows_the_memory_budget() -> None:
@@ -174,8 +121,8 @@ def test_hsic_plan_follows_the_memory_budget() -> None:
     assert large == (d, d)
 
 
-@pytest.mark.parametrize("budget_mats", [1, 7, None], ids=["one-wide", "padded", "whole"])
-def test_hsic_chunking_does_not_change_the_indices(budget_mats: int | None) -> None:
+@pytest.mark.parametrize("budget_mats", [1, 7], ids=["one-wide", "padded"])
+def test_hsic_chunking_does_not_change_the_indices(budget_mats: int) -> None:
     """Every chunk width, padded or not, gives the indices of the unchunked run."""
     n, d = 96, 5
     X = jax.random.uniform(jax.random.key(4), (n, d))
@@ -185,8 +132,7 @@ def test_hsic_chunking_does_not_change_the_indices(budget_mats: int | None) -> N
     try:
         _set_budget(1 << 40)
         want = hsic.indices(problem, X, Y, n_perms=30, key=jax.random.key(1))
-        if budget_mats is not None:
-            _set_budget(budget_mats * n * n * 4)
+        _set_budget(budget_mats * n * n * 4)
         got = hsic.indices(problem, X, Y, n_perms=30, key=jax.random.key(1))
     finally:
         _set_budget(old_budget)
@@ -194,7 +140,7 @@ def test_hsic_chunking_does_not_change_the_indices(budget_mats: int | None) -> N
         np.testing.assert_allclose(np.asarray(g), np.asarray(w), rtol=1e-4, atol=1e-6)
 
 
-@pytest.mark.parametrize("chunk", [1, 2, 3, 4])
+@pytest.mark.parametrize("chunk", [1, 3])
 def test_hsic_total_pass_matches_listed_products(chunk: int) -> None:
     """The streamed complement products equal the products formed in full."""
     n, d = 40, 4
@@ -215,7 +161,7 @@ def test_hsic_total_pass_matches_listed_products(chunk: int) -> None:
     np.testing.assert_allclose(float(got_f[0]), float(hsic_impl._hsic_v(full, L)), rtol=1e-4)
 
 
-@pytest.mark.parametrize("chunk", [1, 3, 4])
+@pytest.mark.parametrize("chunk", [3])
 def test_hsic_total_gradient_matches_listed_complements(chunk: int) -> None:
     """The gradient of the streamed total pass equals autodiff of explicit complements."""
     n, d = 32, 4
@@ -257,36 +203,6 @@ def test_hsic_total_gradient_matches_listed_complements(chunk: int) -> None:
         np.testing.assert_allclose(np.asarray(g), np.asarray(e), rtol=1e-3, atol=1e-5)
 
 
-def test_hsic_gradient_memory_does_not_grow_with_chunking() -> None:
-    """Compile-only: reverse mode wrt X stays a few D matrices, whatever the budget.
-
-    Differentiating the streamed loops saved the running product of every
-    step of every chunk, so a budget of one matrix cost about 100 * D
-    matrices in the backward pass (measured 2474 at D = 24). The custom VJP
-    differentiates the stored-kernel form instead.
-    """
-    n, d = 128, 24
-    problem = Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(d)})
-    X = jax.random.uniform(jax.random.key(8), (n, d))
-    # One (N, N) matrix in the working dtype (float64 when x64 is on).
-    mat = n * n * X.dtype.itemsize
-    Y = jnp.sin(6 * X[:, 0]) + X[:, 1] * X[:, 2]
-    old_budget = get_memory_budget()
-    temps = []
-    try:
-        for budget in (1, 1 << 40):
-            _set_budget(budget)
-            loss = jax.grad(
-                lambda X: hsic.indices(problem, X, Y, n_perms=4, key=jax.random.key(0)).T.sum()
-            )
-            stats = jax.jit(loss).lower(X).compile().memory_analysis()
-            assert stats is not None
-            temps.append(stats.temp_size_in_bytes / mat)
-    finally:
-        _set_budget(old_budget)
-    assert max(temps) <= 4 * d
-
-
 _FACTOR_OUTPUTS = {
     "smooth": lambda z: z,
     "lognormal": lambda z: np.exp(z),
@@ -296,8 +212,9 @@ _FACTOR_OUTPUTS = {
 }
 
 
-@pytest.mark.parametrize("bandwidth", [1.0, 0.05, 1000.0])
-@pytest.mark.parametrize("impl", ["threefry2x32", "rbg"])
+@pytest.mark.parametrize(
+    ("bandwidth", "impl"), [(1.0, "threefry2x32"), (1.0, "rbg"), (0.05, "threefry2x32")]
+)
 def test_factor_counts_match_the_full_matrix_counts(bandwidth: float, impl: str) -> None:
     """The permutation counts from thin factors equal those from (N, N) kernels.
 

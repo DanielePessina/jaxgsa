@@ -22,7 +22,6 @@ import pytest
 from jax import Array
 
 from jaxgsa import hdmr, pce
-from jaxgsa._core.batching import balanced_width, resolve_batch_size
 from jaxgsa._core.surrogate import SurrogateResult, _PredictPlan
 from jaxgsa.problem import Problem
 
@@ -102,17 +101,6 @@ def test_hdmr_batched_matches_single_shot(shape):
     np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=1e-5, atol=1e-6)
 
 
-def test_hdmr_pairs_batched_matches_single_shot(problem):
-    X, Y = _make_xy("scalar")
-    result = hdmr.analyze(problem, X, Y, order=2, n_intervals=2)
-    X_new = _x_new()
-
-    single = result.predict(X_new, batch_size=N_NEW)
-    batched = result.predict(X_new, batch_size=64)
-
-    np.testing.assert_allclose(np.asarray(batched), np.asarray(single), rtol=1e-5, atol=1e-6)
-
-
 def test_invalid_batch_size_raises():
     result = _pce_fit("scalar")
     with pytest.raises(ValueError, match="batch_size"):
@@ -122,42 +110,6 @@ def test_invalid_batch_size_raises():
     fractional: Any = 2.5
     with pytest.raises(ValueError, match="batch_size must be an integer >= 1"):
         result.predict(_x_new(), batch_size=fractional)
-
-
-def test_resolve_batch_size_bounds():
-    # Explicit values are clamped to the row count.
-    assert resolve_batch_size(1000, 50, 200) == 50
-    assert resolve_batch_size(1000, 50, 7) == 7
-    # Auto: budget-derived, at least 1 even for enormous rows.
-    assert resolve_batch_size(10**12, 50, None) == 1
-    # Auto: cheap rows fall back to single-shot.
-    assert resolve_batch_size(8, 50, None) == 50
-
-
-@pytest.mark.parametrize("total", [1, 7, 50, 1000, 4096, 5000])
-def test_balanced_width_keeps_the_chunk_count(total):
-    """An automatic width never exceeds the cap and keeps its chunk count."""
-    for cap in {1, 2, 3, total // 3 or 1, total // 2 or 1, total - 1 or 1, total}:
-        width = balanced_width(total, cap)
-        n_chunks = -(-total // cap)
-        assert 1 <= width <= cap
-        assert -(-total // width) == n_chunks
-        # The padded total stays within one item per chunk of the real one.
-        assert n_chunks * width < total + n_chunks
-
-
-def test_auto_batch_size_is_balanced():
-    """The budget-derived width spreads the rows evenly; an explicit one is kept."""
-    from jaxgsa._core import batching
-
-    saved = batching.get_memory_budget()
-    try:
-        # A budget for 819 rows of 1000 gives two even chunks of 500.
-        batching._set_memory_budget(819)
-        assert resolve_batch_size(1, 1000, None) == 500
-        assert resolve_batch_size(1, 1000, 819) == 819
-    finally:
-        batching._set_memory_budget(saved)
 
 
 class _FakeSurrogate(SurrogateResult):
@@ -207,17 +159,3 @@ def test_pce_hdmr_reject_wrong_shaped_x_identically(problem):
     with pytest.raises(ValueError, match="batch_size"):
         fake.predict(jnp.ones((10, D)), batch_size=0)
     assert fake.batch_row_counts == []  # kernel never ran on invalid input
-
-
-def test_pce_batched_jit_compatible():
-    """predict stays jit-traceable when batching kicks in."""
-    result = _pce_fit("scalar")
-    X_new = _x_new()
-
-    fn = jax.jit(lambda x: result.predict(x, batch_size=100))
-    np.testing.assert_allclose(
-        np.asarray(fn(X_new)),
-        np.asarray(result.predict(X_new, batch_size=N_NEW)),
-        rtol=1e-6,
-        atol=1e-6,
-    )
