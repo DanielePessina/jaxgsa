@@ -28,6 +28,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
     "morris-scaled": ("morris", {"standardize_outputs": True}, ("mu", "mu_star", "sigma")),
     "efast": ("efast", {}, ()),
     "borgonovo": ("borgonovo", {}, ("delta", "S1")),
+    "dgsm": ("dgsm", {}, ("nu", "mu", "upper_bound", "lower_bound")),
     "pawn": ("pawn", {}, ("pawn",)),
     "rank": ("rank", {}, ("S1",)),
     "pce": ("pce", {}, ("S1", "ST")),
@@ -43,6 +44,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], tuple[str, ...]]] = {
 
 # The settings of the JAX engine that a compiled engine refuses, where they are not one.
 SETTINGS = {
+    "dgsm": ("batch_size",),
     "hdmr": ("batch_size", "slice_chunk_size"),
     "hsic": (),
     "morris": ("slice_chunk_size", "resample_chunk_size"),
@@ -68,9 +70,18 @@ def _data(method: str, n: int = 256) -> tuple[tuple[Any, ...], np.ndarray]:
     return first, Y + 0.1 * rng.normal(size=Y.shape)
 
 
+def _slopes(X: np.ndarray) -> np.ndarray:
+    """Return the derivatives of the outputs of ``_data``, without its noise."""
+    one = np.ones(len(X))
+    first = [3 * np.cos(3 * X[:, 0]), X[:, 2], X[:, 1]]
+    return np.stack([np.stack(first, axis=1), np.stack([-2 * X[:, 0], 0 * one, one], axis=1)], 1)
+
+
 def _analyze(name: str, engine: str, count: int = 0, Y: Any = None, **kwargs: Any):
     method, options, _ = METHODS[name]
     first, outputs = _data(method)
+    if method == "dgsm":
+        options = options | {"dfdx": _slopes(first[1])}
     size = {"n_perms": count or 20} if method == "hsic" else {"n_bootstrap": count}
     kwargs = {"key": 3, "verbose": False} | options | size | kwargs
     if method == "efast":
@@ -130,7 +141,7 @@ def test_nothing_is_compiled_for_a_jax_key_or_irregular_outputs(compiled_engine,
     assert _count_compiles(run) == 0
 
 
-@pytest.mark.parametrize("name", ["morris", "sobol", "pawn", "pce"])
+@pytest.mark.parametrize("name", ["morris", "sobol", "pawn", "pce", "dgsm"])
 def test_nothing_is_compiled_when_rows_are_dropped(compiled_engine, name):
     _, Y = _data(METHODS[name][0])
     Y[5, 0] = np.nan
@@ -196,7 +207,7 @@ def test_a_key_sets_the_draws(compiled_engine, name):
         assert not np.allclose(getattr(other, field), want, rtol=1e-6, atol=1e-7)
 
 
-@pytest.mark.parametrize("name", ["morris", "borgonovo", "pawn", "rank", "ot", "hsic"])
+@pytest.mark.parametrize("name", ["morris", "borgonovo", "dgsm", "pawn", "rank", "ot", "hsic"])
 def test_the_memory_budget_does_not_change_the_draws(compiled_engine, name):
     with jax.enable_x64(True):
         want = _analyze(name, compiled_engine, count=8)

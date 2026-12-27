@@ -19,6 +19,7 @@ mod cpu;
 #[cfg(any(target_arch = "wasm32", test))]
 mod dense;
 mod design;
+mod dgsm;
 mod efast;
 mod hdmr;
 mod hsic;
@@ -1034,3 +1035,47 @@ pub unsafe extern "C" fn gsa_hdmr_fit(
         )
     })
 }
+
+macro_rules! dgsm_export {
+    ($name:ident, $t:ty) => {
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn $name(
+            y: *const $t,
+            y_len: usize,
+            jac: *const $t,
+            jac_len: usize,
+            rows: *const i32,
+            rows_len: usize,
+            poincare: *const $t,
+            poincare_len: usize,
+            spread: *const $t,
+            spread_len: usize,
+            n: u64,
+            standardize: u32,
+            out: *mut $t,
+            out_len: usize,
+            about: *mut $t,
+            about_len: usize,
+        ) -> i32 {
+            guard(|| unsafe {
+                dgsm::dgsm(
+                    as_slice(y, y_len),
+                    as_slice(jac, jac_len),
+                    as_slice(rows, rows_len),
+                    as_slice(poincare, poincare_len),
+                    as_slice(spread, spread_len),
+                    n as usize,
+                    standardize != 0,
+                    as_slice_mut(out, out_len),
+                    as_slice_mut(about, about_len),
+                )
+            })
+        }
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+dgsm_export!(gsa_dgsm, f64);
+#[cfg(not(target_arch = "wasm32"))]
+dgsm_export!(gsa32_dgsm, f32);

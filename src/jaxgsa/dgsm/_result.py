@@ -82,6 +82,7 @@ class DGSMResult(SchemaResult):
             denominator of the two bounds rather than a sensitivity measure,
             and its uncertainty is already inside their intervals. See
             :class:`jaxgsa._core.result.CIInfo`.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     nu: Array
@@ -96,6 +97,7 @@ class DGSMResult(SchemaResult):
     upper_bound_conf: Array | None = None
     lower_bound_conf: Array | None = None
     ci: CIInfo | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="nu",
@@ -106,4 +108,5 @@ class DGSMResult(SchemaResult):
             FieldSpec("lower_bound", interval=True),
             FieldSpec("variance", "slice"),
         ),
+        meta=("engine",),
     )

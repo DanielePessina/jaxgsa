@@ -61,6 +61,7 @@ def _replicate_rows_of(key: jax.Array, count: int, n: int) -> jax.Array:
 # How each JAX engine draws its resamples, and how it splits its key.
 _METHODS: dict[str, dict[str, Any]] = {
     "borgonovo": {"rows": draw_row_matrix},
+    "dgsm": {"rows": draw_row_matrix},
     "hdmr": {"rows": _replicate_rows_of},
     "hsic": {"split": _fold},
     "morris": {"rows": draw_row_matrix},

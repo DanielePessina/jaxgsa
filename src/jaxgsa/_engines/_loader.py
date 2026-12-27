@@ -65,6 +65,7 @@ _BOTH = {
     "pce": "FFFIBuuuuufF",
     "pce_fit": "FFBuuuuufFFFF",
     "scan": "FuBF",
+    "dgsm": "FFIFFuwFF",
     "intervals": "FufwF",
 }
 _DOUBLE = {

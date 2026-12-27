@@ -829,3 +829,38 @@ class Kernels:
         if out.size:
             self._call("efast", Y, Y.shape[0] // d, d, omega, harmonics, low, least, out)
         return out[..., 0], out[..., 1], out[..., 2] != 0
+
+    def dgsm(self, Y, dfdx, poincare, variances, *, rows=None, standardize=False):
+        """Return the derivative-based measures and the bounds on the total Sobol index.
+
+        Args:
+            Y: Outputs, ``(N, S)``.
+            dfdx: Their derivatives, ``(N, S, D)``, of the type of ``Y``.
+            poincare: Poincare constant of each input, ``(D,)``.
+            variances: Variance of each input, ``(D,)``.
+            rows: Rows of each resample, ``(R, N)``, or None for the sample itself, with ``R = 1``.
+            standardize: Return the measures of the outputs over their standard deviation.
+
+        Returns:
+            ``(measures, variance, flat)``: four arrays ``(R, S, D)``, which are the mean squared
+            derivative, the mean derivative, the upper bound and the lower bound, then per output
+            of the sample, ``(S,)``, its variance and whether it is constant or has a variance
+            below the smallest normal number of the type. The bounds of such an output are NaN.
+        """
+        Y = _columns(Y)
+        n, s = Y.shape
+        dfdx, C, V = (np.ascontiguousarray(a, Y.dtype) for a in (dfdx, poincare, variances))
+        rows = np.empty((0, n), np.int32) if rows is None else np.ascontiguousarray(rows, np.int32)
+        if dfdx.shape != (n, s, len(C)) or rows.shape[1:] != (n,):
+            raise ValueError(
+                f"shapes do not fit: Y {Y.shape}, dfdx {dfdx.shape}, rows {rows.shape}"
+            )
+        _check_range(rows, 0, n)
+        out = np.empty((s, len(C), 4, max(len(rows), 1)), Y.dtype)
+        about = np.empty((s, 2), Y.dtype)
+        self._call("dgsm", Y, dfdx, rows, C, V, n, int(standardize), out, about)
+        return (
+            tuple(np.moveaxis(out, 3, 0)[..., k] for k in range(4)),
+            about[:, 0],
+            about[:, 1] != 0,
+        )
