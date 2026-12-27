@@ -78,7 +78,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -98,11 +97,6 @@ from jaxgsa.hsic._bands import hsic_sums
 from jaxgsa.hsic._compiled import hsic_values
 from jaxgsa.hsic._result import HSICResult
 from jaxgsa.problem import Problem
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = ("n_perms", "key", "bandwidth", "on_invalid", "engine")
 
 _MIN_SAMPLES = 4
 
@@ -1996,16 +1990,7 @@ def analyze(
     """
     key = resolve_key(key, "hsic", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.hsic import _SPEC

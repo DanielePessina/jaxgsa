@@ -62,7 +62,6 @@ from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_poli
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -103,21 +102,6 @@ from jaxgsa.sobol._estimators import (
 )
 from jaxgsa.sobol._result import SobolResult
 from jaxgsa.sobol._sampling import SobolSamples, _saltelli_step
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "estimator",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-)
 
 # ---------------------------------------------------------------------------
 # Cached JIT kernels
@@ -1556,16 +1540,7 @@ def analyze(
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
     key = resolve_key(key, "sobol", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.sobol import _SPEC

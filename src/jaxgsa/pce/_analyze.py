@@ -46,7 +46,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -84,23 +83,6 @@ from jaxgsa.problem import (
     GaussianSpec,
     Problem,
     UniformSpec,
-)
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "order",
-    "ridge",
-    "fit_ratio",
-    "batch_size",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "on_invalid",
-    "keep_replicates",
 )
 
 # Fewest rows the fit can still run on after ``on_invalid="drop"`` removed
@@ -1705,16 +1687,7 @@ def analyze(
     """
     key = resolve_key(key, "pce", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.pce import _SPEC, _compiled

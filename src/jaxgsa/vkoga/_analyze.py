@@ -56,7 +56,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -79,28 +78,6 @@ from jaxgsa.vkoga._engine import (
 )
 from jaxgsa.vkoga._indices import estimate_correlated_indices, queue_rows
 from jaxgsa.vkoga._result import VKOGAResult
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "gamma",
-    "ridge",
-    "max_centers",
-    "greedy_update",
-    "n_folds",
-    "n_outer",
-    "n_inner",
-    "n_variance",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "batch_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
 # output mean it freezes as closure constants (see
@@ -348,16 +325,7 @@ def analyze(
     """
     key = resolve_key(key, "vkoga", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.vkoga import _SPEC

@@ -83,7 +83,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -119,27 +118,6 @@ from jaxgsa.optimal_transport._solver import (
     _sinkhorn_w2,
 )
 from jaxgsa.problem import Problem, _categorical_dims
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "mode",
-    "n_classes",
-    "standardize_outputs",
-    "epsilon",
-    "max_iter",
-    "tol",
-    "dummy",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Live copies of the per-column conditional-quantile tensor to budget for.
 # The dominant intermediate of the "univariate" mode is that tensor, of size
@@ -1702,16 +1680,7 @@ def analyze(
     """
     key = resolve_key(key, "optimal_transport", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.optimal_transport import _SPEC

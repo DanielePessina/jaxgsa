@@ -93,7 +93,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -107,22 +106,6 @@ from jaxgsa.pawn import _compiled, _resample
 from jaxgsa.pawn._edges import class_edges
 from jaxgsa.pawn._result import PAWNResult
 from jaxgsa.problem import Problem, _categorical_dims
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "n_classes",
-    "statistic",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Fewest samples that still define both an unconditional and a conditional
 # ECDF, so that a KS distance is a distance and not an artefact.
@@ -1232,16 +1215,7 @@ def analyze(
     """
     key = resolve_key(key, "pawn", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.pawn import _SPEC

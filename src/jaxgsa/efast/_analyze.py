@@ -53,7 +53,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -70,11 +69,6 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.efast import _compiled
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.efast._sampling import EFASTSamples, _frequency_plan
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = ("slice_chunk_size", "on_invalid", "engine")
 
 # Live length-N arrays the per-slice kernel holds at once: the padded curve
 # batch, the complex spectrum (two reals per element), its magnitude, and the
@@ -591,16 +585,7 @@ def analyze(
     """
     require_design(samples, EFASTSamples, "jaxgsa.efast.analyze", "jaxgsa.efast.sample")
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.efast import _SPEC

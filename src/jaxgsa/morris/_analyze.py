@@ -44,7 +44,6 @@ from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -61,22 +60,6 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.morris import _compiled
 from jaxgsa.morris._result import MorrisResult
 from jaxgsa.morris._sampling import MorrisSamples
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "standardize_outputs",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "resample_chunk_size",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Why a Morris draw is NaN, for the shared dropped-draw warning. A constant
 # output gives effects of 0, not NaN, so a non-finite output is the cause.
@@ -1000,16 +983,7 @@ def analyze(
     require_design(samples, MorrisSamples, "jaxgsa.morris.analyze", "jaxgsa.morris.sample")
     key = resolve_key(key, "morris", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.morris import _SPEC

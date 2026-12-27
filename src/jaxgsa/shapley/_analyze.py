@@ -44,7 +44,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -64,23 +63,6 @@ from jaxgsa.shapley._engine import (
     shapley_from_variances,
 )
 from jaxgsa.shapley._result import ShapleyResult
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "backend",
-    "include_correlative",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "engine",
-    "batch_size",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-)
 
 if TYPE_CHECKING:
     from jaxgsa.hdmr import HDMRResult
@@ -807,19 +789,7 @@ def analyze(
     """
     key = resolve_key(key, "shapley", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            # The backend keyword arguments are re-expanded by the recursive
-            # call's own ``**backend_kwargs``, so they must be flattened here
-            # rather than forwarded as one nested ``backend_kwargs`` dict.
-            kwargs={**_fwd_kwargs(locals(), _IRREGULAR_KWARGS), **backend_kwargs},
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.shapley import _SPEC

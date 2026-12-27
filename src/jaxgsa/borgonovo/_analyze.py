@@ -89,7 +89,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -109,26 +108,6 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.borgonovo import _compiled, _host
 from jaxgsa.borgonovo._result import BorgonovoResult
 from jaxgsa.problem import Problem, _categorical_dims
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "n_classes",
-    "grid_size",
-    "bandwidth",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "bias_correct",
-    "key",
-    "slice_chunk_size",
-    "degenerate_tol",
-    "degenerate_bandwidth",
-    "on_invalid",
-    "keep_replicates",
-)
 
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _MAX_CLASSES = 48
@@ -1289,16 +1268,7 @@ def analyze(
     """
     key = resolve_key(key, "borgonovo", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.borgonovo import _SPEC
