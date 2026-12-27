@@ -6,6 +6,12 @@ description: Measured times of the jaxgsa methods with the JAX and Rust engines,
 import chart from './benchmarks.svg?raw'
 </script>
 
+<style>
+.bench-chart { overflow-x: auto; }
+.bench-chart svg { min-width: 640px; }
+.vp-doc td[style*="right"] { white-space: nowrap; }
+</style>
+
 # Benchmarks
 
 This page gives the time of one `analyze` call for the twelve methods that have
@@ -24,14 +30,15 @@ limits of the package.
   8 or 15 inputs takes less than 1.2 ms with both, and JAX is faster.
   `morris` and `pawn` with intervals take the same time in both engines at 4,096
   outputs.
-- Repeat calls with JAX are 2.3 to 45 times as fast as SALib on average, without
+- Repeat calls with JAX are 2.3 to 48 times as fast as SALib on average, without
   counting the projected PAWN time.
 - JAX is slower than SALib in some cases. The first call is slower on average
   for `morris`, `efast` and `hdmr`. For `hdmr` with `order=2` and 15 inputs,
   repeat calls are slower too: 8.5 s against 2.3 s with 20 resamples, and
-  605 ms against 282 ms without. Rust takes 598 ms and 72 ms there.
+  605 ms against 282 ms without. Rust takes 598 ms and 72 ms there. With 8 inputs,
+  one output and 20 resamples, JAX takes 669 ms and SALib 596 ms.
 
-<div v-html="chart" />
+<div class="bench-chart" v-html="chart" />
 
 The chart shows repeat calls with intervals. The tables below hold the numbers.
 
@@ -121,7 +128,7 @@ the case was not run, or that it passed the limit of 300 s or 3 GB.
 \* Projected from 6 calls to 101, as above.
 
 In these tables, a first call with JAX takes 0.1 s to 2.2 s longer, for the
-compilation. With Rust it takes at most a few milliseconds longer.
+compilation. With Rust it takes about as long as a repeat call.
 
 ### Without resamples {#outputs-without-resamples}
 
@@ -156,7 +163,7 @@ compilation. With Rust it takes at most a few milliseconds longer.
 | Precision | float64 |
 | Threads | 4 for each engine. SALib: 1 process, or 4 processes with one output each |
 | Isolation | A new process for each case. JAX starts without compiled code on disk |
-| Repeats | The faster of two rounds |
+| Repeats | The faster of two rounds. For 21 of the 450 timings only one round counts, because other programs disturbed the other |
 
 The time covers `analyze` only. Sampling, model runs and imports are outside it.
 Each call waits until all results are ready.
@@ -220,9 +227,9 @@ calls with intervals. The values are geometric means over the five example model
 | `optimal_transport`, univariate | 1.5 | 1.9 |
 | `optimal_transport`, multivariate <sup>2</sup> | more than 79 | more than 142 |
 
-<sup>1</sup> Four models. With 15 inputs and 200 resamples, 1.3.1 took more than
-200 s. Version 1.4.0 takes 10 s for the first call and 8.5 s for a repeat call with
-20 resamples.
+<sup>1</sup> Four models. With 15 inputs and 200 resamples, both versions took more
+than 200 s. With 20 resamples, version 1.4.0 takes 10 s for the first call and 8.5 s
+for a repeat call.
 
 <sup>2</sup> The three models with more than one output. 1.3.1 was stopped at 200 s,
 so the values are lower bounds.
@@ -246,6 +253,9 @@ The times are repeat calls. For `dgsm`, they include the derivatives of the mode
 
 - For an expensive model, the model runs can take most of the time of a study.
 - The times do not rank the methods. The methods measure different things.
+- The tables do not vary the number of rows or inputs one at a time. The time of
+  `hsic` and `vkoga` grows quickly with the rows, and that of `hdmr` with `order=2`
+  and of `vkoga` with the inputs.
 - A fast fit is not a good fit. Check the fit of PCE, HDMR, Shapley and VKOGA.
 - All runs used a CPU. There are no GPU or TPU timings.
 

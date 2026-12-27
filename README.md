@@ -26,9 +26,9 @@ simulator in another language, or data that you already have.
 - **Many outputs in one call.** Pass a time series or several outputs as one
   array. You need no loop over the outputs.
 - **A fast compiled engine.** With `engine="rust"`, twelve methods run as
-  compiled code on the CPU. On an Apple M1 Pro, Sobol analysis of 1,000 outputs
-  with 1,000 bootstrap resamples takes 0.34 s. The default engine takes 1.2 s
-  for the first call and 0.89 s for the next ones
+  compiled code on the CPU. On an Apple M1 Pro, Sobol analysis of 4,608 model
+  runs with 1,000 outputs and 1,000 bootstrap resamples takes 0.34 s. The
+  default engine takes 1.2 s for the first call and 0.89 s for the next ones
   ([benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks)).
 - **A studio in the browser.**
   [jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) analyses a
@@ -108,7 +108,8 @@ JAX stays the default. See the
 [jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) runs eight of
 the methods in the browser. You open a table of inputs and outputs, load an
 example, or generate a sampling design for your own model. The studio shows the
-indices with 95% intervals (eFAST has none) and exports them. Your data stay on your computer.
+indices with 95% intervals (eFAST has none) and exports them. Your data stay on
+your computer.
 
 ## Use with a coding agent
 
