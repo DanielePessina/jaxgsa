@@ -41,4 +41,18 @@ describe("efast port vs golden fixture", () => {
     expect(() => sampleEfast(ISHIGAMI.problem, 8, { M: 4 })).toThrow(/below the minimum/);
     expect(minNPerCurve(3, 4)).toBe(4 * 16 * 2 + 1);
   });
+
+  it("gives a complete design for two inputs", () => {
+    const { names, marginals } = ISHIGAMI.problem;
+    const { samples } = sampleEfast({ names: names.slice(0, 2), marginals: marginals.slice(0, 2) }, 257, { M: 4 });
+
+    expect(frequencyPlan(2, 257, 4).omegaCompl).toEqual([1]);
+    expect(samples.every(Number.isFinite)).toBe(true);
+  });
+
+  it("moves the start of each curve with the seed", () => {
+    const starts = [0, 1, 2, 3].map((seed) => sampleEfast(ISHIGAMI.problem, 129, { M: 4, seed }).samples[0]);
+
+    expect(Math.max(...starts) - Math.min(...starts)).toBeGreaterThan(0.1);
+  });
 });
