@@ -10,8 +10,8 @@ that namespace holds the sampling and analysis commands for the method.
 
 The model can be any code that takes and returns NumPy arrays. All designs and
 samples are NumPy arrays. Only derivatives, such as `dgsm` with `fn=`, need a model
-written in JAX. JAX is the default engine for the analysis, and twelve methods also have
-an experimental compiled engine. See "Engines" below.
+written in JAX. JAX is the default engine for the analysis, and every method also has an
+experimental compiled engine. See "Engines" below.
 
 ```python
 import jaxgsa
@@ -348,8 +348,8 @@ result = jaxgsa.sobol.analyze(samples, Y, engine="rust")   # default "jax"
 ```
 
 `engine="rust"` runs compiled CPU kernels. It is experimental, so the keyword can
-still change. Every method has it except `dgsm` and `kucherenko`. A call compiles
-nothing in JAX, so the first call is almost as fast as the next one.
+still change. Every method has it. A call compiles nothing in JAX (only `dgsm` with
+`fn=` uses JAX, to differentiate your model), so the first call is almost as fast as the next one.
 
 - The wheels for macOS 11 or later (Apple silicon), Linux (x86-64 and arm64, glibc
   2.27) and Windows (x86-64) contain the engine. Elsewhere `engine="rust"` raises an

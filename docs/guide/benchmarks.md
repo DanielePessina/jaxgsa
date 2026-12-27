@@ -15,11 +15,11 @@ import memory from './benchmarks-memory.svg?raw'
 
 # Benchmarks
 
-This page gives the time of one `analyze` call for the twelve methods that have
-two engines. It compares JAX, the default engine, with the experimental
-[Rust engine](/guide/engines) and with [SALib](https://salib.readthedocs.io/)
+This page gives the time of one `analyze` call for every method. It compares JAX,
+the default engine, with the experimental [Rust engine](/guide/engines) and with [SALib](https://salib.readthedocs.io/)
 where SALib has the method. The numbers apply to one computer. They are not
-limits of the package.
+limits of the package. `dgsm` and `kucherenko` have [a table of their
+own](#dgsm-and-kucherenko). The other sections cover the other twelve methods.
 
 ## Results
 
@@ -31,6 +31,9 @@ limits of the package.
   8 or 15 inputs takes less than 1.2 ms with both, and JAX is faster.
   `morris` and `pawn` with intervals take the same time in both engines at 4,096
   outputs.
+- `dgsm` and `kucherenko` are faster with Rust in all cases of
+  [their table](#dgsm-and-kucherenko): 1.2 to 12 times for repeat calls and 7 to 126
+  times for first calls.
 - Repeat calls with JAX are 2.3 to 48 times as fast as SALib on average, without
   counting the projected PAWN time.
 - JAX is slower than SALib in some cases. The first call is slower on average
@@ -276,14 +279,30 @@ medians of two rounds. Both versions ran with JAX 0.12.2 on Python 3.13.
 
 ## DGSM and Kucherenko
 
-These two methods have no second engine. We last measured them with a 1.3.1
-development version in float32, with 4,096 base rows, one output and no intervals.
-The times are repeat calls. For `dgsm`, they include the derivatives of the model.
+Each value is one `analyze` call with 8 inputs and 4,096 base rows. That is 4,096
+model runs for `dgsm`, and 69,632 for `kucherenko`. `dgsm` gets the derivatives as
+an array, so their calculation is not in the time.
 
-| Method | 8 inputs | 128 inputs |
-| --- | ---: | ---: |
-| `dgsm` | 1.4 ms | 3.6 ms |
-| `kucherenko` | 0.8 ms | 6.0 ms |
+| Method | Outputs | Resamples | JAX, first call | JAX, repeat | Rust, first call | Rust, repeat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dgsm` | 1 | 0 | 462 ms | 1.64 ms | 4.87 ms | 0.45 ms |
+| `dgsm` | 1 | 200 | 971 ms | 8.17 ms | 7.71 ms | 2.96 ms |
+| `dgsm` | 100 | 0 | 620 ms | 10.4 ms | 7.1 ms | 2.2 ms |
+| `dgsm` | 100 | 200 | 1.3 s | 36.6 ms | 24 ms | 19.2 ms |
+| `dgsm` | 1,000 | 0 | 656 ms | 98.3 ms | 35.9 ms | 18.4 ms |
+| `dgsm` | 1,000 | 200 | 1.42 s | 271 ms | 156 ms | 142 ms |
+| `kucherenko` | 1 | 0 | 46.8 ms | 0.74 ms | 1.18 ms | 0.64 ms |
+| `kucherenko` | 1 | 200 | 140 ms | 9.03 ms | 4.02 ms | 3.32 ms |
+| `kucherenko` | 100 | 0 | 75.9 ms | 17.6 ms | 3.76 ms | 2.91 ms |
+| `kucherenko` | 100 | 200 | 235 ms | 92 ms | 25 ms | 24.9 ms |
+| `kucherenko` | 1,000 | 0 | 242 ms | 155 ms | 35.6 ms | 24.8 ms |
+| `kucherenko` | 1,000 | 200 | 2.32 s | 2.15 s | 185 ms | 177 ms |
+
+The test function is the sine of a weighted sum of the inputs, with other weights
+for each output. The estimates of `kucherenko` with `engine="jax"` run in NumPy, and
+JAX draws the resamples. The computer and the settings are those of
+[What was measured](#what-was-measured), on 27 December 2026. The two rounds differed
+by at most 8%. We did not time SALib here.
 
 ## What the numbers do not show
 

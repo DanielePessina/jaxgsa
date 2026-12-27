@@ -26,7 +26,7 @@ features:
     details: Analyse several outputs or a time series as one array. The outputs can have different time grids.
     link: /examples/multi-output
   - title: A fast compiled engine
-    details: Twelve methods can run as compiled Rust code on the CPU, with one keyword. This engine is experimental.
+    details: All methods can run as compiled Rust code on the CPU, with one keyword. This engine is experimental.
     link: /guide/engines
   - title: A studio in the browser
     details: jaxgsa studio analyses a table of inputs and outputs. You install nothing, and your data stay on your computer.

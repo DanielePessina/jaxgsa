@@ -5,8 +5,8 @@ functions to sample and to analyse. The package root holds the types that descri
 problem.
 
 All methods take NumPy or JAX arrays. The index arrays of a result are JAX arrays,
-which NumPy functions accept. Twelve methods also take `engine="rust"`, an experimental
-[compiled engine](/guide/engines). `jaxgsa.__version__` is the installed version.
+which NumPy functions accept. The `analyze` function of every method also takes
+`engine="rust"`, an experimental [compiled engine](/guide/engines). `jaxgsa.__version__` is the installed version.
 
 ## Foundational types
 
