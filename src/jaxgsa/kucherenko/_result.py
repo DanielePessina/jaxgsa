@@ -77,6 +77,7 @@ class KucherenkoResult(SchemaResult):
             ``(2, ..., 2^D - 1)``.
         subset_total_conf: Bootstrap interval for ``subset_total``, the same
             shape.
+        engine: Which engine computed the result: ``"jax"`` or ``"rust"``.
     """
 
     S1: Array
@@ -91,6 +92,7 @@ class KucherenkoResult(SchemaResult):
     subset_total: Array | None = None
     closed_conf: Array | None = None
     subset_total_conf: Array | None = None
+    engine: str = "jax"
 
     _schema = ResultSchema(
         primary="S1",
@@ -99,7 +101,7 @@ class KucherenkoResult(SchemaResult):
             FieldSpec("ST", interval=True),
             FieldSpec("variance", "slice"),
         ),
-        meta=("dependence",),
+        meta=("dependence", "engine"),
     )
 
     @property

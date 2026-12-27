@@ -41,3 +41,4 @@ pawn = _KERNELS.pawn
 morris = _KERNELS.morris
 efast = _KERNELS.efast
 dgsm = _KERNELS.dgsm
+kucherenko = _KERNELS.kucherenko

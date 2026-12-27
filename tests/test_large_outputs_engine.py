@@ -35,6 +35,7 @@ METHODS: dict[str, tuple[str, dict[str, Any], dict[str, int]]] = {
         {"mu": 0, "mu_star": 0, "sigma": 0, "mu_star_conf": 0},
     ),
     "efast": ("efast", {}, {"S1": 0, "ST": 0}),
+    "kucherenko": ("kucherenko", BOOT, {"S1": 0, "ST": 0, "ST_conf": 0, "variance": 2}),
     "borgonovo": ("borgonovo", BOOT, {"delta": 0, "S1": 0, "delta_conf": 0}),
     "dgsm": (
         "dgsm",
@@ -78,7 +79,7 @@ def test_very_large_outputs(compiled_engine, name, dtype, exponent):
     module = getattr(jaxgsa, method)
     factor = 2.0**exponent
     with jax.enable_x64(True):
-        if method in ("sobol", "morris", "efast"):
+        if method in ("sobol", "morris", "efast", "kucherenko"):
             design = module.sample(PROBLEM, 256, seed=0, verbose=False)
             data, Y = (design,), _model(np.asarray(design.samples))
         else:

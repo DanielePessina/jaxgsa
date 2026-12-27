@@ -860,3 +860,31 @@ class Kernels:
         found = np.empty((s, len(rows)), Y.dtype)
         self._call("dgsm", Y, dfdx, rows, C, V, n, int(standardize), out, found)
         return *(np.moveaxis(out[:, :, k], 2, 0) for k in range(4)), found.T
+
+    def kucherenko(self, Y, n, rows, *, closed, total, joint=1):
+        """Return the Kucherenko indices on resamples of the base points.
+
+        Args:
+            Y: Outputs, ``(blocks * n, S)``: the blocks of the design, ``n`` base points each. The
+                kernel runs in float64.
+            n: Number of base points.
+            rows: Base points of each resample, ``(R, n)``.
+            closed: Blocks whose covariance with block 0 gives an index, ``(A,)``.
+            total: Blocks whose squared change from block 0 gives an index, ``(B,)``.
+            joint: Number of first blocks that sample the joint distribution, 1 or 2. The variance
+                is that of all their rows.
+
+        Returns:
+            ``(closed, total, variance)``, shapes ``(R, A, S)``, ``(R, B, S)`` and ``(R, S)``. The
+            variance is 0 exactly when a resample draws one value only, and its indices are NaN.
+        """
+        rows, closed, total = _int32(rows, closed, total)
+        if n < 1 or Y.shape[0] % n or rows.shape[1:] != (n,):
+            raise ValueError(f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, n={n}")
+        _check_range(rows, 0, n)
+        Y = np.ascontiguousarray(Y, np.float64)
+        out = np.empty((closed.size + total.size + 1, Y.shape[1], rows.shape[0]))
+        if out.size:
+            self._call("kucherenko", Y, n, Y.shape[1], joint, closed, total, rows, out)
+        out = out.transpose(2, 0, 1)
+        return out[:, : closed.size], out[:, closed.size : -1], out[:, -1]

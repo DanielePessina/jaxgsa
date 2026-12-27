@@ -15,6 +15,7 @@ plus `jaxgsa_last_trap_code`). `src/jaxgsa/_engines/_loader.py` loads it and
 - Rank: `rank`.
 - eFAST: `efast`.
 - DGSM: `dgsm`.
+- Kucherenko: `kucherenko`.
 - HSIC: `hsic` and `near_ties`.
 - VKOGA: `vkoga_cv`, `vkoga_fit` and `vkoga_eval`.
 - Optimal transport: `ot` and `ot1d`.
@@ -143,6 +144,7 @@ links no crate today, because it does not use rayon, so there is no folder `crat
 | `src/ot1d.rs` | Optimal transport of one output by joining equal quantiles |
 | `src/dgsm.rs` | The DGSM moments and bounds, from given derivatives |
 | `src/efast.rs` | The eFAST indices: power of the search curves at a few frequencies |
+| `src/kucherenko.rs` | The Kucherenko indices from the blocks of a design. The studio also uses it |
 | `src/hsic.rs` | HSIC values, their permutation counts, and the near-tie check |
 | `src/vkoga.rs` | The VKOGA surrogate: cross-validation, fit and evaluation |
 | `src/kde.rs` | Gaussian densities on a grid, and the fast exponential |

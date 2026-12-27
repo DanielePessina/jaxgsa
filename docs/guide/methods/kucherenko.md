@@ -144,6 +144,9 @@ closed ST: [0.335 0.084 0.033]
 
 `ST` matches to all three decimals. `S1` is off by 0.001 on `x2` and `x3`.
 
+`engine="rust"` in `analyze` runs the same estimators in compiled CPU kernels. It is
+experimental and not on every platform. See [Compiled engine](/guide/engines).
+
 ## Reading the numbers
 
 - `x1` and `x2` have large `S1` (0.88 and 0.63) but small `ST` (0.34 and

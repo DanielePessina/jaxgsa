@@ -64,6 +64,7 @@ _METHODS: dict[str, dict[str, Any]] = {
     "dgsm": {"rows": draw_row_matrix},
     "hdmr": {"rows": _replicate_rows_of},
     "hsic": {"split": _fold},
+    "kucherenko": {"rows": draw_row_matrix},
     "morris": {"rows": draw_row_matrix},
     "optimal_transport": {"rows": draw_row_matrix},
     "pawn": {"rows": _replicate_rows_of},
