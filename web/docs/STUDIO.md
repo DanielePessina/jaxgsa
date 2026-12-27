@@ -18,7 +18,7 @@ The table header, the grid and the plot share one chosen input. A click on a met
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
 - The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
 - The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
-- With JAX and up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
+- With up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
 - The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
 
 ## Where the code is
@@ -117,7 +117,7 @@ The user switches between JAX and Rust in the header. JAX is the default. The Ru
 
 If an engine module cannot load, the results pane shows one short message with the technical reason, and when WebAssembly is available it offers `Use JAX` and `Try again`; the table and existing results stay. When WebAssembly itself is missing, the message says that neither engine can compute.
 
-The colours follow the engine through `data-engine` on the root element (`src/index.css`). With Rust, red is the accent, so problems are orange. Every problem also has an icon or text.
+The accents follow the engine through `data-engine` on the root element (`src/index.css`): green with JAX, bronze with Rust. All other colours stay the same. Every problem also has an icon or text.
 
 `engines.ts` lists the engines and the methods each one has. The page passes one engine key to `useStudy`. The key goes with every calculation, and it is part of the query key, so a change of engine computes again. A method that the engine does not have is left out with a reason. It never moves to another engine. The page and the exports name the engine and the calculation time. That time leaves out the start of the worker.
 
