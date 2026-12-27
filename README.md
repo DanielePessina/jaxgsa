@@ -88,7 +88,7 @@ explains each step, and how to check the uncertainty of the estimates.
 | Derivatives of an index | the `indices` function of every method except `kucherenko` and `vkoga`; the limits differ by method | [Differentiation guide](https://danielepessina.github.io/jaxgsa/guide/differentiation) |
 | Bootstrap confidence intervals (`n_bootstrap`) | every method except `efast` and `hsic` (HSIC reports permutation p-values) | [Bootstrap example](https://danielepessina.github.io/jaxgsa/examples/bootstrap) |
 | Outputs with different time grids | every method except `dgsm` | [Irregular outputs](https://danielepessina.github.io/jaxgsa/examples/irregular-outputs) |
-| Compiled engine (`engine="rust"`, experimental) | every method | [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines) |
+| Compiled engine (`engine="rust"`, experimental) | every method | [Rust example](https://danielepessina.github.io/jaxgsa/examples/rust-engine) |
 
 The [methods guide](https://danielepessina.github.io/jaxgsa/guide/methods)
 describes what each method measures and what it assumes. The
