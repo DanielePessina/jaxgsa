@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { init, defaultDevice } from "@jax-js/jax";
-import { loadBorgonovoGolden } from "@/goldens";
+import { BORGONOVO } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { bootstrap, countRows } from "./bootstrap";
 import { analyzeBorgonovo } from "./borgonovo/analyze";
 import { bootstrapBorgonovo } from "./borgonovo/bootstrap";
@@ -14,7 +14,7 @@ const side = { kind: "uniform", low: -Math.PI, high: Math.PI } as const;
 
 const problem: ProblemSpec = { names: ["x1", "x2", "x3"], marginals: [side, side, side] };
 
-const cloud = loadBorgonovoGolden();
+const cloud = BORGONOVO;
 
 const x = Float64Array.from(cloud.x.flat());
 
@@ -94,8 +94,7 @@ describe("one draw is the analysis of the drawn rows", () => {
   });
 
   it("pce, for two outputs at once", async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
     const [first, second] = bootstrapSurrogate(problem, x, [y, y.map((v) => -3 * v + 2)], 5, one);
     const want = analyzePce(problem, drawnX, drawnY, { order: 5 });
     close(first.conf.S1.low, want.S1, 1e-10);
@@ -105,8 +104,7 @@ describe("one draw is the analysis of the drawn rows", () => {
   });
 
   it("pce, when the values fill a small part of the ranges", async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
     // The same rows, in ranges that are ten times as wide.
     const wide = { kind: "uniform", low: -Math.PI, high: 19 * Math.PI } as const;
     const narrow: ProblemSpec = { names: problem.names, marginals: [wide, wide, wide] };
@@ -117,8 +115,7 @@ describe("one draw is the analysis of the drawn rows", () => {
   });
 
   it("pce, with fewer different rows than terms: a finite result that counts as weak", async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
     const few = Int32Array.from({ length: n }, (_, i) => i % 40);
     const [got] = bootstrapSurrogate(problem, x, [y], 5, { ...one, rows: () => few });
     expect([...got.conf.ST.low].every(Number.isFinite)).toBe(true);
@@ -127,8 +124,7 @@ describe("one draw is the analysis of the drawn rows", () => {
 });
 
 it("equal outputs give no PCE interval, and count no lost draws", async () => {
-  await init();
-  defaultDevice("wasm");
+  await initJax();
   const [got] = bootstrapSurrogate(problem, x, [new Float64Array(n).fill(3)], 2, { resamples: 5, seed: 0 });
   expect([...got.conf.S1.low]).toEqual([NaN, NaN, NaN]);
   expect(got.droppedDraws).toBe(0);

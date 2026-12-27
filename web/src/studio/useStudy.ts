@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hashKey, useQuery } from "@tanstack/react-query";
+import { messageOf } from "@/lib/messageOf";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { parseOrder, parseResamples } from "@/site/analysisGuards";
 import { downloadBlob, downloadText } from "@/site/download";
@@ -341,7 +342,7 @@ export function useStudy(engine: EngineKey) {
       } catch (err) {
         if (!current() || controller.signal.aborted) return;
         openingReader.current = null;
-        setOpening({ name: "", pending: false, error: err instanceof Error ? err.message : String(err) });
+        setOpening({ name: "", pending: false, error: messageOf(err) });
       }
     })();
   };
@@ -382,7 +383,7 @@ export function useStudy(engine: EngineKey) {
     try {
       await work();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      setSaveError(messageOf(err));
     }
   };
 

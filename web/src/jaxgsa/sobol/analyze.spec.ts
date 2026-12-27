@@ -1,56 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init } from "@jax-js/jax";
-import { loadSobolGolden } from "../../goldens";
+import { allclose, ISHIGAMI, SOBOL } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { analyzeSobol } from "./analyze";
 import { bootstrapSobol } from "./bootstrap";
-import { sample, type ProblemSpec } from "./sample";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function allclose(
-  actual: Float64Array,
-  expected: number[],
-  tol: { atol: number; rtol: number },
-): boolean {
-  if (actual.length !== expected.length) return false;
-
-  for (let i = 0; i < actual.length; i++) {
-    if (!(Math.abs(actual[i] - expected[i]) <= tol.atol + tol.rtol * Math.abs(expected[i]))) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-/** Ishigami over U(-pi, pi): f = sin(x1) + 7 sin^2(x2) + 0.1 x3^4 sin(x1). */
-function ishigami(x: Float64Array, row: number, dim: number): number {
-  const x1 = x[row * dim];
-  const x2 = x[row * dim + 1];
-  const x3 = x[row * dim + 2];
-
-  return Math.sin(x1) + 7 * Math.sin(x2) ** 2 + 0.1 * x3 ** 4 * Math.sin(x1);
-}
-
-function evaluate(x: Float64Array, dim: number): Float64Array {
-  const n = x.length / dim;
-  const y = new Float64Array(n);
-
-  for (let i = 0; i < n; i++) y[i] = ishigami(x, i, dim);
-
-  return y;
-}
-
-const ISHIGAMI_PROBLEM: ProblemSpec = {
-  names: ["x1", "x2", "x3"],
-  marginals: [
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-  ],
-};
+import { sample } from "./sample";
 
 // Analytical Ishigami indices (x3 has zero first-order and 0.2436 total).
 const ISHIGAMI_S1 = [0.3139, 0.4424, 0.0];
@@ -64,42 +17,35 @@ const SANITY_TOL = 0.06;
 // ---------------------------------------------------------------------------
 
 describe("analyzeSobol vs golden fixture (saltelli-jansen, first/total, scalar)", () => {
-  let golden: ReturnType<typeof loadSobolGolden>;
   let S1: Float64Array;
   let ST: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-    golden = loadSobolGolden();
+    await initJax();
   });
 
   it("the golden identity-map premise holds: n == base_n * (D + 2)", () => {
-    expect(golden.x.length).toBe(golden.config.baseN * (3 + 2));
-    expect(golden.y.length).toBe(golden.x.length);
-    expect(golden.config.calcSecondOrder).toBe(false);
+    expect(SOBOL.x.length).toBe(SOBOL.config.base_n * (3 + 2));
+    expect(SOBOL.y.length).toBe(SOBOL.x.length);
+    expect(SOBOL.config.calc_second_order).toBe(false);
   });
 
   it("matches golden S1 within tolerance (identity expandedToUnique)", () => {
-    const n = golden.y.length;
+    const n = SOBOL.y.length;
     const expandedToUnique = Int32Array.from({ length: n }, (_, i) => i);
 
-    const { S1: s1, ST: st } = analyzeSobol(golden.y, 3, {
+    const { S1: s1, ST: st } = analyzeSobol(SOBOL.y, 3, {
       expandedToUnique,
-      baseN: golden.config.baseN,
+      baseN: SOBOL.config.base_n,
     });
 
     S1 = s1;
     ST = st;
-    console.log("S1 =", Array.from(S1));
-    console.log("ST =", Array.from(ST));
-    console.log("golden S1 =", golden.expected.S1);
-    console.log("golden ST =", golden.expected.ST);
-    expect(allclose(S1, golden.expected.S1, golden.tolerance)).toBe(true);
+    expect(allclose(S1, SOBOL.expected.S1, SOBOL.tolerance)).toBe(true);
   });
 
   it("matches golden ST within tolerance", () => {
-    expect(allclose(ST, golden.expected.ST, golden.tolerance)).toBe(true);
+    expect(allclose(ST, SOBOL.expected.ST, SOBOL.tolerance)).toBe(true);
   });
 
   it("returns shape-(3) arrays", () => {
@@ -118,18 +64,17 @@ describe("analyzeSobol expansion path vs direct expanded path", () => {
   let yExpanded: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
     // base_n=16, D=3, first/total, unscrambled: row 1 of the Sobol' sequence
     // is 0.5 in every dimension, so A_1 == B_1 and the design dedups.
-    design = sample(ISHIGAMI_PROBLEM, 1000, {
+    design = sample(ISHIGAMI.problem, 1000, {
       baseN: 16,
       calcSecondOrder: false,
       scramble: false,
       seed: 0,
       verbose: false,
     });
-    yUnique = evaluate(design.samples, design.nParams);
+    yUnique = ISHIGAMI.evaluate(design);
     yExpanded = new Float64Array(design.nExpanded);
 
     for (let i = 0; i < design.nExpanded; i++) {
@@ -150,11 +95,6 @@ describe("analyzeSobol expansion path vs direct expanded path", () => {
       expandedToUnique: design.expandedToUnique,
     });
 
-    console.log("nExpanded =", design.nExpanded, "nUnique =", design.samples.length / design.nParams);
-    console.log("direct   S1 =", Array.from(direct.S1));
-    console.log("gathered S1 =", Array.from(gathered.S1));
-    console.log("direct   ST =", Array.from(direct.ST));
-    console.log("gathered ST =", Array.from(gathered.ST));
     expect(allclose(direct.S1, Array.from(gathered.S1), { atol: 1e-12, rtol: 0 })).toBe(true);
     expect(allclose(direct.ST, Array.from(gathered.ST), { atol: 1e-12, rtol: 0 })).toBe(true);
     expect(allclose(gathered.S1, Array.from(direct.S1), { atol: 1e-12, rtol: 0 })).toBe(true);
@@ -170,10 +110,9 @@ describe("analyzeSobol statistical sanity on Ishigami (base_n=512, scrambled)", 
   let ST: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
 
-    const design = sample(ISHIGAMI_PROBLEM, 1000, {
+    const design = sample(ISHIGAMI.problem, 1000, {
       baseN: 512,
       calcSecondOrder: false,
       scramble: true,
@@ -181,12 +120,10 @@ describe("analyzeSobol statistical sanity on Ishigami (base_n=512, scrambled)", 
       verbose: false,
     });
 
-    const yUnique = evaluate(design.samples, design.nParams);
+    const yUnique = ISHIGAMI.evaluate(design);
     ({ S1, ST } = analyzeSobol(yUnique, 3, {
       expandedToUnique: design.expandedToUnique,
     }));
-    console.log("sanity S1 =", Array.from(S1));
-    console.log("sanity ST =", Array.from(ST));
   });
 
   it("S1 lands within ±0.06 of the analytical first-order indices", () => {
@@ -213,10 +150,7 @@ describe("analyzeSobol statistical sanity on Ishigami (base_n=512, scrambled)", 
 // ---------------------------------------------------------------------------
 
 describe("analyzeSobol validation", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
+  beforeAll(initJax);
 
   it("raises when n_expanded is not divisible by step = D + 2", () => {
     const y = new Float64Array(2561); // 2561 / 5 = 512.2

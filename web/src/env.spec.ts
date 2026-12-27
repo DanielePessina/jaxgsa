@@ -5,7 +5,7 @@ const KNOWN_DEVICES = ["cpu", "wasm", "webgpu", "webgl"] as const;
 
 let availableDevices: string[] = [];
 
-describe("jax-js wasm runtime (Phase 0 spike)", () => {
+describe("jax-js wasm runtime", () => {
   beforeAll(async () => {
     availableDevices = await init();
     defaultDevice("wasm");

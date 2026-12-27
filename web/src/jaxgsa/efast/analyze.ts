@@ -12,7 +12,8 @@
  * one-sided spectrum.
  */
 
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
+import { numpy as np } from "@jax-js/jax";
+import { extent, powerOfTwoScale, varianceState } from "../moments";
 import type { EfastDesign } from "./sample";
 import { frequencyPlan } from "./sample";
 
@@ -26,32 +27,6 @@ interface CurveIndices {
   ST: number;
 }
 
-let fftReady: Promise<void> | null = null;
-
-function ensureFft(): Promise<void> {
-  if (fftReady === null) {
-    fftReady = (async () => {
-      await init();
-      defaultDevice("wasm");
-    })();
-  }
-
-  return fftReady;
-}
-
-/** Power of 2 that brings a spread into [0.5, 1), as in `_core.moments.power_of_two_scale`. */
-function powerOfTwoScale(low: number, high: number): number {
-  const spread = high - low;
-  const half = high / 2 - low / 2;
-  const useHalf = !Number.isFinite(spread) && Number.isFinite(half);
-  const size = useHalf ? half : Number.isFinite(spread) ? spread : 0;
-
-  if (!(size > 0)) return 1;
-  const exponent = Math.min(1022, Math.max(-1023, Math.floor(Math.log2(size)) + 1 + (useHalf ? 1 : 0)));
-
-  return 2 ** -exponent;
-}
-
 /** Per-curve S1/ST from the output sweep (`_compute_indices`). */
 function computeIndices(
   curve: Float64Array,
@@ -60,15 +35,7 @@ function computeIndices(
   omega0: number,
   analysisMax: number,
 ): CurveIndices {
-  let low = curve[0];
-  let high = curve[0];
-
-  for (let i = 1; i < N; i++) {
-    if (curve[i] < low) low = curve[i];
-
-    if (curve[i] > high) high = curve[i];
-  }
-
+  const [low, high] = extent(curve);
   const scale = powerOfTwoScale(low, high);
   const scaled = new Float64Array(N);
   let sum = 0;
@@ -118,7 +85,7 @@ function computeIndices(
   for (let k = 1; k <= analysisMax; k++) Dt += power[k];
   Dt *= 2;
 
-  const noVariance = minMaxEqual(curve) || V === 0;
+  const noVariance = low === high || V === 0;
 
   return {
     S1: noVariance ? Number.NaN : D1 / V,
@@ -126,29 +93,14 @@ function computeIndices(
   };
 }
 
-function minMaxEqual(curve: Float64Array): boolean {
-  let mn = curve[0];
-  let mx = curve[0];
-
-  for (let i = 1; i < curve.length; i++) {
-    if (curve[i] < mn) mn = curve[i];
-
-    if (curve[i] > mx) mx = curve[i];
-  }
-
-  return mn === mx;
-}
-
 /**
  * eFAST S1/ST for a scalar output. `y` is (n_per_curve * D,) in design row
  * order. Mirrors `jaxgsa.efast.analyze` for the scalar case (no diagnostics).
  */
-export async function analyzeEfast(
+export function analyzeEfast(
   design: EfastDesign,
   y: Float64Array | number[],
-): Promise<EfastIndices> {
-  await ensureFft();
-
+): EfastIndices {
   const yf = y instanceof Float64Array ? y : Float64Array.from(y);
   const D = design.nParams;
   const N = design.nPerCurve;
@@ -172,17 +124,9 @@ export async function analyzeEfast(
     ST[i] = st;
   }
 
-  // A slice that is constant or whose variance underflows to 0 has no index,
+  // An output that is constant or whose variance underflows to 0 has no index,
   // as in `_mask_zero_slices` and the zero-variance check of analyze.
-  const constant = minMaxEqual(yf);
-  let mean = 0;
-
-  for (const v of yf) mean += v / yf.length;
-  let variance = 0;
-
-  for (const v of yf) variance += (v - mean) ** 2 / yf.length;
-
-  if (constant || variance < 2 ** -1022) {
+  if (varianceState(yf)) {
     S1.fill(Number.NaN);
     ST.fill(Number.NaN);
   }

@@ -25,7 +25,7 @@ function refusal(ext: string): string | undefined {
   return Object.entries(ACTIONS).find(([key]) => key === ext)?.[1];
 }
 
-export function extension(name: string): string {
+function extension(name: string): string {
   const dot = name.lastIndexOf(".");
 
   return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();

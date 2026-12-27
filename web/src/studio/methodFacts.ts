@@ -1,6 +1,6 @@
 /** What each method measures and needs. Facts only: the studio gives no advice. */
 
-import type { DesignMethod, GivenDataMethod } from "@/site/model";
+import type { DesignMethod, GivenDataMethod, ResultSlice } from "@/site/model";
 
 export type MethodKey = DesignMethod | GivenDataMethod;
 
@@ -123,3 +123,6 @@ export function isMethodKey(method: string): method is MethodKey {
 export function factsOf(method: string): MethodFacts | null {
   return isMethodKey(method) ? METHOD_FACTS[method] : null;
 }
+
+/** The index of a result that ranks the inputs. */
+export const mainColumn = (method: string, { columns }: ResultSlice) => columns.find((c) => c.key === factsOf(method)?.main) ?? columns[0];

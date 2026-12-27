@@ -1,75 +1,24 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init } from "@jax-js/jax";
-import { loadMorrisGolden } from "../../goldens";
-import { ishigami } from "../benchmarks";
+import { allclose, ISHIGAMI, MORRIS } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { analyzeMorris } from "./analyze";
 import { sampleMorris, type MorrisDesign } from "./sample";
 import type { ProblemSpec } from "../sampling";
-
-function allclose(
-  actual: Float64Array,
-  expected: number[],
-  tol: { atol: number; rtol: number },
-): boolean {
-  if (actual.length !== expected.length) return false;
-
-  for (let i = 0; i < actual.length; i++) {
-    if (!(Math.abs(actual[i] - expected[i]) <= tol.atol + tol.rtol * Math.abs(expected[i]))) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-function evaluate(design: MorrisDesign): Float64Array {
-  const D = design.nParams;
-  const n = design.samples.length / D;
-  const y = new Float64Array(n);
-
-  for (let i = 0; i < n; i++) {
-    y[i] = ishigami([
-      design.samples[i * D],
-      design.samples[i * D + 1],
-      design.samples[i * D + 2],
-    ]);
-  }
-
-  return y;
-}
-
-const ISHIGAMI_PROBLEM: ProblemSpec = {
-  names: ["x1", "x2", "x3"],
-  marginals: [
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-  ],
-};
 
 // ---------------------------------------------------------------------------
 // Golden fixture
 // ---------------------------------------------------------------------------
 
 describe("analyzeMorris vs golden fixture (trajectory, scalar)", () => {
-  let golden: ReturnType<typeof loadMorrisGolden>;
   let design: MorrisDesign;
   let measures: ReturnType<typeof analyzeMorris>;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-    golden = loadMorrisGolden();
-    const d = golden.design;
+    await initJax();
+    const d = MORRIS.design;
     const D = 3;
-    const xFlat = new Float64Array(golden.x.length * D);
-
-    for (let r = 0; r < golden.x.length; r++) {
-      for (let j = 0; j < D; j++) xFlat[r * D + j] = golden.x[r][j];
-    }
-
     design = {
-      samples: xFlat,
+      samples: Float64Array.from(MORRIS.x.flat()),
       expandedToUnique: Int32Array.from(d.expanded_to_unique),
       nExpanded: d.n_expanded,
       nTrajectories: d.n_trajectories,
@@ -79,20 +28,14 @@ describe("analyzeMorris vs golden fixture (trajectory, scalar)", () => {
       eeDelta: Float64Array.from(d.ee_delta.flat()),
       nParams: D,
     };
-    measures = analyzeMorris(design, golden.y);
-    console.log("port   mu       =", Array.from(measures.mu));
-    console.log("port   mu_star  =", Array.from(measures.mu_star));
-    console.log("port   sigma    =", Array.from(measures.sigma));
-    console.log("golden mu       =", golden.expected.mu);
-    console.log("golden mu_star  =", golden.expected.mu_star);
-    console.log("golden sigma    =", golden.expected.sigma);
+    measures = analyzeMorris(design, MORRIS.y);
   });
 
   it("the golden design bookkeeping is consistent", () => {
-    expect(golden.design.n_expanded).toBe(160);
-    expect(golden.design.n_trajectories * (design.nParams + 1)).toBe(golden.design.n_expanded);
-    expect(golden.design.expanded_to_unique.length).toBe(160);
-    expect(golden.y.length).toBe(61);
+    expect(MORRIS.design.n_expanded).toBe(160);
+    expect(MORRIS.design.n_trajectories * (design.nParams + 1)).toBe(MORRIS.design.n_expanded);
+    expect(MORRIS.design.expanded_to_unique.length).toBe(160);
+    expect(MORRIS.y.length).toBe(61);
 
     // ee_delta entries are ±p / (2 (p - 1)) = ±4 / 6 = ±0.666...
     for (const v of design.eeDelta) {
@@ -100,7 +43,7 @@ describe("analyzeMorris vs golden fixture (trajectory, scalar)", () => {
     }
 
     // expanding the unique rows by expandedToUnique yields 160 expanded rows.
-    const nUnique = golden.x.length;
+    const nUnique = MORRIS.x.length;
 
     for (const u of design.expandedToUnique) {
       expect(u).toBeGreaterThanOrEqual(0);
@@ -109,15 +52,15 @@ describe("analyzeMorris vs golden fixture (trajectory, scalar)", () => {
   });
 
   it("matches golden mu within tolerance", () => {
-    expect(allclose(measures.mu, golden.expected.mu, golden.tolerance)).toBe(true);
+    expect(allclose(measures.mu, MORRIS.expected.mu, MORRIS.tolerance)).toBe(true);
   });
 
   it("matches golden mu_star within tolerance", () => {
-    expect(allclose(measures.mu_star, golden.expected.mu_star, golden.tolerance)).toBe(true);
+    expect(allclose(measures.mu_star, MORRIS.expected.mu_star, MORRIS.tolerance)).toBe(true);
   });
 
   it("matches golden sigma within tolerance", () => {
-    expect(allclose(measures.sigma, golden.expected.sigma, golden.tolerance)).toBe(true);
+    expect(allclose(measures.sigma, MORRIS.expected.sigma, MORRIS.tolerance)).toBe(true);
   });
 
   it("returns shape-(3) arrays", () => {
@@ -139,12 +82,11 @@ describe("analyzeMorris expansion path vs direct expanded computation", () => {
   let directSigma: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
     // 40 trajectories, n_levels=4, D=3: 160 expanded rows over a 4^3 grid,
     // so exact duplicates are guaranteed and the design must dedup.
-    design = sampleMorris(ISHIGAMI_PROBLEM, 40, { nLevels: 4, seed: 1, verbose: false });
-    yUnique = evaluate(design);
+    design = sampleMorris(ISHIGAMI.problem, 40, { nLevels: 4, seed: 1, verbose: false });
+    yUnique = ISHIGAMI.evaluate(design);
 
     // Manually expand y and compute the reductions in plain JS.
     const r = design.nTrajectories;
@@ -187,8 +129,6 @@ describe("analyzeMorris expansion path vs direct expanded computation", () => {
     directSigma = new Float64Array(D);
 
     for (let j = 0; j < D; j++) directSigma[j] = Math.sqrt(sqSums[j] / (r - 1));
-    console.log("nExpanded =", design.nExpanded, "nUnique =", design.samples.length / D);
-    console.log("direct   mu =", Array.from(directMu));
   });
 
   it("the design really has duplicate rows (n_unique < n_expanded)", () => {
@@ -198,11 +138,6 @@ describe("analyzeMorris expansion path vs direct expanded computation", () => {
 
   it("gather path (unique y + expandedToUnique) equals the direct expanded computation", () => {
     const gathered = analyzeMorris(design, yUnique);
-    console.log("gathered mu       =", Array.from(gathered.mu));
-    console.log("gathered mu_star  =", Array.from(gathered.mu_star));
-    console.log("gathered sigma    =", Array.from(gathered.sigma));
-    console.log("direct   mu_star  =", Array.from(directMuStar));
-    console.log("direct   sigma    =", Array.from(directSigma));
     expect(allclose(gathered.mu, Array.from(directMu), { atol: 1e-12, rtol: 0 })).toBe(true);
     expect(allclose(gathered.mu_star, Array.from(directMuStar), { atol: 1e-12, rtol: 0 })).toBe(
       true,
@@ -218,7 +153,7 @@ describe("analyzeMorris expansion path vs direct expanded computation", () => {
 // ---------------------------------------------------------------------------
 
 describe("sampleMorris trajectory sampler structure", () => {
-  const design = sampleMorris(ISHIGAMI_PROBLEM, 40, { nLevels: 4, seed: 1, verbose: false });
+  const design = sampleMorris(ISHIGAMI.problem, 40, { nLevels: 4, seed: 1, verbose: false });
   const D = design.nParams;
 
   it("nExpanded == r * (D + 1) and ee bookkeeping is (r, D) flat", () => {
@@ -258,9 +193,9 @@ describe("sampleMorris trajectory sampler structure", () => {
   });
 
   it("same seed -> byte-identical designs; different seeds -> differ", () => {
-    const a = sampleMorris(ISHIGAMI_PROBLEM, 40, { nLevels: 4, seed: 1, verbose: false });
-    const b = sampleMorris(ISHIGAMI_PROBLEM, 40, { nLevels: 4, seed: 1, verbose: false });
-    const c = sampleMorris(ISHIGAMI_PROBLEM, 40, { nLevels: 4, seed: 2, verbose: false });
+    const a = sampleMorris(ISHIGAMI.problem, 40, { nLevels: 4, seed: 1, verbose: false });
+    const b = sampleMorris(ISHIGAMI.problem, 40, { nLevels: 4, seed: 1, verbose: false });
+    const c = sampleMorris(ISHIGAMI.problem, 40, { nLevels: 4, seed: 2, verbose: false });
     expect(a.samples).toEqual(b.samples);
     expect(a.expandedToUnique).toEqual(b.expandedToUnique);
     expect(a.eeIdxAfter).toEqual(b.eeIdxAfter);
@@ -278,13 +213,13 @@ describe("sampleMorris trajectory sampler structure", () => {
 
   it("raises a clear error for method='radial' (not ported)", () => {
     expect(() =>
-      sampleMorris(ISHIGAMI_PROBLEM, 10, { method: "radial" }),
+      sampleMorris(ISHIGAMI.problem, 10, { method: "radial" }),
     ).toThrow(/radial/);
   });
 
   it("raises for invalid arguments (trajectories < 2, n_levels < 2, categoricals)", () => {
-    expect(() => sampleMorris(ISHIGAMI_PROBLEM, 1)).toThrow(/n_trajectories must be >= 2/);
-    expect(() => sampleMorris(ISHIGAMI_PROBLEM, 10, { nLevels: 1 })).toThrow(
+    expect(() => sampleMorris(ISHIGAMI.problem, 1)).toThrow(/n_trajectories must be >= 2/);
+    expect(() => sampleMorris(ISHIGAMI.problem, 10, { nLevels: 1 })).toThrow(
       /n_levels must be >= 2/,
     );
 
@@ -307,20 +242,16 @@ describe("analyzeMorris statistical sanity on Ishigami (r=100)", () => {
   let sigma: Float64Array;
 
   beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
 
-    const design = sampleMorris(ISHIGAMI_PROBLEM, 100, {
+    const design = sampleMorris(ISHIGAMI.problem, 100, {
       nLevels: 4,
       seed: 3,
       verbose: false,
     });
 
-    const yUnique = evaluate(design);
+    const yUnique = ISHIGAMI.evaluate(design);
     ({ mu, mu_star, sigma } = analyzeMorris(design, yUnique));
-    console.log("sanity mu       =", Array.from(mu));
-    console.log("sanity mu_star  =", Array.from(mu_star));
-    console.log("sanity sigma    =", Array.from(sigma));
   });
 
   it("mu_star ranks x2 highest and x1 above x3 (x2 = max, x1 > x3)", () => {

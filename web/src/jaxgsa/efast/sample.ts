@@ -40,10 +40,10 @@ export function frequencyPlan(D: number, nPerCurve: number, M: number) {
 
   if (D > 1) {
     // floor(linspace(1, assigned_max, D-1)): D-1 points over [1, assigned_max].
-    const n = D - 1;
+    const steps = Math.max(D - 2, 1);
 
-    for (let i = 0; i < n; i++) {
-      omegaCompl.push(Math.floor(1 + (i / (n - 1)) * (assignedMax - 1)));
+    for (let i = 0; i < D - 1; i++) {
+      omegaCompl.push(Math.floor(1 + (i / steps) * (assignedMax - 1)));
     }
   }
 
@@ -90,7 +90,7 @@ export function sampleEfast(
   const rng = splitmix32(seed >>> 0);
 
   for (let i = 0; i < D; i++) {
-    const phi = 2 * Math.PI * rng();
+    const phi = (2 * Math.PI * rng()) / 2 ** 32; // rng gives a 32-bit whole number
     const base = i * N;
 
     for (let j = 0; j < D; j++) {

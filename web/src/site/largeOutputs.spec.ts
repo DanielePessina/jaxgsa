@@ -73,11 +73,11 @@ describe.each([1e155, -1e199])("the same output times %d", (factor) => {
     expectSame(run(large(y)), run(factor < 0 ? y.map((v) => -v) : y), Math.abs(factor));
   });
 
-  it("eFAST", async () => {
+  it("eFAST", () => {
     const { made, y } = design("efast");
     // SAFETY: the design was made for this method.
     const port = made.port as EfastDesign;
-    expectSame(numbers({ ...(await kernels.efast(port, large(y))) }), numbers({ ...(await kernels.efast(port, y)) }));
+    expectSame(numbers({ ...kernels.efast(port, large(y)) }), numbers({ ...kernels.efast(port, y) }));
   });
 
   it("Kucherenko", () => {

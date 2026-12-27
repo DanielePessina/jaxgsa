@@ -95,8 +95,6 @@ export interface GeneratedDesign {
   notes: string[];
 }
 
-/**
-
 /** How well a fitted polynomial matches one output slice. */
 export interface FitQuality {
   /** Sample variance of the fitted values over the sample variance of Y. */

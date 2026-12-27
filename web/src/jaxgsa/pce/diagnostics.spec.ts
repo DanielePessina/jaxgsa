@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init } from "@jax-js/jax";
-import type { ProblemSpec } from "../sampling";
+import { ISHIGAMI } from "@/goldens";
+import { initJax } from "@/site/jaxKernels";
 import { analyzePce, fitDiagnostics } from "./analyze";
 import { analyzeShapleyPce } from "../shapley/analyze";
 
@@ -11,15 +11,6 @@ import { analyzeShapleyPce } from "../shapley/analyze";
 //   u[i, j] = (0.5 + (i + 1) * A[j]) % 1.0,  x = -pi + 2 pi u
 //   y = sin(x1) + 7 sin(x2)^2 + 0.1 x3^4 sin(x1)   (Ishigami)
 const A = [0.6180339887498949, 0.7548776662466927, 0.5698402909980532];
-
-const PROBLEM: ProblemSpec = {
-  names: ["x1", "x2", "x3"],
-  marginals: [
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-    { kind: "uniform", low: -Math.PI, high: Math.PI },
-  ],
-};
 
 function cloud(n: number) {
   const x = new Float64Array(n * 3);
@@ -50,16 +41,13 @@ const CASES = [
 ];
 
 describe("PCE fit diagnostics vs jaxgsa.pce.analyze", () => {
-  beforeAll(async () => {
-    await init();
-    defaultDevice("wasm");
-  });
+  beforeAll(initJax);
 
   for (const c of CASES) {
     it(`N=${c.n}, order ${c.order}, fit_ratio ${c.fitRatio}`, () => {
       const { x, y } = cloud(c.n);
 
-      const r = analyzePce(PROBLEM, x, y, {
+      const r = analyzePce(ISHIGAMI.problem, x, y, {
         order: c.order,
         fitRatio: c.fitRatio,
         diagnostics: true,
@@ -76,7 +64,7 @@ describe("PCE fit diagnostics vs jaxgsa.pce.analyze", () => {
 
   it("Shapley reports the same fit", () => {
     const { x, y } = cloud(200);
-    const r = analyzeShapleyPce(PROBLEM, x, y, { order: 3, diagnostics: true });
+    const r = analyzeShapleyPce(ISHIGAMI.problem, x, y, { order: 3, diagnostics: true });
 
     expect(r.order).toBe(3);
     expect(r.diagnostics!.explainedVariance).toBeCloseTo(0.506873032350081, 8);
@@ -86,7 +74,7 @@ describe("PCE fit diagnostics vs jaxgsa.pce.analyze", () => {
   it("skips the diagnostics unless asked", () => {
     const { x, y } = cloud(200);
 
-    expect(analyzePce(PROBLEM, x, y, { order: 3 }).diagnostics).toBeUndefined();
+    expect(analyzePce(ISHIGAMI.problem, x, y, { order: 3 }).diagnostics).toBeUndefined();
   });
 });
 

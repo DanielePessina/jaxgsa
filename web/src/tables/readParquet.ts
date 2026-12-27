@@ -2,6 +2,7 @@
 
 import { parquetMetadata, parquetReadObjects } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
+import { messageOf } from "@/lib/messageOf";
 import { checkTableSize, LIMITS, type Cell, type RawTable } from "./cells";
 
 type ParquetValue = Awaited<ReturnType<typeof parquetReadObjects>>[number][string];
@@ -56,6 +57,6 @@ export async function readParquet(buffer: ArrayBuffer, source: string): Promise<
       notes: [],
     };
   } catch (err) {
-    throw new Error(`Could not open ${source}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`Could not open ${source}: ${messageOf(err)}`);
   }
 }

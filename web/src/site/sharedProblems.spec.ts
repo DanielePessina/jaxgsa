@@ -243,7 +243,7 @@ const ENGINES: [string, () => Promise<Kernels>][] = [
 ];
 
 /** Run one method on one input and one or more outputs. */
-async function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Array[], order?: number): Promise<Record<string, Float64Array>[]> {
+function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Array[], order?: number): Record<string, Float64Array>[] {
   if (method === "pce" || method === "shapley") {
     const fits = kernels.surrogate(data.problem, data.x!, ys, order ?? 3);
 
@@ -259,7 +259,7 @@ async function measure(kernels: Kernels, method: string, data: Prepared, ys: Flo
       const { S1, ST } = kernels.sobol(data.sobol!, y);
       out.push({ S1, ST });
     } else if (method === "efast") {
-      const { S1, ST } = await kernels.efast(data.efast!, y);
+      const { S1, ST } = kernels.efast(data.efast!, y);
       out.push({ S1, ST });
     } else if (method === "morris") {
       const { mu, mu_star, sigma } = kernels.morris(data.morris!, y);
@@ -346,7 +346,7 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
 
   for (const [method, cases] of Object.entries(fixture.cases)) {
     describe(method, () => {
-      it.each(cases)("$id", async (testCase) => {
+      it.each(cases)("$id", (testCase) => {
         const input = fixture.inputs[testCase.input];
         const data = prepared(testCase.input);
         const ys = valuesOf(input, testCase.ys);
@@ -356,7 +356,7 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
           let failed = false;
 
           try {
-            await measure(kernels, method, data, ys, testCase.order);
+            measure(kernels, method, data, ys, testCase.order);
           } catch {
             failed = true;
           }
@@ -366,7 +366,7 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
           return;
         }
 
-        const got = await measure(kernels, method, data, ys, testCase.order);
+        const got = measure(kernels, method, data, ys, testCase.order);
         expect(got).toHaveLength(testCase.expected.length);
 
         testCase.expected.forEach((expected, index) => {

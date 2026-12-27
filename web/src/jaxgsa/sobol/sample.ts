@@ -1,4 +1,4 @@
-import { sobolSequence } from "./sampler";
+import { MAX_SOBOL_POINTS, sobolSequence } from "./sampler";
 import {
   dedupeDesign,
   isPowerOfTwo,
@@ -8,21 +8,10 @@ import {
 } from "../sampling";
 
 /**
- * Port of `jaxgsa.sobol.sample` and its helpers
- * (`_build_expanded_samples`, `_stable_unique_rows`, `_transform_samples`)
- * to plain TS. No jax-js involved: the Python sampler is host numpy and the
- * sampling step is cheap; wasm/jax-js compute comes later in analyze.
- *
- * The marginal types, the inverse-CDF transforms and the stable row
- * deduplication now live in `../sampling.ts` (shared with the Morris port);
- * they are re-exported below so existing imports keep working.
+ * Port of `jaxgsa.sobol.sample` and `_build_expanded_samples` to plain TS. No
+ * jax-js involved: the Python sampler is host numpy and the sampling step is
+ * cheap.
  */
-
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-export { type MarginalSpec, type ProblemSpec } from "../sampling";
 
 export interface SobolDesign {
   /** Unique rows in physical units, shape (nRuns, nParams), row-major. */
@@ -104,26 +93,8 @@ export function buildExpandedSamples(
 }
 
 // ---------------------------------------------------------------------------
-// Shared helpers (moved to `../sampling.ts`, re-exported for compatibility)
-// ---------------------------------------------------------------------------
-
-export {
-  UNIT_CLIP,
-  normalInverseCdf,
-  erfComplement,
-  normalCdf,
-  truncatedGaussianInverse,
-  transformValue,
-  transformSamples,
-  stableUniqueRows,
-  dedupeDesign,
-} from "../sampling";
-
-// ---------------------------------------------------------------------------
 // Public entry point (`sample`)
 // ---------------------------------------------------------------------------
-
-export const MAX_BASE_N = 1 << 24;
 
 export interface SampleOptions {
   /** Exact Sobol' base size; must be a power of 2. */
@@ -182,10 +153,10 @@ export function sample(
     targetN = Math.max(1, nSamples);
     baseN = nextPowerOfTwo(Math.ceil(targetN / step));
 
-    if (baseN > MAX_BASE_N) {
+    if (baseN > MAX_SOBOL_POINTS) {
       throw new Error(
         `jaxgsa.sobol.sample: n_samples=${targetN} needs base_n=${baseN}, above ` +
-          `the cap of 2^24 = ${MAX_BASE_N}`,
+          `the cap of 2^24 = ${MAX_SOBOL_POINTS}`,
       );
     }
   }
@@ -208,10 +179,10 @@ export function sample(
     let doublings = 0;
 
     while (design.samples.length / D < targetN) {
-      if (doublings >= 32 || baseN >= MAX_BASE_N) {
+      if (doublings >= 32 || baseN >= MAX_SOBOL_POINTS) {
         console.warn(
           `jaxgsa.sobol.sample: n_samples=${targetN} unique rows cannot be ` +
-            `reached${baseN >= MAX_BASE_N ? " (base_n cap of 2^24 hit)" : ""} after ` +
+            `reached${baseN >= MAX_SOBOL_POINTS ? " (base_n cap of 2^24 hit)" : ""} after ` +
             `${doublings} doublings; returning ${design.samples.length / D} unique rows ` +
             "instead (duplicates are valid Saltelli samples)",
         );

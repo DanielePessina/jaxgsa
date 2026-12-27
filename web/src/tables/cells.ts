@@ -3,6 +3,9 @@
  * what the columns mean. Nothing is converted or dropped at this level.
  */
 
+/** Between the cells of a text table. */
+export type Delimiter = "," | ";" | "\t" | "|";
+
 /** A cell that is not a plain value. `text` is what to show the user. */
 export interface CellNote {
   note: "error" | "formula" | "date" | "other";
@@ -22,7 +25,7 @@ export interface RawSheet {
    */
   raggedRows: number[];
   /** The delimiter of a text table. Absent for a workbook or Parquet table. */
-  delimiter?: "," | ";" | "\t" | "|";
+  delimiter?: Delimiter;
 }
 
 export interface RawTable {
