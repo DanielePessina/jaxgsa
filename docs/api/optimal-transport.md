@@ -237,11 +237,14 @@ Every index is 0 for a constant output slice rather than NaN. In the point-cloud
 modes the entropic and finite-sample bias keeps irrelevant parameters strictly
 positive, so compare those against `ot_dummy` and not against 0.
 
-`ot` and `advective` cannot be negative, so resampling pushes the draws
-of a small or zero index upwards. The interval of an input with little or no effect can
-therefore lie above the estimate, and more resamples do not change this. In 20 tests
-with 1,000 and with 4,000 rows, this was the case for `ot` of every input without an
-effect.
+`ot`, `advective` and `diffusive` cannot be negative, so resampling pushes their draws
+upwards. With `ci_method="quantile"`, `analyze` therefore shifts the draws of each index
+so that their mean equals the estimate, and then takes the quantiles. This removes the
+upward push. The lower bound of a small index can be negative.
+
+The shift does not correct the bias of the estimate itself. The estimate of an input
+without effect is above 0, and so is most of its interval. `ot_dummy` shows the size of
+this bias. `result.ci.replicates` holds the draws before the shift.
 
 ## Ranks, categoricals and correlation
 

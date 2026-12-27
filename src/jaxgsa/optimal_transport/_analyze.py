@@ -1617,6 +1617,11 @@ def analyze(
         conf_level: Confidence level for the bootstrap intervals.
         ci_method: How the interval endpoints are formed. ``"quantile"``
             (default) reads them off the empirical bootstrap distribution.
+            It first shifts the draws so that their mean equals the point
+            estimate, because resampling pushes a small index upwards. The
+            lower bound can then be negative. The shift does not correct the
+            bias of the estimate itself, and ``ci.replicates`` keeps the raw
+            draws.
             ``"gaussian"`` centres them on the point estimate and takes
             ``+/- z * sd`` of the bootstrap draws, which is smoother for a
             small ``n_bootstrap`` but assumes the draws are normal.
@@ -2051,6 +2056,7 @@ def analyze(
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+            shift_draws=True,
         )
         confs.update(endpoints)
 

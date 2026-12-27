@@ -338,7 +338,9 @@ meaning:
 - `conf_level: float = 0.95`: the two-sided confidence level.
 - `ci_method: Literal["quantile", "gaussian"] = "quantile"`: how the
   endpoints are formed. `"quantile"` reads them off the empirical bootstrap
-  distribution. `"gaussian"` centres them on the point estimate and takes
+  distribution. For `pawn`, `optimal_transport`, `hdmr`, and `shapley` with
+  `backend="hdmr"`, it first shifts the draws so that their mean equals the
+  estimate. `"gaussian"` centres them on the point estimate and takes
   `± z · sd` of the draws, which is smoother at small `n_bootstrap` but
   assumes the draws are normal.
 - `key: jax.Array | int | None = None`: a `jax.random` key for the resampling.
@@ -395,7 +397,8 @@ lo, hi = jnp.nanquantile(result.ci.replicates["S1"], jnp.array([0.05, 0.95]), ax
 
 Use a NaN-aware reduction such as `jnp.nanquantile`, as the intervals do.
 The kept draws can hold NaN (see above), and `jnp.quantile` would then give
-NaN.
+NaN. The kept draws are always the raw ones. For the methods that shift the draws, add
+`estimate - jnp.nanmean(draws, axis=0)` to them first.
 
 The draws are large. 1000 resamples of a `(T=100, K=5, D=20)` index array is
 80 MB, which is more than the rest of the result put together. That is why

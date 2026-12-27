@@ -215,9 +215,14 @@ basis and the same maximum order, so a systematic misfit sits inside every
 interval. `rmse` and `S.sum()` are what report that.
 
 `Sa` cannot be negative, so resampling pushes the draws of a small or zero `Sa`
-upwards. The interval of a term with little or no effect can therefore lie above the
-estimate, and more resamples do not change this. `S` and `ST` contain `Sa`, so their
-intervals shift in the same way, but `Sb` can make them negative.
+upwards. `S` and `ST` contain `Sa`, so their draws move in the same way. With
+`ci_method="quantile"`, `analyze` therefore shifts the draws of each index so that their
+mean equals the estimate, and then takes the quantiles. This removes the upward push. The
+lower bound of a small index can be negative.
+
+The shift does not correct the bias of the estimate itself. With few rows, the estimate
+of a term without effect is above 0, and its interval can lie above 0 too.
+`result.ci.replicates` holds the draws before the shift.
 
 ## HDMRResult
 

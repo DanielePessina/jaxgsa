@@ -536,6 +536,7 @@ def interval(
     n_bootstrap: int,
     keep_replicates: bool,
     like: Any = None,
+    shift_draws: bool = False,
 ) -> tuple[dict[str, Array], CIInfo]:
     """Turn named point estimates and bootstrap draws into ``*_conf`` arrays and a ``CIInfo``.
 
@@ -567,7 +568,8 @@ def interval(
       ...)`` construction.
     * ``ci.replicates`` holds the draws, as JAX arrays, when ``keep_replicates`` is
       ``True``, ``None`` otherwise — the same ``if keep_replicates else
-      None`` every call site wrote by hand.
+      None`` every call site wrote by hand. They are the raw draws, also
+      with ``shift_draws``.
 
     Args:
         points: Point estimate per index field, keyed by field name.
@@ -580,6 +582,9 @@ def interval(
         keep_replicates: Whether ``ci.replicates`` carries ``draws``.
         like: An array whose device NumPy draws go to, see
             :func:`jaxgsa._core.cpu.put`.
+        shift_draws: Shift the draws of a ``"quantile"`` interval so that
+            their mean equals the estimate. This is for an index that cannot
+            be negative: resampling adds noise that only pushes it upwards.
 
     Returns:
         ``(conf, ci)``. ``conf`` maps each name in ``points`` to a
@@ -587,10 +592,14 @@ def interval(
         result's ``<name>_conf`` field. ``ci`` is the one
         :class:`~jaxgsa._core.result.CIInfo` to store on the result.
     """
-    conf = {
-        name: ci_array(points[name], draws[name], conf_level=level, ci_method=method, like=like)
-        for name in points
-    }
+    conf = {}
+    for name, point in points.items():
+        used, device = draws[name], like
+        if shift_draws and method == "quantile":
+            device = cpu.placed(used, like)
+            used = cpu.readable(used)
+            used = used - (cpu.readable(mean_of_draws(used)) - cpu.readable(point))
+        conf[name] = ci_array(point, used, conf_level=level, ci_method=method, like=device)
     ci = CIInfo(
         level=level,
         method=method,

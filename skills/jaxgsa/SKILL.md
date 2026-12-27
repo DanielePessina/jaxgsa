@@ -303,6 +303,9 @@ result.ci.replicates   # dict of draws per index, e.g. replicates["S1"]: (n_boot
 ```
 
 `"quantile"` reads the endpoints off the empirical bootstrap distribution.
+`pawn`, `optimal_transport`, `hdmr`, and `shapley` with `backend="hdmr"` first shift the
+draws so that their mean equals the estimate, because resampling pushes a small index
+upwards. The lower bound can then be negative. `replicates` holds the raw draws.
 `"gaussian"` centres them on the point estimate at plus or minus z times the
 standard deviation of the draws, which is smoother at small `n_bootstrap` but
 assumes the draws are normal.
