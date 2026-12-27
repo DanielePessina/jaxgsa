@@ -138,6 +138,14 @@ the fit. It says nothing about how well the surrogate represents the model:
 every replicate shares the same basis and the same order, so a systematic misfit
 sits inside every interval. `explained_variance` is what reports that.
 
+With `backend="hdmr"`, resampling pushes the draws of a small index upwards, because the
+fitted variances cannot be negative. With `ci_method="quantile"`, `analyze` therefore
+shifts the draws of each index so that their mean equals the estimate, and then takes the
+quantiles. This removes the upward push. The lower bound of a small index can be
+negative. The shift does not correct the bias of the estimate itself.
+`result.ci.replicates` holds the draws before the shift. The intervals of
+`backend="pce"` use the draws without a shift.
+
 ## ShapleyResult
 
 | Field | Shape | Meaning |

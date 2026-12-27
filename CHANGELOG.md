@@ -109,7 +109,8 @@
 - The HSIC guide now states that on the CPU, from 512 samples on, `hsic.analyze` usually stores no `N x N` matrix. A kernel that no thin factor can hold still uses the full matrices.
 - The README and the documentation describe jaxgsa as a general Python package. JAX-specific topics moved to the pages about differentiation, GPUs and configuration. The page "Differentiate Sobol indices" is now part of "Differentiation".
 - The benchmarks page shows new times of both engines and of SALib.
-- The HDMR and optimal transport pages say that a bootstrap interval of a small index can lie above the estimate. The PAWN page says what `on_invalid="skip"` does with NaN outputs.
+- The `"quantile"` intervals of `optimal_transport`, `hdmr`, and `shapley` with `backend="hdmr"` differ from 1.3.1. The draws are now shifted so that their mean equals the estimate, as `pawn` already did. Before, the interval of a small index could lie above the estimate. In 400 tests with 300 rows, the `ot` interval of an input without effect never held the estimate, and now it always does. The lower bound of a small index can now be negative. The estimates, the draws in `result.ci.replicates` and the `"gaussian"` intervals do not change.
+- The HDMR, optimal transport and Shapley pages describe this shift. The PAWN page says what `on_invalid="skip"` does with NaN outputs.
 
 ## 1.3.1 (2026-10-26)
 

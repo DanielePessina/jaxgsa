@@ -392,18 +392,18 @@ print("S1_conf:", result.S1_conf)
 
 ```
 ot:      [0.20126827 0.27642566 0.09550273]
-ot_conf: [[0.19629346 0.26946765 0.0918577 ]
- [0.21386443 0.29306957 0.10598918]]
+ot_conf: [[0.1933608  0.26534188 0.088738  ]
+ [0.21093178 0.28894383 0.10286948]]
 S1:      [0.31325686 0.44199982 0.0043779 ]
-S1_conf: [[0.3014149  0.4267521  0.00383463]
- [0.33134738 0.46290246 0.01351939]]
+S1_conf: [[0.29959884 0.42440316 0.00092499]
+ [0.3295313  0.46055353 0.01060976]]
 ```
 
 Every `*_conf` is shaped `(2, ...)`: row 0 lower, row 1 upper. They are
 `None` when `n_bootstrap` is 0, which is the default. The three `ot`
 intervals here do not overlap, so the ranking is supported by the data. x3's
-`S1_conf` is [0.0038, 0.0135], which brackets a first-order index whose true
-value is 0, while its `ot_conf` of [0.092, 0.106] is nowhere near zero. Same
+`S1_conf` is [0.0009, 0.0106], close to its true first-order index of 0. Its
+`ot_conf` of [0.089, 0.103] is nowhere near zero. Same
 input, same rows, and the two intervals disagree because they are measuring
 different things.
 
