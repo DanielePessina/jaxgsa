@@ -4,7 +4,7 @@ import { numpy as np } from "@jax-js/jax";
  * jax-js `np` on the wasm device. Every input array is consumed (moved in);
  * the returned arrays own fresh memory.
  */
-export function estimateKucherenko(
+function estimateKucherenko(
   fJoint: np.Array,
   fFirst: np.Array,
   fTotal: np.Array,

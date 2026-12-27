@@ -17,7 +17,7 @@ const exponentOf = (v: number, decimals = 1) => Number(v.toExponential(decimals)
 const signed = (text: string) => text.replace("-", MINUS);
 
 /** An exponent for text that cannot hold markup, such as a chart. */
-export const raised = (n: number) => `${n < 0 ? "⁻" : ""}${Array.from(String(Math.abs(n)), (d) => RAISED[Number(d)]).join("")}`;
+const raised = (n: number) => `${n < 0 ? "⁻" : ""}${Array.from(String(Math.abs(n)), (d) => RAISED[Number(d)]).join("")}`;
 
 /** A number in pieces. Without an exponent, `digits` is the whole number. */
 export interface NumberParts {

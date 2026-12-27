@@ -23,7 +23,7 @@ export interface Sample {
 }
 
 /** Below this, the distribution of an output inside one slice of an input is mostly noise. */
-export const MIN_ROWS_FOR_DISTRIBUTIONS = 100;
+const MIN_ROWS_FOR_DISTRIBUTIONS = 100;
 
 /** PAWN cuts each input into ten slices, as in Python. */
 const PAWN_SLICES = 10;
