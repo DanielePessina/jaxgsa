@@ -1327,22 +1327,17 @@ def analyze(
         # layout first; interval() returns conf/ci already at that layout.
         point_sq = ctx.squeeze(pawn_3d)
         draws_sq = ctx.squeeze(boot_stack)
-        if ci_method == "quantile":
-            # Mean-centre the draws: the bootstrap excess over the point
-            # estimate is bias, not sampling spread. NaN draws are skipped.
-            bias = cpu.readable(ctx.mean_of_draws(draws_sq)) - point_sq
-            draws_used = draws_sq - bias
-        else:
-            draws_used = draws_sq
         confs, ci = ctx.interval(
             {"pawn": point_sq},
-            {"pawn": draws_used},
+            {"pawn": draws_sq},
             level=conf_level,
             method=ci_method,
             n_bootstrap=n_bootstrap,
             keep_replicates=keep_replicates,
+            # The excess of the draws over the estimate is bias, not sampling spread.
+            shift_draws=True,
         )
-        if keep_replicates:
+        if keep_replicates:  # on the device of the data, for both engines
             ci = dataclasses.replace(ci, replicates={"pawn": ctx.to_device(draws_sq)})
         pawn_conf = ctx.to_device(confs["pawn"])
 

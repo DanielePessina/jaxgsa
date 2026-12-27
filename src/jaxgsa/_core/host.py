@@ -262,11 +262,15 @@ def interval(
     method: Literal["quantile", "gaussian"],
     n_bootstrap: int,
     keep_replicates: bool,
+    shift_draws: bool = False,
 ) -> tuple[dict[str, np.ndarray], CIInfo]:
     """Do the work of :func:`jaxgsa._core.bootstrap.interval` on NumPy arrays."""
     conf = {}
     for name, point in points.items():
-        flat = draws[name].reshape(n_bootstrap, -1)
+        used = draws[name]
+        if shift_draws and method == "quantile":
+            used = used - (mean_of_draws(rust, used) - np.asarray(point))
+        flat = used.reshape(n_bootstrap, -1)
         ends, _, _ = rust.intervals(flat, level=level, normal=method == "gaussian")
         ends = ends.reshape(2, *point.shape)
         if method == "gaussian":
