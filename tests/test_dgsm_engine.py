@@ -111,7 +111,8 @@ def test_a_model_agrees_with_its_derivatives(compiled_engine, shape, on_invalid)
 def test_non_finite_values_agree(compiled_engine, on_invalid):
     X, Y, dfdx = _data((3,))
     Y[5, 0], dfdx[9, 1, 2] = np.nan, np.nan
-    b = _agree(compiled_engine, X, Y, dfdx, on_invalid=on_invalid)
+    options = {"on_invalid": on_invalid, "standardize_outputs": on_invalid == "skip"}
+    b = _agree(compiled_engine, X, Y, dfdx, **options)
     assert np.isfinite(b.upper_bound).all() == (on_invalid == "drop")
     assert np.isfinite(b.upper_bound_conf[:, 2]).all()
 

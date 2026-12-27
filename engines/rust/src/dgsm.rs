@@ -276,7 +276,7 @@ pub fn dgsm<T: Real>(
             .zip(outputs.chunks_exact(each))
         {
             for (to, v) in to[first..first + len].iter_mut().zip(&output[ABOUT..]) {
-                *to = T::f(if standardize && *v != 0.0 {
+                *to = T::f(if standardize && *v > 0.0 {
                     1.0
                 } else {
                     v / output[0] / output[0]
