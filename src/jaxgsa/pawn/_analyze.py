@@ -767,6 +767,26 @@ def _aggregate_ks(
     return jnp.nanmean(ks, axis=-1)
 
 
+def _column_width(shape: tuple[int, int, int], n_eff: int, dtype: Any, given: int | None) -> int:
+    """Return how many output columns go through the kernel at a time.
+
+    The working set of one column is ``D * N * n_eff`` elements, not its
+    ``D * n_eff`` result, and two such arrays are live at once in the kernel.
+
+    Args:
+        shape: ``(N, D, T*K)``.
+        n_eff: Number of bins the kernel is compiled at.
+        dtype: Type of the output. The kernel promotes it to at least float32.
+        given: The ``slice_chunk_size`` of the caller, or ``None``.
+
+    Returns:
+        The width, at most ``T*K``.
+    """
+    N, D, total = shape
+    itemsize = jnp.result_type(dtype, jnp.float32).itemsize
+    return resolve_batch_size(2 * D * N * n_eff * itemsize, total, given)
+
+
 def _pawn_core(
     bin_idx: Array,
     Y_3d: Array,
@@ -798,16 +818,8 @@ def _pawn_core(
         PAWN indices, shape ``(T, K, D)``.
     """
     N, T, K = Y_3d.shape
-    D = bin_idx.shape[1]
-
-    total = T * K
-    # The kernel promotes its working dtype to at least float32.
-    itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
-    # The kernel's real working set is `chunk * D * N * n_eff` elements, not
-    # the `chunk * D * n_eff` result; two such arrays are live at once inside
-    # the kernel, so the per-column byte estimate below carries a factor of
-    # two.
-    cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
+    shape = (N, bin_idx.shape[1], T * K)
+    cs = _column_width(shape, n_eff, Y_3d.dtype, slice_chunk_size)
     # Bin assignment depends only on the inputs, so it is built once by the
     # caller and every output column runs through the same vmapped kernel.
     # The KS values of one output column depend on no other column, so the
@@ -873,8 +885,7 @@ def _pawn_bootstrap(
     N, T, K = Y_3d.shape
     D = bin_idx.shape[1]
     total = T * K
-    itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
-    cs = resolve_batch_size(2 * D * N * n_eff * itemsize, total, slice_chunk_size)
+    cs = _column_width((N, D, total), n_eff, Y_3d.dtype, slice_chunk_size)
     if _runs_on_host(bin_idx, Y_3d):
         dtype = jnp.result_type(Y_3d.dtype, jnp.float32)
         boot = _resample.run(
@@ -906,7 +917,7 @@ def _pawn_bootstrap(
         lambda orders, item: _boot_from_orders(orders, *item, n_eff, statistic, dtype),
         (_column_orders(bin_idx, _reshape_without_copy(Y_3d, (N, total)), n_eff),),
         items,
-        bytes_per_task=16 * total * D * N * itemsize,
+        bytes_per_task=16 * total * D * N * jnp.result_type(Y_3d.dtype, jnp.float32).itemsize,
     )  # (R + 1, T*K, D)
     boot = cpu.readable(boot).reshape(n_bootstrap + 1, T, K, D)
     return boot[-1], boot[:-1]
@@ -1327,11 +1338,8 @@ def analyze(
     if verbose:
         elapsed = _verbose.stop(t0, result.pawn)
         N, T, K = ctx.Y3.shape
-        # Same resolver and clamp _pawn_core ran, on the same shapes: cheap
-        # arithmetic, reported rather than re-derived by hand.
-        itemsize = jnp.result_type(Y_3d.dtype, jnp.float32).itemsize
+        shape = (N, problem.n_params, T * K)
         if ctx.rust is None and n_bootstrap > 0 and _runs_on_host(bin_idx, Y_3d):
-            shape = (N, problem.n_params, T * K)
             layout = _resample.layout(shape, n_eff, n_bootstrap, slice_chunk_size)
             cs = 1 if layout.split else layout.outputs
             if layout.split:
@@ -1342,9 +1350,7 @@ def analyze(
                 origin = "one output per thread"
             chunks = f"slice_chunk_size: {cs} ({origin})"
         else:
-            cs = resolve_batch_size(
-                2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
-            )
+            cs = _column_width(shape, n_eff, Y_3d.dtype, slice_chunk_size)
             chunks = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",

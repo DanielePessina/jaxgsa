@@ -75,6 +75,9 @@ _Result = TypeVar("_Result", "PCEResult", "HDMRResult")
 _INDEX_FIELDS = ("Sh", "S1", "ST")
 """The index arrays an interval is reported for, in ``indices`` order."""
 
+_HDMR_DEFAULTS: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
+"""The fit arguments that ``hdmr.analyze`` uses when the caller gives none."""
+
 
 class ShapleyIndices(NamedTuple):
     """Shapley indices as plain arrays, as :func:`indices` returns them.
@@ -459,8 +462,7 @@ def _shapley_replicate(
     if factors:
         from jaxgsa.hdmr._analyze import _get_hdmr_static_data, _hdmr_replicate
 
-        kwargs: dict[str, Any] = {"order": 2, "max_iter": 100, "n_intervals": 2, "ridge": 1e-6}
-        kwargs |= {"slice_chunk_size": None, "batch_size": None}
+        kwargs: dict[str, Any] = {**_HDMR_DEFAULTS, "slice_chunk_size": None, "batch_size": None}
         kwargs |= dict(backend_kwargs)
         fields = _hdmr_replicate(rows, X, Y_3d, *factors, problem=problem, **kwargs)
         D = X.shape[1]
@@ -608,13 +610,7 @@ def _rust_draws(
     from jaxgsa.hdmr import _compiled as hdmr_compiled
     from jaxgsa.hdmr._analyze import _fit_dtype, _get_hdmr_static_data, _rust_zero_variance
 
-    # The defaults are those of hdmr.analyze.
-    options: dict[str, Any] = {
-        "order": 2,
-        "max_iter": 100,
-        "n_intervals": 2,
-        "ridge": 1e-6,
-    } | backend_kwargs
+    options = _HDMR_DEFAULTS | backend_kwargs
     order, n_intervals = options["order"], options["n_intervals"]
     fit_dtype = _fit_dtype(X, Y_3d, order, engine="rust")
     zero_var = _rust_zero_variance(rust, Y_3d, fit_dtype)
@@ -845,7 +841,7 @@ def analyze(
         if rust is not None:
             pce_result = _in_numpy(pce_result, "coefficients", "explained_variance")
         result = pce_result.shapley()
-    elif backend == "hdmr":
+    else:
         _raise_refused_hdmr_backend_marginals(problem, "jaxgsa.shapley.analyze")
         from jaxgsa.hdmr import analyze as analyze_hdmr
 
@@ -859,8 +855,6 @@ def analyze(
         if rust is not None:
             hdmr_result = _in_numpy(hdmr_result, "Sa", "Sb")
         result = hdmr_result.shapley(include_correlative=include_correlative)
-    else:
-        raise ValueError(f"backend must be 'pce' or 'hdmr', got {backend!r}")
 
     if n_bootstrap > 0:
         assert key is not None  # checked above, before the surrogate was fitted
