@@ -929,7 +929,7 @@ def _large_draws_sentence(near: np.ndarray, n_bootstrap: int, ci_method: str) ->
         ci_method: The interval method, named in the sentence.
 
     Returns:
-        The sentence for :func:`_warn_large`, or ``None`` if there are none.
+        The sentence for :func:`_warn_unusable`, or ``None`` if there are none.
     """
     if not near.any():
         return None
@@ -973,16 +973,19 @@ def _large_points(xp: Any, S1: Any, ST: Any, S2: Any | None) -> tuple[Any, Any, 
 _large_points_jit = jax.jit(partial(_large_points, jnp))
 
 
-def _warn_large(result: SobolResult, large_draws: str | None) -> None:
-    """Warn once about point estimates and bootstrap draws far outside [0, 1].
+def _warn_unusable(result: SobolResult, constant: Any, large_draws: str | None) -> None:
+    """Warn once about NaN point estimates, and estimates and draws far outside [0, 1].
 
     Args:
-        result: The analysis.
+        result: The analysis, with its variance.
+        constant: Mask of the constant output slices, shape ``(n_slices,)``.
+            They have a warning of their own.
         large_draws: The sentence about large bootstrap draws from
             :func:`_analyze_bootstrap`, or ``None`` if there are none.
 
     Warns:
-        JaxgsaWarning: If any point estimate is above
+        JaxgsaWarning: If ``S1`` or ``ST`` of an output that varies is NaN, if
+            any point estimate is above
             :data:`~jaxgsa.sobol._estimators.LARGE_INDEX` in absolute value,
             or if ``large_draws`` is given.
     """
@@ -993,8 +996,21 @@ def _warn_large(result: SobolResult, large_draws: str | None) -> None:
     else:
         count, inputs, outputs = jax.device_get(_large_points_jit(*fields))
     parts = []
+    problem = result.problem
+    undefined = (np.isnan(np.asarray(result.S1)) | np.isnan(np.asarray(result.ST))).any(axis=-1)
+    # The variance is NaN if the output holds a NaN or an infinity, which has its own warning.
+    undefined &= ~np.isnan(np.asarray(result.variance))
+    slices = np.flatnonzero(undefined.reshape(-1) & ~np.asarray(constant))
+    if slices.size:
+        where = ""
+        if result.S1.ndim > 1:
+            labels = _slice_labels(slices.tolist(), result.S1.shape[:-1], problem.output_names)
+            where = f" (outputs: {_join_capped(labels)})"
+        parts.append(
+            f"S1 or ST is NaN{where}, because the runs that its denominator uses have "
+            "equal, or almost equal, outputs. Try a larger base_n."
+        )
     if count:
-        problem = result.problem
         names = [problem.names[i] for i in np.flatnonzero(inputs)]
         where = f"inputs: {_join_capped(names)}"
         if result.S1.ndim > 1:
@@ -1526,7 +1542,9 @@ def analyze(
 
     Warns:
         JaxgsaWarning: If an output slice has zero variance, which makes its
-            indices NaN. If some bootstrap draws of an index are NaN and
+            indices NaN. If ``S1`` or ``ST`` of another output is NaN because
+            the runs that its denominator uses have equal outputs. If some
+            bootstrap draws of an index are NaN and
             the interval leaves them out, with the number of such draws. If
             some point estimates are above 10 in absolute value, with their
             number, inputs and outputs. If some bootstrap draws are above 10
@@ -1626,6 +1644,7 @@ def analyze(
     keep = ctx.keep
     deferred_expand = ctx.deferred_expand
     check_near_constant = ctx.policy != "skip"
+    zero_mask = ctx.zero_mask
     rust, columns = ctx.rust, ctx.columns
     # ctx.Y3 is a promoted copy of Y whenever Y has rank 1 or 2. Nothing below
     # reads it, so the context is dropped here instead of holding that copy
@@ -1701,7 +1720,7 @@ def analyze(
             variance = _moments.undo_scale(_output_variance(Y * scale, expand_map), scale, 2)
     result = dataclasses.replace(result, variance=variance)
     if check_near_constant:
-        _warn_large(result, large_draws)
+        _warn_unusable(result, zero_mask, large_draws)
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1, result.ST)
