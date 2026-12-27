@@ -327,11 +327,14 @@ Data variables:
     p_values  (output, param) float32 24B 0.004975 0.004975 ... 0.004975
     hsic_raw  (output, param) float32 24B 0.004868 0.01734 ... 0.02192 0.02094
 Attributes:
-    bandwidth:  1.0
-    n_perms:    200
+    method:          hsic
+    jaxgsa_version:  1.4.0
+    bandwidth:       1.0
+    n_perms:         200
+    engine:          jax
 
 <xarray.DataArray 'R2' (output: 2)> Size: 8B
-array([0.05313455, 0.22435622], dtype=float32)
+array([0.05313454, 0.22435622], dtype=float32)
 Coordinates:
   * output   (output) <U9 72B 'linear' 'quadratic'
     param    <U2 8B 'x1'
