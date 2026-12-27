@@ -12,7 +12,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { FitQuality } from "./model";
 
-interface Shares {
+export interface Shares {
   S1: Float64Array;
   ST: Float64Array;
 }

@@ -1,7 +1,7 @@
 /**
  * The jax-js engine. It runs in the analysis worker.
  *
- * Ownership rule (see web/docs/PLAN-WASM.md): every port call consumes its input
+ * Ownership rule: every port call consumes its input
  * arrays. The analyze ports build their own device copies from the host
  * arrays they receive, and `analyzeKucherenko` consumes the `np.Array` objects
  * built here. So each call makes fresh arrays and never reuses a device buffer.
@@ -64,20 +64,7 @@ export const jaxKernels: Kernels = {
   kucherenko: (samples, y, nParams) => {
     // The variance of the port has the squared unit of the scaled output, so it stays here.
     const n = y.length / (2 * nParams + 1);
-    let constantJoint = false;
-
-    if (Number.isInteger(n) && n > 0) {
-      const first = y[0];
-
-      constantJoint = true;
-
-      for (let i = 1; i < n; i++) {
-        if (y[i] !== first) {
-          constantJoint = false;
-          break;
-        }
-      }
-    }
+    const constantJoint = Number.isInteger(n) && n > 0 && y.subarray(0, n).every((v) => v === y[0]);
 
     // SAFETY: the samples and the outputs are host arrays, never shared memory.
     const { S1, ST } = analyzeKucherenko(

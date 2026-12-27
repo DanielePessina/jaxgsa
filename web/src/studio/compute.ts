@@ -1,5 +1,6 @@
 /** The computing side of the studio. It runs inside `analysis.worker.ts`. */
 
+import { messageOf } from "@/lib/messageOf";
 import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
 import { EngineStartError } from "@/site/engineStart";
 import type { IntervalKernels, Kernels } from "@/site/kernels";
@@ -20,7 +21,7 @@ async function load(engine: EngineKey): Promise<Kernels> {
 
     return await (await import("@/site/jaxKernels")).loadJax();
   } catch (err) {
-    throw new EngineStartError(engine, err instanceof Error ? err.message : String(err), Boolean(globalThis.WebAssembly));
+    throw new EngineStartError(engine, messageOf(err), Boolean(globalThis.WebAssembly));
   }
 }
 
@@ -59,7 +60,7 @@ export async function computeJob(
         throw new Error("this method needs its own sampling design");
       }
     } catch (err) {
-      throw new Error(`${METHOD_FACTS[method].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`${METHOD_FACTS[method].title} stopped: ${messageOf(err)}`);
     }
   }
 }
@@ -76,7 +77,7 @@ export async function computeIntervals(engine: EngineKey, job: AnalysisJob, resa
   try {
     return drawIntervals(intervals, job, resamples, onShare);
   } catch (err) {
-    throw new Error(`The intervals of ${METHOD_FACTS[job.methods[0]].title} stopped: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The intervals of ${METHOD_FACTS[job.methods[0]].title} stopped: ${messageOf(err)}`);
   }
 }
 
@@ -130,7 +131,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
 }
 
 /** The PCE result inside a Shapley result: S1 and ST of the same fitted polynomial. */
-export function pceFromShapley<T extends AnalysisResult>(shapley: T): T {
+function pceFromShapley<T extends AnalysisResult>(shapley: T): T {
   return {
     ...shapley,
     method: "pce",
