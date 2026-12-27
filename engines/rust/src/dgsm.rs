@@ -4,22 +4,12 @@
 
 use crate::draws::{cancels, variance_of, Draws};
 use crate::par;
-use crate::real::Real;
+use crate::real::{squares_factor, Real};
 
 /// Fewest columns per task, because the time to read a column alone is that of its neighbours too.
 const LEAST: usize = 8;
 /// Numbers per output from the scan.
 const ABOUT: usize = 5;
-
-/// The factor of a column with sizes up to `most`: a small power of two if the squares could
-/// overflow.
-fn scale_of(most: f64) -> f64 {
-    if most > f64::VERY_LARGE {
-        f64::SCALE_DOWN
-    } else {
-        1.0
-    }
-}
 
 /// The means over each resample of the columns `first..first + w` of `a`, `(n, m)`, and then of
 /// their squares: `(b, 2 w)`. They are the means of the columns times the factors that it also
@@ -50,7 +40,7 @@ fn moments<T: Real>(
     let mut again = false;
     for row in found.chunks_exact(2 * w) {
         for (scale, square) in scale.iter_mut().zip(&row[w..]) {
-            if square.is_nan() || scale_of(square.sqrt()) != 1.0 {
+            if square.is_nan() || squares_factor(square.sqrt()) != 1.0 {
                 *scale = f64::SCALE_DOWN;
                 again = true;
             }
@@ -107,7 +97,7 @@ pub fn dgsm<T: Real>(
             } else {
                 low / 2.0 + high / 2.0
             };
-            (scale_of(most), near, low == high && nans == 0.0)
+            (squares_factor(most), near, low == high && nans == 0.0)
         }));
     for (first, draws) in Draws::blocks(rows, n) {
         let len = draws.len();
