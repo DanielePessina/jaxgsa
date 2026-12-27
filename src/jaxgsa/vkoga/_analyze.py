@@ -300,13 +300,18 @@ def analyze(
             ``jax.grad``, ``result.predict`` runs in float32. With a small
             ``gamma``, given or chosen by cross-validation, it can then be much
             worse than ``rmse`` says: in one test at ``gamma=0.05`` its error
-            was 7.1. Float64 data avoids this. The Rust engine does not take
-            ``batch_size`` or ``greedy_update="incremental"``. With an integer
-            ``key`` below ``2**32``, the point estimates of both engines agree
-            to within rounding while the kernel matrix is well conditioned. For
-            a small ``gamma``, rounding decides the last centres in either
-            engine, and the indices then differ far less than their Monte-Carlo
-            error.
+            was 16.4 inside ``jax.jit`` and 2.6 outside. Float64 data avoids
+            this. The Rust engine does not take ``batch_size`` or
+            ``greedy_update="incremental"``. With an integer ``key`` below
+            ``2**32``, the point estimates of both engines agree to within
+            rounding while the kernel matrix is well conditioned. For float64
+            data with the default ``gamma``, the largest difference measured
+            was 4e-11. For a small ``gamma``, rounding decides the last centres
+            in either engine. The indices then differ more: by 5e-5 at
+            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
+            rows. For float32 data they can differ much more, because the JAX
+            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
+            0.384 with Rust at ``gamma=0.2``.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and

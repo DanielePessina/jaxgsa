@@ -3,7 +3,8 @@ import type { HeadConfig } from 'vitepress'
 
 const siteUrl = 'https://danielepessina.github.io/jaxgsa/'
 
-const description = 'Global Sensitivity Analysis in JAX'
+const description =
+  'Global sensitivity analysis for Python: 14 methods behind one interface, with many outputs in one call'
 
 const softwareSchema = {
   '@context': 'https://schema.org',
@@ -79,7 +80,7 @@ export default defineConfig({
           text: 'Start here',
           items: [
             { text: 'Getting started', link: '/guide/getting-started' },
-            { text: 'Choosing a method', link: '/guide/methods' },
+            { text: 'Compare the methods', link: '/guide/methods' },
           ],
         },
         {
@@ -127,11 +128,8 @@ export default defineConfig({
               link: '/guide/existing-data',
             },
             { text: 'Handle failed runs', link: '/guide/failed-runs' },
-            {
-              text: 'Differentiate Sobol indices',
-              link: '/guide/differentiable-sobol',
-            },
-            { text: 'Run on GPU', link: '/guide/gpu' },
+            { text: 'Get derivatives', link: '/guide/differentiation' },
+            { text: 'Run on a GPU or TPU', link: '/guide/gpu' },
             { text: 'Compiled engine (experimental)', link: '/guide/engines' },
           ],
         },
@@ -140,10 +138,6 @@ export default defineConfig({
           items: [
             { text: 'Concepts', link: '/guide/concepts' },
             { text: 'Dependent inputs', link: '/guide/dependent-inputs' },
-            {
-              text: 'Differentiating analyses',
-              link: '/guide/differentiation',
-            },
           ],
         },
         {

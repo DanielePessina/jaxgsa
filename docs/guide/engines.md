@@ -1,10 +1,15 @@
 # Compiled engine (experimental)
 
-jaxgsa runs its kernels in JAX. Twelve methods can also use compiled CPU kernels,
-written in Rust. You change one keyword.
-The data, the checks and the result object stay the same.
+An engine is the code that does the calculations of `analyze`. jaxgsa has two:
 
-The engine is experimental: the keyword and its options can still change.
+- **JAX** is the default. It covers every method, runs on a CPU, a GPU or a TPU,
+  and gives derivatives. It compiles code on the first call.
+- **Rust** covers twelve methods on the CPU: all except `dgsm` and `kucherenko`.
+  It is compiled already, so the first call is almost as fast as the next one.
+
+You choose the engine with one keyword. The data, the checks and the result
+object stay the same. The Rust engine is experimental: the keyword and its
+options can still change.
 
 ## Platforms
 
@@ -45,6 +50,14 @@ the engine does not load on this computer, `engine="rust"` raises an
 loads the engine if it can, which takes a few milliseconds. If it cannot, the
 import still works and gives no message.
 
+## Speed
+
+On an Apple M1 Pro with 4 threads, a first call was 4 to 146 times as fast with Rust
+as with JAX, and a repeat call 1.2 to 7.4 times. These are averages per method over
+example models. Rust is not faster in every case: joint `optimal_transport` with
+4,096 outputs took 10.3 s with Rust and 3.4 s with JAX. The
+[benchmarks](/guide/benchmarks) give all times.
+
 ## Interrupts and threads
 
 A compiled kernel does not check for Ctrl-C while it runs. Ctrl-C takes effect
@@ -64,8 +77,7 @@ raises a `RuntimeError`. With `multiprocessing`, start the processes with the
 ## What the engine runs
 
 Each method runs its checks, fits, estimates, random draws and intervals in the
-engine or in NumPy. The call compiles nothing in JAX, so the first call is
-almost as fast as the next one.
+engine or in NumPy. The call compiles nothing in JAX.
 
 | Method | Not supported |
 |---|---|
@@ -82,8 +94,8 @@ almost as fast as the next one.
 | `rank` | `slice_chunk_size` |
 | `pawn` | `slice_chunk_size` |
 
-JAX still runs in two rare cases: `hdmr` fits that the engine cannot
-factorize, and `predict` on a result.
+JAX still runs in two cases: `hdmr` fits that the engine cannot factorize, and
+`predict` on a result, except after a `vkoga` fit of float32 data.
 
 An option that is not supported raises an error.
 
@@ -97,10 +109,19 @@ With float64 data, the estimates of both engines agree to rounding, with two
 exceptions. `optimal_transport` in the modes `"multivariate"` and
 `"trajectory"` solves by iteration: both solvers stop at `tol`, so converged
 indices agree to about `tol`, and the engine can converge where the JAX solver
-reaches `max_iter`. `vkoga` indices differed by between 2e-5 and 1e-4 in the
-cases measured. With float32 data, `vkoga` can differ more, because the Rust
-engine fits in float64 and the JAX engine fits in float32: at `gamma=0.2` one
-index was 0.304 against 0.356.
+reaches `max_iter`. `vkoga` can differ more when `gamma` is small:
+
+| `vkoga` in float64 | Largest difference of an index |
+|---|---:|
+| Automatic `gamma`, Ishigami and Sobol G, 256 and 1,024 rows | 4e-11 |
+| `gamma=1`, Ishigami, 1,024 rows | 1e-7 |
+| `gamma=0.2`, the same data | 5e-5 |
+| `gamma=0.05`, the same data | 9e-4 |
+
+With float32 data, `vkoga` can differ much more, because the Rust engine fits in
+float64 and the JAX engine fits in float32. On Ishigami with 512 rows and
+`gamma=0.2`, one `S_TC` was 0.242 with JAX and 0.384 with Rust. With the automatic
+`gamma`, the largest difference was 5e-4.
 
 Each engine has its own random generator. For one `key`, the two engines draw
 different resamples and permutations. So confidence intervals, the p-values of
@@ -116,6 +137,6 @@ also for float32 data.
 After a fit of float32 data with `engine="rust"`, `result.predict` works in
 float64 and returns float32. Inside `jax.jit` or `jax.grad` it works in float32.
 With a small `gamma`, given or chosen by cross-validation, it can then be much
-worse than `result.rmse` says. In one test at `gamma=0.05` its error was 7.1,
-against 0.16 with `engine="jax"`. The indices are not affected. Float64 data
-avoids it.
+worse than `result.rmse` says. On Ishigami with 512 rows and `gamma=0.05`, the
+error inside `jit` was 16.4, against 2.6 outside it. With `engine="jax"` it was
+2.8 in both cases. The indices are not affected. Float64 data avoids it.

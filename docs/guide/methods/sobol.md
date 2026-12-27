@@ -229,7 +229,7 @@ time grids go in as a ragged list. See
 plain arrays, with no checks and no printing. It works under `jax.jit`,
 `jax.vmap` and `jax.jacrev`. With `design.transform(theta)`, you can
 differentiate an index with respect to the input bounds. See
-[Differentiate Sobol indices](/guide/differentiable-sobol).
+[Differentiation](/guide/differentiation#derivatives-of-sobol-indices).
 
 ## Limits
 
