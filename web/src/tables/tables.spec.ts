@@ -743,6 +743,21 @@ describe("tables that are easy to misread", () => {
   });
 
   it.each([
+    ["text", "pass", "fail"],
+    ["empty", "", ""],
+    ["constant", "100", "100"],
+  ])("does not use an input as output when the result column is %s", (_name, a, b) => {
+    const table = (purity: string[]) => read([`T,c,Yield${purity[0]}`, `87,2.42,${a}${purity[1]}`, `68,1.06,${b}${purity[2]}`, `73,0.81,${a}${purity[3]}`].join("\n"));
+    const lost = table(["", "", "", ""]);
+    expect([lost.inputs, lost.outputs, lost.doubts]).toEqual([["T", "c"], [], []]);
+    expect(findColumnProblems(lost.table, lost.roles)).toEqual(["Choose at least one output column."]);
+
+    const other = table([",Purity", ",92", ",94", ",95"]);
+    expect(other.outputs).toEqual(["Purity"]);
+    expect(findColumnProblems(other.table, other.roles)).toEqual([]);
+  });
+
+  it.each([
     ["thousands commas", 'P,c,yield\n"106,256.95",1.591,37.84\n"106,710.43",0.959,47.54\n"108,403.82",0.874,82.25\n', "P"],
     ["thousands points", "P;c;yield\n106.256,95;1,591;37,84\n106.710,43;0,959;47,54\n108.403,82;0,874;82,25\n", "P"],
     ["units", "T,c,Yield\n87 °C,2.42,43.2\n68 °C,1.06,17.4\n73 °C,0.81,20.8\n", "T"],
@@ -802,6 +817,17 @@ describe("tables that are easy to misread", () => {
 
   it("ignores a row counter without a name, also with a label below it or a failed run", () => {
     expect(read(",T,Yield\n1,60,4\n2,70,failed\n3,65,6\nAverage,65,5\n").inputs).toEqual(["T"]);
+  });
+
+  it("calls a returned result column empty only when it is", () => {
+    const problems = (cells: string[]) => {
+      const t = read(`run_id,x,y\n${cells.map((c, i) => `${i},${i / 2},${c}`).join("\n")}`, { inputs: ["x"], outputs: ["y"] });
+
+      return findColumnProblems(t.table, t.roles, true);
+    };
+
+    expect(problems(["", "", ""])[0]).toContain("still empty");
+    expect(problems(["2.7%", "5.8%", "0.5%"])).toEqual([expect.stringContaining('"y" does not hold numbers. The studio can only use plain numbers')]);
   });
 
   it("reads a returned table whose names R changed, and leaves extra columns alone", () => {
