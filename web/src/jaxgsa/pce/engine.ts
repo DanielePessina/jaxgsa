@@ -134,8 +134,13 @@ export function buildMultiIndex(D: number, p: number): MultiIndex {
   return { flat, nTerms, D };
 }
 
+/** 1 where an input is part of a term, and 0 elsewhere. (n_terms, D), row by row. */
+export function activeInputs({ flat }: MultiIndex): Float64Array {
+  return Float64Array.from(flat, (degree) => (degree > 0 ? 1 : 0));
+}
+
 /** The D columns of a multi-index, each an Int32Array of length n_terms. */
-export function multiIndexColumns(mi: MultiIndex): Int32Array[] {
+function multiIndexColumns(mi: MultiIndex): Int32Array[] {
   const cols: Int32Array[] = [];
 
   for (let d = 0; d < mi.D; d++) {
@@ -152,21 +157,28 @@ export function multiIndexColumns(mi: MultiIndex): Int32Array[] {
 // 1-D orthonormal bases (recurrences, plain JS)
 // ---------------------------------------------------------------------------
 
+/** An (N, max_degree + 1) table, row by row, with degrees 0 and 1 filled: 1 and x. Every family starts so. */
+function startTable(x: Float64Array, cols: number): Float64Array {
+  const out = new Float64Array(x.length * cols);
+
+  for (let i = 0; i < x.length; i++) {
+    out[i * cols] = 1;
+
+    if (cols > 1) out[i * cols + 1] = x[i];
+  }
+
+  return out;
+}
+
 /**
  * Orthonormal Legendre polynomials on [-1, 1] via Bonnet's recurrence,
  * degree k scaled by sqrt(2k + 1) (`_core/legendre.py`). Returns the
  * (N, max_degree + 1) table in row-major layout.
  */
-export function legendreOrthonormal(x: Float64Array, maxDegree: number): Float64Array {
+function legendreOrthonormal(x: Float64Array, maxDegree: number): Float64Array {
   const N = x.length;
   const cols = maxDegree + 1;
-  const out = new Float64Array(N * cols);
-
-  for (let i = 0; i < N; i++) out[i * cols] = 1;
-
-  if (maxDegree >= 1) {
-    for (let i = 0; i < N; i++) out[i * cols + 1] = x[i];
-  }
+  const out = startTable(x, cols);
 
   for (let n = 1; n < maxDegree; n++) {
     // P_{n+1}(x) = ((2n+1) x P_n(x) - n P_{n-1}(x)) / (n+1)
@@ -192,16 +204,10 @@ export function legendreOrthonormal(x: Float64Array, maxDegree: number): Float64
  * degree k scaled by 1/sqrt(k!) (`_engine.py:30`). Returns the (N, max_degree + 1)
  * table in row-major layout.
  */
-export function hermiteOrthonormal(x: Float64Array, maxDegree: number): Float64Array {
+function hermiteOrthonormal(x: Float64Array, maxDegree: number): Float64Array {
   const N = x.length;
   const cols = maxDegree + 1;
-  const out = new Float64Array(N * cols);
-
-  for (let i = 0; i < N; i++) out[i * cols] = 1;
-
-  if (maxDegree >= 1) {
-    for (let i = 0; i < N; i++) out[i * cols + 1] = x[i];
-  }
+  const out = startTable(x, cols);
 
   for (let n = 1; n < maxDegree; n++) {
     for (let i = 0; i < N; i++) {
@@ -315,10 +321,8 @@ export function buildDesignMatrix(
 ): np.Array {
   const D = mi.D;
   const N = xRef.length / D;
-  const nTerms = mi.nTerms;
-
   const basisTables: Float64Array[] = [];
-  const miCols: Int32Array[] = [];
+  const miCols = multiIndexColumns(mi);
 
   for (let d = 0; d < D; d++) {
     const col = new Float64Array(N);
@@ -329,10 +333,6 @@ export function buildDesignMatrix(
         ? legendreOrthonormal(col, maxDegree)
         : hermiteOrthonormal(col, maxDegree),
     );
-    const mc = new Int32Array(nTerms);
-
-    for (let t = 0; t < nTerms; t++) mc[t] = mi.flat[t * D + d];
-    miCols.push(mc);
   }
 
   let Phi = np.take(
@@ -389,28 +389,13 @@ export function sobolFromCoefficients(
   const invVar = np.where(isZero, np.nan, np.divide(1, totalVar)); // isZero, totalVar consumed
 
   // "Active" means variable d has nonzero degree in multi-index alpha.
-  const active = new Float64Array(nTerms * D);
-  const activeCount = new Int32Array(nTerms);
-
-  for (let t = 0; t < nTerms; t++) {
-    let cnt = 0;
-
-    for (let d = 0; d < D; d++) {
-      if (mi.flat[t * D + d] > 0) {
-        active[t * D + d] = 1;
-        cnt++;
-      }
-    }
-
-    activeCount[t] = cnt;
-  }
-
+  const active = activeInputs(mi);
   const onlyI = new Float64Array(nTerms * D);
 
   for (let t = 0; t < nTerms; t++) {
-    if (activeCount[t] === 1) {
-      for (let d = 0; d < D; d++) onlyI[t * D + d] = active[t * D + d];
-    }
+    const row = active.subarray(t * D, (t + 1) * D);
+
+    if (row.reduce((count, one) => count + one, 0) === 1) onlyI.set(row, t * D);
   }
 
   // SAFETY: onlyI is a freshly allocated Float64Array with nTerms * D entries.

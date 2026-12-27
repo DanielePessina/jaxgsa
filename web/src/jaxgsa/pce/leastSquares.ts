@@ -90,7 +90,7 @@ export function triangleOf(phi: Float64Array, terms: number, ys: Float64Array[])
 }
 
 /** The triangle of the same problem with `ridge |c|^2` added. */
-export function addRidge({ terms, r, z }: Triangle, ridge: number): Triangle {
+function addRidge({ terms, r, z }: Triangle, ridge: number): Triangle {
   const top = [...r, ...z].map((c) => c.slice());
   const lower = top.map(() => new Float64Array(terms));
 
@@ -120,12 +120,12 @@ const squaresOf = (column: Float64Array) => column.reduce((sum, v) => sum + v **
 const meanDiagonal = ({ r, terms }: Triangle) => r.reduce((sum, c) => sum + squaresOf(c), 0) / terms;
 
 /** `unridged_share`: a column of zeros counts as 0. */
-export function pivotShareOf({ r }: Triangle): number {
+function pivotShareOf({ r }: Triangle): number {
   return Math.min(...r.map((c, j) => (squaresOf(c) > 0 ? c[j] ** 2 / squaresOf(c) : 0)));
 }
 
 /** `default_ridge_rel`: the ridge over the mean diagonal, continuous in the share. */
-export function defaultRidgeRel(share: number): number {
+function defaultRidgeRel(share: number): number {
   const t = Math.min(1, Math.max(1e-300, share));
 
   if (t <= RIDGE_BAND_LOW) return Math.max(SINGULAR_RIDGE_REL, RIDGE_SHARE_SLOPE * Math.sqrt(t));
@@ -149,13 +149,14 @@ export function solveRidge(plain: Triangle, ridge?: number): RidgeFit {
   };
 }
 
+/** The largest distance between two sets of numbers. Distances that are not finite do not count. */
+const largestMove = (now: Float64Array, then: Float64Array) => Math.max(0, ...Array.from(now, (v, d) => Math.abs(then[d] - v)).filter(Number.isFinite));
+
 /** How far the ST of any input moves when the ridge doubles (`ridge_sensitivity`). `total` gives ST from coefficients. */
 export function ridgeSensitivity(fit: RidgeFit, output: number, total: (c: Float64Array) => Float64Array): number {
   const doubled = addRidge({ ...fit, z: [fit.z[output]] }, fit.ridge);
-  const now = total(fit.coefficients[output]);
-  const then = total(solveTriangle(doubled, doubled.z[0]));
 
-  return Math.max(0, ...Array.from(now, (v, d) => Math.abs(then[d] - v)).filter(Number.isFinite));
+  return largestMove(total(fit.coefficients[output]), total(solveTriangle(doubled, doubled.z[0])));
 }
 
 /**
@@ -173,10 +174,8 @@ export function ridgeShift({ terms, r, coefficients, ridge }: RidgeFit, output: 
   }
 
   const step = solveTriangle({ terms, r, z: [] }, w);
-  const now = total(c);
-  const then = total(c.map((v, t) => v - ridge * step[t]));
 
-  return Math.max(0, ...Array.from(now, (v, d) => Math.abs(then[d] - v)).filter(Number.isFinite));
+  return largestMove(total(c), total(c.map((v, t) => v - ridge * step[t])));
 }
 
 /** The leverage of every row, not clipped. */

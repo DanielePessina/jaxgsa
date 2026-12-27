@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { defaultDevice, init } from "@jax-js/jax";
+import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { loadShapleyGolden } from "../../goldens";
 import { analyzePce } from "../pce/analyze";
-import { buildMultiIndex, multiIndexColumns } from "../pce/engine";
+import { buildMultiIndex, sobolFromCoefficients } from "../pce/engine";
 import { analyzeShapleyPce, shapleyFromPceCoefficients } from "./analyze";
 import type { ProblemSpec } from "../sampling";
 
@@ -52,13 +52,19 @@ const SHAPLEY_GOLDEN_PROBLEM: ProblemSpec = {
 // ---------------------------------------------------------------------------
 
 describe("shapleyFromPceCoefficients aggregation (D=2, order 2)", () => {
+  beforeAll(async () => {
+    await init();
+    defaultDevice("wasm");
+  });
+
   it("matches the hand-computed Sh/S1/ST from the multi-index", () => {
     const mi = buildMultiIndex(2, 2);
     // Rows: (0,0),(0,1),(1,0),(0,2),(1,1),(2,0).
-    const coeffs = Float64Array.from([10, 1, 2, 3, 4, 5]);
+    const coeffs = np.array([10, 1, 2, 3, 4, 5], { dtype: np.float64 });
     // partial = [1,4,9,16,25], total 55:
     //   Sh = [37/55, 18/55], S1 = [29/55, 10/55], ST = [45/55, 26/55]
-    const { Sh, S1, ST } = shapleyFromPceCoefficients(coeffs, multiIndexColumns(mi), 2);
+    const Sh = shapleyFromPceCoefficients(coeffs.ref, mi);
+    const { S1, ST } = sobolFromCoefficients(coeffs, mi);
 
     const close = (a: Float64Array, b: number[]) =>
       allclose(a, b, { atol: 1e-12, rtol: 0 });
