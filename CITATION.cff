@@ -15,7 +15,6 @@ abstract: >-
   Windows (x86-64).
 type: software
 version: 1.4.0
-date-released: "2026-12-27"
 doi: 10.5281/zenodo.22099117
 authors:
   - family-names: Pessina
