@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -131,10 +130,8 @@ def host_unit_interval(X: np.ndarray, specs: Sequence[Any]) -> np.ndarray:
             outside = (x - low) / (high - low) if np.isfinite(high) else x
             u = np.where((x < low) | (x > high) | np.isnan(x), outside, u)
         else:
-            std = math.sqrt(spec.variance)
+            std, a, b = spec._standard_bounds()
             z = (x.astype(np.float64) - spec.mean) / std
-            a = -np.inf if spec.low is None else (spec.low - spec.mean) / std
-            b = np.inf if spec.high is None else (spec.high - spec.mean) / std
             if a > 0:  # in the upper tail, the survival function keeps the digits
                 z, a, b = -z, -b, -a
                 u = (special.ndtr(b) - special.ndtr(z)) / (special.ndtr(b) - special.ndtr(a))
@@ -208,6 +205,15 @@ def cdf_to_unit_interval(X: Array, problem: Problem) -> Array:
 GROUPED_MIN_D = 17
 
 
+def _no_unit_image(name: str) -> ValueError:
+    """Return the error for a categorical parameter."""
+    return ValueError(
+        f"Parameter {name!r} is categorical; its step CDF is many-to-one and has "
+        "no meaningful unit-interval image. Use jaxgsa.optimal_transport, "
+        "jaxgsa.borgonovo, or jaxgsa.sobol for categorical inputs"
+    )
+
+
 def _cdf_by_column(X: Array, problem: Problem) -> Array:
     """Map each column through its marginal CDF, one column at a time.
 
@@ -236,12 +242,7 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; its step CDF is "
-                "many-to-one and has no meaningful unit-interval image. Use "
-                "jaxgsa.optimal_transport, jaxgsa.borgonovo, or jaxgsa.sobol "
-                "for categorical inputs"
-            )
+            raise _no_unit_image(problem.names[d])
         if isinstance(spec, UniformSpec):  # affine map (x - lo)/(hi - lo) is the CDF of U(lo, hi)
             if (
                 float_host is not None
@@ -256,14 +257,8 @@ def _cdf_by_column(X: Array, problem: Problem) -> Array:
         if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             cols.append(family_cdf_block(X[:, d : d + 1], [spec])[:, 0])
             continue
-        # math.sqrt, not float(jnp.sqrt(...)): inside a trace jnp.sqrt returns a
-        # tracer even for a Python-float input, so float() on it raises. The
-        # variance is a plain float on the spec, so no JAX op is needed at all,
-        # and this keeps the whole branch below concrete at trace time.
-        std = math.sqrt(spec.variance)
+        std, a, b = spec._standard_bounds()
         if spec.low is not None or spec.high is not None:
-            a = -np.inf if spec.low is None else (spec.low - spec.mean) / std
-            b = np.inf if spec.high is None else (spec.high - spec.mean) / std
             # clip=False: an out-of-declared-bounds sample must compute to a
             # value outside [0, 1], not be silently folded into the nearest
             # edge bin. See the docstring above and _truncnorm_cdf.
@@ -325,12 +320,7 @@ def _cdf_by_group(X: Array, problem: Problem) -> Array:
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; its step CDF is "
-                "many-to-one and has no meaningful unit-interval image. Use "
-                "jaxgsa.optimal_transport, jaxgsa.borgonovo, or jaxgsa.sobol "
-                "for categorical inputs"
-            )
+            raise _no_unit_image(problem.names[d])
         if isinstance(spec, UniformSpec):  # affine map (x - lo)/(hi - lo) is the CDF of U(lo, hi)
             uniform.append(d)
             consts[d] = (spec.low, spec.high - spec.low)
@@ -338,14 +328,8 @@ def _cdf_by_group(X: Array, problem: Problem) -> Array:
         if isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             families.setdefault(spec.dist, []).append((d, spec))
             continue
-        # math.sqrt, not float(jnp.sqrt(...)): inside a trace jnp.sqrt returns a
-        # tracer even for a Python-float input, so float() on it raises. The
-        # variance is a plain float on the spec, so no JAX op is needed at all,
-        # and this keeps the whole branch below concrete at trace time.
-        std = math.sqrt(spec.variance)
+        std, a, b = spec._standard_bounds()
         if spec.low is not None or spec.high is not None:
-            a = -np.inf if spec.low is None else (spec.low - spec.mean) / std
-            b = np.inf if spec.high is None else (spec.high - spec.mean) / std
             (upper if a > 0.0 else lower).append(d)
             consts[d] = (spec.mean, std, a, b)
         else:

@@ -12,7 +12,6 @@ and eFAST samplers use them, as does :func:`jaxgsa.sampling.monte_carlo`.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Mapping, TypeAlias
 
 import jax
@@ -203,11 +202,7 @@ def _transform_uniform(unit_values: np.ndarray, low: float, high: float) -> np.n
 
 def _transform_gaussian(
     unit_values: np.ndarray,
-    mean: float,
-    variance: float,
-    *,
-    low: float | None,
-    high: float | None,
+    spec: GaussianSpec,
 ) -> np.ndarray:
     """Transform unit-interval samples into Gaussian or truncated Gaussian values."""
     # Inverse-CDF sampling (probability integral transform): if U ~ Uniform(0,1)
@@ -215,15 +210,10 @@ def _transform_gaussian(
     # (percent-point function = quantile = inverse CDF) from returning +/-inf
     # at the boundaries.
     clipped = np.clip(unit_values, UNIT_CLIP, 1.0 - UNIT_CLIP)
-    std = math.sqrt(variance)
-    if low is None and high is None:
-        return mean + std * norm.ppf(clipped)
-
-    # Standardised truncation bounds a=(lo-mu)/sigma, b=(hi-mu)/sigma follow
-    # scipy's truncnorm convention (standard-normal scale).
-    a = -np.inf if low is None else (low - mean) / std
-    b = np.inf if high is None else (high - mean) / std
-    return truncnorm.ppf(clipped, a=a, b=b, loc=mean, scale=std)
+    std, a, b = spec._standard_bounds()
+    if spec.low is None and spec.high is None:
+        return spec.mean + std * norm.ppf(clipped)
+    return truncnorm.ppf(clipped, a=a, b=b, loc=spec.mean, scale=std)
 
 
 def _transform_categorical(unit_values: np.ndarray, probs: tuple[float, ...]) -> np.ndarray:
@@ -267,13 +257,7 @@ def _transform_samples(
         elif isinstance(spec, CategoricalSpec):
             transformed[:, idx] = _transform_categorical(samples_unit[:, idx], spec.probs)
         elif isinstance(spec, GaussianSpec):
-            transformed[:, idx] = _transform_gaussian(
-                samples_unit[:, idx],
-                spec.mean,
-                spec.variance,
-                low=spec.low,
-                high=spec.high,
-            )
+            transformed[:, idx] = _transform_gaussian(samples_unit[:, idx], spec)
         elif isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             # Same clip as the Gaussian: the lognormal and Weibull inverse
             # CDFs are infinite at u = 1, and it is harmless for the bounded
@@ -608,23 +592,16 @@ def _inverse_transform_uniform(values: np.ndarray, low: float, high: float) -> n
 
 def _inverse_transform_gaussian(
     values: np.ndarray,
-    mean: float,
-    variance: float,
-    *,
-    low: float | None,
-    high: float | None,
+    spec: GaussianSpec,
 ) -> np.ndarray:
     """Map Gaussian or truncated-Gaussian values back onto the unit interval."""
     # Forward CDF, the inverse of the ppf used by _transform_gaussian. Values
     # produced by that function were clipped to (UNIT_CLIP, 1-UNIT_CLIP)
     # beforehand, so the round trip cannot land exactly on 0 or 1 here.
-    std = math.sqrt(variance)
-    if low is None and high is None:
-        return np.asarray(norm.cdf((values - mean) / std), dtype=np.float64)
-
-    a = -np.inf if low is None else (low - mean) / std
-    b = np.inf if high is None else (high - mean) / std
-    return np.asarray(truncnorm.cdf(values, a=a, b=b, loc=mean, scale=std), dtype=np.float64)
+    std, a, b = spec._standard_bounds()
+    if spec.low is None and spec.high is None:
+        return np.asarray(norm.cdf((values - spec.mean) / std), dtype=np.float64)
+    return np.asarray(truncnorm.cdf(values, a=a, b=b, loc=spec.mean, scale=std), dtype=np.float64)
 
 
 def _inverse_transform_samples(problem: Problem, samples_physical: np.ndarray) -> np.ndarray:
@@ -662,13 +639,7 @@ def _inverse_transform_samples(problem: Problem, samples_physical: np.ndarray) -
                 samples_physical[:, idx], spec.low, spec.high
             )
         elif isinstance(spec, GaussianSpec):
-            unit[:, idx] = _inverse_transform_gaussian(
-                samples_physical[:, idx],
-                spec.mean,
-                spec.variance,
-                low=spec.low,
-                high=spec.high,
-            )
+            unit[:, idx] = _inverse_transform_gaussian(samples_physical[:, idx], spec)
         elif isinstance(spec, _CONTINUOUS_FAMILY_SPECS):
             unit[:, idx] = spec.cdf(samples_physical[:, idx])
 

@@ -157,17 +157,22 @@ def _gaussian_standardisation(
         standard deviation and ``"gaussian"``.
     """
     mean = spec.mean
-    # math, not jnp: the standard deviation is a property of the declared
-    # marginal, so it must stay a host float. Under `jit` a `jnp` call on
-    # it returns a tracer, and `float()` on a tracer raises -- which is
-    # what made the reference map untraceable for a Gaussian input.
-    std = math.sqrt(float(spec.variance))
+    std, a, b = spec._standard_bounds()
     if spec.low is None and spec.high is None:
         return mean, std, "gaussian"
-    a = -math.inf if spec.low is None else (spec.low - mean) / std
-    b = math.inf if spec.high is None else (spec.high - mean) / std
     mean_t, std_t, family = truncated_gaussian_family(a, b, order)
     return mean + std * mean_t, std * std_t, family
+
+
+def _no_polynomial_family(name: str) -> ValueError:
+    """Return the error for a categorical parameter.
+
+    A second guard: ``pce.analyze`` rejects categorical problems up front.
+    """
+    return ValueError(
+        f"Parameter {name!r} is categorical; no orthogonal polynomial family "
+        "exists for an unordered marginal"
+    )
 
 
 def _map_by_column(
@@ -192,11 +197,7 @@ def _map_by_column(
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            # Layered guard: pce.analyze rejects categorical problems up front.
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; no orthogonal "
-                "polynomial family exists for an unordered marginal"
-            )
+            raise _no_polynomial_family(problem.names[d])
         if isinstance(spec, UniformSpec):
             cols.append(2.0 * (X[:, d] - spec.low) / (spec.high - spec.low) - 1.0)
             input_types.append("uniform")
@@ -246,11 +247,7 @@ def _map_by_group(
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            # Layered guard: pce.analyze rejects categorical problems up front.
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; no orthogonal "
-                "polynomial family exists for an unordered marginal"
-            )
+            raise _no_polynomial_family(problem.names[d])
         if isinstance(spec, UniformSpec):
             uniform.append(d)
             input_types[d] = "uniform"
