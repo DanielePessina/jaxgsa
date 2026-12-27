@@ -74,21 +74,22 @@ jaxgsa.hdmr.analyze
     output: N=2000 runs, T=1 x K=1 output slice
     invalid: none found in 2000 rows (policy 'raise')
   timing:
-    fit + estimator (includes compile on the first call): 1.806 s
+    fit + estimator (includes compile on the first call): 1.55 s
     order: 2
     slice_chunk_size: 1 (resolved from the memory budget)
     batch_size: 2000 (resolved from the memory budget)
   results: top 3 of 3 parameters by ST
-    1. x1  ST=0.5543
-    2. x2  ST=0.4441
-    3. x3  ST=0.2375
+    1. x1  ST=0.5549
+    2. x2  ST=0.444
+    3. x3  ST=0.2383
 terms: ('x1', 'x2', 'x3', 'x1/x2', 'x1/x3', 'x2/x3')
-S1: [0.32048696 0.4472546  0.00075338]
-ST: [0.5543085  0.44405735 0.23746695]
-Sa: [3.2048696e-01 4.4725460e-01 7.5337599e-04 2.2831899e-05 2.3683792e-01
- 1.6588895e-04]
-Sb: [-0.00298596 -0.00319192  0.00017364  0.00010799 -0.00016176 -0.00030231]
-rmse: 0.048114467
+S1: [0.32048622 0.44725403 0.00075333]
+ST: [0.55494463 0.44397914 0.23829919]
+Sa: [3.2048622e-01 4.4725403e-01 7.5333030e-04 1.8910612e-06 2.3753712e-01
+ 3.7161126e-06]
+Sb: [-2.9847564e-03 -3.1939000e-03  1.6983821e-04 -8.8100933e-06
+ -8.7017281e-05 -7.7790573e-05]
+rmse: 0.043338116
 std(Y): 3.7769964
 ```
 
@@ -97,17 +98,17 @@ The summary block above `terms:` prints by default. Pass
 catches a wrong `bounds` array or a misread output shape before you read an
 index.
 
-Read `rmse` first. It is 0.0481 against a `std(Y)` of 3.777, so the surrogate
-misses by 1.3% of the output spread. The indices describe the surrogate, not
+Read `rmse` first. It is 0.0433 against a `std(Y)` of 3.777, so the surrogate
+misses by 1.1% of the output spread. The indices describe the surrogate, not
 the model, so a bad `rmse` makes every other field on the result a
 description of the wrong function.
 
 Then the per-term arrays. `Sa` and `Sb` have one entry per term and `terms`
-names them in order. `Sa[4] = 0.2368` is the x1/x3 pair, and it dwarfs the
-other two pairs at 0.00002 and 0.0002. That matches Ishigami, whose only real
+names them in order. `Sa[4] = 0.2375` is the x1/x3 pair, and it dwarfs the
+other two pairs at 0.000002 and 0.000004. That matches Ishigami, whose only real
 interaction is x1 with x3. `S1` and `ST` collapse this to one number per
 input. `S1` is the input's own term, and `ST` sums every term the input
-appears in. Where `ST` runs far above `S1`, as x3's 0.237 does over its 0.0008, the
+appears in. Where `ST` runs far above `S1`, as x3's 0.238 does over its 0.0008, the
 input matters only through a partner, and the term-level `Sa` says which one.
 
 `Sb` is the correlative share. It is near zero here because the inputs are
@@ -131,18 +132,18 @@ for m in (2, 4, 6, 8):
 ```
 
 ```text
-n_intervals=2  rmse=1.1900  rmse/std= 31.5%  S1=[0.30699998 0.35369998 0.0006    ]
-n_intervals=4  rmse=0.0481  rmse/std=  1.3%  S1=[0.3205 0.4473 0.0008]
-n_intervals=6  rmse=0.1132  rmse/std=  3.0%  S1=[0.3199 0.4461 0.0009]
-n_intervals=8  rmse=0.0264  rmse/std=  0.7%  S1=[0.3209     0.44739997 0.0012    ]
+n_intervals=2  rmse=1.1473  rmse/std= 30.4%  S1=[0.30699998 0.35369998 0.0006    ]
+n_intervals=4  rmse=0.0433  rmse/std=  1.1%  S1=[0.3205 0.4473 0.0008]
+n_intervals=6  rmse=0.1121  rmse/std=  3.0%  S1=[0.3199 0.4461 0.0009]
+n_intervals=8  rmse=0.0248  rmse/std=  0.7%  S1=[0.3209     0.44739997 0.0012    ]
 ```
 
 Ishigami's analytical `S1` is `[0.3139, 0.4424, 0]`. At the default `n_intervals=2` the
-fit reports x2's first-order index as 0.354, low by 20%, and `rmse` sits at a
-third of the output spread. Nothing errors. Nothing warns. You get a plausible
+fit reports x2's first-order index as 0.354, low by 20%, and `rmse` sits at
+30% of the output spread. Nothing errors. Nothing warns. You get a plausible
 table with x2 understated, and the only clue is `rmse`.
 
-At `n_intervals=4` the error drops to 1.3% and x2 lands at 0.447. Past that the
+At `n_intervals=4` the error drops to 1.1% and x2 lands at 0.447. Past that the
 error does not fall steadily: it rises to 3.0% at 6 and falls to 0.7% at 8, while
 `S1` barely moves. So `n_intervals` is not "higher is better". Sweep it, watch
 `rmse`, and stop when the indices settle. On this problem `n_intervals=4` is enough.
@@ -180,11 +181,11 @@ print("Absolute residuals:", jnp.abs(Y[:5] - Y_pred))
 
 ```text
 Prediction shape: (5,)
-Absolute residuals: [0.03567696 0.01585853 0.03184509 0.00614166 0.01206064]
+Absolute residuals: [0.03304625 0.01298797 0.04135561 0.02006626 0.00694132]
 ```
 
-Those residuals run from 0.006 to 0.036 against a `std(Y)` of 3.777, consistent
-with the fitted `rmse` of 0.048. The emulator is on the same scale as the `Y` you
+Those residuals run from 0.007 to 0.041 against a `std(Y)` of 3.777, consistent
+with the fitted `rmse` of 0.043. The emulator is on the same scale as the `Y` you
 supplied, so a residual you can read against the output range is the whole
 check. A gap that stays stubborn as you raise `n_intervals` is a structural miss instead,
 and the fix is a different model or more rows. Order 3 is not available.
@@ -207,7 +208,7 @@ Against [PCE](/guide/methods/pce), the other given-data surrogate, the trade is
 local versus global. B-splines follow kinks and plateaus that a global
 polynomial smooths over. On a smooth response PCE often reaches a low error
 with fewer terms. On Ishigami the two are close: PCE gives `cv_rmse = 0.074` at
-`order=8`, and RS-HDMR gives an in-sample `rmse = 0.048` at `n_intervals=4`.
+`order=8`, and RS-HDMR gives an in-sample `rmse = 0.043` at `n_intervals=4`.
 Fit both when you can. They
 are cheap and they disagree informatively.
 
@@ -216,7 +217,7 @@ are cheap and they disagree informatively.
 `result.S1` is the first-order share, the solo term's contribution. `result.ST`
 sums every term containing the parameter. `result.Sa` is the structural
 variance share per term and `result.Sb` the correlative one. `result.S` is
-their sum, and `result.S.sum()` is 0.999 here, close to 1 as the theory
+their sum, and `result.S.sum()` is 0.9999 here, close to 1 as the theory
 requires. `result.terms` labels the columns of all three. `result.select` is
 the F-test flag per term. `result.rmse` is the fit error you check first.
 

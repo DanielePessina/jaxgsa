@@ -429,10 +429,13 @@ Data variables:
     cv_rmse             float64 8B 0.1797
     explained_variance  float64 8B 0.9963
 Attributes:
-    n_centers:   300
-    gamma:       1.134967265153673
-    ridge:       1.6681005372000592e-08
-    dependence:  gaussian
+    method:          vkoga
+    jaxgsa_version:  1.4.0
+    n_centers:       300
+    gamma:           1.134967265153673
+    ridge:           1.6681005372000592e-08
+    dependence:      gaussian
+    engine:          jax
 ```
 
 The indices sit on the `param` dimension, so you can select by parameter name

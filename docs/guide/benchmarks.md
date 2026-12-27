@@ -9,7 +9,7 @@ import memory from './benchmarks-memory.svg?raw'
 
 <style>
 .bench-chart { overflow-x: auto; }
-.bench-chart svg { min-width: 640px; }
+.bench-chart svg { min-width: 620px; }
 .vp-doc td[style*="right"] { white-space: nowrap; }
 </style>
 
@@ -272,7 +272,7 @@ so the values are lower bounds.
 
 We measured this table on 25 December 2026 on the same computer, with 4 threads,
 float64 and 200 resamples (20 for multivariate `optimal_transport`). The values are
-medians of two rounds.
+medians of two rounds. Both versions ran with JAX 0.12.2 on Python 3.13.
 
 ## DGSM and Kucherenko
 

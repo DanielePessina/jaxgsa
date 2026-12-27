@@ -7,7 +7,7 @@
 [![CI](https://github.com/DanielePessina/jaxgsa/actions/workflows/ci.yml/badge.svg)](https://github.com/DanielePessina/jaxgsa/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-online-blue)](https://danielepessina.github.io/jaxgsa/)
 [![jaxgsa studio](https://img.shields.io/badge/jaxgsa-studio-16a6c7)](https://danielepessina.github.io/jaxgsa/studio/)
-[![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](LICENSE)
+[![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](https://github.com/DanielePessina/jaxgsa/blob/master/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org)
 
 jaxgsa finds which inputs of a model cause the variation in its outputs. You
@@ -113,7 +113,7 @@ your computer.
 
 ## Use with a coding agent
 
-An [agent skill](skills/jaxgsa/SKILL.md) tells a coding agent how to use the API
+An [agent skill](https://github.com/DanielePessina/jaxgsa/blob/master/skills/jaxgsa/SKILL.md) tells a coding agent how to use the API
 and the limits of each method. Install it with the
 [skills](https://github.com/vercel-labs/skills) CLI:
 
@@ -130,7 +130,7 @@ uv sync --extra dev
 uv run pytest
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/DanielePessina/jaxgsa/blob/master/CONTRIBUTING.md).
 
 ## Cite jaxgsa
 
@@ -160,7 +160,7 @@ Or as a text citation:
 
 To cite a specific release, use its version DOI instead. The
 [Zenodo record](https://doi.org/10.5281/zenodo.22099117) lists the DOI of
-each release. See [CITATION.cff](CITATION.cff) for machine-readable citation
+each release. See [CITATION.cff](https://github.com/DanielePessina/jaxgsa/blob/master/CITATION.cff) for machine-readable citation
 metadata.
 
 ## Acknowledgements
@@ -175,4 +175,4 @@ development.
 
 ## License
 
-BSD-3-Clause. See [LICENSE](LICENSE).
+BSD-3-Clause. See [LICENSE](https://github.com/DanielePessina/jaxgsa/blob/master/LICENSE).

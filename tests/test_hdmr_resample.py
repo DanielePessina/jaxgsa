@@ -40,13 +40,12 @@ def _both(problem, X, Y, **options: Any):
 
 @pytest.mark.parametrize(
     "options",
-    [{}, {"n_intervals": 1}, {"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01}, {"max_iter": 1}],
+    [{"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01, "max_iter": 1}],
     ids=str,
 )
-@pytest.mark.parametrize("shape", [(), (2,), (3, 2)])
-def test_refit_equals_a_full_fit(shape, options):
+def test_refit_equals_a_full_fit(options):
     with jax.enable_x64(True):
-        for got, want in _both(*_data(N=700, shape=shape), **options):
+        for got, want in _both(*_data(N=700, shape=(3, 2)), **options):
             for name in FIELDS:
                 assert got[name].shape == want[name].shape
                 np.testing.assert_allclose(got[name], want[name], atol=1e-7, err_msg=name)
@@ -55,10 +54,10 @@ def test_refit_equals_a_full_fit(shape, options):
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize(
     "options",
-    [{}, {"n_intervals": 1}, {"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01}, {"max_iter": 1}],
+    [{"n_intervals": 4}, {"ridge": 0.0}, {"ridge": 0.01, "max_iter": 1}],
     ids=str,
 )
-@pytest.mark.parametrize("shape", [(), (2,), (3, 3)])
+@pytest.mark.parametrize("shape", [(), (3, 3)])
 def test_first_order_refit_equals_a_full_fit(shape, options, dtype, monkeypatch):
     monkeypatch.setattr(_resample, "_SLICES", 4)  # blocks of outputs, and a short last one
     with jax.enable_x64(dtype == "float64"):

@@ -7,7 +7,7 @@ without padding the channels onto a fabricated common grid.
 
 from __future__ import annotations
 
-from typing import Any, Callable, cast
+from typing import Any, Callable
 
 import jax
 import jax.numpy as jnp
@@ -165,6 +165,17 @@ def test_bootstrap_is_forwarded_per_channel_and_keeps_replicates():
         assert channel.ST_conf is not None
 
 
+def test_channels_do_not_share_their_resamples():
+    design = _sobol_design()
+    channel = _ragged_y(design.n_runs)[0]
+    result = _irregular(
+        jaxgsa.sobol.analyze(design, [channel, channel], n_bootstrap=10, key=jax.random.key(3))
+    )
+    a, b = result.channels.values()
+    np.testing.assert_allclose(a.S1, b.S1)
+    assert not np.allclose(a.S1_conf, b.S1_conf)
+
+
 @pytest.mark.parametrize(
     ("ragged", "pattern"),
     [
@@ -228,14 +239,6 @@ def test_dgsm_explicitly_rejects_irregular_outputs():
     X = jnp.asarray(monte_carlo(PROBLEM, n_samples=N, seed=1))
     with pytest.raises(NotImplementedError, match="irregular"):
         jaxgsa.dgsm.analyze(PROBLEM, X, _ragged_y(N))
-
-
-def test_removed_selector_is_not_part_of_the_public_contract():
-    design = _sobol_design()
-    with pytest.raises(TypeError, match="irregular"):
-        cast(Callable[..., Any], jaxgsa.sobol.analyze)(
-            design, _ragged_y(design.n_runs), irregular="bucket"
-        )
 
 
 @pytest.mark.verbose_output

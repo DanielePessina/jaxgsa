@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { METHOD_FACTS } from "./methodFacts";
+import { independentRuns } from "./plan";
 import { plural } from "./text";
 import type { Study } from "./useStudy";
 
@@ -90,12 +91,16 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
   }
 
   if (design && missing.length > 0 && !view.leaveOut) {
+    const othersFit = independentRuns(design).length > 0;
+
     return (
       <Stop
         title={`${plural(missing.length, "run")} of ${design.nRuns.toLocaleString("en")} ${missing.length === 1 ? "has" : "have"} no usable result: ${some(missing)}.`}
-        action={<Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {missing.length === 1 ? "it" : "them"} out</Button>}
+        action={othersFit && <Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {missing.length === 1 ? "it" : "them"} out</Button>}
       >
-        {METHOD_FACTS[design.method].title} needs every run. Without these runs, only methods that accept any random sample can be used.
+        {METHOD_FACTS[design.method].title} needs every run. {othersFit
+          ? "Without these runs, only methods that accept any random sample can be used."
+          : `Run ${missing.length === 1 ? "it" : "them"} again, because no other method can use the rows of this design.`}
       </Stop>
     );
   }

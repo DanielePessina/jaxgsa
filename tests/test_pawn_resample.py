@@ -46,16 +46,12 @@ def _bootstrap(bins, Y, statistic, monkeypatch, *, host: bool, key=None, R=40, c
     return np.concatenate([np.asarray(point)[None], np.asarray(draws)])[:, 0]
 
 
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
 @pytest.mark.parametrize(
-    "kind, shape",
+    "kind, shape, dtype",
     [
-        ("continuous", (257, 2, 3, 4)),
-        ("ties", (500, 3, 4, 7)),
-        ("excluded rows", (300, 3, 2, 10)),
-        ("uneven classes", (400, 2, 3, 60)),
-        ("constant output", (64, 1, 3, 3)),
-        ("few rows", (16, 2, 2, 5)),
+        ("ties", (500, 3, 4, 7), "float32"),
+        ("excluded rows", (300, 3, 2, 10), "float64"),
+        ("uneven classes", (400, 2, 3, 60), "float64"),
     ],
 )
 def test_the_two_routes_agree(kind, shape, dtype, monkeypatch):

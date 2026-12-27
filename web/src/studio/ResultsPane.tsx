@@ -461,6 +461,8 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
   const busy = methods.some((m) => m.status === "computing");
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
   const hasResults = methods.some((m) => m.result !== null);
+  // The files hold every output, not only the one on screen.
+  const waiting = methods.some((m) => m.method !== "efast" && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
 
   const saveImage = async () => {
     setFailed(false);
@@ -468,7 +470,7 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
     try {
       if (!picture.current) return;
       const { toBlob } = await import("html-to-image");
-      // The grid shows all its rows in the picture, also those that need scrolling on the page.
+      // The grid shows all its rows and methods in the picture, also those that need scrolling on the page.
       picture.current.dataset.whole = "";
       const blob = await toBlob(picture.current, { pixelRatio: 3, backgroundColor: getComputedStyle(document.body).backgroundColor });
 
@@ -491,7 +493,7 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
             <DropdownMenuItem onClick={() => study.downloadResults("xlsx")}>{results}, Excel (.xlsx)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => study.downloadResults("csv")}>{results}, CSV (.csv)</DropdownMenuItem>
             <DropdownMenuItem onClick={() => void saveImage()}>This view, image (.png)</DropdownMenuItem>
-            {methods.some((m) => m.intervals.status === "computing") && <p className="px-2 py-1.5 text-xs text-muted-foreground">Some intervals are not ready. They stay empty in the files.</p>}
+            {waiting && <p className="px-2 py-1.5 text-xs text-muted-foreground">Some intervals are not ready. They stay empty in the files.</p>}
           </DropdownMenuContent>
         </DropdownMenu>
       </PaneHead>
@@ -500,7 +502,7 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
         {startError && <EngineStart failure={startError} onEngine={onEngine} onRetry={study.retryStart} />}
         {(!startError || hasResults) && (
           <>
-            <div ref={picture} className="flex shrink-0 grow flex-col gap-3">
+            <div ref={picture} className="flex shrink-0 grow flex-col gap-3 data-whole:min-w-min">
               {open ? (
                 <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
                   <div className="flex items-center gap-3">

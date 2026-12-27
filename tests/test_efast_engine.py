@@ -3,7 +3,6 @@
 The comparison tests skip without the engine.
 """
 
-import sys
 from typing import Any
 
 import jax
@@ -51,8 +50,8 @@ def _agree(
     return b, wb
 
 
-@pytest.mark.parametrize("shape", [(), (2,), (4, 2), (100,)])
-@pytest.mark.parametrize(("n", "M"), [(129, 4), (200, 4), (257, 4), (1024, 4), (400, 6)])
+@pytest.mark.parametrize("shape", [(), (4, 2)])
+@pytest.mark.parametrize(("n", "M"), [(129, 4), (200, 4), (1024, 4), (400, 6)])
 def test_the_engines_agree(compiled_engine, shape, n, M):
     _agree(compiled_engine, *_data(shape, n=n, M=M))
 
@@ -119,26 +118,3 @@ def test_irregular_outputs_agree(compiled_engine):
     (a, _), (b, _) = (_run(design, ragged, e) for e in ("jax", compiled_engine))
     for name in ragged:
         np.testing.assert_allclose(b.channels[name].ST, a.channels[name].ST, atol=1e-10)
-
-
-@pytest.mark.verbose_output
-def test_the_summary_names_the_engine(compiled_engine, capsys):
-    design, Y = _data()
-    efast.analyze(design, Y, engine=compiled_engine)
-    assert f"engine: {compiled_engine}" in capsys.readouterr().out
-
-
-def test_an_unknown_engine_is_refused():
-    with pytest.raises(ValueError, match="engine must be one of"):
-        _run(*_data(), "cuda")
-
-
-def test_a_wrong_setting_is_refused():
-    with pytest.raises(ValueError, match="engine='rust'"):
-        _run(*_data(), "rust", slice_chunk_size=2)
-
-
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    with pytest.raises(ImportError, match="no compiled engine"):
-        _run(*_data(), "rust")

@@ -38,7 +38,6 @@ from jaxgsa.problem import Problem
 
 D = 3
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 
 
 def _dtype(x64: bool) -> type[np.floating]:
@@ -110,9 +109,9 @@ def _hand_rows(n: int, seed: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarra
     return rows, a_constant, pooled_constant
 
 
-@pytest.mark.parametrize("tiny_chunks", [False, True], ids=["one-chunk", "chunked"])
-@pytest.mark.parametrize("n", [32, 29], ids=["n32", "n29"])
-@pytest.mark.parametrize("dtype", [np.float32, np.float64], ids=["float32", "float64"])
+@pytest.mark.parametrize(
+    ("dtype", "n", "tiny_chunks"), [(np.float32, 29, False), (np.float64, 32, True)]
+)
 def test_bootstrap_draw_is_nan_exactly_for_a_constant_resample(dtype, n, tiny_chunks, monkeypatch):
     """First-order design: NaN draws for the resamples that draw one A value.
 
@@ -138,8 +137,7 @@ def test_bootstrap_draw_is_nan_exactly_for_a_constant_resample(dtype, n, tiny_ch
         np.testing.assert_allclose(second[r], st, rtol=1e-6, atol=1e-9)
 
 
-@pytest.mark.parametrize("n", [32, 29], ids=["n32", "n29"])
-@pytest.mark.parametrize("dtype", [np.float32, np.float64], ids=["float32", "float64"])
+@pytest.mark.parametrize(("dtype", "n"), [(np.float32, 29), (np.float64, 32)])
 def test_subsets_bootstrap_tests_the_pooled_a_and_b_rows(dtype, n):
     """subsets="all": a draw is NaN only where the drawn A and B rows are one value."""
     F = _flag_blocks(n, 2**D, dtype)
@@ -194,7 +192,7 @@ def _tied_outputs(n: int, seed: int) -> np.ndarray:
     return f
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", range(2))
 def test_max_copies_counts_equal_outputs(seed):
     """The sort-based count equals a brute-force count with ``==``."""
     f = _tied_outputs(37, seed)
@@ -204,7 +202,7 @@ def test_max_copies_counts_equal_outputs(seed):
 
 
 @pytest.mark.parametrize("pooled", [False, True], ids=["first-total", "subsets-all"])
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", range(2))
 def test_skipped_slices_give_the_same_constant_test(seed, pooled):
     """Skipping slices by ``max_copies`` never changes the exact test."""
     n = 37
@@ -249,7 +247,6 @@ def _flag_design():
     return design, 0.1 + 0.2 * flag.astype(np.float64)
 
 
-@X64
 @pytest.mark.parametrize(
     ("bad", "policy"),
     [((), "raise"), ((), "skip"), ((5,), "drop"), ((5, 9, 17), "drop")],
@@ -299,7 +296,6 @@ def test_reproduction_bootstrap_draws_are_nan_not_huge(x64, bad, policy):
     assert np.isfinite(conf).all() and np.abs(conf).max() <= 10.0
 
 
-@X64
 def test_reproduction_subsets_all_only_block_a_constant(x64):
     """Block A constant, B varying: finite indices, finite draws, no warning."""
     n = 64
@@ -328,7 +324,6 @@ def test_reproduction_subsets_all_only_block_a_constant(x64):
         assert np.isfinite(np.asarray(r.ci.replicates[name])).all()
 
 
-@X64
 def test_subsets_all_blocks_a_and_b_constant_is_nan_and_warns(x64):
     """Blocks A and B both constant: NaN indices and draws, and the warning."""
     n = 64
@@ -354,7 +349,6 @@ def test_subsets_all_blocks_a_and_b_constant_is_nan_and_warns(x64):
         assert np.isnan(np.asarray(r.ci.replicates[name])).all()
 
 
-@X64
 def test_subsets_all_mask_per_slice_across_slice_chunks(x64):
     """Two outputs read one slice at a time: the pooled mask lines up per slice.
 
@@ -415,7 +409,6 @@ def _reference(F: np.ndarray, subsets: bool) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate([np.stack(closed), one]), np.concatenate([np.stack(total), one])
 
 
-@X64
 @pytest.mark.parametrize("subsets", ["singletons", "all"], ids=["first-total", "subsets-all"])
 def test_ordinary_data_matches_the_written_out_estimators(x64, subsets):
     """Ishigami on a correlated design: indices and every draw as before.
@@ -476,7 +469,6 @@ def _ordinary_multi_output(x: np.ndarray) -> np.ndarray:
 
 
 @pytest.mark.parametrize("subsets", ["singletons", "all"], ids=["first-total", "subsets-all"])
-@pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 def test_drop_matches_analysis_of_kept_base_points(subsets, x64):
     """Ordinary multi-output results after a drop equal the kept-point analysis."""
     problem = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})

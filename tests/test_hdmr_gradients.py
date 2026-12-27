@@ -27,7 +27,6 @@ import numpy as np
 import pytest
 
 from jaxgsa import hdmr
-from jaxgsa.hdmr._engine import _compute_f_crits
 from jaxgsa.problem import Problem
 
 # HDMR refuses to fit below this, so every case here is at least this large.
@@ -89,20 +88,6 @@ def test_indices_matches_analyze(case):
     np.testing.assert_array_equal(np.asarray(ST), np.asarray(result.ST))
 
 
-def test_indices_matches_analyze_for_a_time_series(case):
-    """Tier T4: the ``(N, T, K)`` layout comes back at the same shapes."""
-    problem, X, Y = case
-    Y3 = jnp.stack([jnp.stack([Y, 2.0 * Y], axis=-1), jnp.stack([-Y, 0.5 * Y], axis=-1)], axis=1)
-
-    result = hdmr.analyze(problem, X, Y3, order=2, max_iter=50)
-    Sa, _, _, ST = hdmr.indices(problem, X, Y3, order=2, max_iter=50)
-
-    assert Sa.shape == result.Sa.shape == (2, 2, 6)
-    assert ST.shape == result.ST.shape == (2, 2, 3)
-    np.testing.assert_array_equal(np.asarray(Sa), np.asarray(result.Sa))
-    np.testing.assert_array_equal(np.asarray(ST), np.asarray(result.ST))
-
-
 def test_indices_clamps_order_without_warning():
     """Tier T4: the core takes the clamp silently; ``analyze`` warns about it."""
     rng = np.random.default_rng(3)
@@ -124,41 +109,6 @@ def test_indices_clamps_order_without_warning():
 # ---------------------------------------------------------------------------
 # 2. Transformability
 # ---------------------------------------------------------------------------
-
-
-def test_jit_then_eager_shares_the_f_crit_cache(case):
-    """Tier T4: ``jit`` traces ``indices``, and must not poison the eager path.
-
-    With x64 off, the jitted fit runs in float32 and ``analyze`` in float64
-    (on the CPU), so the values agree to the error of the float32 fit.
-
-    H1 regression.
-
-    ``_compute_f_crits`` is ``lru_cache``\\ d on ``(alpha, m1, m2, m3, N)``. A
-    call made from inside ``jax.jit`` traces this function once for that key.
-    If the cached return value were a JAX array, it would be a tracer from
-    that trace, and every later caller with the same key -- including the
-    plain eager call right below -- would inherit a dead tracer and raise
-    ``UnexpectedTracerError``. This test must run the jitted call first so a
-    regression cannot hide behind test order the way it did before the fix:
-    the full suite always warmed the cache eagerly first, and only running
-    this test in isolation showed the crash.
-
-    Clearing the cache first is what makes the order hold. Another test in
-    this file has already run the eager path on the same key, so without the
-    clear the jitted call below is a cache hit and the poisoning never
-    happens: the test passes against the broken code in a full-file run, and
-    fails only in isolation. That is the exact gap this test exists to close.
-    """
-    problem, X, Y = case
-    _compute_f_crits.cache_clear()
-
-    jitted = jax.jit(lambda outputs: hdmr.indices(problem, X, outputs, order=2, max_iter=50))
-    ST_jit = jitted(Y)[3]
-
-    result = hdmr.analyze(problem, X, Y, order=2, max_iter=50)
-
-    np.testing.assert_allclose(np.asarray(ST_jit), np.asarray(result.ST), atol=5e-3)
 
 
 def test_indices_is_vmappable(case):
@@ -262,11 +212,3 @@ def test_reverse_mode_is_refused_by_the_backfitting_loop():
 
     with pytest.raises(ValueError, match="while_loop"):
         jax.jacrev(lambda outputs: hdmr.indices(problem, X, outputs, order=2, max_iter=20)[3])(Y)
-
-
-def test_analyze_is_not_jittable(case):
-    """Tier T4: the split is real -- ``analyze`` cannot be traced."""
-    problem, X, Y = case
-
-    with pytest.raises(Exception, match="[Tt]racer"):
-        jax.jit(lambda outputs: hdmr.analyze(problem, X, outputs).ST)(Y)

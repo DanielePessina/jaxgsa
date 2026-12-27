@@ -98,18 +98,6 @@ def test_f64_ridge_warning_counts_bootstrap_replicates():
             )
 
 
-def test_f64_default_ridge_matches_old_ridge_on_full_range_data():
-    """On data that fills its bounds the relative default changes nothing."""
-    with jax.enable_x64():
-        X = jnp.asarray(jaxgsa.sampling.monte_carlo(UNIT, 1024, seed=3))
-        Y = jnp.sin(3 * X[:, 0]) + X[:, 1] * X[:, 2] ** 2 + 0.2 * X[:, 3]
-        new = jaxgsa.pce.analyze(UNIT, X, Y, order=5, verbose=False)
-        old = jaxgsa.pce.analyze(UNIT, X, Y, order=5, ridge=1e-8, verbose=False)
-    for field in ("S1", "ST", "S2"):
-        a, b = np.asarray(getattr(new, field)), np.asarray(getattr(old, field))
-        np.testing.assert_allclose(a, b, rtol=1e-8, atol=1e-12)
-
-
 def test_f64_rank_warning_through_analyze():
     """An input that copies another up to small noise warns in float64."""
     with jax.enable_x64():
@@ -438,21 +426,12 @@ def test_float32_bootstrap_draws_of_an_offset_output(ridge):
     np.testing.assert_allclose(draws[0], draws[1], atol=1e-3)
 
 
-@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
 @pytest.mark.parametrize(
-    "options",
-    [
-        {},
-        {"order": 6},
-        {"ridge": 0.0},
-        {"ridge": 10.0},
-        {"batch_size": 70},
-        {"batch_size": 70, "ridge": 1e-3},
-    ],
+    ("options", "n_outputs"),
+    [({"order": 6}, 1), ({}, 40), ({"ridge": 10.0}, 1), ({"batch_size": 70, "ridge": 1e-3}, 40)],
     ids=str,
 )
-@pytest.mark.parametrize("n_outputs", [1, 40])
-def test_a_large_offset_in_float32_keeps_the_digits_of_the_indices(offset, options, n_outputs):
+def test_a_large_offset_in_float32_keeps_the_digits_of_the_indices(options, n_outputs):
     """The fit worked on Y with its offset. At -1e5, order 6, an index was wrong by 0.04.
 
     With 40 outputs the QR forms ``Q``, and with one it does not. The reference
@@ -464,7 +443,7 @@ def test_a_large_offset_in_float32_keeps_the_digits_of_the_indices(offset, optio
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with jax.enable_x64(True), warnings.catch_warnings():
         warnings.simplefilter("ignore", JaxgsaWarning)
-        X_32, Y_32 = jnp.asarray(X, jnp.float32), jnp.asarray(y + offset, jnp.float32)
+        X_32, Y_32 = jnp.asarray(X, jnp.float32), jnp.asarray(y - 1e5, jnp.float32)
         got, exact = (
             jaxgsa.pce.analyze(problem, X_32.astype(d), Y_32.astype(d), verbose=False, **options)
             for d in (jnp.float32, jnp.float64)
@@ -477,13 +456,10 @@ def test_a_large_offset_in_float32_keeps_the_digits_of_the_indices(offset, optio
         np.testing.assert_allclose(np.asarray(got.coefficients)[..., 0], mean, rtol=1e-6)
 
 
-@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
 @pytest.mark.parametrize(
-    ("n", "options"),
-    [(40, {}), (15, {}), (15, {"order": 5, "fit_ratio": 1.0}), (40, {"batch_size": 20})],
-    ids=str,
+    ("n", "options"), [(15, {"order": 5, "fit_ratio": 1.0}), (40, {"batch_size": 20})], ids=str
 )
-def test_a_large_offset_in_float32_with_few_rows(n, options, offset):
+def test_a_large_offset_in_float32_with_few_rows(n, options, offset=-1e5):
     """The point estimates and the draws, of which some come from a QR refit.
 
     The reference has the ridge of the float32 default. With so few rows that

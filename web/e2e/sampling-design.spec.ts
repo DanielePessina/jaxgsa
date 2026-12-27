@@ -122,6 +122,17 @@ test("sampling design: missing runs leave only the methods that accept any rando
   await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
 });
 
+for (const method of ["Morris", "eFAST"] as const) {
+  test(`sampling design: missing runs of ${method} must run again, because no other method can use the rest`, async ({ studio }) => {
+    await makeStudy(studio, method);
+    const filled = fill(await takeCsv(studio));
+    filled[2][4] = "failed";
+    await studio.open(file("back.csv", toText(filled)));
+    await expect(studio.alerts).toContainText(`${method} needs every run. Run it again, because no other method can use the rows of this design.`);
+    await expect(studio.button(/^Leave/)).toHaveCount(0);
+  });
+}
+
 test("sampling design: without run_id and inputs, the row order needs a promise", async ({ studio }) => {
   await makeStudy(studio, "Morris");
   const filled = fill(await takeCsv(studio));

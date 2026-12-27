@@ -29,7 +29,7 @@ export function EngineSwitch({ engine, onChange }: { engine: EngineKey; onChange
       {Object.entries(ENGINES).map(([key, { title }]) => (
         <Radio.Root
           key={key} value={key}
-          className="flex cursor-pointer items-center rounded-md px-3 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-primary data-checked:text-primary-foreground data-checked:hover:text-primary-foreground"
+          className="flex cursor-pointer items-center rounded-md px-3 text-sm font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-foreground data-checked:bg-primary data-checked:text-primary-foreground data-checked:hover:text-primary-foreground"
         >
           {title}
         </Radio.Root>

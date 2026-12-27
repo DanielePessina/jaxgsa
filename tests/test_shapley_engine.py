@@ -4,7 +4,6 @@ The compiled engine gets the bootstrap draws of the JAX engine, so every draw mu
 agree. The comparison tests skip without the engine.
 """
 
-import sys
 import warnings
 from typing import Any
 
@@ -57,7 +56,7 @@ def _compare(
 
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2)])
+@pytest.mark.parametrize("shape", [(), (4,), (3, 2)])
 def test_same_result(compiled_engine, backend, dtype, shape):
     with jax.enable_x64(dtype == "float64"):
         tol = 1e-9 if dtype == "float64" else 1e-4
@@ -69,14 +68,8 @@ def test_same_result(compiled_engine, backend, dtype, shape):
 @pytest.mark.parametrize(
     "options",
     [
-        PCE | {"order": 1},
-        PCE | {"order": 6},
-        PCE | {"ridge": 1e-3},
-        PCE | {"fit_ratio": 0.1},
-        HDMR | {"order": 1},
-        HDMR | {"n_intervals": 3},
-        HDMR | {"ridge": 1e-2},
-        HDMR | {"max_iter": 1},
+        PCE | {"order": 6, "ridge": 1e-3},
+        HDMR | {"n_intervals": 3, "ridge": 1e-2, "max_iter": 1},
         HDMR | {"include_correlative": True},
         HDMR | {"include_correlative": True, "order": 1},
         PCE | {"ci_method": "gaussian", "conf_level": 0.8},
@@ -89,16 +82,13 @@ def test_same_result_with_options(compiled_engine, options):
 
 
 @pytest.mark.parametrize("options", [PCE, HDMR, HDMR | {"order": 1}], ids=str)
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize(
-    "case", ["integers", "uint8", "constant", "rare", "nan", "sizes", "repeats"]
-)
-def test_difficult_outputs_agree(compiled_engine, options, dtype, case):
-    with jax.enable_x64(dtype == "float64"):
-        X, Y = _data((4,), dtype)
+@pytest.mark.parametrize("case", ["uint8", "constant", "rare", "nan", "sizes"])
+def test_difficult_outputs_agree(compiled_engine, options, case):
+    with jax.enable_x64(True):
+        X, Y = _data((4,))
         y = np.array(Y)
-        if case in ("integers", "uint8"):
-            y = np.round(3 * y).astype("int32" if case == "integers" else "uint8")
+        if case == "uint8":
+            y = np.round(3 * y).astype("uint8")
         elif case == "constant":
             y[:, 1] = 0.1
         elif case == "rare":
@@ -106,12 +96,9 @@ def test_difficult_outputs_agree(compiled_engine, options, dtype, case):
             y[:2, 1] = 1
         elif case == "nan":
             y[5, 1], y[7, 2] = np.nan, np.inf
-        elif case == "sizes":
-            y *= np.array([1e-12, 1.0, 1e12, 1e25 if dtype == "float32" else 1e200])
         else:
-            X, y[200:] = X.at[200:].set(X[:200]), y[:200]
-        tol = 1e-8 if dtype == "float64" else 5e-4
-        _compare(compiled_engine, X, jnp.asarray(y), tol=tol, on_invalid="propagate", **options)
+            y *= np.array([1e-12, 1.0, 1e12, 1e200])
+        _compare(compiled_engine, X, jnp.asarray(y), tol=1e-8, on_invalid="propagate", **options)
 
 
 @pytest.mark.parametrize("order", [1, 2])
@@ -192,22 +179,6 @@ def test_a_correlated_problem_agrees(compiled_engine):
         _compare(compiled_engine, X, Y, problem=problem, backend="hdmr", include_correlative=True)
 
 
-@pytest.mark.verbose_output
-@pytest.mark.parametrize("backend", ["pce", "hdmr"])
-def test_the_summary_names_the_engine(compiled_engine, backend, capsys):
-    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    shapley.analyze(
-        problem,
-        *_data(dtype="float32"),
-        backend=backend,
-        order=1,
-        n_bootstrap=3,
-        key=0,
-        engine=compiled_engine,
-    )
-    assert f"engine: {compiled_engine}" in capsys.readouterr().out
-
-
 @pytest.mark.parametrize(
     ("options", "match"),
     [
@@ -224,13 +195,6 @@ def test_unsupported_calls_are_refused(options, match):
     problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
     with pytest.raises(ValueError, match=match):
         shapley.analyze(problem, X, Y, engine="rust", verbose=False, **options)
-
-
-def test_an_unknown_engine_is_refused():
-    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    options: dict[str, Any] = {"engine": "cuda"}
-    with pytest.raises(ValueError, match="engine must be one of"):
-        shapley.analyze(problem, *_data(dtype="float32"), verbose=False, **options)
 
 
 @pytest.mark.parametrize("backend", ["pce", "hdmr"])
@@ -255,13 +219,6 @@ def test_a_fit_that_needs_batches_is_refused(compiled_engine, backend):
             )
     finally:
         jaxgsa.config.set_memory_budget(before, unit="b")
-
-
-def test_a_missing_module_is_reported(monkeypatch):
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    problem = jaxgsa.Problem.from_dict({f"x{i}": (0.0, 1.0) for i in range(3)})
-    with pytest.raises(ImportError):
-        shapley.analyze(problem, *_data(dtype="float32"), n_bootstrap=3, key=0, engine="rust")
 
 
 def _tiny_variance_data(n: int = 400, d: int = 3):

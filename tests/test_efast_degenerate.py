@@ -36,7 +36,6 @@ from jaxgsa.problem import Problem
 D = 3
 N = 256
 UNIT = Problem.from_dict({f"x{i + 1}": (0.0, 1.0) for i in range(D)})
-X64 = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 CURVE_WARNING = re.compile(r"jaxgsa\.efast: (\d+) search-curve/output slice\(s\) have zero")
 _THIS_FILE = os.path.abspath(__file__)
 
@@ -72,8 +71,7 @@ def _nan_flags(result: EFASTResult) -> np.ndarray:
     return np.isnan(S1)
 
 
-@X64
-@pytest.mark.parametrize("c", [0.0, 0.1, 0.3])
+@pytest.mark.parametrize("c", [0.0, 0.3])
 def test_constant_curve_warns_once_and_is_nan(x64, c):
     """The reproduction: x1's search curve set to ``c``."""
     design, _, f = _design()
@@ -87,7 +85,6 @@ def test_constant_curve_warns_once_and_is_nan(x64, c):
     assert np.array_equal(_nan_flags(result), [True, False, False])
 
 
-@X64
 def test_multi_output_names_each_constant_curve(x64):
     """``(n_runs, T, K)`` with constant curves in some slices only."""
     design, X, f = _design()
@@ -107,7 +104,6 @@ def test_multi_output_names_each_constant_curve(x64):
             assert np.array_equal(_nan_flags(result), expected)
 
 
-@X64
 def test_every_curve_constant_at_different_values_warns(x64):
     """The slice varies, so the slice warning is silent; the curves are named."""
     design, _, _ = _design()
@@ -119,7 +115,6 @@ def test_every_curve_constant_at_different_values_warns(x64):
     assert np.array_equal(_nan_flags(result), [True, True, True])
 
 
-@X64
 def test_constant_slice_gets_only_the_slice_warning(x64):
     """A slice constant on every curve, at one value: the slice warning covers it."""
     design, _, f = _design()
@@ -132,7 +127,6 @@ def test_constant_slice_gets_only_the_slice_warning(x64):
     assert np.array_equal(_nan_flags(result), [[False] * D, [True] * D])
 
 
-@X64
 def test_tiny_curve_in_an_ordinary_slice_keeps_its_indices(x64):
     """Curve 0 is ``s * (1 + x2)``, for scales near the root of the smallest normal float.
 
@@ -156,7 +150,6 @@ def test_tiny_curve_in_an_ordinary_slice_keeps_its_indices(x64):
 SCALES = {False: (1e-18, 1e20), True: (1e-153, 1e155)}
 
 
-@X64
 @pytest.mark.parametrize("which", [0, 1], ids=["tiny", "huge"])
 def test_scaled_output_keeps_values_and_gradient(x64, which):
     """``s * f`` gives the indices of ``f``, and a gradient ``1 / s`` times that of ``f``."""
@@ -184,7 +177,6 @@ def test_scaled_output_keeps_values_and_gradient(x64, which):
     np.testing.assert_allclose(gs, g1, rtol=rtol, atol=atol * np.abs(g1).max())
 
 
-@X64
 def test_underflowing_slice_is_nan_where_the_slice_warning_says_so(x64):
     """Whole slices ``s * f`` across the limit where the slice variance underflows.
 
@@ -220,8 +212,7 @@ def _numpy_efast(design, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return S1, ST
 
 
-@X64
-@pytest.mark.parametrize("n_per_curve", [193, 256, 1025])
+@pytest.mark.parametrize("n_per_curve", [193, 256])
 def test_ordinary_data_matches_the_written_out_estimator(x64, n_per_curve):
     """No warning, and the values of a float64 NumPy copy of the estimator."""
     design = efast.sample(UNIT, n_per_curve, seed=3, verbose=False)

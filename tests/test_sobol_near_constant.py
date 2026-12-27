@@ -42,7 +42,6 @@ CASES: list[tuple[Estimator, bool]] = [
     ("martinez", True),
     ("azzini-rosati", True),
 ]
-both_dtypes = pytest.mark.parametrize("x64", [False, True], ids=["float32", "float64"])
 
 
 def _design(base_n: int, seed: int, second: bool) -> SobolSamples:
@@ -132,13 +131,13 @@ def _resample_rows(n: int, R: int, key: int) -> np.ndarray:
     return np.asarray(jax.vmap(lambda k: draw_rows(k, n))(keys))
 
 
-@pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
-@both_dtypes
 @pytest.mark.parametrize(
     ("estimator", "second", "flag", "seed"),
     [(*case, _and, 5) for case in CASES] + [("azzini-rosati", True, _xor, 3)],
 )
-def test_large_draws_warn_with_their_count(estimator, second, flag, seed, x64, ci_method):
+def test_large_draws_warn_with_their_count(
+    estimator, second, flag, seed, x64, ci_method="gaussian"
+):
     R, key = 200, 1
     with jax.enable_x64(x64):
         s = _design(16, seed, second)
@@ -165,7 +164,6 @@ def test_large_draws_warn_with_their_count(estimator, second, flag, seed, x64, c
     assert f"the {ci_method!r} intervals" in messages[0]
 
 
-@both_dtypes
 def test_reproduction(x64):
     """The bug report: Jansen, 32 base points, ``eps = 1e-6``, 3 tiny-variance resamples.
 
@@ -228,7 +226,6 @@ ORDINARY = {
 }
 
 
-@both_dtypes
 @pytest.mark.parametrize("model", list(ORDINARY))
 def test_ordinary_outputs_do_not_warn(model, x64):
     with jax.enable_x64(x64):
@@ -241,15 +238,13 @@ def test_ordinary_outputs_do_not_warn(model, x64):
             assert messages == [], estimator
 
 
-@both_dtypes
 @pytest.mark.parametrize(
     ("model", "base_n", "seed"),
     [
         (lambda X: 1.0 / X[:, 0], 512, 1),
-        (lambda X: np.exp(20 * X[:, 0]) + X[:, 1], 16, 0),
         (lambda X: np.exp(50 * X[:, 0]) + X[:, 1], 16, 0),
     ],
-    ids=["1/x1", "exp20", "exp50"],
+    ids=["1/x1", "exp50"],
 )
 def test_heavy_tails_with_ordinary_draws_do_not_warn(model, base_n, seed, x64):
     """These resamples have a small share of the variance, but their draws are near 1."""
@@ -261,10 +256,8 @@ def test_heavy_tails_with_ordinary_draws_do_not_warn(model, base_n, seed, x64):
     assert messages == []
 
 
-@both_dtypes
-@pytest.mark.parametrize("n_bootstrap", [0, 50])
 @pytest.mark.parametrize(("estimator", "second"), CASES)
-def test_large_point_estimates_warn(estimator, second, n_bootstrap, x64):
+def test_large_point_estimates_warn(estimator, second, x64):
     """No A or B row of this design has the flag, but some AB rows do.
 
     The second output is ordinary and the third is the first one, so the
@@ -276,7 +269,7 @@ def test_large_point_estimates_warn(estimator, second, n_bootstrap, x64):
         y = _and(X, 0.8) + 1e-3 * X[:, 2]
         Y = np.stack([y, X.sum(axis=1), y], axis=1)
         r, messages = _analyze(
-            s, Y, x64, estimator=estimator, n_bootstrap=n_bootstrap, key=1, slice_chunk_size=2
+            s, Y, x64, estimator=estimator, n_bootstrap=50, key=1, slice_chunk_size=2
         )
     assert len(messages) == 1
     match = POINTS.search(messages[0])

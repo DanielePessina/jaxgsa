@@ -21,6 +21,7 @@ All designs go to one oracle process, so the whole check is a single test.
 
 from __future__ import annotations
 
+import os
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from _exact_oracle import run_exact_oracle
 
 import jaxgsa
@@ -157,9 +159,38 @@ CASES = (
     # return a Jansen ST of 8.2e32 (float64) and 1.1e16 (float32) here, a
     # Martinez ST of 1 and a Janon-Monod S1 of 1. The bootstrap draws include
     # resamples with other exact zeros, for Janon-Monod and Martinez too.
-    Case("flag-1st", UNIT_CUBE, _joint_failure, 16, False, 24, bootstrap=True),
-    Case("flag-1st-float32", UNIT_CUBE, _joint_failure, 16, False, 24, x64=False, bootstrap=True),
-    Case("flag-2nd-float32", UNIT_CUBE, _joint_failure, 16, True, 24, x64=False, bootstrap=True),
+    Case(
+        "flag-1st",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        False,
+        24,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
+    Case(
+        "flag-1st-float32",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        False,
+        24,
+        x64=False,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
+    Case(
+        "flag-2nd-float32",
+        UNIT_CUBE,
+        _joint_failure,
+        16,
+        True,
+        24,
+        x64=False,
+        bootstrap=True,
+        warns="S1 or ST is NaN",
+    ),
 )
 
 
@@ -365,6 +396,10 @@ def _run_case(case: Case) -> tuple[list[dict[str, Any]], dict[tuple[str, str], A
     return oracle_cases, results, slices.shape[1], D
 
 
+@pytest.mark.skipif(
+    "JAXGSA_ORACLE" not in os.environ and os.environ.get("JAXGSA_REQUIRE_ORACLE") != "1",
+    reason="needs JAXGSA_ORACLE, the path of a runner that is not in this repository",
+)
 def test_sobol_estimators_match_the_exact_oracle() -> None:
     """Every estimator, on every design, output slice and path, matches the oracle."""
     oracle_cases: list[dict[str, Any]] = []

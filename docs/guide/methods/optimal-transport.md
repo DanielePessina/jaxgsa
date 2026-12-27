@@ -466,7 +466,10 @@ Data variables:
     diffusive  (output, param) float32 24B 0.1086 0.05999 ... 0.03511 0.08365
     S1         (output, param) float32 24B 0.1956 0.07103 ... 0.01185 0.2821
 Attributes:
-    ot_mode:  trajectory
+    method:          optimal_transport
+    jaxgsa_version:  1.4.0
+    ot_mode:         trajectory
+    engine:          jax
 ```
 
 The mode is recorded in `attrs` as `ot_mode`, which is worth having when a

@@ -101,6 +101,11 @@ test("intervals: slow ones wait for a click, count, and stop", async ({ studio, 
   await studio.button("Stop").click();
   await expect(studio.button("Compute the intervals")).toBeVisible();
 
+  // The files say that these intervals are missing.
+  await studio.button("Export").click();
+  await expect(page.getByText("Some intervals are not ready. They stay empty in the files.")).toBeVisible();
+  await page.keyboard.press("Escape");
+
   // The grid offers the same.
   await studio.allMethods();
   await studio.grid.getByRole("button", { name: "PCE: add the 95% intervals" }).click();

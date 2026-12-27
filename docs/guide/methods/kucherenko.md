@@ -254,7 +254,9 @@ Data variables:
     ST        (param) float64 24B 0.335 0.08367 0.0327
     variance  float64 8B 7.645
 Attributes:
-    dependence:  gaussian
+    method:          kucherenko
+    jaxgsa_version:  1.4.0
+    dependence:      gaussian
 ```
 
 `variance` is 7.645 against the closed-form 7.65, and it is the denominator of

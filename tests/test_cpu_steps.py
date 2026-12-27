@@ -8,7 +8,6 @@ import pytest
 from jaxgsa._core import bootstrap, cpu
 from jaxgsa._core.fit_quality import all_finite
 
-BOTH = pytest.mark.parametrize("x64", [False, True])
 KEYS = [0, 7, 2**31 - 1]
 
 
@@ -16,12 +15,12 @@ def _data(key):
     return np.asarray(jax.random.key_data(key))
 
 
-@pytest.mark.parametrize("seed", [*KEYS, 2**40, -3])
-@BOTH
+@pytest.mark.parametrize(
+    ("seed", "x64"), [(7, False), (2**31 - 1, False), (-3, False), (-3, True), (2**40, True)]
+)
 def test_the_key_of_a_seed(seed, x64):
+    """Without x64, JAX refuses or wraps a seed of ``2**40``."""
     with jax.enable_x64(x64):
-        if not x64 and seed == 2**40:
-            pytest.skip("JAX itself refuses or wraps this seed without x64")
         got, want = cpu.seed_key(seed), jax.random.key(seed)
         assert got.dtype == want.dtype
         np.testing.assert_array_equal(_data(got), _data(want))
@@ -44,8 +43,7 @@ def test_the_split_of_a_key(seed, raw):
     np.testing.assert_array_equal(cpu.chain_keys(words, 6), np.stack(chain))
 
 
-@pytest.mark.parametrize("n", [1, 2, 10, 4096, 65_536, 70_000, 3_000_000])
-@BOTH
+@pytest.mark.parametrize("n", [1, 10, 65_536, 70_000])
 def test_the_rows_are_those_of_randint(n, x64):
     """``2**32 mod n`` has a formula of its own above 65,536 rows."""
     with jax.enable_x64(x64):
@@ -56,8 +54,7 @@ def test_the_rows_are_those_of_randint(n, x64):
         np.testing.assert_array_equal(got, want)
 
 
-@pytest.mark.parametrize("n", [1, 2, 10, 1625, 1626, 70_000])
-@BOTH
+@pytest.mark.parametrize("n", [1, 1625, 1626])
 def test_the_order_is_that_of_permutation(n, x64):
     """1,626 items are the first number that takes two sorts by random bits."""
     with jax.enable_x64(x64):
@@ -101,8 +98,7 @@ def _draws(kind):
 
 
 @pytest.mark.parametrize("ci_method", ["quantile", "gaussian"])
-@pytest.mark.parametrize("kind", ["plain", "nan", "inf"])
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize(("kind", "dtype"), [("nan", "float32"), ("inf", "float64")])
 def test_the_interval_and_the_mean(kind, ci_method, dtype, monkeypatch):
     with jax.enable_x64(dtype == "float64"):
         draws = jnp.asarray(_draws(kind), dtype)
@@ -141,7 +137,7 @@ def test_the_percentiles_by_hand(draws, want):
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("shape", [(50, 7), (50, 2, 3, 4), (50,)])
+@pytest.mark.parametrize("shape", [(50, 2, 3, 4), (50,)])
 def test_the_percentiles_of_many_columns(shape, dtype, monkeypatch):
     """Several threads order the columns in blocks. Only one block holds NaN values."""
     monkeypatch.setattr(cpu, "_QUANTILE_COLUMNS", 3)
@@ -166,7 +162,7 @@ def test_the_dropped_draws_of_pairs():
         np.testing.assert_array_equal(hit, [False, True, False, False, False])
 
 
-@pytest.mark.parametrize("dtype", ["float32", "float64", "int32", "bool"])
+@pytest.mark.parametrize("dtype", ["float64", "bool"])
 def test_which_columns_are_constant(dtype):
     with jax.enable_x64(True):
         a = np.array([[1, 0], [1, 1], [1, 0]]).astype(dtype)

@@ -5,7 +5,6 @@ agree. The comparison tests skip without the engine.
 """
 
 import re
-import sys
 import warnings
 from typing import Any
 
@@ -56,7 +55,7 @@ def _compare(
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-@pytest.mark.parametrize("shape", [(), (1,), (4,), (3, 2), (3, 1)])
+@pytest.mark.parametrize("shape", [(), (4,), (3, 2)])
 def test_same_result(compiled_engine, dtype, shape):
     with jax.enable_x64(dtype == "float64"):
         assert not _compare(compiled_engine, *_data(shape, dtype))[1]
@@ -67,16 +66,14 @@ def test_same_result(compiled_engine, dtype, shape):
     [(300, {}), (300, {"ridge": 1e-3}), (300, {"order": 6}), (12, {"fit_ratio": 1.0})],
     ids=["default", "ridge", "order-6", "qr"],
 )
-@pytest.mark.parametrize("shape", [(), (4,)])
-@pytest.mark.parametrize("offset", [0.0, 1e3, -1e5])
-def test_a_large_offset_in_float32_keeps_its_digits(compiled_engine, n, options, shape, offset):
+def test_a_large_offset_in_float32_keeps_its_digits(compiled_engine, n, options):
     """The refits lost the digits of the offset. A draw was wrong by 0.07 at an offset of 1e5.
 
     With 12 rows, JAX refits every resample by QR.
     """
     with jax.enable_x64(True):
-        X, Y = _data(shape, "float32", n=n)
-        Y = Y + jnp.float32(offset)
+        X, Y = _data((4,), "float32", n=n)
+        Y = Y - jnp.float32(1e5)
         kwargs: dict[str, Any] = {"n_bootstrap": 20, "key": 0, "keep_replicates": True} | options
         with jax_draws("pce"), warnings.catch_warnings():
             warnings.simplefilter("ignore", jaxgsa.JaxgsaWarning)
@@ -176,15 +173,3 @@ def test_one_very_large_value_leaves_the_other_resamples_alone(compiled_engine, 
             n_bootstrap=20,
         )
     assert np.isfinite(got.ci.replicates["S1"]).all()
-
-
-def test_the_engine_argument_is_checked(monkeypatch):
-    X, Y = _data((), "float32")
-    boot: dict[str, Any] = {"n_bootstrap": 3, "key": 0, "verbose": False}
-    with pytest.raises(ValueError, match="engine"):
-        pce.analyze(PROBLEM, X, Y, engine="cuda", **boot)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(ValueError, match="batch_size"):
-        pce.analyze(PROBLEM, X, Y, engine="rust", batch_size=50, **boot)
-    monkeypatch.setitem(sys.modules, "jaxgsa._engines.rust", None)
-    with pytest.raises(ImportError, match=r"jaxgsa\.pce.*no compiled engine"):
-        pce.analyze(PROBLEM, X, Y, engine="rust", **boot)

@@ -1932,7 +1932,7 @@ def analyze(
             ``1.0`` (default) is exactly the heuristic, ``0.5`` halves every
             width, ``2.0`` doubles them. Precisely, the standard deviation of
             the Gaussian is ``bandwidth * sqrt(m)``, where ``m`` is the median
-            of the off-diagonal *squared* pairwise distances of that variable.
+            of the non-zero *squared* pairwise distances of that variable.
             Squaring is monotone on distances, so ``sqrt(m)`` is the median
             pairwise distance itself — the two agree to 1.6e-11 relative at
             ``N = 257``, and differ only for a tiny sample, where the linear

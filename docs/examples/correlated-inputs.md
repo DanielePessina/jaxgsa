@@ -376,7 +376,7 @@ On the same `Y = x1` data as above:
 ```
 terms: ('x1', 'x2', 'x1/x2')
 Sa: [0.97  0.    0.005]
-Sb: [0.01 0.01 0.  ]
+Sb: [ 0.01  0.01 -0.  ]
 ```
 
 Read this as a third answer, not a contradiction. HDMR fits component

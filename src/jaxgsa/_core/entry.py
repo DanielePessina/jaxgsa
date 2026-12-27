@@ -91,6 +91,7 @@ from jaxgsa._core.validation import (
     _validate_output,
     _validate_x,
     _warn_zero_variance_slices,
+    _zero_variance_stats_of,
     to_device,
 )
 
@@ -347,7 +348,7 @@ class Context:
             expansion can ride along with the estimator instead of
             materialising the expanded array first. ``None`` when the
             preamble ran it, or when no expansion is needed.
-        zero_mask: The zero-variance mask of ``Y.reshape(N, -1)`` that the
+        zero_mask: The zero-variance mask of the kept rows, one per output slice, that the
             zero-variance warning read, or ``None`` when the preamble did not
             compute it for this ``Y`` (``on_invalid="skip"``, for example).
         rust: The compiled engine if the caller asked for one. Then every
@@ -683,6 +684,8 @@ def prepare(
         Y3, layout = (Y if Y3_new is None else Y3_new), _layout_of(Y)
     else:
         Y3, layout = _prepare_Y(Y)
+        if check_zero:  # a grouped unit with dropped rows
+            zero_stats = _zero_variance_stats_of(Y_kept)
 
     if check_zero:
         # Warned on the caller's own rank, not on Y3: a (N, K) output then
