@@ -800,7 +800,7 @@ def analyze(
     Raises:
         TypeError: If ``samples`` is not a ``KucherenkoSamples``.
         ValueError: If ``Y``'s shape violates the output contract; if
-            ``on_invalid`` is not one of the three policies; if the sample
+            ``on_invalid`` is not one of the four policies; if the sample
             holds a non-finite value under ``on_invalid="raise"``; if fewer
             than 2 base points survive a drop; if ``n_bootstrap`` is negative,
             ``conf_level`` is not in ``(0, 1)``, ``ci_method`` is not

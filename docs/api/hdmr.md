@@ -214,6 +214,11 @@ the fit. It does not measure truncation error: every replicate uses the same
 basis and the same maximum order, so a systematic misfit sits inside every
 interval. `rmse` and `S.sum()` are what report that.
 
+`Sa` cannot be negative, so resampling pushes the draws of a small or zero `Sa`
+upwards. The interval of a term with little or no effect can therefore lie above the
+estimate, and more resamples do not change this. `S` and `ST` contain `Sa`, so their
+intervals shift in the same way, but `Sb` can make them negative.
+
 ## HDMRResult
 
 Per-term arrays carry a trailing `n_terms` axis; per-parameter arrays carry a

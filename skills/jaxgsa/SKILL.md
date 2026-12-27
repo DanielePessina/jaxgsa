@@ -1,12 +1,17 @@
 ---
 name: jaxgsa
-description: Use when writing, reviewing, or documenting code that uses jaxgsa for global sensitivity analysis in JAX. Covers defining a Problem, drawing a Sobol, Morris, eFAST, or Kucherenko design, drawing plain Monte Carlo samples, and running any of the fourteen analysis methods (sobol, morris, efast, kucherenko, pce, hdmr, shapley, dgsm, hsic, pawn, borgonovo, optimal_transport, vkoga, rank), including correlated and categorical inputs, regular and bucketed irregular outputs, confidence intervals, batching, and xarray export.
+description: Use when writing, reviewing, or documenting code that uses jaxgsa for global sensitivity analysis in Python. Covers defining a Problem, drawing a Sobol, Morris, eFAST, or Kucherenko design, drawing plain Monte Carlo samples, and running any of the fourteen analysis methods (sobol, morris, efast, kucherenko, pce, hdmr, shapley, dgsm, hsic, pawn, borgonovo, optimal_transport, vkoga, rank), including correlated and categorical inputs, regular and bucketed irregular outputs, confidence intervals, the JAX and Rust engines, batching, and xarray export.
 ---
 
 # jaxgsa
 
-Global sensitivity analysis in JAX. Every method lives in its own namespace, and
+Global sensitivity analysis for Python. Every method lives in its own namespace, and
 that namespace holds the sampling and analysis commands for the method.
+
+The model can be any code that takes and returns NumPy arrays. All designs and
+samples are NumPy arrays. Only derivatives, such as `dgsm` with `fn=`, need a model
+written in JAX. JAX is the default engine for the analysis, and twelve methods also have
+an experimental compiled engine. See "Engines" below.
 
 ```python
 import jaxgsa
@@ -23,13 +28,13 @@ jaxgsa.benchmarks, jaxgsa.config
 ## Quick start
 
 ```python
-import jax.numpy as jnp
+import numpy as np
 import jaxgsa
 
 problem = jaxgsa.Problem.from_dict({
-    "x1": (-jnp.pi, jnp.pi),
-    "x2": (-jnp.pi, jnp.pi),
-    "x3": (-jnp.pi, jnp.pi),
+    "x1": (-np.pi, np.pi),
+    "x2": (-np.pi, np.pi),
+    "x3": (-np.pi, np.pi),
 })
 
 design = jaxgsa.sobol.sample(problem, n_samples=4096, seed=42)
@@ -321,8 +326,8 @@ magnitude more than a row resample on a direct estimator.
 
 | Keyword | Batches over | On |
 | --- | --- | --- |
-| `batch_size` | sample rows | `dgsm`, `hdmr`, `pce`, `vkoga`, surrogate `predict` |
-| `slice_chunk_size` | `(T, K)` output slices | `sobol`, `hdmr`, `pawn`, `borgonovo`, `efast`, `optimal_transport` |
+| `batch_size` | sample rows | `dgsm`, `hdmr`, `pce`, `vkoga`, `shapley`, surrogate `predict` |
+| `slice_chunk_size` | `(T, K)` output slices | `sobol`, `hdmr`, `pawn`, `borgonovo`, `efast`, `optimal_transport`, `kucherenko`, `morris`, `rank`, `shapley` with `backend="hdmr"` |
 | `resample_chunk_size` | bootstrap replicates | `morris` |
 
 The value is clamped to the axis it sizes and never selects a different
@@ -330,9 +335,30 @@ algorithm, so the answer does not depend on it beyond float summation order.
 `None` derives a width from the memory budget, and an explicit value always
 wins.
 
-`hsic`, `shapley`, and `kucherenko` take none of the three.
-`jaxgsa.hsic.analyze(..., batch_size=...)` raises `TypeError`, because HSIC
-holds `2D+1` matrices of shape `(N, N)` at once and only `N` bounds that.
+`hsic` takes none of the three and chooses its own blocks.
+`jaxgsa.hsic.analyze(..., batch_size=...)` raises `TypeError`.
+
+### Engines
+
+```python
+result = jaxgsa.sobol.analyze(samples, Y, engine="rust")   # default "jax"
+```
+
+`engine="rust"` runs compiled CPU kernels. It is experimental, so the keyword can
+still change. Every method has it except `dgsm` and `kucherenko`. A call compiles
+nothing in JAX, so the first call is almost as fast as the next one.
+
+- The wheels for macOS 11 or later (Apple silicon), Linux (x86-64 and arm64, glibc
+  2.27) and Windows (x86-64) contain the engine. Elsewhere `engine="rust"` raises an
+  `ImportError`. It never changes to JAX by itself.
+- It has no GPU and no derivatives, and does not work inside `jax.jit`, `jax.vmap` or
+  `jax.grad`. The `indices()` functions always use JAX.
+- The estimates agree with JAX to rounding in float64, except for `vkoga` and the
+  iterative modes of `optimal_transport`. The random draws differ, so intervals and
+  p-values agree only statistically.
+- Some options exist only with `engine="jax"` and raise a `ValueError` with Rust.
+  The [engine guide](https://danielepessina.github.io/jaxgsa/guide/engines) lists them
+  for each method.
 
 ### indices(), the traceable core
 
@@ -377,8 +403,8 @@ jaxgsa.config.get_memory_budget()
 ```
 
 JAX computes in 32-bit by default and downcasts a `float64` `Y` you pass it.
-jaxgsa warns when it sees this. HSIC and VKOGA need float64 outright, for the
-reasons in their sections. `set_memory_budget` and `get_memory_budget` use megabytes unless `unit=`
+jaxgsa warns only when values become infinite or zero in this cast, not for lost
+digits. VKOGA needs float64, for the reasons in its section. `set_memory_budget` and `get_memory_budget` use megabytes unless `unit=`
 says otherwise (`"b"` for bytes). A byte count passed without `unit=` is read as
 megabytes, so pass `unit="b"` for bytes. The default budget is 2 GiB. It bounds
 the transient arrays inside an analysis' forward pass, not the inputs, the
@@ -594,7 +620,8 @@ Keep in mind:
   `Y.std()`. Raise `order` until `cv_rmse` stops falling, and watch for it
   turning back up, which is overfitting. `explained_variance` is in-sample, so
   it climbs as you add terms and cannot detect an overfit on its own.
-  `pce.analyze` does not warn about it, so check both numbers yourself.
+  `pce.analyze` warns when the fit explains less than half of the variance, in or out
+  of sample. A fit above that can still be poor, so check both numbers yourself.
 - A total-degree basis at order p in D parameters has C(D+p, p) terms: 286 at
   D=3, p=10, but 3003 at D=10, p=5. `effective_order` returns the order the data
   supports, capped at the `order` you pass, and `analyze` drops to it and
@@ -612,7 +639,7 @@ Given data, and it keeps a surrogate.
 
 ```python
 result = jaxgsa.hdmr.analyze(problem, X, Y, order=2, max_iter=100, n_intervals=2,
-                             ridge=0.01, slice_chunk_size=None,
+                             ridge=1e-6, slice_chunk_size=None,
                              batch_size=None)
 result.Sa, result.Sb, result.S, result.ST, result.terms, result.rmse
 result.S1, result.S2, result.S3          # dense vector, matrix, tensor views
@@ -756,9 +783,10 @@ Keep in mind:
   above x3 above x2 and puts x2 at 0.008 despite it owning 44% of the output
   variance. A wide kernel smooths the twice-oscillating x2 term into a
   near-constant. Sweep it, and report the value you used.
-- Time and memory are O(N squared): about `2D+1` matrices of shape `(N, N)`.
-  Nothing chunks it, and `batch_size` raises `TypeError`. Above N of about 20000
-  it is impractical, since N=20000 with D=5 in float64 is roughly 35 GB.
+- Time is O(N squared). On the CPU, from N=512 on, `analyze` usually stores no
+  `(N, N)` matrix. On a GPU, inside a JAX transform, or with a very narrow
+  `bandwidth`, it needs at least about six of them, and one is 3.2 GB at N=20000 in
+  float64. `batch_size` raises `TypeError`.
 - R2-HSIC has no units, does not sum to 1, and moves with the bandwidth. What it
   answers well is whether a parameter is doing anything at all, through the
   p-value. For a magnitude on a fixed [0, 1] scale use `optimal_transport` or

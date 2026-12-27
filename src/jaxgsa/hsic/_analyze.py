@@ -1978,7 +1978,7 @@ def analyze(
         ValueError: If X is not 2-D, its column count does not match the
             problem, X and Y have differing row counts, ``n_perms < 1``,
             ``N < 4``, ``bandwidth`` is non-positive or non-finite,
-            ``on_invalid`` is not one of the three policies, the non-finite
+            ``on_invalid`` is not one of the four policies, the non-finite
             policy refuses the sample, ``key`` is ``None``, or
             ``problem`` has categorical parameters. Categorical parameters
             are rejected because the Gaussian input kernel reads a level code

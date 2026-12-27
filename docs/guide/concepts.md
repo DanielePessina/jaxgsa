@@ -55,8 +55,8 @@ For a study of convergence and validation, see
 
 ## Other questions need other measures
 
-A variance share may not answer your question. Use [Choosing a method](/guide/methods)
-to match the result to the decision you need to make.
+A variance share may not answer your question. The [methods page](/guide/methods)
+lists what each method measures.
 
 ### Which inputs can I screen out?
 
@@ -105,7 +105,7 @@ dependence.
 different conditional or structural and correlative variance quantities.
 Distribution-based scores can include influence carried through correlation.
 Do not compare these values as though they were interchangeable. See
-[Sensitivity with dependent inputs](/guide/dependent-inputs) for a worked choice.
+[Dependent inputs](/guide/dependent-inputs) for what each one means.
 
 ### Can I have one share per input?
 

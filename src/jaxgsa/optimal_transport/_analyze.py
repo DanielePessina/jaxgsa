@@ -1685,7 +1685,7 @@ def analyze(
             ``"quantile"`` nor ``"gaussian"``, no ``key`` was given while
             ``n_bootstrap > 0`` or ``dummy=True``, ``conf_level`` is not in
             ``(0, 1)``, ``slice_chunk_size`` is not a positive integer,
-            ``on_invalid`` is not one of the three policies, or the
+            ``on_invalid`` is not one of the four policies, or the
             non-finite policy refuses the sample.
     Warns:
         JaxgsaWarning: If an output slice has zero variance. In

@@ -1,32 +1,33 @@
 # API reference
 
-jaxgsa groups its API by namespace. The package root holds the problem types.
-Each method has its own namespace, and that namespace holds the sampling and
-analysis commands for the method.
+jaxgsa has one namespace for each of its fourteen methods. The namespace holds the
+functions to sample and to analyse. The package root holds the types that describe a
+problem.
 
-`jaxgsa.__version__` is the installed version string, the same value as
-`importlib.metadata.version("jaxgsa")`.
+All methods take NumPy or JAX arrays. The index arrays of a result are JAX arrays,
+which NumPy functions accept. Twelve methods also take `engine="rust"`, an experimental
+[compiled engine](/guide/engines). `jaxgsa.__version__` is the installed version.
 
 ## Foundational types
 
-- `jaxgsa.Problem` — the set of input parameters and their marginal
+- `jaxgsa.Problem`: the set of input parameters and their marginal
   distributions.
-- `jaxgsa.UniformSpec(low, high)` — a uniform marginal.
-- `jaxgsa.GaussianSpec(mean, variance, low=None, high=None)` — a Gaussian
+- `jaxgsa.UniformSpec(low, high)`: a uniform marginal.
+- `jaxgsa.GaussianSpec(mean, variance, low=None, high=None)`: a Gaussian
   marginal. `low` and `high` are each optional, so the marginal can be open on
   both sides, on one side, or on neither.
-- `jaxgsa.CategoricalSpec(probs, labels)` — an unordered discrete marginal.
+- `jaxgsa.CategoricalSpec(probs, labels)`: an unordered discrete marginal.
   `probs` and `labels` are tuples, so the spec stays hashable.
-- `jaxgsa.LognormalSpec(mu, sigma)` — a lognormal marginal. `mu` and `sigma`
+- `jaxgsa.LognormalSpec(mu, sigma)`: a lognormal marginal. `mu` and `sigma`
   are the mean and standard deviation of `log(x)`. SciPy:
   `lognorm(s=sigma, scale=exp(mu))`.
-- `jaxgsa.WeibullSpec(shape, scale)` — a Weibull marginal. SciPy:
+- `jaxgsa.WeibullSpec(shape, scale)`: a Weibull marginal. SciPy:
   `weibull_min(c=shape, scale=scale)`.
-- `jaxgsa.TriangularSpec(low, mode, high)` — a triangular marginal. SciPy:
+- `jaxgsa.TriangularSpec(low, mode, high)`: a triangular marginal. SciPy:
   `triang(c=(mode - low) / (high - low), loc=low, scale=high - low)`.
-- `jaxgsa.BetaSpec(a, b, low=0.0, high=1.0)` — a beta marginal on
+- `jaxgsa.BetaSpec(a, b, low=0.0, high=1.0)`: a beta marginal on
   `[low, high]`. SciPy: `beta(a, b, loc=low, scale=high - low)`.
-- `jaxgsa.InputSpec` — the union of these seven, for type annotations.
+- `jaxgsa.InputSpec`: the union of these seven, for type annotations.
 
 `jaxgsa.dgsm` refuses the lognormal, Weibull, triangular and beta families,
 and `jaxgsa.efast` refuses the lognormal and Weibull families. See the
@@ -39,17 +40,17 @@ Construct problems with `Problem.from_dict(...)`. It accepts four input forms
 per parameter: one of the dataclasses above, a bare `(low, high)` tuple
 (shorthand for uniform), or the matching plain dict.
 
-- `jaxgsa.UniformInputSpec` — `{"dist": "uniform", "low": ..., "high": ...}`.
-- `jaxgsa.GaussianInputSpec` — `{"dist": "gaussian", "mean": ...,
+- `jaxgsa.UniformInputSpec`: `{"dist": "uniform", "low": ..., "high": ...}`.
+- `jaxgsa.GaussianInputSpec`: `{"dist": "gaussian", "mean": ...,
   "variance": ..., "low": ..., "high": ...}`, where `low` and `high` are
   optional.
-- `jaxgsa.CategoricalInputSpec` — `{"dist": "categorical", "probs": [...],
+- `jaxgsa.CategoricalInputSpec`: `{"dist": "categorical", "probs": [...],
   "labels": [...]}`, where `labels` is optional.
-- `jaxgsa.LognormalInputSpec` — `{"dist": "lognormal", "mu": ..., "sigma": ...}`.
-- `jaxgsa.WeibullInputSpec` — `{"dist": "weibull", "shape": ..., "scale": ...}`.
-- `jaxgsa.TriangularInputSpec` — `{"dist": "triangular", "low": ...,
+- `jaxgsa.LognormalInputSpec`: `{"dist": "lognormal", "mu": ..., "sigma": ...}`.
+- `jaxgsa.WeibullInputSpec`: `{"dist": "weibull", "shape": ..., "scale": ...}`.
+- `jaxgsa.TriangularInputSpec`: `{"dist": "triangular", "low": ...,
   "mode": ..., "high": ...}`.
-- `jaxgsa.BetaInputSpec` — `{"dist": "beta", "a": ..., "b": ..., "low": ...,
+- `jaxgsa.BetaInputSpec`: `{"dist": "beta", "a": ..., "b": ..., "low": ...,
   "high": ...}`. In the dict form `low` and `high` are required.
 
 The seven `...InputSpec` names are `TypedDict`s. They describe the dict form
@@ -101,10 +102,9 @@ with warnings.catch_warnings(record=True) as caught:
   'jaxgsa.sobol.analyze: output has zero variance — all indices will be NaN')]
 ```
 
-Escalating to `"error"` is the setting I would reach for in a pipeline. jaxgsa
-warns when a run is degraded but still valid: a repaired correlation matrix, a
-zero-variance output slice, a design thinned by deduplication. Every one of
-those produces numbers that look fine and mean less than they appear to.
+jaxgsa warns when a run is valid but degraded. Examples are a repaired correlation
+matrix, an output with zero variance, and a design with fewer rows after
+deduplication. Such numbers look normal but mean less.
 
 ### Printed run summaries
 
@@ -133,11 +133,9 @@ jaxgsa.sobol.analyze
     3. x3  ST=0.2413
 ```
 
-Read it as a receipt. It states the shape jaxgsa inferred from your `Y`, the
-resample unit the non-finite check used, whether the run compiled, and the
-ranking, so a transposed output array or a silently dropped block shows up
-before you plot anything. Pass `verbose=False` in loops, in tests, and
-anywhere the print is noise.
+It states the shape of your `Y`, the check for invalid values and the ranking, so you
+see a transposed array at once. [Getting started](/guide/getting-started#the-printed-summary)
+explains each line. `verbose=False` prints nothing.
 
 ### Failed model runs
 
@@ -146,15 +144,14 @@ model output holds `NaN` or `Inf`. It accepts `"raise"` (the default, which
 stops the analysis), `"propagate"` (warns and computes), `"drop"` (removes the
 method's invalid row or design block), and `"skip"` (skips the finite-value
 and constant-output scans for data you have already checked). See
-[When a model run fails](/guide/getting-started#when-a-model-run-fails)
-for advice on failed model runs.
+[Failed model runs](/guide/failed-runs).
 
-Two supporting types live at the package root.
+Three supporting types live at the package root.
 
 #### InvalidReport
 
-`jaxgsa.InvalidReport` — what the non-finite check found, carried by every
-result as `result.invalid`. It records `n_invalid`, `n_units`, `n_kept`,
+`jaxgsa.InvalidReport` is what the non-finite check found. Every result carries it
+as `result.invalid`. It records `n_invalid`, `n_units`, `n_kept`,
 `unit_indices`, `bad_row_indices`, `row_indices`, `sources` and the `policy`
 that ran. A report with `n_invalid == 0` means the check found nothing,
 except with `on_invalid="skip"`, where the check was skipped.
@@ -166,13 +163,12 @@ refer to the array as you passed it, so they name model runs you can find.
 
 #### OnInvalid
 
-`jaxgsa.OnInvalid` — the type of the `on_invalid` argument, the literal
-`"raise" | "propagate" | "drop" | "skip"`. Exported so that typed code can
-name the policy it passes.
+`jaxgsa.OnInvalid` is the type of the `on_invalid` argument, the literal
+`"raise" | "propagate" | "drop" | "skip"`.
 
 #### InvalidUnit
 
-`jaxgsa.InvalidUnit` — the block of data that one bad value invalidates,
+`jaxgsa.InvalidUnit` is the block of data that one bad value invalidates,
 reported as `result.invalid.unit`. It is one of `ROW`, `SALTELLI_GROUP`,
 `TRAJECTORY`, `BASE_POINT` or `CURVE`. A design that is read in blocks cannot
 lose part of one and stay valid, which is why the unit, and not the row, is
@@ -185,17 +181,14 @@ Declare a categorical parameter as
 carry the integer level codes `0 .. L-1` as floats. The optional `labels` map
 codes to names for reporting.
 
-- `problem.categorical_labels` — the label tuple for each categorical
+- `problem.categorical_labels`: the label tuple for each categorical
   parameter, keyed by parameter name.
-- `problem.has_categorical_inputs` — whether the problem declares any
+- `problem.has_categorical_inputs`: whether the problem declares any
   categorical parameter.
 
 Optimal transport, Borgonovo delta, PAWN, and the Saltelli-based Sobol
 pipeline accept categorical inputs. The other methods raise a `ValueError`
-when a problem declares one. To analyze such a problem, use one of the four
-supported methods. The
-[method capability table](/guide/methods#method-capabilities) lists every
-method's answer. See [Categorical Inputs](/examples/categorical-inputs).
+when a problem declares one. See [Categorical Inputs](/examples/categorical-inputs).
 
 ### Dependent inputs
 
@@ -206,12 +199,12 @@ together with `correlation_type="latent"` (the default) or
 as `problem.correlation`.
 
 Methods whose indices assume independent inputs raise a `ValueError` on a
-correlated problem. They refuse a problem with a custom sampler the same way. Use `jaxgsa.kucherenko` or `jaxgsa.vkoga` instead. The
+correlated problem, and on a problem with a custom sampler. The
 [method capability table](/guide/methods#method-capabilities) lists which
 routes accept a correlated problem.
 
 A correlation entry that touches a categorical parameter is also rejected.
-Polychoric coupling is future work. See
+See
 [Correlated Inputs](/examples/correlated-inputs).
 
 ## Shape contract
@@ -229,10 +222,8 @@ not infer, transpose, or insert axes.
 
 ### How a 2-D Y is read
 
-A 2-D `Y` is always `(N, K)`. There is no heuristic that might read it as
-`(N, T)` instead, and no shape jaxgsa will quietly transpose for you. A time
-series is `(N, T, K)`, which means a single time-varying output is written
-explicitly as `(N, T, 1)`.
+A 2-D `Y` is always `(N, K)`. jaxgsa never reads it as `(N, T)` and never transposes
+it. A time series is `(N, T, K)`, so one time-varying output is `(N, T, 1)`.
 
 ```python
 result = jaxgsa.sobol.analyze(design, Y_2d)     # Y_2d is (8192, 5)
@@ -242,14 +233,11 @@ result = jaxgsa.sobol.analyze(design, Y_2d[:, :, None])
 result.S1.shape                                  # (5, 1, 3)  ->  (T, K, D)
 ```
 
-The index arrays are the tell. `(K, D)` means jaxgsa read 5 separate outputs
-at one time step. `(T, K, D)` means it read 5 time steps of one output. Check
-that shape once, on the first run, and a transposed array cannot survive to
-your plots.
+The shape of the result shows how jaxgsa read `Y`. `(K, D)` means 5 separate outputs
+at one time step. `(T, K, D)` means 5 time steps of one output.
 
-`problem.output_names` is the guard rail worth setting. When it is present its
-length must equal the trailing axis, and the mismatch is caught before any
-array work:
+If you set `problem.output_names`, its length must equal the last axis. A mismatch
+raises an error:
 
 ```python
 problem = jaxgsa.Problem(("x1", "x2", "x3"), bounds, output_names=("y",))
@@ -260,9 +248,8 @@ jaxgsa.sobol.analyze(design, Y_2d)              # Y_2d is (8192, 5)
 ValueError: output_names length 1 does not match the output axis K=5
 ```
 
-That is one time series passed as `(N, T)`, caught by the name list. Without
-`output_names` the same array is a perfectly valid five-output run and nothing
-complains, so declare your outputs whenever `T` and `K` could be confused.
+Here, one time series was passed as `(N, T)`. Without `output_names`, the same array
+is a valid run with five outputs, and jaxgsa cannot see the mistake.
 
 ### Irregular output grids
 
@@ -287,9 +274,7 @@ result.to_dataset()                   # time_concentration and time_diameter
 Ragged `Y` automatically selects bucketing; there is no mode keyword. The
 analysis does not pad channels or fabricate values. It is implemented on thirteen
 of the fourteen `analyze` entry points; `dgsm` refuses the ragged form because
-it requires a fixed-layout Jacobian. There is no mask mode: a padded/masked
-estimator would be a separate missing-data contract rather than the
-per-channel analysis described here. See [Irregular output grids](/examples/irregular-outputs)
+it requires a fixed-layout Jacobian. See [Irregular output grids](/examples/irregular-outputs)
 for the complete input and result contract.
 
 ## Sobol
@@ -329,41 +314,34 @@ result, so it works inside `jax.jit`, `jax.vmap` and `jax.grad`. Pair it with
 `transform` to differentiate an index with respect to the input distribution
 parameters. See [Sobol](/api/sobol).
 
-Twelve of the fourteen methods expose an `indices()` with the same deal: raw
-arrays, no checks, no result object, safe under a JAX transformation. Only
-`kucherenko` and `vkoga` do not. `kucherenko` is host NumPy from end to end,
-which is what makes it the fastest method here, and `vkoga`'s index stage is
-a host quasi-Monte-Carlo loop. Neither has a traceable core to export.
+Twelve of the fourteen methods have an `indices()` like this. `kucherenko` and `vkoga`
+do not, because JAX cannot trace their index stage. See
+[Differentiation](/guide/differentiation).
 
 ## Confidence intervals
 
 Twelve of the fourteen `analyze()` functions compute bootstrap confidence
-intervals. Only `jaxgsa.efast` and `jaxgsa.hsic` do not, and in both cases
-that is a decision rather than a gap.
+intervals. `jaxgsa.efast` and `jaxgsa.hsic` do not accept `n_bootstrap`, and raise a
+`TypeError`.
 
-eFAST has nothing to resample. It draws one ordered search curve per
-parameter and reads it with a discrete Fourier transform, so dropping a point
-does not shrink the sample, it changes what the estimator computes. An eFAST
-interval needs replicated designs at different random phase shifts, which
-would be a change to `efast.sample`, not a keyword on `analyze`.
-
-`eFAST` and `hsic` do not accept `n_bootstrap`. Passing it raises a `TypeError`. An eFAST result always has `ci=None`. HSIC reports its uncertainty as permutation `p_values`. Its index is
-a V-statistic, a double sum over all `N^2` pairs, so a row bootstrap would
-duplicate rows onto the kernel diagonal where the kernel is exactly 1. That
-biases the resampled statistic upward by construction. HSIC still requires
-`key`, because the permutation test needs randomness.
+- eFAST has nothing to resample. It reads one ordered search curve per parameter with
+  a Fourier transform, and a curve with missing points gives another quantity. Its
+  result has `ci=None`.
+- HSIC reports permutation `p_values` instead. A row bootstrap would repeat rows, and
+  [that biases the index upwards](/api/hsic#no-bootstrap-either). HSIC requires `key`
+  for the permutations.
 
 The keyword is `n_bootstrap` on all twelve, and it defaults to `0`, meaning no
 interval. Three more keywords travel with it, everywhere with the same
 meaning:
 
-- `conf_level: float = 0.95` — the two-sided confidence level.
-- `ci_method: Literal["quantile", "gaussian"] = "quantile"` — how the
+- `conf_level: float = 0.95`: the two-sided confidence level.
+- `ci_method: Literal["quantile", "gaussian"] = "quantile"`: how the
   endpoints are formed. `"quantile"` reads them off the empirical bootstrap
   distribution. `"gaussian"` centres them on the point estimate and takes
   `± z · sd` of the draws, which is smoother at small `n_bootstrap` but
   assumes the draws are normal.
-- `key: jax.Array | int | None = None` — a `jax.random` key for the resampling.
+- `key: jax.Array | int | None = None`: a `jax.random` key for the resampling.
   An `int` also works. jaxgsa converts it with `jax.random.key`.
   Required as soon as `n_bootstrap > 0`; the call raises without it rather
   than seeding itself, so a reported interval is always reproducible. Every
@@ -374,10 +352,10 @@ Every interval comes with `result.ci`, a `CIInfo` record that says how it was
 made. A bare `*_conf` array does not say whether it is a 95% or a 68%
 interval, or how many resamples it rests on. `CIInfo` does:
 
-- `level` — the `conf_level` the analysis ran with.
-- `method` — the `ci_method` that formed the endpoints.
-- `n_bootstrap` — the number of bootstrap resamples drawn.
-- `replicates` — the per-resample values, or `None`.
+- `level`: the `conf_level` the analysis ran with.
+- `method`: the `ci_method` that formed the endpoints.
+- `n_bootstrap`: the number of bootstrap resamples drawn.
+- `replicates`: the per-resample values, or `None`.
 
 `result.ci` is `None` when the analysis ran no bootstrap.
 
@@ -385,8 +363,7 @@ A bootstrap draw can be NaN. This happens when all the outputs a resample
 drew in a slice have the same value, for example a rare 0/1 flag at a small
 `N`, so the index of that resample is 0/0. It also happens when a resample
 holds a non-finite output that `on_invalid="propagate"` or `"skip"` let
-through. The
-interval leaves NaN draws out and uses the other draws of the same index.
+through. The interval leaves NaN draws out and uses the other draws of the same index.
 `analyze` then warns once, with the number of draws it left out for each
 index and the number of resamples they come from. An index whose draws are
 all NaN has a NaN interval, and the warning does not count it. The warning
@@ -443,15 +420,11 @@ design of their own.
 | `jaxgsa.vkoga` | `analyze` | `VKOGAResult` |
 
 Which of them accept a correlated or a categorical problem is in the
-[method capability table](/guide/methods#method-capabilities). Shapley is the
-one route whose answer depends on an argument:
-`jaxgsa.shapley.analyze(backend="pce")`, the default, raises on a correlated
-problem, and `backend="hdmr"` accepts one. With `include_correlative=True` the
-HDMR backend folds the ANCOVA correlative share into the allocation. The
-design builders `sobol.sample`, `morris.sample`, and `efast.sample` raise as
-well. When you hit one of those errors, switch to a route the table marks with
-a ✓, or to `jaxgsa.kucherenko`, which conditions on the declared correlation
-by construction.
+[method capability table](/guide/methods#method-capabilities). For Shapley it depends
+on an argument: `backend="pce"`, the default, raises on a correlated problem, and
+`backend="hdmr"` accepts one. With `include_correlative=True` the HDMR backend adds the
+ANCOVA correlative share to the allocation. The design builders `sobol.sample`,
+`morris.sample`, and `efast.sample` raise on a correlated problem as well.
 
 ### Drawing inputs
 
@@ -460,11 +433,11 @@ Draw plain Monte Carlo inputs with
 `problem.correlation` transparently when one is declared. The same namespace
 provides three more helpers:
 
-- `correlate(problem, X)` — impose the declared correlation on an existing
+- `correlate(problem, X)`: impose the declared correlation on an existing
   sample by rank re-pairing.
-- `fit_correlation(problem, X)` — estimate the latent correlation matrix from
+- `fit_correlation(problem, X)`: estimate the latent correlation matrix from
   data.
-- `correlation_from_covariance(cov)` — rescale a covariance matrix to
+- `correlation_from_covariance(cov)`: rescale a covariance matrix to
   correlation form.
 
 See [Sampling](/api/sampling) for the signatures.
@@ -488,15 +461,14 @@ matrix, and tensor layouts. Correlation-aware Shapley effects are available
 from HDMR because its ANCOVA decomposition separates structural and
 correlative contributions.
 
-`jaxgsa.vkoga` is the third surrogate-carrying namespace. Reach for it when
-the inputs are dependent. It fits a VKOGA kernel surrogate, then estimates the
-correlated variance-based indices of Li et al. (2010) against it under a
-Gaussian copula:
+`jaxgsa.vkoga` also keeps its surrogate. It fits a VKOGA kernel surrogate, then
+estimates the correlated variance-based indices of Li et al. (2010) from it, under the
+dependence that the problem declares:
 
 ```python
-vkoga_result = jaxgsa.vkoga.analyze(problem, X, Y)  # reads problem.correlation
-vkoga_result.S_TC          # total correlated — input prioritisation
-vkoga_result.S_TU          # total uncorrelated — input fixing
+vkoga_result = jaxgsa.vkoga.analyze(problem, X, Y, key=0)  # reads problem.correlation
+vkoga_result.S_TC          # total correlated
+vkoga_result.S_TU          # total uncorrelated
 Y_pred = vkoga_result.predict(X_new, batch_size=2048)
 ```
 
@@ -504,29 +476,15 @@ Y_pred = vkoga_result.predict(X_new, batch_size=2048)
 also carries the `n_centers`, `gamma`, `ridge`, `rmse`, `cv_rmse` and
 `explained_variance` fit diagnostics. The dependence it used is
 `result.problem.correlation`. `VKOGAResult` has no `shapley()` method, because
-a kernel expansion has no term-wise variance decomposition to allocate from.
-Use `jaxgsa.hdmr` or `jaxgsa.pce` for Shapley effects. See the [VKOGA page](/api/vkoga) for the full index reference.
+a kernel expansion has no variance per term. See the [VKOGA page](/api/vkoga) for all
+indices.
 
 ### Batching
 
-Three keywords bound peak memory, and which one a method has depends on which
-axis it batches over:
-
-| Keyword | Batches over | On |
-| --- | --- | --- |
-| `batch_size` | sample rows | `dgsm`, `hdmr`, `pce`, `vkoga`, and the surrogate `predict` methods |
-| `slice_chunk_size` | `(T, K)` output slices | `sobol`, `hdmr`, `pawn`, `borgonovo`, `efast`, `optimal_transport` |
-| `resample_chunk_size` | bootstrap replicates | `morris` |
-
-All three follow the same contract. The value is clamped to the axis it sizes,
-and it never selects a different algorithm, so the answer does not depend on it
-beyond float summation order. `None` derives a width from the memory budget; an
-explicit value always overrides the budget.
-
-`hsic` and `kucherenko` take none of the three. `shapley.analyze` has no batching keyword of its own, but it passes `batch_size` (PCE and HDMR) and `slice_chunk_size` (HDMR) on to its backend through `**backend_kwargs`.
-`jaxgsa.hsic.analyze(..., batch_size=...)` raises a `TypeError`. HSIC holds
-`2D+1` kernel matrices of shape `(N, N)` at once, and no keyword bounds that,
-so `N` is the only knob.
+`batch_size`, `slice_chunk_size` and `resample_chunk_size` limit the memory of a call.
+They change no index, except for rounding. The
+[configuration guide](/guide/configuration#the-batching-contract) lists the keywords of
+each method.
 
 ## Structured methods
 
@@ -650,12 +608,18 @@ plt.show()
 
 ## Benchmarks
 
-`jaxgsa.benchmarks` holds analytical test functions whose Sobol indices are
-known in closed form. Use them to check an estimator, or to measure how fast
-it converges. The submodules are `ishigami`, `sobol_g`, `linear`,
-`gaussian_linear` and `oakley_ohagan`. Each provides a `PROBLEM`, a JAX
-`evaluate(X)`, the precomputed `ANALYTICAL_S1` / `ANALYTICAL_ST` /
-`ANALYTICAL_S2`, and an `analytical_indices(...)` for non-default parameters.
+`jaxgsa.benchmarks` holds test functions with known Sobol indices, to check an
+estimator or its convergence. Each module provides a `PROBLEM`, a JAX `evaluate(X)`, the
+precomputed `ANALYTICAL_S1`, `ANALYTICAL_ST` and `ANALYTICAL_S2`, and an
+`analytical_indices(...)` for other parameter values.
+
+| Module | Inputs | Marginals | What it tests |
+| --- | ---: | --- | --- |
+| `ishigami` | 3 | Uniform on $[-\pi, \pi]$ | A zero first-order effect with a total effect above zero |
+| `sobol_g` | 8 | Uniform on $[0,1]$ | Clear levels of influence, and inputs with almost none |
+| `linear` | 3 | Uniform on $[0,1]$ | Equal first-order and total indices, no interactions |
+| `gaussian_linear` | 3 | Gaussian | Also has exact Borgonovo and optimal-transport indices |
+| `oakley_ohagan` | 15 | Gaussian | Many inputs, from almost no effect to a clear effect |
 
 ## Configuration
 
@@ -668,5 +632,4 @@ transient-memory budget, default 2 GiB. Every automatic `batch_size`,
 `slice_chunk_size` and `resample_chunk_size` is derived from it, and an
 explicit per-call value always wins.
 
-The [configuration guide](/guide/configuration) has the full list of what
-reads the budget, the unit rules, and worked demos.
+The [configuration guide](/guide/configuration) lists what reads the budget, and the units.

@@ -300,13 +300,18 @@ def analyze(
             ``jax.grad``, ``result.predict`` runs in float32. With a small
             ``gamma``, given or chosen by cross-validation, it can then be much
             worse than ``rmse`` says: in one test at ``gamma=0.05`` its error
-            was 7.1. Float64 data avoids this. The Rust engine does not take
-            ``batch_size`` or ``greedy_update="incremental"``. With an integer
-            ``key`` below ``2**32``, the point estimates of both engines agree
-            to within rounding while the kernel matrix is well conditioned. For
-            a small ``gamma``, rounding decides the last centres in either
-            engine, and the indices then differ far less than their Monte-Carlo
-            error.
+            was 16.4 inside ``jax.jit`` and 2.6 outside. Float64 data avoids
+            this. The Rust engine does not take ``batch_size`` or
+            ``greedy_update="incremental"``. With an integer ``key`` below
+            ``2**32``, the point estimates of both engines agree to within
+            rounding while the kernel matrix is well conditioned. For float64
+            data with the default ``gamma``, the largest difference measured
+            was 1e-10. For a small ``gamma``, rounding decides the last centres
+            in either engine. The indices then differ more: by 1e-4 at
+            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
+            rows. For float32 data they can differ much more, because the JAX
+            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
+            0.384 with Rust at ``gamma=0.2``.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
@@ -321,7 +326,7 @@ def analyze(
             support, if ``gamma`` or
             ``ridge`` is not finite and positive, or if a size argument is out
             of range, if ``key`` is ``None``, if ``on_invalid`` is not one of
-            the three policies, or
+            the four policies, or
             if ``on_invalid="raise"`` (the default) and ``X`` or ``Y`` holds a
             non-finite value, or if an input column of ``X`` is constant,
             equal to another column, or a linear combination of the columns

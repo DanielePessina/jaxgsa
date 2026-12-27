@@ -33,8 +33,8 @@ The binned estimator used here follows their
 which reuses an existing input-output sample instead of requiring dedicated
 conditional model runs.
 
-Any `(X, Y)` pair works. PAWN earns its place when the output is skewed or
-multimodal, where a variance-based index summarises the uncertainty badly.
+Any `(X, Y)` pair works. PAWN compares whole distributions, so it also describes a
+skewed or multimodal output, where the variance says little about the uncertainty.
 
 ## A run
 
@@ -126,10 +126,20 @@ level count rather than `n_classes`.
 | `ci_method` | `"quantile"` | `"quantile"` reads the endpoints off the empirical bootstrap distribution. `"gaussian"` centres them on the point estimate and takes `+/- z * sd` of the draws, which is smoother for a small `n_bootstrap` but assumes the draws are normal. |
 | `key` | `None` | A `jax.random` key for the resampling. Required when `n_bootstrap > 0`. Use `jax.random.key(0)` if you have an integer seed. |
 | `slice_chunk_size` | `None` | Flattened `T*K` output columns per kernel call. `None` derives one from the memory budget (`jaxgsa.config.set_memory_budget`). Peak memory is dominated by the ECDF tables, roughly `2 * slice_chunk_size * D * N * n_classes` elements, because the inner `vmap` holds a full `(N, n_classes)` table per (column, parameter) pair. Lower it when a time-series output runs the device out of memory. It changes no index: output columns are independent. |
-| `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. Every index and interval of an output that holds a NaN or an infinity is then NaN. The other outputs do not change. |
+| `on_invalid` | `"raise"` | Policy for non-finite rows. `"drop"` removes the `(X, Y)` pair, `"propagate"` warns and computes anyway. Every index and interval of an output that holds a NaN or an infinity is then NaN. The other outputs do not change. `"skip"` checks nothing. See [Failed runs and `skip`](#failed-runs-and-skip). |
 | `verbose` | `True` | Prints the summary block shown above. |
 | `engine` | `"jax"` | `"rust"` runs the calculation in compiled CPU kernels. Experimental, not on every platform. See [Compiled engine](/guide/engines). |
 | `keep_replicates` | `False` | Keeps the per-resample indices on `result.ci.replicates`, `n_bootstrap` copies of the index array. Turn it on to recompute an interval at another level without re-running the analysis. |
+
+## Failed runs and `skip`
+
+`on_invalid="skip"` is for outputs that you have already checked. PAWN sorts the
+outputs, and a NaN has a place in the sort: together with `+inf` it counts as the
+largest output, and `-inf` as the smallest. So with NaN outputs you get ordinary finite
+numbers that are not valid indices. There is no warning, and `result.invalid.n_invalid`
+is 0. In a test on Ishigami with 200 NaN outputs in 2,000 rows, the index of `x2` was
+0.35. It was 0.41 without these rows. The other three policies all find the NaN. See
+[Failed model runs](/guide/failed-runs).
 
 ## PAWNResult
 

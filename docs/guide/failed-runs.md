@@ -73,6 +73,8 @@ A warning appears when few units remain. A small sample gives a noisy index.
 
 - `"propagate"`: compute anyway. The `NaN` reaches the indices.
 - `"skip"`: do not check. This saves time when you already cleaned the data.
-  The report always says clean, because nothing was checked.
+  The report always says clean, because nothing was checked. A bad value then
+  gives no warning, and [PAWN](/api/pawn#failed-runs-and-skip) still returns
+  ordinary numbers.
 
 For given-data methods, see [existing data](/guide/existing-data).

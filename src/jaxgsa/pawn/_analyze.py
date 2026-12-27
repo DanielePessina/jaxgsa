@@ -1218,7 +1218,7 @@ def analyze(
             not one of ``"median"``/``"max"``/``"mean"``, ``n_classes < 2``,
             ``conf_level`` is not in ``(0, 1)``, ``slice_chunk_size`` is
             given and is not a positive integer, ``on_invalid`` is not one
-            of the three policies, ``n_bootstrap < 0``, ``ci_method`` is not
+            of the four policies, ``n_bootstrap < 0``, ``ci_method`` is not
             ``"quantile"`` or ``"gaussian"``, ``n_bootstrap > 0`` and no
             ``key`` was given, or the non-finite policy refuses the sample.
     Warns:

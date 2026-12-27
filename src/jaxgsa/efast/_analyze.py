@@ -557,8 +557,9 @@ def analyze(
             one from the active memory budget
             (:func:`jaxgsa.config.set_memory_budget`). An explicit value must
             be at least 1.
-        on_invalid: What to do about non-finite model outputs. Only
-            ``"raise"`` (the default) and ``"propagate"`` are available.
+        on_invalid: What to do about non-finite model outputs.
+            ``"raise"`` (the default), ``"propagate"`` and ``"skip"`` are
+            available.
             ``"drop"`` raises, because a search curve is an ordered sweep read
             by a discrete Fourier transform: removing a point changes what the
             estimator computes instead of shrinking the sample. See
@@ -582,7 +583,7 @@ def analyze(
             does not have that engine, or it does not load.
         ValueError: If ``Y``'s leading dimension does not equal
             ``samples.n_runs``, or ``Y`` has an invalid rank; if
-            ``on_invalid`` is not one of the three policies or is ``"drop"``;
+            ``on_invalid`` is not one of the four policies or is ``"drop"``;
             if ``slice_chunk_size`` is given and is not a positive integer; if
             ``engine`` is not a known name, or is a compiled engine with a
             ``slice_chunk_size``; or if the sample holds a non-finite value under
