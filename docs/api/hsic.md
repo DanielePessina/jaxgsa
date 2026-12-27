@@ -106,7 +106,7 @@ float64 one matrix is 3.2 GB. If they do not fit, cut `N`.
 
 ## No bootstrap either
 
-HSIC is the one analysis here without `n_bootstrap`. The `p_values` are already
+HSIC has no `n_bootstrap`. The `p_values` are already
 the uncertainty statement, and a row bootstrap would be worse than redundant.
 HSIC is a V-statistic, a double sum over all `N^2` row pairs. Resampling rows
 with replacement repeats rows, the repeats land on the kernel diagonal where the
