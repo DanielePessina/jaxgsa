@@ -47,10 +47,10 @@ from jaxgsa._core.bootstrap import (
     resample_keys,
     warn_dropped_draws,
 )
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     one_of,
     positive_int,
     prepare,
@@ -1547,7 +1547,7 @@ def analyze(
 
     # Which of the two kernels a call needs; see _compiled for the seam.
     kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
-    engine_checks = [one_of("engine", engine, ENGINE_NAMES)]
+    supported = [*engine_checks(engine)]
     if engine == "rust":
         from jaxgsa.sobol import _compiled
 
@@ -1559,9 +1559,7 @@ def analyze(
             keep_replicates=keep_replicates,
             slice_chunk_size=slice_chunk_size,
         )
-        engine_checks.append(
-            require(reason is None, f"engine={engine!r} does not support {reason}")
-        )
+        supported.append(require(reason is None, f"engine={engine!r} does not support {reason}"))
     no_bootstrap_kernel, bootstrap_kernel = kernels
 
     D = samples.n_params
@@ -1586,7 +1584,7 @@ def analyze(
             *_estimator_checks(estimator, samples.calc_second_order),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            *engine_checks,
+            *supported,
         ),
         n_expected=int(samples.samples.shape[0]),
         expand=(
@@ -1705,18 +1703,16 @@ def analyze(
             # The same resolvers the kernels ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.
             shape = (int(Y.shape[0]) // step, D, samples.calc_second_order, Y.dtype.itemsize)
-            budgeted = "resolved from the memory budget"
-            origin = "user-set" if slice_chunk_size is not None else budgeted
             if n_bootstrap > 0:
                 cs, rs = resolve_bootstrap_widths(
                     slice_chunk_size, T * K, n_bootstrap, *shape, estimator
                 )
                 # Not a keyword: an internal width, always from the memory budget.
-                extra = [f"bootstrap resamples per call: {rs} ({budgeted})"]
+                extra = [_verbose.width_note("bootstrap resamples per call", rs, None)]
             else:
                 cs = resolve_point_chunk_size(slice_chunk_size, T * K, *shape)
                 extra = []
-            notes = [f"slice_chunk_size: {cs} ({origin})", *extra]
+            notes = [_verbose.width_note("slice_chunk_size", cs, slice_chunk_size), *extra]
         notes.append(f"estimator: {estimator}")
         _verbose.analysis_summary(
             method="jaxgsa.sobol.analyze",

@@ -73,12 +73,11 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -1294,11 +1293,7 @@ def analyze(
                 f"degenerate_tol must be in [0, 1), got {degenerate_tol}",
             ),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
             require(
                 not (bias_correct and n_bootstrap == 0),
                 "bias_correct=True needs bootstrap replicates, but "
@@ -1561,10 +1556,7 @@ def analyze(
                     N, R, grid_size, d_all.dtype.itemsize, most
                 )
                 cs = min(cs, T * K)
-            origin = (
-                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-            )
-            first_note = f"slice_chunk_size: {cs} ({origin})"
+            first_note = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.borgonovo.analyze",
             problem=problem,

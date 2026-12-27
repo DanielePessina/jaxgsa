@@ -23,7 +23,6 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
 from jaxgsa._core.dispatch import AnyArray
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     Context,
@@ -32,8 +31,8 @@ from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
     require,
@@ -776,11 +775,11 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
             positive_int("batch_size", batch_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or (batch_size is None and slice_chunk_size is None),
-                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
-                "rows and outputs at once",
+            *engine_checks(
+                engine,
+                "it fits all rows and outputs at once",
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
             ),
         ),
         # An invalid order is refused by the checks above; do not size its floor.
@@ -911,11 +910,10 @@ def analyze(
                 batch_size=batch_size,
                 slice_chunk_size=slice_chunk_size,
             )
-            resolved = "resolved from the memory budget"
             notes = [
                 f"order: {order}",
-                f"slice_chunk_size: {cs} ({resolved if slice_chunk_size is None else 'user-set'})",
-                f"batch_size: {b} ({resolved if batch_size is None else 'user-set'})",
+                _verbose.width_note("slice_chunk_size", cs, slice_chunk_size),
+                _verbose.width_note("batch_size", b, batch_size),
             ]
         _verbose.analysis_summary(
             method="jaxgsa.hdmr.analyze",

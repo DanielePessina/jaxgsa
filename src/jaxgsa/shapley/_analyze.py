@@ -29,10 +29,11 @@ from jaxgsa._core.bootstrap import (
     interval,
     report_dropped_draws,
 )
-from jaxgsa._core.engines import ENGINE_NAMES, load_engine
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
     method_alias,
     one_of,
@@ -803,11 +804,11 @@ def analyze(
         (
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             one_of("backend", backend, ("pce", "hdmr")),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or batch_size is slice_chunk_size is None,
-                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
-                "rows and outputs at once",
+            *engine_checks(
+                engine,
+                "it fits all rows and outputs at once",
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
             ),
         ),
         method="jaxgsa.shapley.analyze",
@@ -978,9 +979,6 @@ def _chunk_notes(
         One line per keyword the backend reads.
     """
 
-    def origin(value: int | None) -> str:
-        return "user-set" if value is not None else "resolved from the memory budget"
-
     dtype = jnp.result_type(jnp.asarray(X).dtype, jnp.asarray(Y).dtype, jnp.float32)
     if backend != "hdmr":
         from jaxgsa.pce._analyze import _batch_note
@@ -1001,8 +999,8 @@ def _chunk_notes(
         slice_chunk_size=slice_chunk_size,
     )
     return [
-        f"batch_size: {b} ({origin(batch_size)})",
-        f"slice_chunk_size: {cs} ({origin(slice_chunk_size)})",
+        _verbose.width_note("batch_size", b, batch_size),
+        _verbose.width_note("slice_chunk_size", cs, slice_chunk_size),
     ]
 
 

@@ -64,12 +64,11 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import draw_width, map_draws
 from jaxgsa._core.dispatch import AnyArray
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
     at_least,
-    one_of,
+    engine_checks,
     prepare,
     require,
 )
@@ -2007,7 +2006,7 @@ def analyze(
                 bandwidth > 0 and math.isfinite(bandwidth),
                 f"bandwidth must be positive and finite, got {bandwidth}",
             ),
-            one_of("engine", engine, ENGINE_NAMES),
+            *engine_checks(engine),
         ),
         min_kept=_MIN_SAMPLES,
         engine=engine,

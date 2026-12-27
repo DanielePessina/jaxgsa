@@ -18,14 +18,13 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
 from jaxgsa._core.bootstrap import bootstrap_draws
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
     require,
@@ -711,8 +710,7 @@ def _batch_note(
     _, width = _resolve_fit_width(
         n_rows, D, n_terms, n_slices, jnp.dtype(dtype).itemsize, batch_size
     )
-    origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-    return f"batch_size: {width} ({origin})"
+    return _verbose.width_note("batch_size", width, batch_size)
 
 
 def _single_pass_fit_bytes(N: int, n_terms: int, M: int, itemsize: int) -> int:
@@ -1709,11 +1707,7 @@ def analyze(
             require(fit_ratio <= 1.0, f"fit_ratio must be <= 1, got {fit_ratio}"),
             positive_int("batch_size", batch_size),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or batch_size is None,
-                f"engine={engine!r} does not support batch_size; it has no row batches",
-            ),
+            *engine_checks(engine, "it has no row batches", batch_size=batch_size),
         ),
         min_kept=_MIN_ROWS,
         engine=engine,

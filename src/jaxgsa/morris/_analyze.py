@@ -30,14 +30,12 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, resample_counts
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
-    require,
 )
 from jaxgsa._core.host import on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
@@ -1003,11 +1001,11 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("resample_chunk_size", resample_chunk_size),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or (slice_chunk_size is None and resample_chunk_size is None),
-                f"engine={engine!r} does not support slice_chunk_size or resample_chunk_size; "
+            *engine_checks(
+                engine,
                 "it has no batches",
+                slice_chunk_size=slice_chunk_size,
+                resample_chunk_size=resample_chunk_size,
             ),
         ),
         n_expected=int(samples.samples.shape[0]),
@@ -1189,10 +1187,7 @@ def analyze(
         if engine != "jax":
             notes = [f"engine: {engine}"]
         else:
-            origin = (
-                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-            )
-            notes = [f"slice_chunk_size: {width} ({origin})"]
+            notes = [_verbose.width_note("slice_chunk_size", width, slice_chunk_size)]
             # The resample width only exists when bootstrapping ran.
             if n_bootstrap > 0:
                 # The effects one bootstrap call sees: one slice chunk of
@@ -1205,12 +1200,7 @@ def analyze(
                 rs = _resample_width(
                     ee_shape, ctx.Y3.dtype.itemsize, n_bootstrap, resample_chunk_size
                 )
-                rs_origin = (
-                    "user-set"
-                    if resample_chunk_size is not None
-                    else "resolved from the memory budget"
-                )
-                notes.append(f"resample_chunk_size: {rs} ({rs_origin})")
+                notes.append(_verbose.width_note("resample_chunk_size", rs, resample_chunk_size))
         _verbose.analysis_summary(
             method="jaxgsa.morris.analyze",
             problem=samples.problem,

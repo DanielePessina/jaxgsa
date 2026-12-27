@@ -28,13 +28,13 @@ from jax import Array
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.engines import ENGINE_NAMES, load_engine
+from jaxgsa._core.engines import load_engine
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
     require,
@@ -804,7 +804,7 @@ def analyze(
     checks = (
         positive_int("batch_size", batch_size),
         *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
-        one_of("engine", engine, ENGINE_NAMES),
+        *engine_checks(engine),
         require(
             engine == "jax" or batch_size is None or fn is not None,
             f"engine={engine!r} does not support batch_size without fn; it has no batches",
@@ -1123,21 +1123,20 @@ def analyze(
             gradients = "gradients: user-supplied dfdx"
         # Same bytes model the batch loops resolve with: cheap arithmetic,
         # reported rather than re-derived by hand.
-        origin = "user-set" if batch_size is not None else "resolved from the memory budget"
         if use_autodiff:
             b = resolve_batch_size(
                 _jac_bytes_per_row(n_outputs, D, jnp.dtype(X.dtype).itemsize),
                 int(X.shape[0]),
                 batch_size,
             )
-            batching = f"batch_size: {b} ({origin})"
+            batching = _verbose.width_note("batch_size", b, batch_size)
         elif n_bootstrap > 0 and engine == "jax":
             b = resolve_batch_size(
                 _jac_bytes_per_row(T * K, D, jnp.dtype(dfdx_arr.dtype).itemsize),
                 int(Y_3d.shape[0]),
                 batch_size,
             )
-            batching = f"batch_size: {b} ({origin})"
+            batching = _verbose.width_note("batch_size", b, batch_size)
         else:
             batching = "batch_size: not used (pre-computed dfdx, no bootstrap)"
         notes = [gradients, batching]

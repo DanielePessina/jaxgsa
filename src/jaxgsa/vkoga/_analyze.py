@@ -39,13 +39,12 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, draws_for
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     _user_stacklevel,
     at_least,
     bootstrap_checks,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -342,7 +341,7 @@ def analyze(
         on_invalid=on_invalid,
         checks=(
             at_least("max_centers", max_centers, 1),
-            one_of("engine", engine, ENGINE_NAMES),
+            *engine_checks(engine),
             require(
                 greedy_update in ("exact", "incremental"),
                 f'greedy_update must be "exact" or "incremental", got {greedy_update!r}',
@@ -685,8 +684,7 @@ def analyze(
             batching = f"engine: {engine}"
         else:
             rows = queue_rows(problem.n_params, len(fit_cols), batch_size)
-            origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-            batching = f"batch_size: {rows} ({origin})"
+            batching = _verbose.width_note("batch_size", rows, batch_size)
         _verbose.analysis_summary(
             method="jaxgsa.vkoga.analyze",
             dependence=problem.dependence,

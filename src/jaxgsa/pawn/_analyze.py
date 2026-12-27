@@ -77,12 +77,11 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import chain_keys, draw_rows
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -1237,11 +1236,7 @@ def analyze(
             at_least("n_classes", n_classes, 2),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
         ),
         min_kept=_MIN_KEPT,
         # A constant slice leaves every conditional distribution equal to
@@ -1345,13 +1340,12 @@ def analyze(
                 origin = "user-set"
             else:
                 origin = "one output per thread"
+            chunks = f"slice_chunk_size: {cs} ({origin})"
         else:
             cs = resolve_batch_size(
                 2 * problem.n_params * N * n_eff * itemsize, T * K, slice_chunk_size
             )
-            origin = "resolved from the memory budget"
-            if slice_chunk_size is not None:
-                cs, origin = min(slice_chunk_size, T * K), "user-set"
+            chunks = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.pawn.analyze",
             problem=problem,
@@ -1361,7 +1355,7 @@ def analyze(
             invalid=invalid,
             timings=[("estimator (includes compile on the first call)", elapsed)],
             notes=[
-                f"engine: {engine}" if engine != "jax" else f"slice_chunk_size: {cs} ({origin})",
+                f"engine: {engine}" if engine != "jax" else chunks,
                 f"statistic: {statistic}",
                 f"n_classes: {n_classes}",
             ],
