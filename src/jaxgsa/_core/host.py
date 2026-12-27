@@ -58,6 +58,15 @@ def index_dtype(Y: np.ndarray, *wide: type[np.generic]) -> np.dtype[Any]:
     return np.dtype(jnp.result_type(Y.dtype, jnp.float32))
 
 
+def finite_rows(a: np.ndarray) -> npt.NDArray[np.bool_]:
+    """Return which rows of ``a``, samples first, are finite."""
+    flat = a.reshape(len(a), -1)
+    # A row with a finite sum is finite. The other rows are rare, and their sum can overflow.
+    with np.errstate(over="ignore", invalid="ignore"):
+        ok = np.isfinite(flat.sum(axis=1))
+    return ok if ok.all() else np.isfinite(flat).all(axis=1)
+
+
 @dataclass(frozen=True)
 class Columns:
     """The finite rows of an array, and the range and the variance of each column.

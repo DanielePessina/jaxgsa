@@ -1055,8 +1055,8 @@ macro_rules! dgsm_export {
             standardize: u32,
             out: *mut $t,
             out_len: usize,
-            about: *mut $t,
-            about_len: usize,
+            variances: *mut $t,
+            variances_len: usize,
         ) -> i32 {
             guard(|| unsafe {
                 dgsm::dgsm(
@@ -1068,7 +1068,7 @@ macro_rules! dgsm_export {
                     n as usize,
                     standardize != 0,
                     as_slice_mut(out, out_len),
-                    as_slice_mut(about, about_len),
+                    as_slice_mut(variances, variances_len),
                 )
             })
         }

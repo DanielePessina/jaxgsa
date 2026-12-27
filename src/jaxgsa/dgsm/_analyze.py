@@ -40,7 +40,7 @@ from jaxgsa._core.entry import (
     require,
     validate_inputs,
 )
-from jaxgsa._core.host import host_array, over_resamples, resolve_key
+from jaxgsa._core.host import host_array, on_sample, over_resamples, resolve_key
 from jaxgsa._core.invalid import InvalidUnit, OnInvalid, resolve_policy
 from jaxgsa._core.irregular import _is_irregular_y
 from jaxgsa._core.result import CIInfo
@@ -971,7 +971,9 @@ def analyze(
 
     if ctx.rust is not None:
         run = _compiled.kernel(ctx, dfdx_arr, standardize_outputs)
-        points, variance, zero_mask = run(None)
+        *found, variance = on_sample(run, len(ctx.Y3))
+        points = dict(zip(_INTERVAL_FIELDS, found, strict=True))
+        zero_mask = variance.reshape(-1) == 0
     else:
         # Canonicalize Y to (N, T, K), then check the moments line up with it.
         Y_3d = ctx.Y3 * y_scale
@@ -1032,10 +1034,8 @@ def analyze(
 
     draws: dict[str, Any] | None = None
     if n_bootstrap > 0 and ctx.rust is not None:
-        found = over_resamples(
-            ctx.rust, key, n_bootstrap, len(ctx.Y3), lambda rows: tuple(run(rows)[0].values())
-        )
-        draws = dict(zip(points, found, strict=True))
+        *found, _ = over_resamples(ctx.rust, key, n_bootstrap, len(ctx.Y3), run)
+        draws = dict(zip(_INTERVAL_FIELDS, found, strict=True))
     elif n_bootstrap > 0:
         assert key is not None  # checked before the point estimate ran
         n_rows = int(Y_3d.shape[0])

@@ -477,6 +477,16 @@ autodiff run at `n=2000` to every printed digit. That is the useful check when
 you are unsure your hand-derived Jacobian is right. Differentiate a simplified
 version of the model in JAX and compare the two.
 
+With given derivatives, `engine="rust"` runs the whole call in compiled code:
+
+```python
+fast = jaxgsa.dgsm.analyze(groundwater, X, Y, dfdx=dfdx, engine="rust")
+```
+
+It gives the same measures and bounds to rounding. It also works with `fn`, but
+JAX then still differentiates the model. This engine is experimental. See
+[Compiled engine](/guide/engines).
+
 `fn` and the `(Y, dfdx)` pair are alternatives, not a menu. Mix
 them and you get a `ValueError` naming what you passed:
 

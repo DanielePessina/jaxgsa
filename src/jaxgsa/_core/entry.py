@@ -786,10 +786,10 @@ def _prepare_on_host(
 
     def finite_rows(array: np.ndarray) -> npt.NDArray[np.bool_]:
         nonlocal columns
-        found = Columns.of(rust, array)
-        if array is Y:
-            columns = found
-        return found.ok
+        if array is not Y:
+            return host.finite_rows(array)
+        columns = Columns.of(rust, array)
+        return columns.ok
 
     keep, invalid = check_invalid(
         policy=policy,
