@@ -1,12 +1,17 @@
 ---
 name: jaxgsa
-description: Use when writing, reviewing, or documenting code that uses jaxgsa for global sensitivity analysis in JAX. Covers defining a Problem, drawing a Sobol, Morris, eFAST, or Kucherenko design, drawing plain Monte Carlo samples, and running any of the fourteen analysis methods (sobol, morris, efast, kucherenko, pce, hdmr, shapley, dgsm, hsic, pawn, borgonovo, optimal_transport, vkoga, rank), including correlated and categorical inputs, regular and bucketed irregular outputs, confidence intervals, batching, and xarray export.
+description: Use when writing, reviewing, or documenting code that uses jaxgsa for global sensitivity analysis in Python. Covers defining a Problem, drawing a Sobol, Morris, eFAST, or Kucherenko design, drawing plain Monte Carlo samples, and running any of the fourteen analysis methods (sobol, morris, efast, kucherenko, pce, hdmr, shapley, dgsm, hsic, pawn, borgonovo, optimal_transport, vkoga, rank), including correlated and categorical inputs, regular and bucketed irregular outputs, confidence intervals, the JAX and Rust engines, batching, and xarray export.
 ---
 
 # jaxgsa
 
-Global sensitivity analysis in JAX. Every method lives in its own namespace, and
+Global sensitivity analysis for Python. Every method lives in its own namespace, and
 that namespace holds the sampling and analysis commands for the method.
+
+The model can be any code that takes and returns NumPy arrays. All designs and
+samples are NumPy arrays. Only derivatives, such as `dgsm` with `fn=`, need a model
+written in JAX. JAX is the default engine for the analysis, and twelve methods also have
+an experimental compiled engine. See "Engines" below.
 
 ```python
 import jaxgsa
@@ -23,13 +28,13 @@ jaxgsa.benchmarks, jaxgsa.config
 ## Quick start
 
 ```python
-import jax.numpy as jnp
+import numpy as np
 import jaxgsa
 
 problem = jaxgsa.Problem.from_dict({
-    "x1": (-jnp.pi, jnp.pi),
-    "x2": (-jnp.pi, jnp.pi),
-    "x3": (-jnp.pi, jnp.pi),
+    "x1": (-np.pi, np.pi),
+    "x2": (-np.pi, np.pi),
+    "x3": (-np.pi, np.pi),
 })
 
 design = jaxgsa.sobol.sample(problem, n_samples=4096, seed=42)
@@ -321,8 +326,8 @@ magnitude more than a row resample on a direct estimator.
 
 | Keyword | Batches over | On |
 | --- | --- | --- |
-| `batch_size` | sample rows | `dgsm`, `hdmr`, `pce`, `vkoga`, surrogate `predict` |
-| `slice_chunk_size` | `(T, K)` output slices | `sobol`, `hdmr`, `pawn`, `borgonovo`, `efast`, `optimal_transport` |
+| `batch_size` | sample rows | `dgsm`, `hdmr`, `pce`, `vkoga`, `shapley`, surrogate `predict` |
+| `slice_chunk_size` | `(T, K)` output slices | `sobol`, `hdmr`, `pawn`, `borgonovo`, `efast`, `optimal_transport`, `kucherenko`, `morris`, `rank`, `shapley` with `backend="hdmr"` |
 | `resample_chunk_size` | bootstrap replicates | `morris` |
 
 The value is clamped to the axis it sizes and never selects a different
@@ -330,9 +335,29 @@ algorithm, so the answer does not depend on it beyond float summation order.
 `None` derives a width from the memory budget, and an explicit value always
 wins.
 
-`hsic`, `shapley`, and `kucherenko` take none of the three.
-`jaxgsa.hsic.analyze(..., batch_size=...)` raises `TypeError`, because HSIC
-holds `2D+1` matrices of shape `(N, N)` at once and only `N` bounds that.
+`hsic` takes none of the three and chooses its own blocks.
+`jaxgsa.hsic.analyze(..., batch_size=...)` raises `TypeError`.
+
+### Engines
+
+```python
+result = jaxgsa.sobol.analyze(samples, Y, engine="rust")   # default "jax"
+```
+
+`engine="rust"` runs compiled CPU kernels. It is experimental, so the keyword can
+still change. Every method has it except `dgsm` and `kucherenko`. A call compiles
+nothing in JAX, so the first call is almost as fast as the next one.
+
+- The wheels for macOS 11 or later (Apple silicon), Linux (x86-64 and arm64, glibc
+  2.27) and Windows (x86-64) contain the engine. Elsewhere `engine="rust"` raises an
+  `ImportError`. It never changes to JAX by itself.
+- It has no GPU and no derivatives, and does not work inside `jax.jit`, `jax.vmap` or
+  `jax.grad`. The `indices()` functions always use JAX.
+- The estimates agree with JAX to rounding in float64, except for `vkoga` and the
+  iterative modes of `optimal_transport`. The random draws differ, so intervals and
+  p-values agree only statistically.
+- Some options exist only with `engine="jax"` and raise a `ValueError` with Rust.
+  `docs/guide/engines.md` lists them for each method.
 
 ### indices(), the traceable core
 

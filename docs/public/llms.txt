@@ -1,13 +1,17 @@
 # jaxgsa
 
-> Global sensitivity analysis in JAX
+> Global sensitivity analysis for Python
 
 jaxgsa tells you which inputs drive variation in a model's output. You choose
 input distributions, evaluate your model at sample points, and use jaxgsa to
 estimate each input's effect. It does not run your model for you.
 
-Analyses are JIT-compiled in JAX and run on CPU, GPU, or TPU. Fourteen methods
-cover variance-based indices (Sobol, eFAST, Kucherenko), screening (Morris,
+The model can be any code that takes and returns NumPy arrays. One call analyzes
+many outputs and time points. JAX is the default engine. It runs on CPU, GPU, or
+TPU, and gives derivatives of the indices. An experimental engine compiled from
+Rust (`engine="rust"`) runs twelve of the methods on the CPU.
+
+Fourteen methods cover variance-based indices (Sobol, eFAST, Kucherenko), screening (Morris,
 DGSM), surrogate-based analysis (PCE, RS-HDMR, Shapley effects, VKOGA), and
 given-data measures (HSIC, PAWN, Borgonovo delta, optimal transport, rank-based
 first-order indices).
@@ -16,11 +20,13 @@ first-order indices).
 
 - [Home](https://danielepessina.github.io/jaxgsa/): Project overview, quick start, and citation.
 - [Getting started](https://danielepessina.github.io/jaxgsa/guide/getting-started.html): First Sobol analysis, step by step.
-- [Choosing a method](https://danielepessina.github.io/jaxgsa/guide/methods.html): Which of the fourteen methods fits your question and data.
+- [Methods](https://danielepessina.github.io/jaxgsa/guide/methods.html): What each of the fourteen methods measures, needs, and accepts.
 - [Concepts](https://danielepessina.github.io/jaxgsa/guide/concepts.html): What sensitivity indices mean and how to interpret them.
 - [API reference](https://danielepessina.github.io/jaxgsa/api/): Full exported surface, parameter contracts, and result fields.
 - [Examples](https://danielepessina.github.io/jaxgsa/examples/basic.html): Worked examples for every method and workflow.
-- [Benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks.html): Measured performance for representative workloads.
+- [Compiled engine](https://danielepessina.github.io/jaxgsa/guide/engines.html): The Rust engine, its platforms, and its limits.
+- [Differentiation](https://danielepessina.github.io/jaxgsa/guide/differentiation.html): Derivatives of indices and surrogates with JAX.
+- [Benchmarks](https://danielepessina.github.io/jaxgsa/guide/benchmarks.html): Measured times of both engines and SALib.
 
 ## Source
 

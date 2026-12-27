@@ -1,7 +1,7 @@
 [project]
 name = "jaxgsa"
 version = "1.3.1"
-description = "Global Sensitivity Analysis in JAX"
+description = "Global sensitivity analysis for Python: 14 methods behind one interface, with JAX and compiled Rust engines"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "BSD-3-Clause"
@@ -21,8 +21,14 @@ keywords = [
     "hsic",
     "pawn",
     "borgonovo",
-    "jax",
+    "optimal-transport",
+    "variance-based",
+    "screening",
+    "surrogate-model",
     "uncertainty-quantification",
+    "uncertainty-analysis",
+    "jax",
+    "rust",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -31,6 +37,8 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Typing :: Typed",
 ]
