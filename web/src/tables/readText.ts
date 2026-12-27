@@ -4,9 +4,7 @@
  */
 
 import Papa from "papaparse";
-import { checkTableSize, LIMITS, type Cell, type RawSheet, type RawTable } from "./cells";
-
-export type Delimiter = "," | ";" | "\t" | "|";
+import { checkTableSize, LIMITS, type Cell, type Delimiter, type RawSheet, type RawTable } from "./cells";
 
 /** Checked in this order: a comma is last, because it can also be a decimal mark. */
 const DELIMITERS: Delimiter[] = ["\t", ";", "|", ","];
@@ -47,7 +45,7 @@ export function decodeText(bytes: Uint8Array): DecodedText {
 }
 
 /** Split text into records of trimmed fields. Quotes may hold line breaks. */
-export function splitRecords(text: string, delimiter: Delimiter, maxRecords = Infinity): string[][] {
+function splitRecords(text: string, delimiter: Delimiter, maxRecords = Infinity): string[][] {
   const records: string[][] = [];
   let cells = 0;
   let failure: Error | null = null;

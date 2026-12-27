@@ -270,6 +270,20 @@ class GaussianSpec:
                 f"Truncated Gaussian input requires low < high, got {(self.low, self.high)!r}"
             )
 
+    def _standard_bounds(self) -> tuple[float, float, float]:
+        """Return the standard deviation and the bounds in standard units.
+
+        Returns:
+            ``(std, a, b)`` with ``a = (low - mean) / std`` and
+            ``b = (high - mean) / std``, the convention of
+            ``scipy.stats.truncnorm``. An open side is ``-inf`` or ``inf``.
+            They are plain floats, so they stay concrete inside a JAX trace.
+        """
+        std = math.sqrt(self.variance)
+        a = -math.inf if self.low is None else (self.low - self.mean) / std
+        b = math.inf if self.high is None else (self.high - self.mean) / std
+        return std, a, b
+
     def support(self) -> tuple[float, float]:
         """Return the support, with ``-inf`` or ``inf`` on an open side."""
         return (

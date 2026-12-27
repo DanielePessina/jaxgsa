@@ -73,12 +73,11 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -89,7 +88,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -110,26 +108,6 @@ from jaxgsa.borgonovo import _compiled, _host
 from jaxgsa.borgonovo._result import BorgonovoResult
 from jaxgsa.problem import Problem, _categorical_dims
 
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "n_classes",
-    "grid_size",
-    "bandwidth",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "bias_correct",
-    "key",
-    "slice_chunk_size",
-    "degenerate_tol",
-    "degenerate_bandwidth",
-    "on_invalid",
-    "keep_replicates",
-)
-
 _SQRT_2PI = math.sqrt(2.0 * math.pi)
 _MAX_CLASSES = 48
 # A class whose KDE bandwidth falls below this fraction of the full-sample
@@ -140,21 +118,13 @@ _MAX_CLASSES = 48
 # which in the worst case can alias: the trapezoid rule lands on a narrow
 # peak and integrates a spike over a step-wide interval, biasing delta.
 #
-# This 1e-2 is not the grid step, and an earlier comment here wrongly said
-# it was. The test is h_cls < 1e-2 * h_full, so the threshold is a bandwidth
-# of 1e-2 * h_full. At the default grid_size = 100 the step is 1/99 of the
-# output range, while h_full is a Silverman bandwidth of a few percent of
-# that range, so 1e-2 * h_full sits 18x to 29x *below* the step, not at it
-# (scratchpad/givendata/borg_alias.py: h_full = 0.056 and step = 0.0101 at
-# N = 5000; h_full = 0.035 and step = 0.0101 at N = 50000, on a unit range).
-#
-# The aliasing it guards against is also milder than the old comment
-# claimed. The same repro drove the class bandwidth down to 0.19 of the grid
-# step, well inside the regime the old comment predicted would blow delta
-# past 1, and delta still moved by at most 0.003 between grid_size = 100 and
-# grid_size = 2000. So 1e-2 is a conservative floor rather than a measured
-# cliff. Keeping it conservative costs nothing: the floor applied below is
-# clamped to the grid step, and that clamp is the load-bearing guard.
+# The test is h_cls < 1e-2 * h_full, so the threshold is relative to a
+# bandwidth and not to the grid step. At the default grid_size = 100 the step
+# is 1/99 of the output range and h_full is a few percent of that range, so
+# the threshold sits 18x to 29x below the step. It is a conservative floor and
+# not a measured cliff: with a class bandwidth of 0.19 grid steps, delta moved
+# by at most 0.003 between grid_size = 100 and grid_size = 2000. The bandwidth
+# floor below is clamped to the grid step, and that clamp is the real guard.
 _DEGENERATE_BW_TOL = 1e-2
 # Bandwidth given to a degenerate class, as a fraction of the full-sample
 # Silverman bandwidth. The applied floor is ``max(fraction * h_full,
@@ -182,20 +152,12 @@ _DELTA_RANGE_TOL = 0.05
 # The multiplicity term is the discriminator: a continuous float output
 # collides only through rounding, and even coarse rounding keeps the average
 # multiplicity near 1, while an atom must repeat to be an atom. Five repeats
-# per value on average cannot come from continuity. An earlier version used
-# a fraction test, ``n_distinct < 0.01 * N``, which is vacuous at small N:
-# a binary (0/1) output passed at N <= 200 (2 < 0.01*150 is false) and a
-# 10-level output passed up to N = 1000, so analyze returned a delta that
-# describes grid_size rather than the model. The multiplicity rule refuses
-# a binary output at N = 150 (2*5 <= 150) and a 10-level output at N = 500
-# (10*5 <= 500), still accepts a continuous output at N = 100 (~100
-# distinct values, above the cap), and is a strict superset of the old
-# refusals (d < 0.01*N implies 5*d < 0.05*N <= N), so no previously refused
-# case is now accepted and the large-N behavior is identical. A column
-# with a single distinct value is exempt. A constant output needs no
-# density, every conditional equals the unconditional, and delta = S1 = 0 is
-# the exact answer rather than a failed computation. That contract predates
-# this guard and stays.
+# per value on average cannot come from continuity. The rule refuses a binary
+# output at N = 150 (2*5 <= 150) and a 10-level output at N = 500
+# (10*5 <= 500), and accepts a continuous output at N = 100 (about 100
+# distinct values, above the cap). A column with a single distinct value is
+# exempt: a constant output needs no density, every conditional equals the
+# unconditional, and delta = S1 = 0 is the exact answer.
 _DISCRETE_MAX_DISTINCT = 20
 _DISCRETE_MIN_MULTIPLICITY = 5
 # Rows the discrete-output check screens before it counts a column in full.
@@ -1289,16 +1251,7 @@ def analyze(
     """
     key = resolve_key(key, "borgonovo", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.borgonovo import _SPEC
@@ -1324,11 +1277,7 @@ def analyze(
                 f"degenerate_tol must be in [0, 1), got {degenerate_tol}",
             ),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
             require(
                 not (bias_correct and n_bootstrap == 0),
                 "bias_correct=True needs bootstrap replicates, but "
@@ -1591,10 +1540,7 @@ def analyze(
                     N, R, grid_size, d_all.dtype.itemsize, most
                 )
                 cs = min(cs, T * K)
-            origin = (
-                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-            )
-            first_note = f"slice_chunk_size: {cs} ({origin})"
+            first_note = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.borgonovo.analyze",
             problem=problem,

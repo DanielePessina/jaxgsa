@@ -74,6 +74,7 @@
 - jaxgsa studio puts whole-number inputs on a PAWN class edge into the same class as Python. Before, an index could be slightly wrong, for example 0.216 instead of 0.220.
 - eFAST in jaxgsa studio gives the same values as Python when the outputs of one curve are very small.
 - jaxgsa studio reads the names in files from R's `write.table` correctly. It also asks you to set the decimals when a column can hold thousands points, such as 987 and 1.234.
+- jaxgsa studio makes correct eFAST designs for a problem with 2 inputs. Before, half of the values were empty (NaN). The eFAST seed in the studio now changes the design. Before, all seeds gave almost the same one. The Python package never had these faults.
 
 ### Changed
 

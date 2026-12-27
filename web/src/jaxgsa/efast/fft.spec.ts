@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { defaultDevice, init, numpy as np } from "@jax-js/jax";
+import { numpy as np } from "@jax-js/jax";
+import { initJax } from "@/site/jaxKernels";
 
 describe("jax-js fft smoke test", () => {
   it("computes rfft magnitudes on the wasm device", async () => {
-    await init();
-    defaultDevice("wasm");
+    await initJax();
 
     // A pure cosine: real spectrum with a peak at bin k=3.
     const N = 256;

@@ -71,7 +71,7 @@ const SUMMARY_RE =
  * Rows below the data that hold statistics ("Average", "Max"). Only rows at
  * the end count, with a label that no other row has: "max" can also be a level.
  */
-export function findSummaryRows(sheet: RawSheet, table: Interpretation): Map<number, string> {
+function findSummaryRows(sheet: RawSheet, table: Interpretation): Map<number, string> {
   const out = new Map<number, string>();
   const seen = new Map<string, number>();
   const labels = (row: number) => sheet.rows[row].map((c) => cellText(c).trim()).filter((t) => SUMMARY_RE.test(t));
@@ -89,7 +89,7 @@ export function findSummaryRows(sheet: RawSheet, table: Interpretation): Map<num
   return out;
 }
 
-export function describeBadCell(bad: BadCell, column: string): string {
+function describeBadCell(bad: BadCell, column: string): string {
   return `${bad.address} (${column}) ${bad.problem}.`;
 }
 

@@ -18,8 +18,6 @@ import type { MarginalSpec, ProblemSpec } from "@/jaxgsa/sampling";
 import { normalCdf } from "@/jaxgsa/sampling";
 import { classEdges } from "../../../../engines/rust/web/src/pawnEdges";
 
-const UNIT_CLIP = 1e-12;
-
 export interface PawnOptions {
   /** Number of equal-width bins (default 10). */
   nClasses?: number;
@@ -49,7 +47,7 @@ function cdfToUnitInterval(col: Float64Array, spec: MarginalSpec): Float64Array 
     throw new Error("pawn: categorical marginals are not yet ported");
   }
 
-  // gaussian (truncated or not): Phi((x - mu) / sigma), clipped to (0, 1).
+  // gaussian (truncated or not): Phi((x - mu) / sigma).
   const std = Math.sqrt(spec.variance);
   const a = spec.low === undefined ? -Infinity : (spec.low - spec.mean) / std;
   const b = spec.high === undefined ? Infinity : (spec.high - spec.mean) / std;
@@ -64,11 +62,7 @@ function cdfToUnitInterval(col: Float64Array, spec: MarginalSpec): Float64Array 
       u = (u - pa) / (pb - pa);
     }
 
-    // Clip in-range Gaussian CDF values off the exact 0/1 tails (Python
-    // clips to [1e-12, 1-1e-12] only where the value is already in range).
-    out[i] = u > UNIT_CLIP && u < 1 - UNIT_CLIP
-      ? Math.min(Math.max(u, UNIT_CLIP), 1 - UNIT_CLIP)
-      : u;
+    out[i] = u;
   }
 
   return out;

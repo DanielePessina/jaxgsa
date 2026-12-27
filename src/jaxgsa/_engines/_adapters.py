@@ -37,6 +37,17 @@ def _int32(*arrays):
     return tuple(np.ascontiguousarray(a, np.int32) for a in arrays)
 
 
+def _transport_classes(name, a, rows, classes, counts):
+    """Return the three index arrays as int32 if they fit each other and the rows of ``a``."""
+    rows, classes, counts = _int32(rows, classes, counts)
+    if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], a.shape[0]):
+        raise ValueError(
+            f"shapes do not fit: {name} {a.shape}, rows {rows.shape}, "
+            f"classes {classes.shape}, counts {counts.shape}"
+        )
+    return rows, classes, counts
+
+
 def _check_range(a, low, high):
     """Raise ValueError unless all values of ``a`` are from ``low`` to ``high - 1``."""
     if a.size and not low <= a.min() <= a.max() < high:
@@ -677,12 +688,7 @@ class Kernels:
             distance between the means and the last error, and twice the total variance per
             replicate, ``(R,)``.
         """
-        rows, classes, counts = _int32(rows, classes, counts)
-        if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Z.shape[0]):
-            raise ValueError(
-                f"shapes do not fit: Z {Z.shape}, rows {rows.shape}, "
-                f"classes {classes.shape}, counts {counts.shape}"
-            )
+        rows, classes, counts = _transport_classes("Z", Z, rows, classes, counts)
         factors = (
             np.ones(Z.shape[1]) if factors is None else np.ascontiguousarray(factors, np.float64)
         )
@@ -722,12 +728,7 @@ class Kernels:
             S)``, whether the output has no variance in the resample. Its indices are then 0, or
             NaN if the output has a non-finite value.
         """
-        rows, classes, counts = _int32(rows, classes, counts)
-        if classes.shape[:-1] != counts.shape or rows.shape != (counts.shape[0], Y.shape[0]):
-            raise ValueError(
-                f"shapes do not fit: Y {Y.shape}, rows {rows.shape}, "
-                f"classes {classes.shape}, counts {counts.shape}"
-            )
+        rows, classes, counts = _transport_classes("Y", Y, rows, classes, counts)
         r, d, m = counts.shape
         out = np.empty((r, Y.shape[1], 3 * d + 1))
         self._call("ot1d", _rows(Y), rows, classes, counts, Y.shape[0], d, m, out)

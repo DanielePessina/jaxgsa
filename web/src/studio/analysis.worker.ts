@@ -1,5 +1,6 @@
 /** Computes off the main thread, so the page stays usable and work can be stopped. */
 
+import { messageOf } from "@/lib/messageOf";
 import type { GeneratedDesign, TimedIntervals, TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
 import type { DesignRecipe } from "@/tables/exportTable";
@@ -43,6 +44,6 @@ self.onmessage = async (event: MessageEvent<AnalysisRequest>) => {
     }
   } catch (err) {
     if (err instanceof EngineStartError) send({ kind: "load-failed", engine: err.engine, reason: err.reason, webAssembly: err.webAssembly });
-    else send({ kind: "failed", message: err instanceof Error ? err.message : String(err) });
+    else send({ kind: "failed", message: messageOf(err) });
   }
 };

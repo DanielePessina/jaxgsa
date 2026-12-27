@@ -100,7 +100,7 @@ export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice
   m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
+function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
   if (method === "pce" || method === "shapley") {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
@@ -112,7 +112,7 @@ export function expectedSeconds(method: MethodKey, rows: number, inputs: number,
 }
 
 /** Rough time of the intervals of one method on one output, in seconds. */
-export function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey, resamples: number): number {
+function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey, resamples: number): number {
   const { refitSpeed, drawCost } = ENGINES[engine];
 
   if (method === "pce" || method === "shapley") {

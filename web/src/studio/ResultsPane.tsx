@@ -17,7 +17,7 @@ import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
-import { factsOf, METHOD_FACTS } from "./methodFacts";
+import { factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
@@ -75,7 +75,7 @@ function Settings({ study }: { study: Study }) {
 }
 
 /** A short text about the settings of the run, with the order that was really fitted. */
-export function settingsText(result: AnalysisResult): string {
+function settingsText(result: AnalysisResult): string {
   const { order, order_requested: asked, ...rest } = result.settings;
   const parts = Object.entries(rest).map(([k, v]) => `${k}: ${String(v)}`);
 
@@ -100,7 +100,7 @@ const FLUSH = "**:data-[slot=table-cell]:first:pl-0 **:data-[slot=table-cell]:la
 const UNDER = "block text-xs font-normal text-muted-foreground";
 
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
-  const main = slice.columns.find((c) => c.key === factsOf(result.method)?.main) ?? slice.columns[0];
+  const main = mainColumn(result.method, slice);
 
   const largest = Math.max(...slice.columns.flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
   const digits = largest < 1 ? 4 : largest < 10 ? 3 : 2;

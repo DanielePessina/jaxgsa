@@ -18,14 +18,13 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, pad_rows, resolve_batch_size
 from jaxgsa._core.bootstrap import bootstrap_draws
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     at_least,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
     require,
@@ -46,7 +45,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -84,23 +82,6 @@ from jaxgsa.problem import (
     GaussianSpec,
     Problem,
     UniformSpec,
-)
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "order",
-    "ridge",
-    "fit_ratio",
-    "batch_size",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "on_invalid",
-    "keep_replicates",
 )
 
 # Fewest rows the fit can still run on after ``on_invalid="drop"`` removed
@@ -176,17 +157,22 @@ def _gaussian_standardisation(
         standard deviation and ``"gaussian"``.
     """
     mean = spec.mean
-    # math, not jnp: the standard deviation is a property of the declared
-    # marginal, so it must stay a host float. Under `jit` a `jnp` call on
-    # it returns a tracer, and `float()` on a tracer raises -- which is
-    # what made the reference map untraceable for a Gaussian input.
-    std = math.sqrt(float(spec.variance))
+    std, a, b = spec._standard_bounds()
     if spec.low is None and spec.high is None:
         return mean, std, "gaussian"
-    a = -math.inf if spec.low is None else (spec.low - mean) / std
-    b = math.inf if spec.high is None else (spec.high - mean) / std
     mean_t, std_t, family = truncated_gaussian_family(a, b, order)
     return mean + std * mean_t, std * std_t, family
+
+
+def _no_polynomial_family(name: str) -> ValueError:
+    """Return the error for a categorical parameter.
+
+    A second guard: ``pce.analyze`` rejects categorical problems up front.
+    """
+    return ValueError(
+        f"Parameter {name!r} is categorical; no orthogonal polynomial family "
+        "exists for an unordered marginal"
+    )
 
 
 def _map_by_column(
@@ -211,11 +197,7 @@ def _map_by_column(
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            # Layered guard: pce.analyze rejects categorical problems up front.
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; no orthogonal "
-                "polynomial family exists for an unordered marginal"
-            )
+            raise _no_polynomial_family(problem.names[d])
         if isinstance(spec, UniformSpec):
             cols.append(2.0 * (X[:, d] - spec.low) / (spec.high - spec.low) - 1.0)
             input_types.append("uniform")
@@ -265,11 +247,7 @@ def _map_by_group(
     for d in range(D):
         spec = problem.input_specs[d]
         if isinstance(spec, CategoricalSpec):
-            # Layered guard: pce.analyze rejects categorical problems up front.
-            raise ValueError(
-                f"Parameter {problem.names[d]!r} is categorical; no orthogonal "
-                "polynomial family exists for an unordered marginal"
-            )
+            raise _no_polynomial_family(problem.names[d])
         if isinstance(spec, UniformSpec):
             uniform.append(d)
             input_types[d] = "uniform"
@@ -400,13 +378,9 @@ def _get_streamed_steps(
 ):
     """Build and cache the two jitted per-batch steps of the streamed fit.
 
-    The streamed fit used to rebuild the design block and run its
-    accumulation matmuls as eagerly dispatched ops, once per batch — the
-    same per-batch dispatch overhead the HDMR fit unification measured at
-    1.2-1.67x and fixed with jitted, padded per-batch steps (see
-    ``jaxgsa/hdmr/_fit.py``). This is the same house pattern: each step is
-    one jitted call, and the caller pads the ragged trailing batch so each
-    step compiles once per shape.
+    Each step is one jitted call, and the caller pads the ragged trailing
+    batch, so each step compiles once per shape. ``jaxgsa/hdmr/_fit.py`` does
+    the same.
 
     Masking. A padded row of ``X_ref`` is all zeros, and the constant basis
     term evaluates to 1 there, so the raw design block is NOT zero on padded
@@ -729,8 +703,7 @@ def _batch_note(
     _, width = _resolve_fit_width(
         n_rows, D, n_terms, n_slices, jnp.dtype(dtype).itemsize, batch_size
     )
-    origin = "user-set" if batch_size is not None else "resolved from the memory budget"
-    return f"batch_size: {width} ({origin})"
+    return _verbose.width_note("batch_size", width, batch_size)
 
 
 def _single_pass_fit_bytes(N: int, n_terms: int, M: int, itemsize: int) -> int:
@@ -1705,16 +1678,7 @@ def analyze(
     """
     key = resolve_key(key, "pce", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.pce import _SPEC, _compiled
@@ -1736,11 +1700,7 @@ def analyze(
             require(fit_ratio <= 1.0, f"fit_ratio must be <= 1, got {fit_ratio}"),
             positive_int("batch_size", batch_size),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or batch_size is None,
-                f"engine={engine!r} does not support batch_size; it has no row batches",
-            ),
+            *engine_checks(engine, "it has no row batches", batch_size=batch_size),
         ),
         min_kept=_MIN_ROWS,
         engine=engine,
@@ -1748,10 +1708,9 @@ def analyze(
     assert ctx.X is not None
     X, Y, invalid = ctx.X, ctx.Y, ctx.invalid
 
-    # M2: an underdetermined fit (fewer rows than even the order-1 expansion
-    # has terms) used to pass silently and hand back a plausible-looking but
-    # meaningless index. N is the row count after `on_invalid` has run, so
-    # this reads the fit's real sample budget.
+    # A fit with fewer rows than the order-1 expansion has terms gives a
+    # plausible-looking but meaningless index. N is the row count after
+    # `on_invalid` has run, so this reads the fit's real sample budget.
     _D = problem.n_params
     _N = X.shape[0]
     _min_terms = _D + 1

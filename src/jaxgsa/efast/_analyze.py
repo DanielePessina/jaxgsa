@@ -39,11 +39,10 @@ from jaxgsa._core import cpu
 from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     check_scalars,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
     require,
@@ -53,7 +52,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -70,11 +68,6 @@ from jaxgsa._core.warning_types import JaxgsaWarning
 from jaxgsa.efast import _compiled
 from jaxgsa.efast._result import EFASTResult
 from jaxgsa.efast._sampling import EFASTSamples, _frequency_plan
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = ("slice_chunk_size", "on_invalid", "engine")
 
 # Live length-N arrays the per-slice kernel holds at once: the padded curve
 # batch, the complex spectrum (two reals per element), its magnitude, and the
@@ -591,16 +584,7 @@ def analyze(
     """
     require_design(samples, EFASTSamples, "jaxgsa.efast.analyze", "jaxgsa.efast.sample")
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.efast import _SPEC
@@ -626,11 +610,7 @@ def analyze(
                 rows_match,
                 _row_count_message(Y_arr.shape[0] if Y_arr.ndim else 0, N, D, samples.n_runs),
             ),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
         ),
         n_expected=samples.n_runs,
         # The design lays the D search curves out contiguously, N rows each.
@@ -693,9 +673,7 @@ def analyze(
             # Same resolver the kernel loop ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.
             cs = _slice_width(D, N, T * K, Y.dtype, slice_chunk_size)
-            budgeted = "resolved from the memory budget"
-            origin = "user-set" if slice_chunk_size is not None else budgeted
-            engine_note = f"slice_chunk_size: {cs} ({origin})"
+            engine_note = _verbose.width_note("slice_chunk_size", cs, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.efast.analyze",
             problem=problem,

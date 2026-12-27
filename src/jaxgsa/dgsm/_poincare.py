@@ -345,9 +345,7 @@ def marginal_variance(spec: InputSpec) -> float:
     if isinstance(spec, GaussianSpec):
         if spec.low is None and spec.high is None:
             return spec.variance
-        sd = math.sqrt(spec.variance)
-        a_std = -np.inf if spec.low is None else (spec.low - spec.mean) / sd
-        b_std = np.inf if spec.high is None else (spec.high - spec.mean) / sd
+        sd, a_std, b_std = spec._standard_bounds()
         # The closed form also loses all digits on a very narrow interval, so
         # that case takes the quadrature too.
         narrow = b_std - a_std < _NARROW_SD

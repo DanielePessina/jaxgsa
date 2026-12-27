@@ -3,7 +3,7 @@
 import { Bar, BarChart, ErrorBar, LabelList, ReferenceLine, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import type { AnalysisResult, ResultColumn, ResultSlice } from "@/site/model";
-import { factsOf } from "./methodFacts";
+import { mainColumn } from "./methodFacts";
 import { CHART_ROWS, rankOrder } from "./ranking";
 import { Estimate } from "./Numbers";
 import { numberText } from "./numberText";
@@ -24,7 +24,7 @@ function bar(column: ResultColumn | undefined, i: number) {
 }
 
 export default function EffectChart({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
-  const main = slice.columns.find((c) => c.key === factsOf(result.method)?.main) ?? slice.columns[0];
+  const main = mainColumn(result.method, slice);
   const other = slice.columns.find((c) => c.key === "S1" && c !== main);
 
   const data = rankOrder(main.values).slice(0, CHART_ROWS).map((i) => {

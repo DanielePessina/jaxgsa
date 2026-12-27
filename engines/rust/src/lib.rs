@@ -27,6 +27,7 @@ mod hsic;
 mod intervals;
 mod kde;
 mod kucherenko;
+mod matrix;
 mod morris;
 mod order;
 mod ot;

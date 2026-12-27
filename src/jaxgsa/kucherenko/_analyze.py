@@ -40,7 +40,7 @@ Kucherenko does not, and is not going to: it is host NumPy end to end, and
 that is why it is the fastest method in the library. Its work is many small
 operations on modest arrays, where dispatch and host-device transfer dominate,
 so a JAX rewrite measured slower, and in float32 less accurate as well. That
-is a declared exemption (see ``jaxgsa._core.registry.MethodRecord.pure_core``),
+is a declared exemption (see ``jaxgsa._core.registry.MethodSpec.pure_core``),
 not a gap: no traceable core exists to export.
 
 References:
@@ -63,20 +63,17 @@ from jaxgsa._core import moments as _moments
 from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget, resolve_batch_size
 from jaxgsa._core.bootstrap import draw_row_matrix, interval, report_dropped_draws, resample_counts
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _user_stacklevel,
     bootstrap_checks,
-    one_of,
+    engine_checks,
     positive_int,
     prepare,
-    require,
 )
 from jaxgsa._core.invalid import OnInvalid, _unit_of_row_for_policy
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -90,20 +87,6 @@ from jaxgsa._core.validation import (
 from jaxgsa.kucherenko import _compiled
 from jaxgsa.kucherenko._result import KucherenkoResult
 from jaxgsa.kucherenko._sampling import KucherenkoSamples
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Why a Kucherenko draw is NaN, for the shared dropped-draw warning. The
 # resampling unit is one base point.
@@ -849,16 +832,7 @@ def analyze(
     )
     key = host.resolve_key(key, "kucherenko", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.kucherenko import _SPEC
@@ -877,11 +851,7 @@ def analyze(
         checks=(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
         ),
         n_expected=samples.n_runs,
         # A base point k feeds the joint row and every conditional row with
@@ -1106,10 +1076,7 @@ def analyze(
         if engine != "jax":
             engine_note = f"engine: {engine}"
         else:
-            origin = (
-                "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-            )
-            engine_note = f"slice_chunk_size: {width} ({origin})"
+            engine_note = _verbose.width_note("slice_chunk_size", width, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.kucherenko.analyze",
             problem=problem,

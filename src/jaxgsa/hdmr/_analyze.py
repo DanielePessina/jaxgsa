@@ -23,7 +23,6 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import get_memory_budget
 from jaxgsa._core.bootstrap import bootstrap_draws, bootstrap_draws_host
 from jaxgsa._core.dispatch import AnyArray
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     _METHOD_ALIAS,
     Context,
@@ -32,8 +31,8 @@ from jaxgsa._core.entry import (
     at_least,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
     require,
@@ -44,7 +43,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -84,25 +82,6 @@ from jaxgsa.hdmr._resample import (
 )
 from jaxgsa.hdmr._result import HDMRResult, _HDMRFit
 from jaxgsa.problem import Problem
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "order",
-    "max_iter",
-    "n_intervals",
-    "ridge",
-    "slice_chunk_size",
-    "batch_size",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "on_invalid",
-    "keep_replicates",
-)
 
 # Row count below which the fit still runs but its indices are unreliable. It
 # is a practical figure, not a computability limit: see :func:`_min_rows` for
@@ -239,12 +218,8 @@ class HDMRIndices(NamedTuple):
 class _HDMRStaticData(NamedTuple):
     """Term metadata and basis index tables for one ``(D, order, n_intervals)``.
 
-    Every field is host-side and shared by all output slices. The names
-    matter: the values used to travel as a bare twelve-tuple unpacked
-    positionally at three call sites, two of them with blind placeholders, so
-    reordering the fields produced silently wrong indices instead of an error.
-    Every consumer now reads by attribute name, and the one construction site
-    passes keywords, so the field order carries no meaning of its own.
+    Every field is host-side and shared by all output slices. Read and pass
+    the fields by name; their order carries no meaning.
 
     Attributes:
         c1: First-order parameter indices, one per dimension.
@@ -776,16 +751,7 @@ def analyze(
     """
     key = resolve_key(key, "hdmr", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.hdmr import _SPEC
@@ -805,11 +771,11 @@ def analyze(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
             positive_int("batch_size", batch_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or (batch_size is None and slice_chunk_size is None),
-                f"engine={engine!r} does not support batch_size or slice_chunk_size; it fits all "
-                "rows and outputs at once",
+            *engine_checks(
+                engine,
+                "it fits all rows and outputs at once",
+                batch_size=batch_size,
+                slice_chunk_size=slice_chunk_size,
             ),
         ),
         # An invalid order is refused by the checks above; do not size its floor.
@@ -940,11 +906,10 @@ def analyze(
                 batch_size=batch_size,
                 slice_chunk_size=slice_chunk_size,
             )
-            resolved = "resolved from the memory budget"
             notes = [
                 f"order: {order}",
-                f"slice_chunk_size: {cs} ({resolved if slice_chunk_size is None else 'user-set'})",
-                f"batch_size: {b} ({resolved if batch_size is None else 'user-set'})",
+                _verbose.width_note("slice_chunk_size", cs, slice_chunk_size),
+                _verbose.width_note("batch_size", b, batch_size),
             ]
         _verbose.analysis_summary(
             method="jaxgsa.hdmr.analyze",
@@ -1036,10 +1001,9 @@ def _hdmr_core(
 
     There is one fit path, and it chunks both axes: row batches over the
     sample axis, slice chunks over the output-slice axis. ``batch_size`` and
-    ``slice_chunk_size`` size them, and both compose. The old "in-memory"
-    fit is now the degenerate corner ``batch_size = N`` and
-    ``slice_chunk_size = T*K``, which is what the automatic sizes resolve to
-    whenever the whole fit fits the memory budget. Both sizes are Python
+    ``slice_chunk_size`` size them, and both compose. When the whole fit
+    fits the memory budget, the automatic sizes are ``batch_size = N`` and
+    ``slice_chunk_size = T*K``. Both sizes are Python
     values, so the loop bounds are fixed at trace time and nothing reads a
     sample value on the host. See :mod:`jaxgsa.hdmr._fit`.
 

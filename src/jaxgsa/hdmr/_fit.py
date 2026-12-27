@@ -1,18 +1,10 @@
 """The RS-HDMR fit: one path, chunked on rows and on output slices.
 
-There used to be two fits here. An "in-memory" one built the full-``N``
-B-spline bases once and ``vmap``ped a per-slice kernel over chunks of output
-slices; a "streamed" one accumulated the same normal equations over row
-batches and kept every lane in flight. They bounded different axes, so each
-honoured one of HDMR's two batching keywords and silently dropped the other.
-
-This module is the single fit, and it chunks both axes. The sample axis is
-cut into row batches of ``batch_size`` rows, and the output-slice axis into
-chunks of ``slice_chunk_size`` lanes. Row batches are the outer loop, so the
-B-spline bases of a batch are built once and reused by every slice chunk. The
-old in-memory path is now the degenerate corner ``batch_size = N`` and
-``slice_chunk_size = T*K``, which is what the automatic sizes resolve to
-whenever the whole fit fits the memory budget.
+The sample axis is cut into row batches of ``batch_size`` rows, and the
+output-slice axis into chunks of ``slice_chunk_size`` lanes. Row batches are
+the outer loop, so the B-spline bases of a batch are built once and reused by
+every slice chunk. When the whole fit fits the memory budget, the automatic
+sizes are ``batch_size = N`` and ``slice_chunk_size = T*K``.
 
 The fit never needs a full-``N`` basis, because every quantity the estimator
 wants is a per-row reduction:

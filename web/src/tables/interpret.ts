@@ -147,7 +147,7 @@ const looksNumeric = (cell: Cell | undefined): boolean =>
  * The header is the first row that is about as wide as the table and is
  * mostly text. A table that starts with a wide row of numbers has none.
  */
-export function guessHeaderRow(rows: Cell[][]): number | null {
+function guessHeaderRow(rows: Cell[][]): number | null {
   const filled = (r: Cell[]) => r.reduce<number>((n, c) => n + (isBlank(c) ? 0 : 1), 0);
 
   const sample = rows

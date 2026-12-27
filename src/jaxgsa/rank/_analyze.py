@@ -60,17 +60,15 @@ from jaxgsa._core import verbose as _verbose
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.bootstrap import draw_order, draw_width, shuffle_keys
 from jaxgsa._core.column_chunks import map_column_chunks
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     Context,
     _user_stacklevel,
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     gates,
-    one_of,
     positive_int,
     prepare,
-    require,
     validate_inputs,
 )
 from jaxgsa._core.host import on_sample, over_resamples, resolve_key
@@ -78,7 +76,6 @@ from jaxgsa._core.invalid import OnInvalid
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -96,19 +93,6 @@ from jaxgsa._core.validation import (
 from jaxgsa.problem import Problem
 from jaxgsa.rank import _compiled
 from jaxgsa.rank._result import RankResult
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded: the engine owns it.
-_IRREGULAR_KWARGS = (
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-    "engine",
-)
 
 # Fewest samples for which "the next-ranked row" means something.
 _MIN_KEPT = 3
@@ -762,16 +746,7 @@ def analyze(
     """
     key = resolve_key(key, "rank", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=X,
-            problem=problem,
-            Y=Y,
-            n_expected=int(X.shape[0]),
-            design_based=False,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.rank import _SPEC
@@ -785,11 +760,7 @@ def analyze(
         checks=(
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            one_of("engine", engine, ENGINE_NAMES),
-            require(
-                engine == "jax" or slice_chunk_size is None,
-                f"engine={engine!r} does not support slice_chunk_size; it has no slice batches",
-            ),
+            *engine_checks(engine, "it has no slice batches", slice_chunk_size=slice_chunk_size),
         ),
         min_kept=_MIN_KEPT,
         # rank warns below, with the variance its kernel divides by.
@@ -874,8 +845,7 @@ def analyze(
 
     if verbose:
         elapsed = _verbose.stop(t0, result.S1)
-        origin = "user-set" if slice_chunk_size is not None else "resolved from the memory budget"
-        chunks = f"slice_chunk_size: {width} ({origin})"
+        chunks = _verbose.width_note("slice_chunk_size", width, slice_chunk_size)
         _verbose.analysis_summary(
             method="jaxgsa.rank.analyze",
             problem=problem,

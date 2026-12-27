@@ -12,7 +12,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { FitQuality } from "./model";
 
-interface Shares {
+export interface Shares {
   S1: Float64Array;
   ST: Float64Array;
 }
@@ -27,7 +27,7 @@ export interface SurrogateFit extends Shares {
 export interface Kernels {
   sobol: (design: SobolDesign, y: Float64Array) => Shares;
   morris: (design: MorrisDesign, y: Float64Array) => { mu: Float64Array; mu_star: Float64Array; sigma: Float64Array };
-  efast: (design: EfastDesign, y: Float64Array) => Shares | Promise<Shares>;
+  efast: (design: EfastDesign, y: Float64Array) => Shares;
   kucherenko: (samples: Float64Array, y: Float64Array, nParams: number) => Shares;
   /** One polynomial per output. It gives PCE and Shapley. */
   surrogate: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], order: number) => SurrogateFit[];

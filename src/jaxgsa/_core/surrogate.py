@@ -6,15 +6,9 @@ validate ``X``, size the row batches against a transient-memory budget, then
 run a subclass-supplied kernel. The body is short, but the contract it
 documents is long, and writing it here states it once instead of three times.
 
-Shapley effects are deliberately *not* declared here. Two of the three
-subclasses read them off a term-wise variance decomposition, and the third,
-``VKOGAResult``, has no such decomposition and could only satisfy an abstract
-``shapley`` by raising. ``HDMRResult`` widens the signature with
-``include_correlative`` besides, so the declaration fixed no signature either.
-Typing its return also forced this module to import ``jaxgsa.shapley._result``
-under ``TYPE_CHECKING``, which inverted the dependency: ``_core`` named a
-method package's private module. ``PCEResult.shapley`` and
-``HDMRResult.shapley`` are now plain methods on their own classes.
+Shapley effects are not declared here. ``PCEResult`` and ``HDMRResult`` read
+them off a term-wise variance decomposition and have their own ``shapley``
+method, with different arguments. ``VKOGAResult`` has no such decomposition.
 
 Nothing here is public API (promote-later policy). ``SurrogateResult`` is not
 exported from ``jaxgsa``, and user code must type against ``PCEResult`` or

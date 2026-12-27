@@ -47,10 +47,10 @@ from jaxgsa._core.bootstrap import (
     resample_keys,
     warn_dropped_draws,
 )
-from jaxgsa._core.engines import ENGINE_NAMES
 from jaxgsa._core.entry import (
     bootstrap_checks,
     check_scalars,
+    engine_checks,
     one_of,
     positive_int,
     prepare,
@@ -62,7 +62,6 @@ from jaxgsa._core.invalid import InvalidReport, OnInvalid, _unit_of_row_for_poli
 from jaxgsa._core.irregular import (
     IrregularResult,
     IrregularY,
-    _fwd_kwargs,
     _is_irregular_y,
     analyze_irregular,
 )
@@ -103,21 +102,6 @@ from jaxgsa.sobol._estimators import (
 )
 from jaxgsa.sobol._result import SobolResult
 from jaxgsa.sobol._sampling import SobolSamples, _saltelli_step
-
-# Keyword-only parameters the irregular engine forwards unchanged to the
-# per-channel recursive analyze() calls. verbose is excluded:
-# the engine owns it.
-_IRREGULAR_KWARGS = (
-    "engine",
-    "estimator",
-    "n_bootstrap",
-    "conf_level",
-    "ci_method",
-    "key",
-    "slice_chunk_size",
-    "on_invalid",
-    "keep_replicates",
-)
 
 # ---------------------------------------------------------------------------
 # Cached JIT kernels
@@ -179,8 +163,8 @@ def _get_fused_scalar_indices(D: int, calc_second_order: bool, estimator: str):
         # tests its own denominator for an exact zero with equality
         # comparisons, which stay exact when XLA fuses the standardization
         # into the estimator (see jaxgsa.sobol._estimators). A guard on all
-        # rows used to stand here, and it missed outputs whose A and B rows
-        # are all one value while some AB rows differ.
+        # rows would miss outputs whose A and B rows are all one value while
+        # some AB rows differ.
         return _point_indices_3d(
             _SeparatedSlices(Y3, D, calc_second_order),
             T=1,
@@ -1556,23 +1540,14 @@ def analyze(
     require_design(samples, SobolSamples, "jaxgsa.sobol.analyze", "jaxgsa.sobol.sample")
     key = resolve_key(key, "sobol", engine)
     if _is_irregular_y(Y):
-        return analyze_irregular(
-            analyze,
-            channel_data=samples,
-            problem=samples.problem,
-            Y=Y,
-            n_expected=int(samples.n_runs),
-            design_based=True,
-            verbose=verbose,
-            kwargs=_fwd_kwargs(locals(), _IRREGULAR_KWARGS),
-        )
+        return analyze_irregular(analyze, locals())
     Y = cast(Array, Y)
 
     from jaxgsa.sobol import _SPEC
 
     # Which of the two kernels a call needs; see _compiled for the seam.
     kernels = cast(Any, (_analyze_no_bootstrap, _analyze_bootstrap))
-    engine_checks = [one_of("engine", engine, ENGINE_NAMES)]
+    supported = [*engine_checks(engine)]
     if engine == "rust":
         from jaxgsa.sobol import _compiled
 
@@ -1584,9 +1559,7 @@ def analyze(
             keep_replicates=keep_replicates,
             slice_chunk_size=slice_chunk_size,
         )
-        engine_checks.append(
-            require(reason is None, f"engine={engine!r} does not support {reason}")
-        )
+        supported.append(require(reason is None, f"engine={engine!r} does not support {reason}"))
     no_bootstrap_kernel, bootstrap_kernel = kernels
 
     D = samples.n_params
@@ -1611,7 +1584,7 @@ def analyze(
             *_estimator_checks(estimator, samples.calc_second_order),
             *bootstrap_checks(n_bootstrap, ci_method, conf_level, key),
             positive_int("slice_chunk_size", slice_chunk_size),
-            *engine_checks,
+            *supported,
         ),
         n_expected=int(samples.samples.shape[0]),
         expand=(
@@ -1730,18 +1703,16 @@ def analyze(
             # The same resolvers the kernels ran, on the same shapes: cheap
             # arithmetic, reported rather than re-derived by hand.
             shape = (int(Y.shape[0]) // step, D, samples.calc_second_order, Y.dtype.itemsize)
-            budgeted = "resolved from the memory budget"
-            origin = "user-set" if slice_chunk_size is not None else budgeted
             if n_bootstrap > 0:
                 cs, rs = resolve_bootstrap_widths(
                     slice_chunk_size, T * K, n_bootstrap, *shape, estimator
                 )
                 # Not a keyword: an internal width, always from the memory budget.
-                extra = [f"bootstrap resamples per call: {rs} ({budgeted})"]
+                extra = [_verbose.width_note("bootstrap resamples per call", rs, None)]
             else:
                 cs = resolve_point_chunk_size(slice_chunk_size, T * K, *shape)
                 extra = []
-            notes = [f"slice_chunk_size: {cs} ({origin})", *extra]
+            notes = [_verbose.width_note("slice_chunk_size", cs, slice_chunk_size), *extra]
         notes.append(f"estimator: {estimator}")
         _verbose.analysis_summary(
             method="jaxgsa.sobol.analyze",

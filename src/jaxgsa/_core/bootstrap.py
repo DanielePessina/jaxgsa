@@ -7,7 +7,7 @@ endpoint rules, and tolerance of NaN draws.
 
 There are two entry points. pce, hdmr and shapley use both. The other bootstrapping
 ``analyze()`` functions draw their own resamples and use :func:`interval` or
-the lower-level ``_bootstrap_ci_endpoints``:
+the lower-level :func:`ci_array`:
 
 * :func:`bootstrap_draws` runs the row-resample loop: split the key, draw
   row indices, call the caller's fit, collect the result. pce and shapley
@@ -17,8 +17,7 @@ the lower-level ``_bootstrap_ci_endpoints``:
   other methods use their own resamplers.
 * :func:`interval` turns the point estimate(s) and the draws
   :func:`bootstrap_draws` produced into ``*_conf`` endpoint arrays and the
-  one :class:`~jaxgsa._core.result.CIInfo` record a result carries, so the
-  eleven hand-built ``CIInfo(...)`` constructions become one call each.
+  one :class:`~jaxgsa._core.result.CIInfo` record a result carries.
 * :func:`report_dropped_draws` counts the NaN draws an interval leaves out
   and warns once with the count per index field. Every method whose draws
   can be NaN in some resamples calls it after its intervals.
@@ -433,30 +432,6 @@ def _hashable_static(static: tuple[tuple[str, Any], ...]) -> tuple[tuple[str, An
     return fix(static)
 
 
-def _bootstrap_ci_endpoints(
-    estimate: Array,
-    draws: Array,
-    *,
-    conf_level: float,
-    ci_method: Literal["quantile", "gaussian"],
-) -> tuple[Array, Array]:
-    """Convert bootstrap draws into lower and upper endpoint arrays.
-
-    Args:
-        estimate: Point estimate the interval is centered on. Used by the
-            ``"gaussian"`` method only.
-        draws: ``(n_bootstrap, ...)`` bootstrap replicates.
-        conf_level: Two-sided confidence level, e.g. ``0.95``.
-        ci_method: ``"quantile"`` for the empirical percentile interval, or
-            ``"gaussian"`` for the normal-approximation interval.
-
-    Returns:
-        A tuple ``(lower, upper)``, each shaped like ``estimate``.
-    """
-    ends = ci_array(estimate, draws, conf_level=conf_level, ci_method=ci_method)
-    return ends[0], ends[1]
-
-
 @partial(jax.jit, static_argnames=("ci_method",))
 def _ci_kernel(
     estimate: Array,
@@ -497,16 +472,18 @@ def ci_array(
     ci_method: Literal["quantile", "gaussian"],
     like: Any = None,
 ) -> Array:
-    """Return the interval of :func:`_bootstrap_ci_endpoints` as one array.
+    """Turn the draws of one index field into the two ends of its interval.
 
     Draws in the CPU's memory go through NumPy, the others through one compiled
     program. The two agree to rounding.
 
     Args:
-        estimate: Point estimate the interval is centred on.
+        estimate: Point estimate the interval is centred on. Used by the
+            ``"gaussian"`` method only.
         draws: Draws with the resample axis first.
-        conf_level: Two-sided confidence level.
-        ci_method: Endpoint rule.
+        conf_level: Two-sided confidence level, e.g. ``0.95``.
+        ci_method: ``"quantile"`` for the empirical percentile interval, or
+            ``"gaussian"`` for the normal-approximation interval.
         like: An array whose device the interval of NumPy draws goes to, see
             :func:`jaxgsa._core.cpu.put`.
 
@@ -540,12 +517,10 @@ def interval(
 ) -> tuple[dict[str, Array], CIInfo]:
     """Turn named point estimates and bootstrap draws into ``*_conf`` arrays and a ``CIInfo``.
 
-    Every bootstrapping ``analyze()`` ends its bootstrap branch the same way:
-    call :func:`_bootstrap_ci_endpoints` once per index field, ``jnp.stack``
-    each ``[lower, upper]`` pair, and hand-build a
-    :class:`~jaxgsa._core.result.CIInfo` that repeats ``level``, ``method``
-    and ``n_bootstrap`` and conditionally carries the draws. This function is
-    that ending, written once.
+    Every bootstrapping ``analyze()`` ends its bootstrap branch with this: one
+    :func:`ci_array` per index field, and one
+    :class:`~jaxgsa._core.result.CIInfo` with the settings and, on request,
+    the draws.
 
     Contract:
 
@@ -557,19 +532,17 @@ def interval(
       caller's own squeezed layout, or the ``(T, K, ...)``-promoted one.
       Nothing here reads a shape or applies :meth:`Context.squeeze
       <jaxgsa._core.entry.Context.squeeze>`; do that to ``points``/``draws``
-      *before* calling, exactly as before, and the returned ``conf`` and
+      *before* calling, and the returned ``conf`` and
       ``ci.replicates`` come back already at that layout. Squeezing after the
       call would need a second pass over ``ci.replicates``, which is a frozen
       dataclass and cannot be edited in place.
     * ``n_bootstrap`` is taken from the caller, not read off ``draws``'
       leading axis, so a caller that drew fewer usable replicates than it
       asked for (a degenerate resample dropped, say) still reports the count
-      it asked for, matching every existing ``CIInfo(n_bootstrap=n_bootstrap,
-      ...)`` construction.
+      it asked for.
     * ``ci.replicates`` holds the draws, as JAX arrays, when ``keep_replicates`` is
-      ``True``, ``None`` otherwise — the same ``if keep_replicates else
-      None`` every call site wrote by hand. They are the raw draws, also
-      with ``shift_draws``.
+      ``True``, ``None`` otherwise. They are the raw draws, also with
+      ``shift_draws``.
 
     Args:
         points: Point estimate per index field, keyed by field name.

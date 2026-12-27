@@ -162,6 +162,41 @@ def _problem_from_meta(problem_meta: Mapping[str, Any]) -> Problem:
 _NUMPY_GATHER = 2**19
 
 
+def _design_header(cls: type, problem: Problem) -> dict[str, Any]:
+    """Return the metadata entries that every saved design starts with."""
+    return {
+        "jaxgsa_version": _jaxgsa_version(),
+        "samples_class": cls.__name__,
+        "samples_class_path": ".".join([*cls.__module__.split(".")[:2], cls.__name__]),
+        "problem": _problem_to_meta(problem),
+    }
+
+
+def _read_design_meta(data: Mapping[str, Any], cls: type) -> dict[str, Any]:
+    """Read the metadata of a saved design and check that ``cls`` wrote it.
+
+    Args:
+        data: The open NPZ file.
+        cls: The samples class that is loading the file.
+
+    Returns:
+        The metadata.
+
+    Raises:
+        ValueError: If the file holds another samples class. A file from an
+            older version has no class name and passes.
+    """
+    meta = json.loads(data["metadata"].item())
+    saved_class = meta.get("samples_class")
+    if saved_class is not None and saved_class != cls.__name__:
+        saved_path = meta.get("samples_class_path", saved_class)
+        raise ValueError(
+            f"this file holds a {saved_class}; load it with {saved_path}.load, "
+            f"not {cls.__name__}.load"
+        )
+    return meta
+
+
 class UniqueDesignSamples:
     """Shared machinery for unique-row sample designs (private base).
 
@@ -419,12 +454,7 @@ class UniqueDesignSamples:
             )
         )
         meta = {
-            "jaxgsa_version": _jaxgsa_version(),
-            "samples_class": type(self).__name__,
-            "samples_class_path": ".".join(
-                [*type(self).__module__.split(".")[:2], type(self).__name__]
-            ),
-            "problem": _problem_to_meta(self.problem),
+            **_design_header(type(self), self.problem),
             "n_expanded": self.n_expanded,
             "identity_mapping": identity_mapping,
             **self._extra_metadata(),
@@ -461,14 +491,7 @@ class UniqueDesignSamples:
                 entries (i.e. it was not written by :meth:`save`).
         """
         with np.load(_npz_path(path), allow_pickle=False) as data:
-            meta = json.loads(data["metadata"].item())
-            saved_class = meta.get("samples_class")
-            if saved_class is not None and saved_class != cls.__name__:
-                saved_path = meta.get("samples_class_path", saved_class)
-                raise ValueError(
-                    f"this file holds a {saved_class}; load it with {saved_path}.load, "
-                    f"not {cls.__name__}.load"
-                )
+            meta = _read_design_meta(data, cls)
             problem = _problem_from_meta(meta["problem"])
             n_expanded = int(meta["n_expanded"])
             if meta["identity_mapping"]:

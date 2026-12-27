@@ -35,7 +35,7 @@ export interface KucherenkoDesign {
 }
 
 /** Design blocks per base point: `2D + 1` (singletons mode). */
-export function kucherenkoBlocks(nParams: number): number {
+function kucherenkoBlocks(nParams: number): number {
   return 2 * nParams + 1;
 }
 

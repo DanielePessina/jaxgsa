@@ -9,7 +9,7 @@ use crate::blas::{
     NO_TRANS, TRANS, UPPER,
 };
 use crate::par;
-use crate::real::Real;
+use crate::real::{squares_factor, Real};
 use crate::rows::sum_squares;
 
 /// Outputs and design sizes. `ridge` is NaN for jaxgsa's default rule.
@@ -194,11 +194,7 @@ fn count_rows<T: Real>(y: &[T], rows: &[i32], g: &Fit<T>, w: &mut Bench<T>) {
         }
     }
     for scale in w.scale.iter_mut() {
-        *scale = if *scale > T::VERY_LARGE {
-            T::SCALE_DOWN
-        } else {
-            T::ONE
-        };
+        *scale = squares_factor(*scale);
     }
     for i in 0..g.n {
         if w.count[i] == T::ZERO {

@@ -7,13 +7,13 @@ import { NEAR_SINGULAR, RIDGE_SENSITIVITY } from "@/jaxgsa/pce/leastSquares";
 import type { FitQuality } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
-export const POORFIT_THRESHOLD = 0.5;
+const POORFIT_THRESHOLD = 0.5;
 
 /**
  * `LOO_RATIO_THRESHOLD` in `fit_quality.py`: the leave-one-out R-squared
  * falls to `POORFIT_THRESHOLD` when `cv_rmse / std(Y)` reaches this value.
  */
-export const LOO_RATIO_THRESHOLD = Math.sqrt(1 - POORFIT_THRESHOLD);
+const LOO_RATIO_THRESHOLD = Math.sqrt(1 - POORFIT_THRESHOLD);
 
 export type NumberParse =
   | { ok: true; value: number }

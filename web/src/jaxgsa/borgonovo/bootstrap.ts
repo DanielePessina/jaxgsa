@@ -7,7 +7,7 @@
 
 import { bootstrap, type BootstrapOptions, type Intervals } from "../bootstrap";
 import type { ProblemSpec } from "../sampling";
-import { analyzeBorgonovo, DEFAULT_GRID_SIZE, DEGENERATE_BW_FRACTION, DEGENERATE_BW_TOL, kdeBandwidth, negligibleVariance, plischkeNClasses, scaleAndCentre } from "./analyze";
+import { analyzeBorgonovo, classStarts, DEFAULT_GRID_SIZE, DEGENERATE_BW_FRACTION, DEGENERATE_BW_TOL, kdeBandwidth, negligibleVariance, plischkeNClasses, scaleAndCentre } from "./analyze";
 
 const SQRT_2PI = Math.sqrt(2 * Math.PI);
 
@@ -58,7 +58,7 @@ export function bootstrapBorgonovo(problem: ProblemSpec, x: Float64Array, y: Flo
 
   const plain = scaleAndCentre(y);
   const classes = plischkeNClasses(n);
-  const edges = Array.from({ length: classes + 1 }, (_, m) => Math.floor((m / classes) * n));
+  const starts = classStarts(n, classes);
   let least = Infinity;
   let most = -Infinity;
 
@@ -117,8 +117,8 @@ export function bootstrapBorgonovo(problem: ProblemSpec, x: Float64Array, y: Flo
       for (let i = 0; i < n; i++) sorted[next[place[rows[i]]]++] = own[i];
 
       for (let m = 0; m < classes; m++) {
-        const from = edges[m];
-        const to = edges[m + 1];
+        const from = starts[m];
+        const to = starts[m + 1];
         const size = to - from;
 
         if (size === 0) continue;

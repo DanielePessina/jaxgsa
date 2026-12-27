@@ -80,13 +80,12 @@ export const RECIPE_LABEL = "Study settings (do not edit)";
 export const MAX_CELL_TEXT = 32_767;
 
 /** `run_id`, the inputs, and one empty column per output. */
-export function runTable(design: GeneratedDesign, outputs: string[], runs?: number[]): OutCell[][] {
+export function runTable(design: GeneratedDesign, outputs: string[]): OutCell[][] {
   const D = design.nParams;
-  const ids = runs ?? Array.from({ length: design.nRuns }, (_, r) => r);
 
   return [
     [RUN_ID, ...design.problem.names, ...outputs],
-    ...ids.map((r) => [
+    ...Array.from({ length: design.nRuns }, (_, r) => [
       r,
       ...Array.from(design.samples.subarray(r * D, (r + 1) * D)),
       ...outputs.map(() => null),
@@ -110,7 +109,7 @@ function rangeRows(problem: ProblemSpec): OutCell[][] {
 }
 
 /** Sheets of the design workbook. The second one lets the studio reopen the study. */
-export function runWorkbook(design: GeneratedDesign, recipe: DesignRecipe, runs?: number[]): OutSheet[] {
+export function runWorkbook(design: GeneratedDesign, recipe: DesignRecipe): OutSheet[] {
   const settings = JSON.stringify({ app: "jaxgsa-studio", version: 1, ...recipe });
 
   const about: OutCell[][] = [
@@ -127,7 +126,7 @@ export function runWorkbook(design: GeneratedDesign, recipe: DesignRecipe, runs?
   if (settings.length <= MAX_CELL_TEXT) about.push([], [RECIPE_LABEL, settings]);
 
   return [
-    { name: "Runs", rows: runTable(design, recipe.outputs, runs) },
+    { name: "Runs", rows: runTable(design, recipe.outputs) },
     { name: "About", rows: about },
   ];
 }
@@ -154,8 +153,8 @@ const MAX_DATA_CELLS = 500_000;
 
 const RESULTS_HEADER = ["method", "output", "time", "input"];
 
-/** Empty until the interval is computed. */
-const bound = (values: Float64Array | undefined, i: number): OutCell => (values === undefined ? null : Number.isFinite(values[i]) ? values[i] : "not available");
+/** One number of a result. Empty for an interval that is not computed. */
+const resultCell = (values: Float64Array | undefined, i: number): OutCell => (values === undefined ? null : Number.isFinite(values[i]) ? values[i] : "not available");
 
 function resultRows(result: AnalysisResult): OutCell[][] {
   return result.slices.flatMap((s) =>
@@ -164,7 +163,7 @@ function resultRows(result: AnalysisResult): OutCell[][] {
       s.output,
       s.time,
       p,
-      ...s.columns.flatMap((c) => [Number.isFinite(c.values[i]) ? c.values[i] : "not available", bound(c.low, i), bound(c.high, i)]),
+      ...s.columns.flatMap((c) => [resultCell(c.values, i), resultCell(c.low, i), resultCell(c.high, i)]),
     ]),
   );
 }
@@ -182,9 +181,9 @@ export function resultsTable(results: TimedResult[]): OutCell[][] {
             s.time,
             p,
             c.label,
-            Number.isFinite(c.values[i]) ? c.values[i] : "not available",
-            bound(c.low, i),
-            bound(c.high, i),
+            resultCell(c.values, i),
+            resultCell(c.low, i),
+            resultCell(c.high, i),
             r.engine,
           ]),
         ),
