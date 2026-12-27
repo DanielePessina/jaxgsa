@@ -64,31 +64,31 @@ jaxgsa.hdmr.analyze
     output: N=2000 runs, T=1 x K=1 output slice
     invalid: none found in 2000 rows (policy 'raise')
   timing:
-    fit + estimator (includes compile on the first call): 1.559 s
+    fit + estimator (includes compile on the first call): 1.601 s
     order: 2
     slice_chunk_size: 1 (resolved from the memory budget)
     batch_size: 2000 (resolved from the memory budget)
   results: top 3 of 3 parameters by ST
-    1. x1  ST=0.5171
-    2. x2  ST=0.3703
-    3. x3  ST=0.2153
+    1. x1  ST=0.5265
+    2. x2  ST=0.3726
+    3. x3  ST=0.2336
 
 terms  ('x1', 'x2', 'x3', 'x1/x2', 'x1/x3', 'x2/x3')
-Sa     [0.3015 0.3771 0.0018 0.0016 0.2153 0.0024]
-Sb     [-0.0076 -0.0086 -0.0002  0.004   0.0022 -0.0063]
+Sa     [0.3015 0.3771 0.0018 0.0018 0.229  0.0014]
+Sb     [-0.0076 -0.0089 -0.0002  0.0007  0.0011  0.0004]
 select [1. 1. 0. 0. 1. 0.]
-S.sum  0.8834539651870728
+S.sum  0.8982697129249573
 ```
 
 The per-term layout is what makes this method different from PCE. `x1/x3` carries
-`Sa = 0.215` while `x3` alone carries 0.002, so the fit puts almost all of `x3`'s
+`Sa = 0.229` while `x3` alone carries 0.002, so the fit puts almost all of `x3`'s
 influence in its interaction with `x1`. That is correct for Ishigami. The inputs
 are independent here, so every `Sb` sits near zero, as it should.
 
 `select` is the F-test significance count per term. `x3`, `x1/x2` and `x2/x3`
 scored 0 out of 1 output slice, so the F-test did not keep them.
 
-`S.sum() = 0.883` is the precondition check, not a decoration.
+`S.sum() = 0.898` is the precondition check, not a decoration.
 [Li et al. (2010)](https://doi.org/10.1021/jp9096919), Eq. (24), attach
 their totals to the condition that the per-term `S` values sum to about 1; the
 shortfall is unexplained variance. Read it before ranking anything.

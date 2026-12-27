@@ -137,7 +137,7 @@ against the p-values, and never against 1.
 
 `bandwidth` scales the median heuristic. It does not replace it. The
 Gaussian's standard deviation is `bandwidth * sqrt(m)`, where `m` is the
-median of the off-diagonal squared pairwise distances of that variable. So
+median of the non-zero squared pairwise distances of that variable. So
 `1.0` is the plain heuristic, `0.5` halves every width, and `2.0` doubles
 them. There is deliberately no way to pass an absolute width: one fixed
 number cannot be right for an input mapped to [0, 1] and an output measured

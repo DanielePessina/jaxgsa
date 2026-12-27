@@ -55,7 +55,7 @@ limits of this table:
 | HDMR | `jaxgsa.hdmr.indices` | **Forward mode only** |
 | PCE | `jaxgsa.pce.indices` | Reverse and forward mode |
 | Shapley | `jaxgsa.shapley.indices` | Backend-dependent; see below |
-| HSIC | `jaxgsa.hsic.indices` | Reverse and forward mode |
+| HSIC | `jaxgsa.hsic.indices` | **Reverse mode only**. The bandwidth is held fixed, so the gradient differs from a finite difference |
 | PAWN | `jaxgsa.pawn.indices` | Traceable, but gradients need care |
 | Borgonovo | `jaxgsa.borgonovo.indices` | Reverse and forward mode |
 | Optimal transport | `jaxgsa.optimal_transport.indices` | Reverse and forward mode. Point-cloud modes differentiate the converged Sinkhorn solution (implicit function theorem). Second derivatives work. See the note below the table |

@@ -123,6 +123,9 @@ float64 and the JAX engine fits in float32. On Ishigami with 512 rows and
 `gamma=0.2`, one `S_TC` was 0.242 with JAX and 0.384 with Rust. With the automatic
 `gamma`, the largest difference was 5e-4.
 
+For a [list `Y`](/examples/irregular-outputs), `vkoga` draws different points in each engine, so its indices
+agree only statistically.
+
 Each engine has its own random generator. For one `key`, the two engines draw
 different resamples and permutations. So confidence intervals, the p-values of
 `hsic` and `ot_dummy` agree statistically, not digit by digit. With one engine,
