@@ -6,6 +6,7 @@
 
 import { sampleEfast, type EfastDesign } from "@/jaxgsa/efast/sample";
 import { negligibleVariance } from "@/jaxgsa/borgonovo/analyze";
+import { varianceState } from "@/jaxgsa/moments";
 import { sampleKucherenkoDesign, type KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
 import { sample, type SobolDesign } from "@/jaxgsa/sobol/sample";
@@ -157,31 +158,6 @@ export function generateDesign(
   };
 }
 
-/** Constant, or variance that underflows to 0 in float64, as Python's zero-variance check sees it. */
-function varianceState(values: Float64Array): "constant" | "tiny" | null {
-  const [first] = values;
-
-  if (first === undefined) return null;
-  let low = first;
-  let high = first;
-
-  for (const v of values) {
-    if (v < low) low = v;
-
-    if (v > high) high = v;
-  }
-
-  if (low === high) return "constant";
-  let mean = 0;
-
-  for (const v of values) mean += v / values.length;
-  let variance = 0;
-
-  for (const v of values) variance += (v - mean) ** 2 / values.length;
-
-  return variance < 2 ** -1022 ? "tiny" : null;
-}
-
 function varianceWarning(label: string, state: "constant" | "tiny", outcome: string): string {
   if (state === "constant") return `${label} has zero variance in these rows, so ${outcome}`;
 
@@ -207,12 +183,12 @@ export type OnSlice = (done: number, total: number) => void;
  * columns in run_id order (use `parseYColumns` + `alignColumnsByRunId` after
  * an upload). Every (output, time) slice is analyzed independently.
  */
-export async function analyzeGenerated(
+export function analyzeGenerated(
   kernels: Kernels,
   gen: GeneratedDesign,
   y: YData,
   onSlice?: OnSlice,
-): Promise<AnalysisResult> {
+): AnalysisResult {
   const params = gen.problem.names;
   const failed: FailedOutput[] = [];
   const slices: ResultSlice[] = [];
@@ -253,7 +229,7 @@ export async function analyzeGenerated(
         // SAFETY: the generated design's method discriminator matches its eFAST port.
         const design = gen.port as EfastDesign;
 
-        const { S1, ST } = await kernels.efast(design, col.values);
+        const { S1, ST } = kernels.efast(design, col.values);
         slices.push({
           output: col.output,
           time: col.time,

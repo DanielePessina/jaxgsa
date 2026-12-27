@@ -41,7 +41,7 @@ describe("analyzeGenerated with multi-output Y (slice loop)", () => {
     defaultDevice("wasm");
   });
 
-  it("computes one slice per (output, time) column", async () => {
+  it("computes one slice per (output, time) column", () => {
     const gen = generateDesign("sobol", ISHIGAMI_PROBLEM, {
       baseN: 64,
       calcSecondOrder: false,
@@ -67,7 +67,7 @@ describe("analyzeGenerated with multi-output Y (slice loop)", () => {
       label: "two slices",
     };
 
-    const res = await analyzeGenerated(jaxKernels, gen, y);
+    const res = analyzeGenerated(jaxKernels, gen, y);
     expect(res.slices).toHaveLength(2);
     expect(res.slices.map((s) => [s.output, s.time])).toEqual([
       ["y", 0],
@@ -160,7 +160,7 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
     expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
   });
 
-  it("generates and analyzes an efast design end to end", async () => {
+  it("generates and analyzes an efast design end to end", () => {
     const demo = demoById("linear");
     const gen = generateDesign("efast", demo.problem, { nPerCurve: 256, M: 4, seed: 0 });
     expect(gen.method).toBe("efast");
@@ -174,7 +174,7 @@ describe("new-method engine wiring (borgonovo, pawn, efast)", () => {
       label: "demo efast",
     };
 
-    const res = await analyzeGenerated(jaxKernels, gen, yData);
+    const res = analyzeGenerated(jaxKernels, gen, yData);
     expect(res.slices[0].columns.map((c) => c.key)).toEqual(["S1", "ST"]);
     expect(res.slices[0].columns[0].values.length).toBe(3);
   });
@@ -266,12 +266,12 @@ describe("zero-variance warnings", () => {
     }
   });
 
-  it("says mu and mu* are small and sigma is 0 for a Morris output near 1e-160", async () => {
+  it("says mu and mu* are small and sigma is 0 for a Morris output near 1e-160", () => {
     const demo = demoById("linear");
     const gen = generateDesign("morris", demo.problem, { nTrajectories: 20, nLevels: 4, seed: 0 });
     const values = Float64Array.from(demo.evaluate(gen), (v) => v * 1e-160);
     const y = single(values);
-    const res = await analyzeGenerated(jaxKernels, gen, y);
+    const res = analyzeGenerated(jaxKernels, gen, y);
     const [mu, muStar, sigma] = res.slices[0].columns;
 
     expect(Array.from(mu.values).every((v) => v !== 0 && Math.abs(v) < 1e-150)).toBe(true);
@@ -280,20 +280,20 @@ describe("zero-variance warnings", () => {
     expect(res.warnings).toContain("The variance of y is too small to compute in these rows, so mu and mu* are very small and sigma is 0.");
   });
 
-  it("keeps the constant Morris message", async () => {
+  it("keeps the constant Morris message", () => {
     const demo = demoById("linear");
     const gen = generateDesign("morris", demo.problem, { nTrajectories: 20, nLevels: 4, seed: 0 });
     const y: YData = { columns: [{ output: "y", time: 0, values: new Float64Array(gen.nRuns).fill(2) }], rowCount: gen.nRuns, label: "constant" };
-    const res = await analyzeGenerated(jaxKernels, gen, y);
+    const res = analyzeGenerated(jaxKernels, gen, y);
 
     expect(res.warnings).toContain("y has zero variance in these rows, so the screening measures are 0.");
   });
 
-  it("warns for a constant output in a Sobol design", async () => {
+  it("warns for a constant output in a Sobol design", () => {
     const demo = demoById("linear");
     const gen = generateDesign("sobol", demo.problem, { baseN: 64, calcSecondOrder: false, seed: 0 });
     const y: YData = { columns: [{ output: "y", time: 0, values: new Float64Array(gen.nRuns).fill(2) }], rowCount: gen.nRuns, label: "constant" };
-    const res = await analyzeGenerated(jaxKernels, gen, y);
+    const res = analyzeGenerated(jaxKernels, gen, y);
 
     expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
   });

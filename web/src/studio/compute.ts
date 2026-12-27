@@ -54,7 +54,7 @@ export async function computeJob(
         if (oneFit && method === "shapley") onResult(pceFromShapley(result));
         onResult(result);
       } else if (job.design?.method === method) {
-        onResult(timed(await analyzeGenerated(kernels, job.design, job.y, onSlice)));
+        onResult(timed(analyzeGenerated(kernels, job.design, job.y, onSlice)));
       } else {
         throw new Error("this method needs its own sampling design");
       }

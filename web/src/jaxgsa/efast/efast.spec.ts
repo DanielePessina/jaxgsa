@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { initJax } from "@/site/jaxKernels";
 import { loadEfastGolden } from "@/goldens";
 import { analyzeEfast } from "./analyze";
 import { frequencyPlan, minNPerCurve, sampleEfast } from "./sample";
@@ -22,7 +23,9 @@ function approx(got: Float64Array, want: number[], { rtol, atol }: { rtol: numbe
 }
 
 describe("efast port vs golden fixture", () => {
-  it("matches the pinned Ishigami S1/ST values", async () => {
+  beforeAll(initJax);
+
+  it("matches the pinned Ishigami S1/ST values", () => {
     const golden = loadEfastGolden();
     const y = Float64Array.from(golden.y);
 
@@ -33,7 +36,7 @@ describe("efast port vs golden fixture", () => {
       M: golden.config.M,
     };
 
-    const { S1, ST } = await analyzeEfast(design, y);
+    const { S1, ST } = analyzeEfast(design, y);
 
     approx(S1, golden.expected.S1, golden.tolerance);
     approx(ST, golden.expected.ST, golden.tolerance);

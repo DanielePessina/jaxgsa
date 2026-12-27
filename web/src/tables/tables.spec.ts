@@ -550,15 +550,15 @@ describe("the sampling design comes back", () => {
     return { ...r, match: matchRuns(r.sheet, r.table, r.roles, design) };
   };
 
-  it("gives the same indices after a shuffle as in run order", async () => {
+  it("gives the same indices after a shuffle as in run order", () => {
     const m = match(filled((rows) => [...rows].sort((a, b) => Number(a[3]) - Number(b[3]))));
     expect(m.outputs).toEqual(["y"]);
     expect(m.match).toMatchObject({ how: "run_id", errors: [], missing: [] });
     const all = Array.from({ length: design.nRuns }, (_, i) => i);
     const columns = readRunOutputs(m.sheet, m.table, m.roles, m.match, all);
     const direct = Float64Array.from(all, model);
-    const a = await analyzeGenerated(jaxKernels, design, { columns, rowCount: all.length, label: "" });
-    const b = await analyzeGenerated(jaxKernels, design, { columns: [{ output: "y", time: 0, values: direct }], rowCount: all.length, label: "" });
+    const a = analyzeGenerated(jaxKernels, design, { columns, rowCount: all.length, label: "" });
+    const b = analyzeGenerated(jaxKernels, design, { columns: [{ output: "y", time: 0, values: direct }], rowCount: all.length, label: "" });
     a.slices[0].columns.forEach((c, k) => c.values.forEach((v, i) => expect(v).toBeCloseTo(b.slices[0].columns[k].values[i], 10)));
   });
 
