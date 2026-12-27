@@ -7,6 +7,7 @@
 
 import { readXlsx } from "hucre/xlsx";
 import { checkTableSize, LIMITS, type Cell, type RawTable } from "./cells";
+import { messageOf } from "@/lib/messageOf";
 import { checkZip } from "./zipGuard";
 
 function dateText(d: Date): string {
@@ -64,7 +65,7 @@ export async function readWorkbook(
 
     return { source, format: "xlsx", sheets, notes: [] };
   } catch (err) {
-    const why = err instanceof Error ? err.message : String(err);
+    const why = messageOf(err);
 
     throw new Error(`Could not open ${source}: ${why.replace(/\.$/, "")}.`);
   }

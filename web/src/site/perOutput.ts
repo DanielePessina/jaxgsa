@@ -1,5 +1,6 @@
 /** One output that fails must not take the others with it. */
 
+import { messageOf } from "@/lib/messageOf";
 import { yColumnLabel, type FailedOutput, type YColumn } from "./model";
 
 export const failedOutput = ({ output, time }: YColumn, reason: string): FailedOutput => ({ output: yColumnLabel(output, time), reason });
@@ -20,7 +21,7 @@ export function together<T>(columns: YColumn[], failed: FailedOutput[], run: (ys
     return run(columns.map((c) => c.values)).map((r, k) => [columns[k], r]);
   } catch (err) {
     if (columns.length > 1) return columns.flatMap((c) => together([c], failed, run));
-    failed.push(failedOutput(columns[0], err instanceof Error ? err.message : String(err)));
+    failed.push(failedOutput(columns[0], messageOf(err)));
 
     return [];
   }
