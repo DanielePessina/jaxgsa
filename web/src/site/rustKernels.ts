@@ -1,7 +1,7 @@
 /** The Rust engine: compiled kernels in one WebAssembly file. It runs in the analysis worker. */
 
 import {
-  analyzeBorgonovo, analyzeEfast, analyzeKucherenko, analyzeMorris, analyzePawn, analyzePceOutputs, analyzeSobol, initRust,
+  analyzeBorgonovo, analyzeEfast, analyzeKucherenko, analyzeMorris, analyzeOptimalTransport, analyzePawn, analyzePceOutputs, analyzeSobol, initRust,
 } from "../../../engines/rust/web/src/index";
 import url from "../../../engines/rust/web/wasm/jaxgsa_rust.wasm?url";
 import type { Kernels } from "./kernels";
@@ -21,6 +21,7 @@ export const rustKernels: Kernels = {
   surrogate: (problem, x, ys, order) => analyzePceOutputs(problem, x, ys, { order }),
   borgonovo: analyzeBorgonovo,
   pawn: analyzePawn,
+  optimalTransport: analyzeOptimalTransport,
   intervals: {
     sobol: (design, y, bootstrap) => drawn(analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique, bootstrap })),
     morris: (design, y, bootstrap) => drawn(analyzeMorris(design, y, { bootstrap })),
@@ -28,6 +29,7 @@ export const rustKernels: Kernels = {
     surrogate: (problem, x, ys, order, bootstrap) => analyzePceOutputs(problem, x, ys, { order, bootstrap }).map((fit) => ({ ...drawn(fit), weakDraws: fit.weakDraws ?? 0 })),
     borgonovo: (problem, x, y, bootstrap) => drawn(analyzeBorgonovo(problem, x, y, { bootstrap })),
     pawn: (problem, x, y, bootstrap) => drawn(analyzePawn(problem, x, y, { bootstrap })),
+    optimalTransport: (problem, x, y, bootstrap) => drawn(analyzeOptimalTransport(problem, x, y, { bootstrap })),
   },
 };
 

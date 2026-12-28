@@ -92,6 +92,14 @@ export const METHOD_HELP = {
       { text: "Pianosi & Wagener (2018)", doi: "10.1016/j.envsoft.2018.07.019" },
     ],
   },
+  optimal_transport: {
+    question: "How far does the distribution of the output move when one input is known, and how does it move?",
+    how: "The rows are cut into slices of one input. For each slice, the studio finds the cheapest way to move the output values of all rows onto those of the slice. Moving a value costs the square of the distance. ot is this cost, averaged over the slices and divided by twice the variance. The cost has two parts that add up exactly. The advective part is the shift of the mean. The diffusive part is the change of the spread or the shape.",
+    read: "From 0 to 1. 0 means that knowing the input does not change the distribution of the output. 1 means that the input alone sets the output. Noise also moves the values, so with few rows even an input without effect gets a value above 0. The noise floor shows how large it is: the ot of an extra input with random values.",
+    data: "Any set of rows. It does not use the ranges of the inputs.",
+    sobol: "The advective part is half of the Sobol S1, estimated from the same slices. The diffusive part shows effects that S1 does not see.",
+    references: [{ text: "Borgonovo, Figalli, Plischke & Savaré (2024)", doi: "10.1287/mnsc.2023.01796" }],
+  },
 } satisfies Record<MethodKey, MethodHelp>;
 
 /** With the help of Shapley, because many people know SHAP. */
@@ -100,13 +108,13 @@ export const SHAP_HELP =
 
 export const INTERVAL_HELP = [
   "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together.",
-  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a polynomial that fits badly, and the upward push of noise on delta and PAWN.",
+  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a polynomial that fits badly, and the upward push of noise on delta, PAWN and ot.",
   "When two inputs have intervals that overlap widely, the order of these inputs is not certain.",
   "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval.",
 ];
 
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
-  "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta and PAWN each have their own scale.",
-  "PCE, Shapley, Borgonovo and PAWN work on any table of runs. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design.",
+  "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN and ot each have their own scale.",
+  "PCE, Shapley, Borgonovo, PAWN and optimal transport work on any table of runs. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design.",
 ];

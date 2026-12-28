@@ -5,6 +5,7 @@
  */
 
 import { messageOf } from "@/lib/messageOf";
+import { generator } from "@/jaxgsa/bootstrap";
 import { sampleEfast, type EfastDesign } from "@/jaxgsa/efast/sample";
 import { negligibleVariance } from "@/jaxgsa/borgonovo/analyze";
 import { varianceState } from "@/jaxgsa/moments";
@@ -207,6 +208,32 @@ export function analyzeGenerated(
 }
 
 /**
+ * The table with one more input that has nothing to do with the output: the row
+ * numbers in a random order. Its index is the noise floor, `ot_dummy` in Python.
+ * The order is fixed, so both engines get the same one.
+ */
+function withNoise({ names, marginals }: ProblemSpec, x: Float64Array): [ProblemSpec, Float64Array] {
+  const D = names.length;
+  const N = x.length / D;
+  const order = Array.from({ length: N }, (_, i) => i);
+  const next = generator(0);
+
+  for (let i = N - 1; i > 0; i--) {
+    const j = next() % (i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+
+  const wide = new Float64Array(N * (D + 1));
+
+  for (let i = 0; i < N; i++) {
+    wide.set(x.subarray(i * D, (i + 1) * D), i * (D + 1));
+    wide[i * (D + 1) + D] = order[i];
+  }
+
+  return [{ names: [...names, "noise"], marginals: [...marginals, { kind: "uniform", low: 0, high: N }] }, wide];
+}
+
+/**
  * Run a method that takes any rows on an (X, Y) point cloud. `x` is (N, D)
  * row-major; `y` carries one or more output columns of length N, one slice
  * each. `order` is for PCE and Shapley only.
@@ -243,6 +270,8 @@ export function analyzeCloud(
   const fits: SliceFit[] = [];
   const states = new Map<string, "constant" | "tiny">();
   let effectiveOrder = order;
+  const D = problem.names.length;
+  const noisy = method === "optimal_transport" ? withNoise(problem, xf) : null;
 
   for (const [k, col] of y.columns.entries()) {
     onSlice?.(k, y.columns.length);
@@ -266,6 +295,18 @@ export function analyzeCloud(
       if (method === "borgonovo") {
         const { delta, S1 } = kernels.borgonovo(problem, xf, col.values);
         slices.push({ output: col.output, time: col.time, columns: [column("delta", delta), column("S1", S1)] });
+
+        if (negligibleVariance(col.values)) warnings.push(`${yColumnLabel(col.output, col.time)} has zero variance in these rows, so every index is 0.`);
+      } else if (noisy) {
+        const { ot, advective, diffusive, S1 } = kernels.optimalTransport(...noisy, col.values);
+
+        slices.push({
+          output: col.output, time: col.time,
+          columns: [
+            ...Object.entries({ ot, advective, diffusive, S1 }).map(([key, values]) => column(key, values.slice(0, D))),
+            column("ot_dummy", new Float64Array(D).fill(ot[D]), "noise floor"),
+          ],
+        });
 
         if (negligibleVariance(col.values)) warnings.push(`${yColumnLabel(col.output, col.time)} has zero variance in these rows, so every index is 0.`);
       } else {

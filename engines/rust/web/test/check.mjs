@@ -129,7 +129,7 @@ function theModule() {
   const imports = WebAssembly.Module.imports(module);
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
-  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "surrogate", "surrogate_draws"];
+  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot1d", "surrogate", "surrogate_draws"];
   const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
@@ -216,6 +216,7 @@ function behaviour() {
     sobol: (y, options) => rust.analyzeSobol(y, 3, options),
     borgonovo: (y, options) => rust.analyzeBorgonovo(p, x, y, options),
     pawn: (y, options) => rust.analyzePawn(p, x, y, options),
+    "optimal transport": (y, options) => rust.analyzeOptimalTransport(p, x, y, options),
     pce: (y, options) => rust.analyzePce(p, x, y, options),
     shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
     morris: (_, options) => rust.analyzeMorris(paths, runs, options),
@@ -233,7 +234,7 @@ function behaviour() {
 
   const failed = y.map((v, i) => (i === 9 ? NaN : v));
 
-  for (const name of ["sobol", "borgonovo", "pawn"]) {
+  for (const name of ["sobol", "borgonovo", "pawn", "optimal transport"]) {
     const { droppedDraws, ...own } = methods[name](failed, { bootstrap: lasting });
     check(`${name}: an estimate of NaN has no interval`, allNaN(ends(own)) && droppedDraws === 0, String(droppedDraws));
   }
@@ -256,7 +257,7 @@ function behaviour() {
   check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
   const huge = y.map((v) => v * 2 ** 660);
 
-  for (const name of ["sobol", "borgonovo", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
+  for (const name of ["sobol", "borgonovo", "optimal transport", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
 
   const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
   const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
@@ -266,6 +267,7 @@ function behaviour() {
   throws("pce, y of another length", () => rust.analyzePce(p, x, y.slice(1)), "399 values");
   throws("borgonovo, a grid below 2", () => methods.borgonovo(y, { gridSize: -1 }), "gridSize");
   throws("pawn, an unknown statistic", () => methods.pawn(y, { statistic: "sum" }), "statistic");
+  throws("optimal transport, one class", () => methods["optimal transport"](y, { nClasses: 1 }), "nClasses");
   throws("half a resample", () => methods.pawn(y, { bootstrap: { resamples: 0.5, seed: 1 } }), "resamples");
   throws("a level in percent", () => methods.pawn(y, { bootstrap: { ...lasting, level: 95 } }), "level");
   throws("sobol, a map outside y", () => methods.sobol(y, { expandedToUnique: Int32Array.of(0, 1, 2, 3, 400) }), "outside 0 to 399");
@@ -374,9 +376,11 @@ function asBefore() {
     const p = uniform(6);
     compare(`borgonovo N=${n} D=6`, () => rust.analyzeBorgonovo(p, x, y), 1e-9, true);
     compare(`pawn N=${n} D=6`, () => rust.analyzePawn(p, x, y), 1e-11, true);
+    compare(`optimal transport N=${n} D=6`, () => rust.analyzeOptimalTransport(p, x, y), 1e-11, true);
     if (n > 2000) continue;
     compare(`borgonovo N=${n} D=6, intervals`, () => rust.analyzeBorgonovo(p, x, y, { bootstrap: lasting }), 1e-9, true);
     compare(`pawn N=${n} D=6, intervals`, () => rust.analyzePawn(p, x, y, { bootstrap: lasting }), 1e-11, true);
+    compare(`optimal transport N=${n} D=6, intervals`, () => rust.analyzeOptimalTransport(p, x, y, { bootstrap: lasting }), 1e-11, true);
   }
 
   for (const [n, d, order] of [[512, 6, 3], [2048, 10, 3], [1024, 6, 4]]) {

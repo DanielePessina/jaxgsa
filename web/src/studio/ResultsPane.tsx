@@ -248,7 +248,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const facts = METHOD_FACTS[state.method];
 
   if (!result || !slice) return <NoSlice state={state} output={output} />;
-  const usesRanges = !study.recipe && state.method !== "borgonovo";
+  const usesRanges = !study.recipe && state.method !== "borgonovo" && state.method !== "optimal_transport";
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
 

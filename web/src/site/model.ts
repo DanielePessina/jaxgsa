@@ -52,7 +52,7 @@ export function yColumnLabel(output: string, time: number): string {
 
 export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 
-export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn";
+export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport";
 
 export interface SobolConfig {
   baseN: number;

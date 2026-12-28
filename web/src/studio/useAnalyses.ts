@@ -108,7 +108,7 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
 
-  return 0.02 + (method === "borgonovo" ? 1.3e-6 : 2e-7) * rows * inputs;
+  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" ? 5e-7 : 2e-7) * rows * inputs;
 }
 
 /** Rough time of the intervals of one method on one output, in seconds. */
@@ -122,7 +122,7 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
     return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
 
-  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" ? drawCost[method] : drawCost.design);
+  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" ? drawCost[method] : drawCost.design);
 }
 
 /** Terms of the polynomial that is really fitted: at most one per two rows, as in the fit itself. */

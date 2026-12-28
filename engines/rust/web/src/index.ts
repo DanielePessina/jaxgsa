@@ -368,6 +368,16 @@ function intervals<Name extends string>(
   return { conf: Object.fromEntries(conf) as Record<Name, Interval>, droppedDraws };
 }
 
+/** Resampling raises an index that cannot be negative, so the draws of each value move until their mean is the estimate. */
+function centreDraws(draws: Float64Array, width: number, estimate: Float64Array): void {
+  for (let k = 0; k < estimate.length; k++) {
+    const used = column(draws, width, k).filter((v) => !Number.isNaN(v));
+    const shift = used.reduce((sum, v) => sum + v, 0) / used.length - estimate[k];
+
+    for (let i = k; i < draws.length; i += width) draws[i] -= shift;
+  }
+}
+
 /** The linear-interpolation percentile of the first `kept` sorted values, NumPy's default. */
 function percentile(sorted: Float64Array, kept: number, share: number): number {
   if (kept === 0) return NaN;
@@ -476,6 +486,65 @@ function rowOrder(x: Float64Array, d: number, k: number): Int32Array {
   });
 }
 
+/**
+ * The rows of each input in ascending order, cut into `m` classes whose sizes differ by one at most.
+ *
+ * `members`, `(d, m, width)`, holds the rows of each class and `counts`, `(d, m)`, how many there are.
+ * `places` holds the place of each row's value among the distinct values of an input. `draw` returns
+ * the members for `count` resamples. A resample keeps the class sizes and the drawn order of equal values.
+ */
+function classLayout(x: Float64Array, d: number, m: number) {
+  const n = x.length / d;
+  const edges = Array.from({ length: m + 1 }, (_, c) => Math.floor((c * n) / m));
+  const width = Math.max(...edges.slice(1).map((edge, c) => edge - edges[c]));
+  const counts = Int32Array.from({ length: d * m }, (_, k) => edges[(k % m) + 1] - edges[k % m]);
+  const members = new Int32Array(d * m * width);
+  const places: Int32Array[] = [];
+
+  const cut = (order: Int32Array, out: Int32Array, from: number) => {
+    for (let c = 0; c < m; c++) out.set(order.subarray(edges[c], edges[c + 1]), from + c * width);
+  };
+
+  for (let k = 0; k < d; k++) {
+    const order = rowOrder(x, d, k);
+    const place = new Int32Array(n);
+
+    for (let i = 1; i < n; i++) {
+      const [below, own] = [x[order[i - 1] * d + k], x[order[i] * d + k]];
+      place[order[i]] = place[order[i - 1]] + (below === own || (Number.isNaN(below) && Number.isNaN(own)) ? 0 : 1);
+    }
+
+    places.push(place);
+    cut(order, members, k * m * width);
+  }
+
+  const draw = (units: Int32Array, count: number) => {
+    const out = new Int32Array(count * members.length);
+    const start = new Int32Array(n + 1);
+    const order = new Int32Array(n);
+
+    for (let i = 0; i < count; i++) {
+      const rows = units.subarray(i * n, (i + 1) * n);
+
+      for (let k = 0; k < d; k++) {
+        const place = places[k];
+        start.fill(0);
+
+        for (let j = 0; j < n; j++) start[place[rows[j]] + 1]++;
+
+        for (let v = 0; v < n; v++) start[v + 1] += start[v];
+
+        for (let j = 0; j < n; j++) order[start[place[rows[j]]]++] = rows[j];
+        cut(order, out, (i * d + k) * m * width);
+      }
+    }
+
+    return out;
+  };
+
+  return { places, members, counts, draw };
+}
+
 /** Refuse an output of 2 to 20 values that each repeat 5 times or more on average: it has no density. */
 function requireContinuous(y: Float64Array): void {
   const seen = new Set<number>();
@@ -499,42 +568,20 @@ export function analyzeBorgonovo(problem: ProblemSpec, x: Values, y: Values, opt
   requireContinuous(ys);
   const m = options.nClasses ?? Math.min(Math.ceil(n ** (2 / (7 + Math.tanh((1500 - n) / 500)))), 48);
   requireWhole("borgonovo: nClasses", m, 2, n);
-  const edges = Array.from({ length: m + 1 }, (_, c) => Math.floor((c * n) / m));
-  const sizes = edges.slice(1).map((edge, c) => edge - edges[c]);
-  const width = Math.max(...sizes);
-  const members = new Int32Array(d * m * width);
-  const counts = new BigInt64Array(d * m);
-  const constant: boolean[] = [];
+  const { places, members, counts, draw } = classLayout(xs, d, m);
   // jaxgsa takes a variance below the normal numbers for 0, and the indices of a constant output are 0.
   const still = variance(ys) < 2 ** -1022;
-  // The place of each row's value among the distinct values of an input.
-  const places: Int32Array[] = [];
-
-  for (let k = 0; k < d; k++) {
-    const order = rowOrder(xs, d, k);
-    const place = new Int32Array(n);
-    places.push(place);
-    constant.push(still || xs[order[0] * d + k] === xs[order[n - 1] * d + k]);
-
-    for (let i = 1; i < n; i++) {
-      const [below, own] = [xs[order[i - 1] * d + k], xs[order[i] * d + k]];
-      place[order[i]] = place[order[i - 1]] + (below === own || (Number.isNaN(below) && Number.isNaN(own)) ? 0 : 1);
-    }
-
-    for (let c = 0; c < m; c++) {
-      members.set(order.subarray(edges[c], edges[c + 1]), (k * m + c) * width);
-      counts[k * m + c] = BigInt(sizes[c]);
-    }
-  }
+  const constant = places.map((place) => still || place.every((v) => v === 0));
 
   const step = 2 * d + 2;
 
   const outputs = scaled(ys);
 
   /** Delta and S1 of `count` samples, then whether the sample is constant and one unused number. */
-  const run = (rows: Int32Array, classes: Int32Array, sizes: BigInt64Array, count: number) => {
+  const run = (rows: Int32Array, classes: Int32Array, count: number) => {
     const out = new Float64Array(count * step);
-    const layout = BigUint64Array.of(BigInt(d), BigInt(d), BigInt(m), BigInt(width));
+    const sizes = BigInt64Array.from({ length: count * counts.length }, (_, i) => BigInt(counts[i % counts.length]));
+    const layout = BigUint64Array.of(BigInt(d), BigInt(d), BigInt(m), BigInt(members.length / counts.length));
     const settings = [BigInt(gridSize), bandwidth ?? NaN, 0.01, NaN];
     const shape = [n, 1, count, d].map(BigInt);
     check("borgonovo", call("gsa_borgonovo", [outputs, ...shape, rows, layout, classes, sizes, ...settings], out));
@@ -546,39 +593,14 @@ export function analyzeBorgonovo(problem: ProblemSpec, x: Values, y: Values, opt
     return out;
   };
 
-  const out = run(rowNumbers(n), members, counts, 1);
+  const out = run(rowNumbers(n), members, 1);
   const result = { delta: out.slice(0, d), S1: out.slice(d, 2 * d) };
   const boot = options.bootstrap;
 
   if (!boot) return result;
 
   const all = resample(boot, n, step, members.length, (units, count) => {
-    const classes = new Int32Array(count * members.length);
-    const sizes = new BigInt64Array(count * counts.length);
-    const start = new Int32Array(n + 1);
-    const order = new Int32Array(n);
-
-    for (let i = 0; i < count; i++) {
-      sizes.set(counts, i * counts.length);
-      const rows = units.subarray(i * n, (i + 1) * n);
-
-      // The rows drawn in the order of each input, equal values in the order drawn, cut into classes of the
-      // same sizes as before.
-      for (let k = 0; k < d; k++) {
-        const place = places[k];
-        start.fill(0);
-
-        for (let j = 0; j < n; j++) start[place[rows[j]] + 1]++;
-
-        for (let v = 0; v < n; v++) start[v + 1] += start[v];
-
-        for (let j = 0; j < n; j++) order[start[place[rows[j]]]++] = rows[j];
-
-        for (let c = 0; c < m; c++) classes.set(order.subarray(edges[c], edges[c + 1]), ((i * d + k) * m + c) * width);
-      }
-    }
-
-    const draws = run(units, classes, sizes, count);
+    const draws = run(units, draw(units, count), count);
 
     // A resample with one output value has no information, so it counts as the estimate.
     for (let i = 0; i < count; i++) if (draws[i * step + 2 * d] === 1) draws.set(out, i * step);
@@ -697,15 +719,71 @@ export function analyzePawn(problem: ProblemSpec, x: Values, y: Values, options:
   if (!boot) return { pawn };
   const all = resample(boot, n, d, n, run);
 
-  // Resampling raises the index, so the draws of each input move until their mean is the estimate.
-  for (let k = 0; k < d; k++) {
-    const used = column(all, d, k).filter((v) => !Number.isNaN(v));
-    const shift = used.reduce((sum, v) => sum + v, 0) / used.length - pawn[k];
-
-    for (let i = k; i < all.length; i += d) all[i] -= shift;
-  }
+  centreDraws(all, d, pawn);
 
   return { pawn, ...intervals(boot, all, ["pawn"], d) };
+}
+
+// ---------------------------------------------------------------------------
+// Optimal transport
+// ---------------------------------------------------------------------------
+
+export interface OptimalTransportOptions {
+  nClasses?: number;
+  bootstrap?: BootstrapOptions;
+}
+
+type Transport = "ot" | "advective" | "diffusive" | "S1";
+
+/** The transport indices of one output (`mode="univariate"`). `ot` is `advective` plus `diffusive`. */
+export function analyzeOptimalTransport(problem: ProblemSpec, x: Values, y: Values, options: OptimalTransportOptions = {}): Result<Floats<Transport>, Transport> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("optimal transport", d, xs, ys);
+
+  if (problem.marginals.some(({ kind }) => kind === "categorical")) throw new Error("optimal transport: categorical inputs are not supported");
+  const m = options.nClasses ?? Math.min(25, Math.floor(n / 2));
+  requireWhole("optimal transport: nClasses", m, 2, Math.floor(n / 2));
+  const { members, counts, draw } = classLayout(xs, d, m);
+  // jaxgsa takes a variance below the normal numbers for 0, and the indices of a constant output are 0.
+  const still = variance(ys) < 2 ** -1022;
+  const scale = spreadScale(...extremes(ys));
+  const outputs = ys.map((v) => v * scale);
+  const step = 3 * d + 1;
+
+  /** The three indices of `count` samples, then whether the sample is constant. */
+  const run = (rows: Int32Array, classes: Int32Array, count: number) => {
+    const out = new Float64Array(count * step);
+
+    if (still) return out;
+    const sizes = Int32Array.from({ length: count * counts.length }, (_, i) => counts[i % counts.length]);
+    check("optimal transport", call("gsa_ot1d", [outputs, rows, classes, sizes, ...[n, d, m].map(BigInt)], out));
+
+    return out;
+  };
+
+  // S1 divides by the variance with n and not n - 1.
+  const toS1 = (values: Float64Array) => values.map((v) => ((2 * n) / (n - 1)) * v);
+  const out = run(rowNumbers(n), members, 1);
+  const [ot, advective, diffusive] = [0, 1, 2].map((q) => out.slice(q * d, (q + 1) * d));
+  const result = { ot, advective, diffusive, S1: toS1(advective) };
+  const boot = options.bootstrap;
+
+  if (!boot) return result;
+
+  const all = resample(boot, n, step, members.length, (units, count) => {
+    const draws = run(units, draw(units, count), count);
+
+    // A resample with one output value has no information, so it counts as the estimate.
+    for (let i = 0; i < count; i++) if (draws[i * step + 3 * d] === 1) draws.set(out, i * step);
+
+    return draws;
+  });
+
+  centreDraws(all, step, out.subarray(0, 3 * d));
+  const { conf, droppedDraws } = intervals(boot, all, ["ot", "advective", "diffusive"], d);
+  const { low, high } = conf.advective;
+
+  return { ...result, conf: { ...conf, S1: { low: toS1(low), high: toS1(high) } }, droppedDraws };
 }
 
 // ---------------------------------------------------------------------------
