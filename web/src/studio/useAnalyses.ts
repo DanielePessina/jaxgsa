@@ -13,10 +13,11 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
-import { ENGINES, type EngineKey } from "./engines";
-import { isMethodKey, METHOD_FACTS, START_OFF, type MethodKey } from "./methodFacts";
+import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
+import { isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
+import { timeText } from "./text";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 export interface Job extends PlanInput {
@@ -120,6 +121,12 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
     const terms = polynomialTerms(rows, inputs, order);
 
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
+  }
+
+  if (method === "hsic") {
+    const { row, pair } = ENGINES[engine].hsic;
+
+    return 0.02 + inputs * rows * (row + pair * rows);
   }
 
   return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" || method === "rank" ? 5e-7 : 2e-7) * rows * inputs;
@@ -287,7 +294,11 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
     const tasks = TASKS.flatMap((group) => {
       const methods = group.filter((m) => {
-        const reason = whyNot(m, job) ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`);
+        const seconds = expectedSeconds(m, job.sample.ids.length, job.problem.names.length, job.order, engine);
+
+        const reason = whyNot(m, job)
+          ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`)
+          ?? (m === "hsic" && seconds > MAX_SECONDS ? `it compares all pairs of rows, and that would take about ${timeText(seconds)} for ${job.sample.ids.length.toLocaleString("en")} rows` : null);
 
         if (reason) left.set(m, reason);
 
@@ -367,7 +378,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending && marks.get(hashKey(p.queryKey)) !== "late");
 
   const drawParts = tasks.flatMap((task, t) =>
-    task.methods[0] === "efast"
+    NO_INTERVALS.has(task.methods[0])
       ? []
       : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, engine, job?.resamples]),
   );
@@ -417,7 +428,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const running = marksOf(drawParts, t);
 
     return {
-      status: method === "efast" ? "none" : query?.isFetching ? "computing" : error !== null ? "failed" : query?.data ? "done" : query ? "computing" : choice(work) === "stopped" ? "stopped" : "offered",
+      status: NO_INTERVALS.has(method) ? "none" : query?.isFetching ? "computing" : error !== null ? "failed" : query?.data ? "done" : query ? "computing" : choice(work) === "stopped" ? "stopped" : "offered",
       seconds: task.drawSeconds,
       share: at < 0 ? null : (shares.get(hashKey(drawParts[at].queryKey)) ?? null),
       error,

@@ -90,6 +90,8 @@ type Input = GivenInput | SobolInput | EfastInput | MorrisInput | KucherenkoInpu
 interface Expected {
   status: "value" | "no-value" | "error";
   values?: Record<string, NumberText[]>;
+  /** HSIC only: the shares of 5,000 random orders. */
+  p_values?: NumberText[];
   rtol?: number;
   atol?: number;
 }
@@ -282,6 +284,8 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
       out.push({ delta, S1 });
     } else if (method === "optimal_transport") {
       out.push({ ...kernels.optimalTransport(data.problem, data.x!, y) });
+    } else if (method === "hsic") {
+      out.push({ ...kernels.hsic(data.problem, data.x!, y) });
     } else if (method === "rank") {
       out.push(kernels.rank(data.problem, data.x!, y));
     } else {
@@ -300,6 +304,12 @@ function expectOutcome(got: Record<string, Float64Array>, expected: Expected, wh
 
     return;
   }
+
+  // The studio takes 200 random orders. A share of them stays within 4.5 of its standard deviations and one order.
+  expected.p_values?.map(decode).forEach((p, index) => {
+    const allowance = 4.5 * Math.sqrt((p * (1 - p)) / 200) + 1 / 201;
+    expect(Math.abs(got.p_values[index] - p), `${where}: p-value ${index} got ${got.p_values[index]}, Python ${p}`).toBeLessThanOrEqual(allowance);
+  });
 
   for (const [key, want] of Object.entries(expected.values!)) {
     const actual = got[key];

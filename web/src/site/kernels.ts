@@ -7,6 +7,7 @@
 import type { BootstrapOptions, Intervals } from "@/jaxgsa/bootstrap";
 import type { EfastDesign } from "@/jaxgsa/efast/sample";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
+import type { HsicIndices } from "@/jaxgsa/hsic/analyze";
 import type { SurrogateIntervals } from "@/jaxgsa/pce/bootstrap";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { OptimalTransportIndices } from "@/jaxgsa/optimalTransport/analyze";
@@ -37,12 +38,13 @@ export interface Kernels {
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { pawn: Float64Array };
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => OptimalTransportIndices;
   rank: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { S1: Float64Array };
+  hsic: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => HsicIndices;
   /** All `ys` together: one index per input. */
   jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[]) => OptimalTransportIndices & SolveCount;
   intervals: IntervalKernels;
 }
 
-/** Bootstrap intervals of the same indices. eFAST has none: there is nothing to resample. */
+/** Bootstrap intervals of the same indices. eFAST has none, because there is nothing to resample. HSIC has a permutation test in their place. */
 export interface IntervalKernels {
   sobol: (design: SobolDesign, y: Float64Array, options: BootstrapOptions) => Intervals<"S1" | "ST">;
   morris: (design: MorrisDesign, y: Float64Array, options: BootstrapOptions) => Intervals<"mu" | "mu_star" | "sigma">;

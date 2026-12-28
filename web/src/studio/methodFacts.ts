@@ -11,12 +11,15 @@ export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as cons
 /** Everything the studio can plan. A random sample is not for one method. */
 export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "rank", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
 
 export const isGiven = (method: MethodKey): method is GivenDataMethod => GIVEN_METHODS.some((m) => m === method);
 
 /** Off until the user turns them on. */
-export const START_OFF: ReadonlySet<MethodKey> = new Set(["rank"]);
+export const START_OFF: ReadonlySet<MethodKey> = new Set(["rank", "hsic"]);
+
+/** eFAST has nothing to resample. HSIC has a permutation test in place of an interval. */
+export const NO_INTERVALS: ReadonlySet<MethodKey> = new Set(["efast", "hsic"]);
 
 interface MethodFacts {
   title: string;
@@ -146,6 +149,17 @@ export const METHOD_FACTS = {
     interval: "The interval covers the noise only. It does not correct ot, which is too high when there are few rows.",
     docs: `${DOCS}optimal-transport`,
   },
+  hsic: {
+    title: "HSIC",
+    ownRuns: false,
+    main: "R2",
+    symbol: "R2",
+    measures: "How strongly the output depends on each input, in any form (R2), with a test for no dependence (p).",
+    needs: "A random sample.",
+    reading: "R2 is between 0 and 1. It is not a share, so the values of the inputs do not add up to 1. T is the part of the dependence on all inputs together that is lost without this input. p comes from 200 random orders of the output. It is the share of these orders, with your own order counted in, that reach the same dependence. A small p means that chance alone rarely gives this R2.",
+    interval: "HSIC has no interval, because repeated rows would raise the index. The p-value takes its place.",
+    docs: `${DOCS}hsic`,
+  },
 } satisfies Record<MethodKey, MethodFacts>;
 
 export function isMethodKey(method: string): method is MethodKey {
@@ -161,6 +175,7 @@ export const METHOD_GROUPS = [
   ["Share of variation", ["pce", "shapley", "rank", "sobol", "kucherenko", "efast"]],
   ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
   ["Size of change", ["morris"]],
+  ["Dependence", ["hsic"]],
 ] as const satisfies readonly (readonly [string, readonly MethodKey[]])[];
 
 /** "random sample" or "Sobol design". */

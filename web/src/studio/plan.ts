@@ -139,7 +139,9 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
     return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
   }
 
-  if (method === "rank") return N < 3 ? `at least 3 rows are required. There are ${N}` : null;
+  const least = method === "rank" ? 3 : method === "hsic" ? 4 : null;
+
+  if (least !== null) return N < least ? `at least ${least} rows are required. There are ${N}` : null;
 
   if (N < MIN_ROWS_FOR_DISTRIBUTIONS) {
     return `comparing distributions takes at least ${MIN_ROWS_FOR_DISTRIBUTIONS} ${design ? "independent runs" : "rows"}. There are ${N}`;
@@ -159,7 +161,11 @@ const SHARES_VARIANCE: ReadonlySet<MethodKey> = new Set(["pce", "shapley", "rank
 
 /** Why a method is left out for one output, or null. */
 export function whyNotOutput(method: MethodKey, { values }: YColumn): string | null {
-  if (SHARES_VARIANCE.has(method) && values.every((v) => v === values[0])) return "this output has the same value in every row, so it has no variance to share out";
+  if (values.every((v) => v === values[0])) {
+    if (SHARES_VARIANCE.has(method)) return "this output has the same value in every row, so it has no variance to share out";
+
+    if (method === "hsic") return "this output has the same value in every row, so it depends on nothing";
+  }
 
   return method === "borgonovo" && discreteValues(values) > 0 ? "this output has only a few different values, and delta needs a continuous output" : null;
 }
@@ -181,4 +187,5 @@ export const TASKS: readonly (readonly MethodKey[])[] = [
   ["borgonovo"],
   ["pawn"],
   ["optimal_transport"],
+  ["hsic"],
 ];

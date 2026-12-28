@@ -217,7 +217,7 @@ test("methods: the choice stays after a reload, and the page and the files follo
   for (const name of ["PCE", "PAWN", "Optimal transport"]) await studio.chip(name).click();
   await studio.restart();
   await expect(studio.chip("PCE")).toHaveAttribute("aria-pressed", "false");
-  await expect(studio.box).toContainText("2 on, 4 off, 4 cannot use these rows");
+  await expect(studio.box).toContainText("2 on, 5 off, 4 cannot use these rows");
   const rows = await studio.results();
   await expect(studio.ready).toHaveText("Results are ready for 2 methods.");
   expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["shapley", "borgonovo"]));
@@ -246,7 +246,7 @@ test("methods: a method that cannot use the table says why, for the mouse, the k
   await expect(sobol).toHaveAttribute("aria-disabled", "true");
   await expect(sobol).toHaveAccessibleDescription("Sobol, Kucherenko, eFAST and Morris: only for runs of a sampling design made here for that method.");
   await expect(studio.reasons).toBeVisible();
-  await studio.chip("Shapley").focus();
+  await studio.chip("Rank").focus();
   await page.keyboard.press("Tab");
   await expect(sobol).toBeFocused();
   await page.keyboard.press("Enter");
@@ -336,6 +336,8 @@ for (const scheme of ["light", "dark"] as const) {
       await check("a design made elsewhere");
       await studio.sampling.click();
       await expect(page.getByRole("radio", { name: /^A design for one method/ })).toBeChecked();
+      // While the popover fades in, its text is too light.
+      await expect(page.locator("[data-slot=popover-content]")).toHaveCSS("opacity", "1");
       await check("how the rows were sampled");
       await studio.closePopover();
 

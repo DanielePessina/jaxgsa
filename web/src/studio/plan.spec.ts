@@ -105,11 +105,14 @@ describe("which methods fit a table", () => {
     expect(whyNot("borgonovo", input({ linked }))).toBeNull();
   });
 
-  it("takes rank for linked inputs and from 3 rows on", () => {
+  it("takes rank and HSIC for linked inputs and few rows", () => {
     const linked = [{ a: "a", b: "b", correlation: -0.6 }];
     expect(whyNot("rank", input({ linked }))).toBeNull();
     expect(whyNot("rank", input({ sample: sampleOf(3) }))).toBeNull();
     expect(whyNot("rank", input({ sample: sampleOf(2) }))).toBe("at least 3 rows are required. There are 2");
+    expect(whyNot("hsic", input({ linked }))).toBeNull();
+    expect(whyNot("hsic", input({ sample: sampleOf(4) }))).toBeNull();
+    expect(whyNot("hsic", input({ sample: sampleOf(3) }))).toBe("at least 4 rows are required. There are 3");
   });
 
   it("does not take a chance link in a small table for a real one", () => {

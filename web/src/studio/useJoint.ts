@@ -8,15 +8,12 @@ import { useState } from "react";
 import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import type { JointIntervals, JointResult, YColumn } from "@/site/model";
 import type { JointJob } from "./engineApi";
-import { ENGINES, type EngineKey } from "./engines";
+import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
 import { queryReason, queue, without, type Job } from "./useAnalyses";
 import { createWorkerEngine } from "./workerEngine";
 
 /** Every resample costs as much as the indices. So there are fewer than for one output, and the page says so. */
 export const JOINT_RESAMPLES = 200;
-
-/** Work that is expected to take longer is not offered. */
-export const MAX_JOINT_SECONDS = 600;
 
 /** One click of work: the indices or the intervals. */
 export interface JointWork {
@@ -109,7 +106,7 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
     const on = asked.has(id);
 
     return {
-      status: query.data ? "done" : on && query.isFetching ? "computing" : on && query.isError ? "failed" : on ? "computing" : seconds > MAX_JOINT_SECONDS ? "long" : "offered",
+      status: query.data ? "done" : on && query.isFetching ? "computing" : on && query.isError ? "failed" : on ? "computing" : seconds > MAX_SECONDS ? "long" : "offered",
       seconds,
       share: shares.get(id) ?? null,
       error: query.error ? queryReason(query.error) : null,

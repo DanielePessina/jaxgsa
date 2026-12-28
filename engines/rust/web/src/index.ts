@@ -5,11 +5,14 @@
  * what the studio's functions of the same name do, in float64. Only `analyzeKucherenko` differs: it
  * takes plain arrays. Nothing falls back to another engine.
  *
- * All but `analyzeEfast` take the option `bootstrap` and then also return intervals. The indices
- * themselves are the same with and without it.
+ * All but `analyzeEfast` and `analyzeHsic` take the option `bootstrap` and then also return intervals.
+ * The indices themselves are the same with and without it.
  */
 
 import { classEdges } from "./pawnEdges.ts";
+import { shareOf, unitColumn } from "./unit.ts";
+
+export { normalCdf } from "./unit.ts";
 
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }
@@ -301,6 +304,21 @@ export function integers(seed: number, n: number): () => number {
   };
 }
 
+/** Fill `out` with random orders of `n` units, of which each keeps the first `keep`. `next` gives whole numbers below 2^32. */
+function shuffled(out: Int32Array, keep: number, n: number, next: () => number): void {
+  const all = rowNumbers(n);
+
+  for (let from = 0; from < out.length; from += keep) {
+    // Any start order is as good as another.
+    for (let k = 0; k < keep; k++) {
+      const at = k + Math.floor((next() / 2 ** 32) * (n - k));
+      [all[k], all[at]] = [all[at], all[k]];
+    }
+
+    out.set(all.subarray(0, keep), from);
+  }
+}
+
 /**
  * Draw `n` of `n` units with replacement, or `keep` different ones, `resamples` times, and return `width` values of each resample.
  *
@@ -332,17 +350,7 @@ function resample(
     if (keep === undefined) {
       for (let i = 0; i < units.length; i++) units[i] = next();
     } else {
-      const all = rowNumbers(n);
-
-      for (let i = 0; i < count; i++) {
-        // The first `keep` places of a random order. Any start order is as good as another.
-        for (let k = 0; k < keep; k++) {
-          const at = k + Math.floor((next() / 2 ** 32) * (n - k));
-          [all[k], all[at]] = [all[at], all[k]];
-        }
-
-        units.set(all.subarray(0, keep), i * keep);
-      }
+      shuffled(units, keep, n, next);
     }
 
     out.set(draw(units, count), from * width);
@@ -637,49 +645,10 @@ export interface PawnOptions {
   bootstrap?: BootstrapOptions;
 }
 
-/** The standard normal distribution function, to rounding: a series near 0, a continued fraction outside. */
-export function normalCdf(z: number): number {
-  const a = Math.abs(z);
-
-  if (!(a < Infinity)) return Number.isNaN(z) ? NaN : z > 0 ? 1 : 0;
-  const density = Math.exp(-0.5 * a * a) / Math.sqrt(2 * Math.PI);
-  let upper: number;
-
-  if (a < 3) {
-    let [term, sum] = [a, a];
-
-    for (let k = 3; term > 1e-17 * sum; k += 2) {
-      term *= (a * a) / k;
-      sum += term;
-    }
-
-    upper = 0.5 - density * sum;
-  } else {
-    let tail = a;
-
-    for (let k = 100; k > 0; k--) tail = a + k / tail;
-    upper = density / tail;
-  }
-
-  return z > 0 ? 1 - upper : upper;
-}
-
 /** The class of each value of an input: equal shares of its distribution, or `classes` when outside it. */
 function classesOf(spec: MarginalSpec, values: Float64Array, classes: number): Int32Array {
-  let share: (v: number) => number;
-
   if (spec.kind === "categorical") throw new Error("pawn: categorical marginals are not yet ported");
-
-  if (spec.kind === "uniform") {
-    const scale = 1 / (spec.high - spec.low);
-    share = (v) => (v - spec.low) * scale;
-  } else {
-    const std = Math.sqrt(spec.variance);
-    const low = normalCdf(((spec.low ?? -Infinity) - spec.mean) / std);
-    const range = normalCdf(((spec.high ?? Infinity) - spec.mean) / std) - low;
-    share = (v) => (normalCdf((v - spec.mean) / std) - low) / range;
-  }
-
+  const share = shareOf(spec);
   const edges = classEdges(classes);
   const out = new Int32Array(values.length);
 
@@ -795,6 +764,65 @@ export function analyzeRank(problem: ProblemSpec, x: Values, y: Values, options:
   }
 
   return { S1, conf, droppedDraws };
+}
+
+// ---------------------------------------------------------------------------
+// HSIC
+// ---------------------------------------------------------------------------
+
+export interface HsicOptions {
+  permutations?: number;
+  seed?: number;
+  /** Times the median distance between two values, which sets the width of the kernels. */
+  bandwidth?: number;
+}
+
+/** The smallest usable HSIC of a variable with itself. Below it, the kernel is mostly rounding error. */
+const LEAST_HSIC = (32 * Number.EPSILON) ** 2;
+
+/**
+ * The dependence of an output on each input: R2-HSIC, the total index T, and the p-value of a
+ * permutation test. It compares all pairs of rows. There is no bootstrap, as in jaxgsa.
+ */
+export function analyzeHsic(problem: ProblemSpec, x: Values, y: Values, options: HsicOptions = {}): Floats<"R2" | "T" | "p_values"> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("hsic", d, xs, ys);
+  const { permutations: b = 200, seed = 0, bandwidth = 1 } = options;
+  requireWhole("hsic: permutations", b, 1);
+  requireWhole("hsic: seed", seed, 0);
+
+  if (n < 4) throw new Error(`hsic: at least 4 rows are required, got ${n}`);
+
+  if (!(bandwidth > 0 && bandwidth < Infinity)) throw new Error(`hsic: bandwidth must be above 0, got ${bandwidth}`);
+  const inputs = new Float64Array(d * n);
+  problem.marginals.forEach((spec, k) => inputs.set(unitColumn(spec, xs, d, k), k * n));
+  const [R2, T, pValues] = [new Float64Array(d), new Float64Array(d), new Float64Array(d)];
+  const result = { R2, T, p_values: pValues };
+
+  // The indices of an output without variance are NaN.
+  if (!(variance(ys) >= 2 ** -1022)) {
+    for (const values of Object.values(result)) values.fill(NaN);
+
+    return result;
+  }
+
+  const scale = spreadScale(...extremes(ys));
+  const orders = new Int32Array(b * n);
+  shuffled(orders, n, n, integers(seed, 2 ** 32));
+  const out = new Float64Array(4 * d + 2);
+  check("hsic", call("gsa_hsic", [ys.map((v) => v * scale), inputs, orders, ...[n, d, 1, b].map(BigInt), bandwidth ** 2], out));
+  const [full, own] = out.subarray(3 * d);
+
+  for (let k = 0; k < d; k++) {
+    const [together, reached, without, self] = [out[k], out[d + k], out[2 * d + k], out[3 * d + 2 + k]];
+    const [low, high] = extremes(inputs.subarray(k * n, (k + 1) * n));
+    const lost = own < LEAST_HSIC || self < LEAST_HSIC;
+    R2[k] = low === high ? 0 : lost ? NaN : together / (Math.sqrt(self) * Math.sqrt(own));
+    T[k] = Math.abs(full) < Number.EPSILON ? NaN : 1 - without / full;
+    pValues[k] = lost && low !== high ? NaN : (reached + 1) / (b + 1);
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------

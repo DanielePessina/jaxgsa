@@ -111,6 +111,17 @@ export const METHOD_HELP = {
     sobol: "The advective part is half of the Sobol S1, estimated from the same slices. The diffusive part shows effects that S1 does not see.",
     references: [{ text: "Borgonovo, Figalli, Plischke & Savaré (2024)", doi: "10.1287/mnsc.2023.01796" }],
   },
+  hsic: {
+    question: "Does the output depend on this input at all, and how strongly?",
+    how: "Every pair of rows is compared. Two rows count as alike in a variable when their values lie close together. Close is measured against the median distance between two values. When rows that are alike in the input are also alike in the output, the output depends on the input. R2 is the strength of this match, divided by the match that each of the two has with itself. T does the same with all inputs together, and then without this one. For p, the studio puts the output in 200 random orders and counts how often the match is as strong as in your table.",
+    read: "R2 goes from 0 to 1. 0 means no dependence, but noise keeps R2 a little above 0. R2 is not a share of the variance, and the values of the inputs do not add up to 1. A small p, such as 0.005, means that a random order hardly ever matches as well as your table. A large p means that your rows do not show a dependence. It does not prove that there is none. The smallest possible p is 0.005, because there are 200 orders. The inputs are tested one by one, so with many inputs a few get a small p by chance alone.",
+    data: "A random sample with at least 4 rows. Inputs may depend on each other, and the output may have few different values. The range of a uniform input does not change the numbers. The time grows with the square of the number of rows. Values that are almost equal, but not exactly, make the numbers less certain, and the page says so.",
+    sobol: "Sobol indices look at the variance only. HSIC sees any form of dependence, also a change of the spread or the shape. A strong linear effect and a strong curved effect can have the same Sobol index and a different R2.",
+    references: [
+      { text: "Gretton, Bousquet, Smola & Schölkopf (2005)", doi: "10.1007/11564089_7" },
+      { text: "Da Veiga (2015)", doi: "10.1080/00949655.2014.945932" },
+    ],
+  },
 } satisfies Record<MethodKey, MethodHelp>;
 
 /** With the help of Shapley, because many people know SHAP. */
@@ -121,13 +132,13 @@ export const INTERVAL_HELP = [
   "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together. For the rank method, it draws 80% of the rows without repeats and widens the result to match, because a repeated row would pair with itself.",
   "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a polynomial that fits badly, and the upward push of noise on delta, PAWN and ot.",
   "When two inputs have intervals that overlap widely, the order of these inputs is not certain.",
-  "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval.",
+  "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval. HSIC has a p-value in its place.",
 ];
 
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
-  "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN and ot each have their own scale.",
-  "PCE, Shapley, rank, Borgonovo, PAWN and optimal transport work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
+  "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN, ot and R2 each have their own scale.",
+  "PCE, Shapley, rank, Borgonovo, PAWN, optimal transport and HSIC work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
   "The line Methods above the results opens the list of methods. A click turns a method on or off. Some methods start off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
   "Above the table stands how the studio takes the rows. A random sample can come from Monte Carlo, a Latin hypercube, a Sobol sequence or past runs. 'Generate a sampling design' also makes one, and starts on it. In a Sobol (Saltelli), Morris, Kucherenko or eFAST design, the rows belong together. When such a table was made elsewhere, no method can use it. The studio recognises most Sobol and Morris tables. For the others, you set it with a click on the line.",
   "For results over time, end the column name with _t and the time, for example level_t10 and level_t20. The studio then shows one output, level, and you choose the time.",

@@ -36,6 +36,7 @@ from jaxgsa import (  # noqa: E402
     Problem,
     borgonovo,
     efast,
+    hsic,
     kucherenko,
     morris,
     optimal_transport,
@@ -57,6 +58,7 @@ METHODS = (
     "pawn",
     "optimal_transport",
     "rank",
+    "hsic",
     "pce",
     "shapley",
 )
@@ -69,6 +71,7 @@ KEYS = {
     "pawn": ("pawn",),
     "optimal_transport": ("ot", "advective", "diffusive", "S1"),
     "rank": ("S1",),
+    "hsic": ("R2", "T"),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
 }
@@ -101,7 +104,14 @@ TOLERANCES = {
         1e-6,
         "the output is 1e9 plus a spread of 1, so centring loses about nine digits",
     ),
+    "hsic/one-huge-row": (
+        1e-3,
+        "JAX takes the smallest squared distances for 0, so its median misses the closest pairs",
+    ),
 }
+
+# The p-values are shares of random orders. Python takes many, so that its shares are almost exact.
+N_PERMS = 5000
 
 CHECK_RTOL = 1e-9
 CHECK_ATOL = 1e-12
@@ -224,7 +234,10 @@ def _encode_result(method: str, result: Any, output: int | None = None) -> dict[
         arrays[key] = array.ravel()
     if all(np.isnan(array).all() for array in arrays.values()):
         return {"status": "no-value"}
-    return {"status": "value", "values": {key: _plain_values(a) for key, a in arrays.items()}}
+    values = {key: _plain_values(a) for key, a in arrays.items()}
+    if method == "hsic":
+        return {"status": "value", "values": values, "p_values": _plain_values(result.p_values)}
+    return {"status": "value", "values": values}
 
 
 def _call_design_or_given(
@@ -248,6 +261,8 @@ def _call_design_or_given(
         return pawn.analyze(problem, x, y, verbose=False, engine="jax")
     if method == "optimal_transport":
         return optimal_transport.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "hsic":
+        return hsic.analyze(problem, x, y, n_perms=N_PERMS, key=0, verbose=False, engine="jax")
     if method == "rank":
         return rank.analyze(problem, x, y, verbose=False, engine="jax")
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
@@ -868,8 +883,8 @@ def build() -> dict[str, Any]:
     ) -> None:
         ys = [runtime[input_id]["ys"][label] for label in labels]
         expected = _answers(method, runtime[input_id], ys, order)
-        if case_id in TOLERANCES:
-            rtol, reason = TOLERANCES[case_id]
+        if tolerance := TOLERANCES.get(case_id) or TOLERANCES.get(f"{method}/{case_id}"):
+            rtol, reason = tolerance
             for outcome in expected:
                 if outcome["status"] == "value":
                     outcome["rtol"] = rtol
@@ -893,6 +908,7 @@ def build() -> dict[str, Any]:
         "pawn": ("given_ordinary", "given_gaussian", "given_small"),
         "optimal_transport": ("given_ordinary", "given_gaussian", "given_small"),
         "rank": ("given_ordinary", "given_gaussian", "given_small"),
+        "hsic": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
     }
@@ -921,10 +937,11 @@ def build() -> dict[str, Any]:
     add_case("efast", "even-curve", "efast_even", ["base"])
     add_case("pawn", "outside-range", "given_outside", ["base"])
     add_case("pawn", "truncated-normal", "given_truncated", ["base"])
+    add_case("hsic", "truncated-normal", "given_truncated", ["base"])
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "optimal_transport", "rank", "pce", "shapley"):
+    for method in ("borgonovo", "pawn", "optimal_transport", "rank", "hsic", "pce", "shapley"):
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])

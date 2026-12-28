@@ -106,7 +106,7 @@ reading and exports in `web/src/tables/`, and engine adapters in
   per method plus `About` (settings, engine, timing, intervals, warnings, fit)
   and a `Data` sheet when small enough. CSV results are tidy rows; image
   export uses `html-to-image`. Exports name the engine.
-- **Intervals**: every method except eFAST has 95% bootstrap intervals (rules
+- **Intervals**: every method except eFAST and HSIC has 95% bootstrap intervals (rules
   in `web/src/jaxgsa/bootstrap.ts` and the per-method bootstrap files); they
   start after the automatic results and never hold them up. The resamples
   setting is 100 to 10,000 (default 1,000).

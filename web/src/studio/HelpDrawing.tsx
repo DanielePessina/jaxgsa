@@ -144,6 +144,17 @@ function Neighbours() {
   });
 }
 
+/** Every pair of rows, darker when the two are alike: in an input, in an output that follows it, and in one that does not. */
+function Pairs() {
+  const n = 9;
+  const input = Array.from({ length: n }, (_, i) => i / (n - 1));
+  const orders = [input, input.map((v) => v ** 1.6), input.map((_, i) => input[(i * 4 + 2) % n])];
+
+  return orders.map((values, k) => values.map((a, i) => values.map((b, j) => (
+    <rect key={`${k} ${i} ${j}`} x={k * 126 + j * 9} y={7 + i * 9} width="8.2" height="8.2" opacity={0.08 + 0.92 * Math.exp(-(((a - b) / 0.2) ** 2))} className={k === 2 ? "fill-muted-foreground" : "fill-primary"} />
+  ))));
+}
+
 const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
@@ -151,6 +162,7 @@ const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text
   rank: { picture: Neighbours, text: "The same outputs, sorted by an input that matters (left) and by one that does not (right). On the left, neighbours have similar outputs." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
   optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },
+  hsic: { picture: Pairs, text: "Each square is a pair of rows, darker when the two are alike. Left: alike in the input. Middle: alike in an output that follows the input, so the patterns match. Right: alike in an output that does not." },
   pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The black line is the largest gap." },
 };
 

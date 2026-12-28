@@ -291,3 +291,28 @@ describe("zero-variance warnings", () => {
     expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
   });
 });
+
+describe("HSIC through analyzeCloud", () => {
+  const problem = { names: ["a", "b"], marginals: [{ kind: "uniform" as const, low: 0, high: 1 }, { kind: "uniform" as const, low: 0, high: 1 }] };
+  const a = Array.from({ length: 60 }, (_, i) => ((i * 37) % 60) / 60);
+  const b = Array.from({ length: 60 }, (_, i) => ((i * 23 + 7) % 60) / 60);
+
+  const run = (b: number[], y: number[]) =>
+    analyzeCloud(jaxKernels, "hsic", problem, a.flatMap((v, i) => [v, b[i]]), { columns: [{ output: "y", time: 0, values: Float64Array.from(y) }], rowCount: 60, label: "" }, 3);
+
+  it("gives R2, T and a p-value, and says nothing about ordinary rows", () => {
+    const { slices: [{ columns }], settings, warnings } = run(b, a.map((v) => v * v));
+    expect(columns.map((c) => c.label)).toEqual(["R2", "T", "p-value"]);
+    expect(columns[0].values[0]).toBeGreaterThan(0.5);
+    expect(columns[2].values[0]).toBeCloseTo(1 / 201, 6);
+    expect(settings).toEqual({ permutations: 200 });
+    expect(warnings).toEqual([]);
+  });
+
+  it("names an input with one value, and a variable whose values are almost equal", () => {
+    const { warnings } = run(b.map(() => 0.5), a.map((v, i) => (i < 3 ? 1 : 1e-6 * v)));
+    expect(warnings?.[0]).toBe("b: the same value in every row, so R2 is 0.");
+    expect(warnings?.[1]).toMatch(/^y: most values are almost equal, but not exactly/);
+    expect(warnings).toHaveLength(2);
+  });
+});

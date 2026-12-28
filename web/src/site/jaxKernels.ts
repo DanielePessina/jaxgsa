@@ -11,6 +11,7 @@ import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
 import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
+import { analyzeHsic } from "@/jaxgsa/hsic/analyze";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { bootstrapKucherenko } from "@/jaxgsa/kucherenko/bootstrap";
 import { analyzeMorris } from "@/jaxgsa/morris/analyze";
@@ -91,6 +92,7 @@ export const jaxKernels: Kernels = {
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
   rank: (problem, x, y) => analyzeRank(problem, x, small(y)),
+  hsic: (problem, x, y) => analyzeHsic(problem, x, y),
   jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),

@@ -129,7 +129,7 @@ function theModule() {
   const imports = WebAssembly.Module.imports(module);
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
-  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "surrogate", "surrogate_draws"];
+  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "hsic", "surrogate", "surrogate_draws"];
   const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
@@ -253,6 +253,12 @@ function behaviour() {
   const still = y.map(() => 0.1);
   check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
   check("a constant output has no rank indices", allNaN(methods.rank(still).S1));
+  const own = rust.analyzeHsic(p, x, y);
+  check("hsic: the same seed gives the same p-values", gap(rust.analyzeHsic(p, x, y), own) === 0);
+  check("hsic: the seed changes the p-values only", gap(rust.analyzeHsic(p, x, y, { seed: 1 }), { R2: own.R2, T: own.T }) === 0);
+  check("a constant output has no hsic indices", Object.values(rust.analyzeHsic(p, x, still)).every(allNaN));
+  agree("hsic, outputs near 1e199", rust.analyzeHsic(p, x, y.map((v) => v * 2 ** 660)), own, 1e-10);
+  throws("hsic, three rows", () => rust.analyzeHsic(p, x.slice(0, 9), y.slice(0, 3)), "at least 4 rows");
   throws("rank, two rows", () => rust.analyzeRank(p, x.slice(0, 6), y.slice(0, 2)), "at least 3 rows");
   check("a constant output has no Sobol indices", allNaN(methods.sobol(still).S1));
   check("a constant output has delta 0", methods.borgonovo(still).delta.every((v) => v === 0));
@@ -385,6 +391,8 @@ function asBefore() {
     compare(`borgonovo N=${n} D=6`, () => rust.analyzeBorgonovo(p, x, y), 1e-9, true);
     compare(`pawn N=${n} D=6`, () => rust.analyzePawn(p, x, y), 1e-11, true);
     compare(`optimal transport N=${n} D=6`, () => rust.analyzeOptimalTransport(p, x, y), 1e-11, true);
+    // Its time grows with the square of the rows.
+    if (n < 2000) compare(`hsic N=${n} D=6`, () => rust.analyzeHsic(p, x, y), 1e-11, true);
     compare(`rank N=${n} D=6`, () => rust.analyzeRank(p, x, y), 1e-11, true);
     if (n > 2000) continue;
     compare(`joint transport N=${n} D=6`, () => {

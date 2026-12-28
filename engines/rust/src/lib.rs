@@ -692,7 +692,6 @@ pub unsafe extern "C" fn gsa_kucherenko(
 }
 
 /// The HSIC of each output with each input, the permutation counts and the total-index values.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hsic(

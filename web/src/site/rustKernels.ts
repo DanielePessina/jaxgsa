@@ -1,7 +1,7 @@
 /** The Rust engine: compiled kernels in one WebAssembly file. It runs in the analysis worker. */
 
 import {
-  analyzeBorgonovo, analyzeEfast, analyzeJointTransport, analyzeKucherenko, analyzeMorris, analyzeOptimalTransport, analyzePawn, analyzePceOutputs, analyzeRank, analyzeSobol, initRust,
+  analyzeBorgonovo, analyzeEfast, analyzeHsic, analyzeJointTransport, analyzeKucherenko, analyzeMorris, analyzeOptimalTransport, analyzePawn, analyzePceOutputs, analyzeRank, analyzeSobol, initRust,
 } from "../../../engines/rust/web/src/index";
 import url from "../../../engines/rust/web/wasm/jaxgsa_rust.wasm?url";
 import type { Kernels } from "./kernels";
@@ -23,6 +23,7 @@ export const rustKernels: Kernels = {
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
   rank: analyzeRank,
+  hsic: (problem, x, y) => analyzeHsic(problem, x, y),
   jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, bootstrap) => drawn(analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique, bootstrap })),

@@ -23,13 +23,13 @@ import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { MethodBox } from "./MethodBox";
-import { factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS } from "./methodFacts";
+import { factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS, NO_INTERVALS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
 import { Estimate } from "./Numbers";
 import { patternText } from "./RowSampling";
-import { shortText } from "./numberText";
+import { pText, shortText } from "./numberText";
 import { durationText, listText, plural, timeText } from "./text";
 import { TransportKey, transportParts } from "./TransportKey";
 import { sliceOf, type MethodState } from "./useAnalyses";
@@ -110,7 +110,7 @@ const UNDER = "block text-xs font-normal text-muted-foreground";
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
   const main = mainColumn(result.method, slice);
 
-  const largest = Math.max(...slice.columns.flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
+  const largest = Math.max(...slice.columns.filter((c) => c.key !== "p_values").flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
   const digits = largest < 1 ? 4 : largest < 10 ? 3 : 2;
 
   return (
@@ -129,7 +129,7 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
             {slice.columns.map((c) => (
               <TableCell key={c.key} className="text-right tabular-nums">
-                <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />
+                {c.key === "p_values" ? <span className="font-semibold">{pText(c.values[i])}</span> : <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />}
               </TableCell>
             ))}
           </TableRow>
@@ -249,7 +249,7 @@ function DrawNotes({ intervals }: { intervals: TimedResult["intervals"] }) {
 }
 
 /** Methods that do not use the ranges of the inputs. */
-const NO_RANGES: ReadonlySet<string> = new Set(["borgonovo", "optimal_transport", "rank"]);
+const NO_RANGES: ReadonlySet<string> = new Set(["borgonovo", "optimal_transport", "rank", "hsic"]);
 
 const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
 
@@ -514,7 +514,7 @@ function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
   const hasResults = methods.some((m) => m.result !== null);
   // The files hold every output, not only the one on screen.
-  const waiting = methods.some((m) => m.method !== "efast" && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
+  const waiting = methods.some((m) => !NO_INTERVALS.has(m.method) && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
 
   const openMethods = (next: boolean) => {
     setChoosing(next);

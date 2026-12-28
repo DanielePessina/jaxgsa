@@ -1,4 +1,4 @@
-/** The methods that start off: rank. */
+/** The methods that start off: rank and HSIC. */
 
 import { readXlsx } from "hucre/xlsx";
 import { expect, file, labTable, test, toText } from "./helpers";
@@ -8,6 +8,7 @@ const PRESENT = ["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"];
 /** The name, the key in the files, the indices, and the columns of the grid with the method on. */
 const MORE = [
   { name: "Rank", key: "rank", indices: ["S1"], grid: ["PCE", "Shapley", "Rank", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
+  { name: "HSIC", key: "hsic", indices: ["R2", "T", "p-value"], grid: [...PRESENT, "HSIC"], intervals: false },
 ];
 
 test("more methods: they start off, and a click brings each of them until the next visit", async ({ studio }) => {
@@ -43,6 +44,7 @@ for (const { name, key, indices, intervals } of MORE) {
     const line = page.getByText(/^The thin lines are 95% intervals/);
 
     if (intervals) await expect(line).toBeVisible();
+    else await expect(line).toBeHidden();
     const jax = await studio.results();
     expect(new Set(jax.map((r) => r.method))).toEqual(new Set([key]));
     expect([...new Set(jax.map((r) => r.index))]).toEqual(indices);
@@ -52,7 +54,8 @@ for (const { name, key, indices, intervals } of MORE) {
 
     if (intervals) await expect(line).toBeVisible();
     const rust = await studio.results();
-    jax.forEach((r, i) => expect(Math.abs(rust[i].value - r.value), `${r.input} ${r.index}`).toBeLessThanOrEqual(1e-8 + 1e-6 * Math.abs(r.value)));
+    // The engines draw other random orders for a p-value.
+    jax.filter((r) => r.index !== "p-value").forEach((r) => expect(Math.abs((rust.find((o) => o.input === r.input && o.index === r.index)?.value ?? NaN) - r.value), `${r.input} ${r.index}`).toBeLessThanOrEqual(1e-8 + 1e-6 * Math.abs(r.value)));
 
     const { sheets } = await readXlsx(new Uint8Array((await studio.export("Excel")).bytes));
     const own = sheets.find((s) => s.name === key);
