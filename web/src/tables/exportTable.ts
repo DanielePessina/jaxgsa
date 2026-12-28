@@ -140,6 +140,8 @@ export interface ResultsContext {
   source: string;
   problem: ProblemSpec;
   rowsUsed: number;
+  /** Rows for second-order indices, which no method uses. */
+  extraRows?: number;
   /** One line per row that was left out, with the reason. */
   leftOut: string[];
   /** The jaxgsa version the studio mirrors. */
@@ -225,6 +227,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
         ["Data", context.source],
         ["Rows used", context.rowsUsed],
         ["Rows left out", context.leftOut.length],
+        ...(context.extraRows ? [["Rows for second-order indices, not used", context.extraRows]] : []),
         ...(withData ? [] : [["Rows used as numbers", "Not included, because the table is large."]]),
         ...context.leftOut.map((t): OutCell[] => [null, t]),
         [],

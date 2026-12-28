@@ -299,6 +299,9 @@ for (const engine of ["JAX", "Rust"] as const) {
     await expect(page.getByText("Sobol uses 160 of 256 rows. The rest are for second-order indices.")).toBeVisible();
     await studio.method("Sobol");
     await expect(page.getByText("96 rows of this design are for second-order indices. Sobol does not use them here, and gives S1 and ST only.")).toBeVisible();
+    const { sheets } = await readXlsx(new Uint8Array((await studio.export("Excel")).bytes));
+    const about = sheets.find((sheet) => sheet.name === "About");
+    expect(about?.rows.filter((row) => String(row[0]).startsWith("Rows")).map((row) => row.slice(0, 2))).toEqual([["Rows used", 160], ["Rows left out", 0], ["Rows for second-order indices, not used", 96]]);
     // Sobol does not use the ranges, so nothing is said about them.
     await expect(page.getByText(/a guess from your table/)).toHaveCount(0);
     studio.expectClean();

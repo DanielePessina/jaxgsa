@@ -344,15 +344,14 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
 }
 
 /** Which rows the numbers come from. */
-function rowsText({ recipe, design, rows, complete, methods, rowsUsed, independentRows, rowsLeftOut }: Study): string {
+function rowsText({ recipe, design, complete, methods, rowsUsed, extraRows, independentRows, rowsLeftOut }: Study): string {
   const word = recipe ? "run" : "row";
   const left = rowsLeftOut > 0 ? ` ${plural(rowsLeftOut, word)} left out. The Excel file lists them.` : "";
 
   // Under the plot stands how many rows there are.
   if (!design || design.method === "random") return left.trim();
   const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
-  const extra = rows.reading?.method === "sobol" ? rows.reading.extraRows : 0;
-  const used = extra > 0 ? `${(rowsUsed - extra).toLocaleString("en")} of ${plural(rowsUsed, word)}. The rest are for second-order indices` : `all ${plural(rowsUsed, word)}`;
+  const used = extraRows > 0 ? `${rowsUsed.toLocaleString("en")} of ${plural(rowsUsed + extraRows, word)}. The rest are for second-order indices` : `all ${plural(rowsUsed, word)}`;
   const own = complete ? `${METHOD_FACTS[design.method].title} uses ${used}.` : "";
 
   return `${own}${others ? ` The other methods use the ${independentRows.toLocaleString("en")} independent ${word}s, because the rest repeat their values.` : ""}${left}`.trim();
@@ -598,7 +597,7 @@ function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void
                         <span className="truncate">{output.label} against {input}</span>
                         {transport && <ViewSwitch view={view} onChange={setView} />}
                       </h3>
-                      <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} view={transport ? view : "median"} /></Suspense>
+                      <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed + study.extraRows} view={transport ? view : "median"} /></Suspense>
                     </div>
                   )}
                 </>
