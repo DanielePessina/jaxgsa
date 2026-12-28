@@ -36,7 +36,8 @@ every method that fits and is on automatically (`web/src/studio/useStudy.ts`,
 `web/src/studio/useAnalyses.ts`, `web/src/studio/plan.ts`), sorting the rows
 once. The Methods box above the grid (`web/src/studio/MethodBox.tsx`) turns
 methods on and off. Methods that do not fit are grey there, with one short
-reason each. Turning a method off stops its work; finished results stay until
+reason each. Some methods start off (`START_OFF` in
+`methodFacts.ts`). Turning a method off stops its work; finished results stay until
 the table or its settings change. The line "Rows:" in the table header
 (`web/src/studio/RowSampling.tsx`) says how the rows were sampled. For a table
 that looks like a design made elsewhere, no method runs until the user says
@@ -105,7 +106,7 @@ reading and exports in `web/src/tables/`, and engine adapters in
   per method plus `About` (settings, engine, timing, intervals, warnings, fit)
   and a `Data` sheet when small enough. CSV results are tidy rows; image
   export uses `html-to-image`. Exports name the engine.
-- **Intervals**: every method except eFAST has 95% bootstrap intervals (rules
+- **Intervals**: every method except eFAST and HSIC has 95% bootstrap intervals (rules
   in `web/src/jaxgsa/bootstrap.ts` and the per-method bootstrap files); they
   start after the automatic results and never hold them up. The resamples
   setting is 100 to 10,000 (default 1,000).

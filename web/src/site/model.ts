@@ -55,7 +55,7 @@ export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 /** What a sampling design can be: the runs of one method, or independent draws for every method that takes any rows. */
 export type DesignKind = "random" | DesignMethod;
 
-export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport";
+export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport" | "rank" | "hsic" | "hdmr";
 
 export interface RandomConfig {
   nSamples: number;
@@ -122,6 +122,15 @@ export interface FitQuality {
   ridgeSensitivity: number;
 }
 
+/** How well the curves and surfaces of HDMR match one output slice, on the rows that they were fitted to. */
+export interface RowFit {
+  /** 1 minus the mean squared error over the variance of Y. */
+  explainedVariance: number;
+  /** The error, in the units of Y. */
+  rmse: number;
+  stdY: number;
+}
+
 export interface ResultColumn {
   key: string;
   label: string;
@@ -136,8 +145,8 @@ export interface ResultSlice {
   output: string;
   time: number;
   columns: ResultColumn[];
-  /** PCE fit quality for this slice (PCE and Shapley results only). */
-  fit?: FitQuality;
+  /** The fit for this slice (PCE, Shapley and HDMR results only). */
+  fit?: FitQuality | RowFit;
 }
 
 export interface FailedOutput {
