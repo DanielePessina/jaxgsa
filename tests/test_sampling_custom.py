@@ -3,6 +3,7 @@
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from scipy.stats import qmc
 
 import jaxgsa
 from jaxgsa import sampling
@@ -48,6 +49,12 @@ def test_sobol_uniforms_are_reproducible_and_validated() -> None:
     assert np.all((first >= 0) & (first <= 1))
     unscrambled = sobol_uniforms(8, 3, seed=4, scramble=False)
     assert np.all(unscrambled > 0)
+
+
+@pytest.mark.parametrize(("n", "dimension"), [(1, 3), (8, 3), (512, 6), (128, 512)])
+def test_scrambled_points_are_those_of_scipy(n: int, dimension: int) -> None:
+    want = qmc.Sobol(d=dimension, scramble=True, seed=11).random(n)
+    np.testing.assert_array_equal(sobol_uniforms(n, dimension, seed=11), want)
 
 
 def test_sampler_returning_wrong_shape_is_rejected() -> None:

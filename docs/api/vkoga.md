@@ -211,7 +211,7 @@ See the [runnable custom-dependence example](/examples/correlated-inputs#custom-
 | `gamma` | `None` | Gaussian RBF shape parameter. `None` cross-validates over a grid. |
 | `ridge` | `None` | RKHS regularisation. `None` cross-validates over a grid. |
 | `max_centers` | `None` | Cap on greedily selected kernel centres. `None` means 300, itself capped at `N`. Lower it to cut fit time; too low and the surrogate underfits, which `cv_rmse` reports. |
-| `greedy_update` | `"exact"` | How the greedy updates the power function after each centre. `"exact"` rebuilds it from the whole Newton basis. `"incremental"` subtracts the new basis column only, which makes the greedy loop faster (cross-validation 4.2 s instead of 6.6 s in float64 on a D=8, N=4096 case). Its rounding differs, so it often selects different centres, and the indices move by about their Monte-Carlo error. |
+| `greedy_update` | `"exact"` | How the greedy updates the power function after each centre. `"exact"` adds up the squares of the Newton basis and subtracts the sum from 1. `"incremental"` subtracts each new square from the last value. Both cost the same. The rounding differs, so `"incremental"` often selects different centres, and the indices move by about their Monte-Carlo error. They are not less accurate. |
 | `n_folds` | `10` | Folds for the hyperparameter cross-validation. At least 2. |
 | `n_outer` | `512` | Outer (conditioning) sample size per parameter. Rounded up to the next power of two for Sobol' balance. Raise this when `S_TU` looks noisy: it draws a fresh inner block per outer point, so its sampling error falls as `n_outer` grows. It does not help `S_TC`, which reuses one inner block across every outer point. |
 | `n_inner` | `128` | Inner (conditional) sample size per outer point, rounded up to a power of two. `S_TC` drops the i.i.d. inner-noise correction and leans on a large shared inner block, so do not lower `n_inner` to buy speed there: a small `n_inner` inflates a small `S_TC`, and raising `n_outer` will not fix it. |
@@ -229,9 +229,11 @@ values; the fitted values are reported on the result and in the verbose block.
 
 ## Confidence intervals
 
-`n_bootstrap=0` is the default and is the right setting for a routine run.
-Every replicate refits the kernel surrogate **and** re-runs the nested
-conditional integration, so `n_bootstrap=100` costs roughly a hundred analyses.
+`n_bootstrap=0` is the default and computes no intervals. Every replicate refits
+the kernel surrogate **and** re-runs the nested conditional integration. The
+search for `gamma` and `ridge` runs only once. A replicate therefore costs about a
+tenth to a third of an analysis that searches, and about as much as one with both
+given.
 
 What the interval measures is total uncertainty in the reported index given this
 training sample. The training rows are resampled with replacement, a new

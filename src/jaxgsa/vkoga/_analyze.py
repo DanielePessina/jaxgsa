@@ -75,7 +75,7 @@ from jaxgsa.vkoga._engine import (
     _gaussian_kernel,
     _predict_vkoga,
 )
-from jaxgsa.vkoga._indices import estimate_correlated_indices, queue_rows
+from jaxgsa.vkoga._indices import KernelSum, estimate_correlated_indices, queue_rows
 from jaxgsa.vkoga._result import VKOGAResult
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
@@ -183,11 +183,12 @@ def analyze(
         max_centers: Maximum kernel centres the greedy may select, at least 1.
             Defaults to 300, capped at ``N``.
         greedy_update: How the greedy updates the power function after each
-            centre. ``"exact"`` (default) recomputes it from the whole Newton
-            basis. ``"incremental"`` subtracts the new basis column only,
-            which makes the greedy loop faster. Its rounding differs, so it
-            often selects different centres, and the indices move by about
-            their Monte-Carlo error. They are not less accurate.
+            centre. ``"exact"`` (default) adds up the squares of the Newton
+            basis and subtracts the sum from 1. ``"incremental"`` subtracts
+            each new square from the last value. Both cost the same. The
+            rounding differs, so ``"incremental"`` often selects different
+            centres, and the indices move by about their Monte-Carlo error.
+            They are not less accurate.
         n_folds: Folds for hyperparameter cross-validation, at least 2.
         n_outer: Outer (conditioning) sample size per parameter, at least 2.
             Rounded up to the next power of two (Sobol' balance).
@@ -204,11 +205,11 @@ def analyze(
         n_variance: Sample size for the output variance and the component-
             function fit, at least 2. Rounded up to the next power of two.
         n_bootstrap: Number of bootstrap resamples for confidence intervals.
-            ``0`` (default) computes no intervals, and leaving it there is
-            the right call for a routine analysis: **each replicate refits
+            ``0`` (default) computes no intervals. **Each replicate refits
             the kernel surrogate and re-runs the nested conditional
-            integration**, so ``n_bootstrap=100`` costs about a hundred times
-            what the analysis costs without it.
+            integration.** The search for ``gamma`` and ``ridge`` runs only
+            once. A replicate therefore costs about a tenth to a third of an
+            analysis that searches, and about as much as one with both given.
 
             The interval measures **total uncertainty in the reported index
             given this training sample**: the training rows are resampled
@@ -280,14 +281,18 @@ def analyze(
             this. The Rust engine does not take ``batch_size`` or
             ``greedy_update="incremental"``. With an integer ``key`` below
             ``2**32``, the point estimates of both engines agree to within
-            rounding while the kernel matrix is well conditioned. For float64
-            data with the default ``gamma``, the largest difference measured
-            was 1e-10. For a small ``gamma``, rounding decides the last centres
-            in either engine. The indices then differ more: by 1e-4 at
-            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
-            rows. For float32 data they can differ much more, because the JAX
-            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
-            0.384 with Rust at ``gamma=0.2``.
+            rounding while the kernel matrix is well conditioned. Otherwise
+            rounding decides the last centres in either engine, and the
+            indices differ more. For float64 data with the default ``gamma``,
+            70 random problems gave a median difference of 2e-9 and a largest
+            one of 4e-4 where both engines chose the same ``gamma``. In one
+            problem two values of ``gamma`` scored almost the same, the
+            engines chose different ones, and an index differed by 3e-3. With
+            a given ``gamma``, the difference was 1e-4 at ``gamma=0.2`` and
+            9e-4 at ``gamma=0.05`` on Ishigami with 1,024 rows. For float32
+            data they can differ much more, because the JAX engine then fits
+            in float32: one ``S_TC`` was 0.242 with JAX and 0.384
+            with Rust at ``gamma=0.2``.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and
@@ -805,6 +810,10 @@ def _fit_and_estimate(
         n_outer=n_outer,
         n_inner=n_inner,
         predict_group_mean=group_mean,
+        # The gamma of the fit: float32 for a float32 fit in JAX.
+        kernel=KernelSum(
+            state.centers, state.coefficients, state.gamma if rust is None else gamma, y_mean
+        ),
         n_variance=n_variance,
         entropy=entropy,
         batch_size=batch_size,
