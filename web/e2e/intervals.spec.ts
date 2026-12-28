@@ -9,7 +9,8 @@ async function exported(studio: Studio): Promise<Record<string, string>[]> {
   await expect(async () => {
     const { bytes } = await studio.export("CSV");
     const [head, ...lines] = bytes.toString("utf8").replace("\uFEFF", "").trim().split("\r\n").map((l) => l.split(","));
-    rows = lines.map((l) => Object.fromEntries(head.map((h, i) => [h, l[i]])));
+    // The noise floor is one number without an interval.
+    rows = lines.map((l) => Object.fromEntries(head.map((h, i) => [h, l[i]]))).filter((r) => r.index !== "noise floor");
     expect(rows.every((r) => r.low !== "" && r.high !== "")).toBe(true);
   }).toPass({ timeout: 40_000 });
 

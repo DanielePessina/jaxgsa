@@ -15,11 +15,13 @@ The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as colu
 The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 
 - A bar compares the inputs within one column. Each column has its own scale.
+- The bar of optimal transport has two parts: solid for the shift of the mean (`advective`), hatched for the change of the spread or the shape (`diffusive`). Its interval is that of the whole bar. A dotted line marks the noise floor: the index of one extra input with random values. `TransportKey.tsx` holds these marks, and the line under the grid and the page of the method explain them.
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
 - The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
 - The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
 - With up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
-- The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
+- The plot draws at most 5,000 points and says so. The lines use every row (`scatter.ts`).
+- With optimal transport, a switch above the plot chooses what lies over the dots. "Median" is the median in 8 slices. "Shift and spread" is the mean and the middle 80% in each slice, against those of all rows. It has 8 to 25 slices, with at least 40 rows in each when there are more than 8.
 
 ## Where the code is
 
@@ -48,15 +50,15 @@ The table header, the grid and the plot share one chosen input. A click on a met
 There is no Run button. The studio runs every method that fits the table. `plan.ts` decides, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
 
 - The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
-- PCE, Shapley, Borgonovo and PAWN accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE, Shapley, Borgonovo, PAWN and optimal transport accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
-- Borgonovo and PAWN need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
+- Borgonovo, PAWN and optimal transport need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
 
 `useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Rust fits all outputs of a table at once.
 
 A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
 
-Time from opening a CSV file to all automatic results of the four methods that need no sampling design. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
+Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo and PAWN. These times are from before optimal transport was added. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
 
 | Engine | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -101,9 +103,27 @@ Every PCE resample chooses its ridge from its own rows, as in Python. The page a
 
 In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
 
+## Several outputs together in optimal transport
+
+The page of optimal transport has a second table (`JointTable.tsx`). It compares the output on screen at one time with all times of that output (`mode="trajectory"` in Python) and with all outputs (`mode="multivariate"`). A column is there only when the table has several times or several outputs. The first column is the result of the page itself.
+
+There is no closed form for these modes. Every class of every input needs an entropic solver, 25 per input. So nothing here starts by itself (`useJoint.ts`): one click computes the indices, and a second click the intervals. Both can be stopped. A solve that does not reach the tolerance is reported under the table.
+
+Every resample costs as much as the indices, so the intervals use 200 resamples and not the number in the settings. The page says so. On the spill model with 400 rows, the ends of the `ot` intervals from 200 resamples were within 0.006 of those from 1,000 (four seeds). The time is that of the chosen engine. Work that is expected to take more than 10 minutes is not offered, and the page says why.
+
+Time of 200 resamples for 4 inputs on an Apple M1 Pro. The number of outputs hardly changes it.
+
+| Engine | Rows | Expected | Measured |
+| --- | ---: | ---: | ---: |
+| Rust | 400 | 7 s | 6.7 s |
+| Rust | 1,000 | 45 s | 49 s |
+| JAX | 400 | 35 s | 35 s |
+
+With 4 inputs, the limit of 10 minutes is at about 3,250 rows with Rust and 1,450 rows with JAX. The exported files do not hold these numbers.
+
 ## Shared test problems
 
-`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the eight studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
+`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the nine studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
 
 `src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
 

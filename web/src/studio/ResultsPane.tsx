@@ -1,5 +1,7 @@
 /** The right side: the results of every method that fits, or the next step of a study. */
 
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, CircleAlert, Download, FolderOpen, LoaderCircle, SlidersHorizontal, TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -14,7 +16,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { EngineStartError } from "@/site/engineStart";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
+import type { PlotView } from "./DataPlot";
 import { EffectGrid } from "./EffectGrid";
+import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { DESIGN_METHODS, factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
@@ -24,6 +28,7 @@ import { CHART_ROWS, rankOrder } from "./ranking";
 import { Estimate } from "./Numbers";
 import { shortText } from "./numberText";
 import { durationText, listText, plural, timeText } from "./text";
+import { TransportKey, transportParts } from "./TransportKey";
 import { sliceOf, type MethodState } from "./useAnalyses";
 import type { Study } from "./useStudy";
 
@@ -248,9 +253,10 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const facts = METHOD_FACTS[state.method];
 
   if (!result || !slice) return <NoSlice state={state} output={output} />;
-  const usesRanges = !study.recipe && state.method !== "borgonovo";
+  const usesRanges = !study.recipe && state.method !== "borgonovo" && state.method !== "optimal_transport";
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
+  const joint = state.method === "optimal_transport" && study.joint.length > 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -261,8 +267,12 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           <AlertDescription className="text-foreground/80">{(result.warnings ?? []).slice(0, 3).map((w) => <p key={w}>{w}</p>)}</AlertDescription>
         </Alert>
       )}
-      <IntervalLine state={state} result={result} />
+      <div className="flex flex-wrap items-center justify-between gap-x-4">
+        <IntervalLine state={state} result={result} />
+        {joint && <a href={`#${JOINT_ID}`} className="rounded-sm text-sm text-link underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">Several outputs together</a>}
+      </div>
       <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
+      {transportParts(slice.columns) && <TransportKey colour="var(--chart-1)" />}
       {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
       <DrawNotes intervals={result.intervals} />
       {slice.fit && <p className={QUIET}>{fitText(slice)}</p>}
@@ -270,6 +280,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
       )}
       <ValueTable result={result} slice={slice} />
+      {joint && <JointTable study={study} slice={slice} />}
       <div className={`flex flex-col gap-2 ${QUIET}`}>
         {reference?.reference && slice.columns.some((c) => c.key === "ST") && (
           <p>
@@ -396,6 +407,7 @@ function GridKey({ study }: { study: Study }) {
     <p>
       {study.methods.length > 1 && "Each column has its own scale. "}
       {(has("borgonovo") || has("pawn")) && "delta and PAWN stay a little above 0 for an input without any effect. "}
+      {has("optimal_transport") && "So does ot: the dotted line, the noise floor, shows how far. The solid part of its bar is the shift of the mean, and the hatched part the change of the spread or the shape. The interval is that of the whole bar. "}
       {above && `Borgonovo: ${METHOD_FACTS.borgonovo.interval.replace(/^R/, "r")}`}
     </p>
   );
@@ -449,15 +461,36 @@ function EngineStart({ failure, onEngine, onRetry }: { failure: EngineStartError
   );
 }
 
+const VIEWS = { median: "Median", spread: "Shift and spread" } as const satisfies Record<PlotView, string>;
+
+/** What the plot shows over the dots. */
+function ViewSwitch({ view, onChange }: { view: PlotView; onChange: (view: PlotView) => void }) {
+  return (
+    <RadioGroup value={view} onValueChange={(next: PlotView) => onChange(next)} aria-label="Plot" className="ml-auto flex h-7 shrink-0 rounded-md bg-muted p-0.5">
+      {Object.entries(VIEWS).map(([key, title]) => (
+        <Radio.Root
+          key={key} value={key}
+          className="flex cursor-pointer items-center rounded-sm px-2 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-foreground data-checked:bg-background data-checked:text-foreground data-checked:shadow-sm"
+        >
+          {title}
+        </Radio.Root>
+      ))}
+    </RadioGroup>
+  );
+}
+
 function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineKey) => void }) {
   const { methods, output, problem, input, points, startError } = study;
   /** The method whose page is open. Null for the grid. */
   const [detail, setDetail] = useState<string | null>(null);
+  const [view, setView] = useState<PlotView>("median");
   const [failed, setFailed] = useState(false);
   const picture = useRef<HTMLDivElement>(null);
 
   if (!output || !problem) return null;
   const open = methods.find((m) => m.method === detail);
+  // The two parts of optimal transport are what this view of the plot shows.
+  const transport = methods.some((m) => m.method === "optimal_transport");
   const busy = methods.some((m) => m.status === "computing");
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
   const hasResults = methods.some((m) => m.result !== null);
@@ -515,14 +548,16 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
               ) : (
                 <>
                   {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+                  {transport && <TransportKey colour="var(--foreground)"><span>Optimal transport:</span></TransportKey>}
                   {methods.length > 0 && !study.recipe && <p className={QUIET}>{listText(DESIGN_METHODS.map((m) => METHOD_FACTS[m].title))} need runs from their own sampling design.</p>}
                   {input !== null && points && (
                     <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                       <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
                         <span aria-hidden className="size-2.5 shrink-0 rounded-xs" style={{ background: study.colourOf(input) }} />
                         <span className="truncate">{output.label} against {input}</span>
+                        {transport && <ViewSwitch view={view} onChange={setView} />}
                       </h3>
-                      <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} /></Suspense>
+                      <Suspense fallback={<div className="min-h-64 flex-1"><Waiting>Drawing the plot</Waiting></div>}><DataPlot {...points} input={input} output={output.label} colour={study.colourOf(input)} unit={study.recipe ? "run" : "row"} total={study.rowsUsed} view={transport ? view : "median"} /></Suspense>
                     </div>
                   )}
                 </>

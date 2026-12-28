@@ -14,6 +14,7 @@ import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import { initJax, jaxKernels } from "./jaxKernels";
+import { analyzeCloud } from "./engine";
 import type { Kernels } from "./kernels";
 import { rustKernels } from "./rustKernels";
 
@@ -126,6 +127,8 @@ interface Fixture {
   inputs: Record<string, Input>;
   cases: Record<string, Case[]>;
   intervals: IntervalCase[];
+  /** The smallest and the largest noise floor of optimal transport over many random orders. */
+  transportFloor: { input: string; y: string; low: number; high: number };
 }
 
 interface Prepared {
@@ -252,6 +255,13 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
     return fits.map((fit) => ({ S1: fit.S1, ST: fit.ST }));
   }
 
+  if (method === "optimal_transport_multivariate" || method === "optimal_transport_trajectory") {
+    const { ot, advective, diffusive, S1, unsolved } = kernels.jointTransport(data.problem, data.x!, ys);
+    expect(unsolved).toBe(0);
+
+    return [{ ot, advective, diffusive, S1 }];
+  }
+
   const out: Record<string, Float64Array>[] = [];
 
   for (const y of ys) {
@@ -270,6 +280,8 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
     } else if (method === "borgonovo") {
       const { delta, S1 } = kernels.borgonovo(data.problem, data.x!, y);
       out.push({ delta, S1 });
+    } else if (method === "optimal_transport") {
+      out.push({ ...kernels.optimalTransport(data.problem, data.x!, y) });
     } else {
       const { pawn } = kernels.pawn(data.problem, data.x!, y);
       out.push({ pawn });
@@ -332,6 +344,10 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
 
   if (spec.method === "pawn") return { ...kernels.intervals.pawn(data.problem, data.x!, ys[0], options).conf };
 
+  if (spec.method === "optimal_transport") return { ...kernels.intervals.optimalTransport(data.problem, data.x!, ys[0], options).conf };
+
+  if (spec.method === "optimal_transport_multivariate") return { ...kernels.intervals.jointTransport(data.problem, data.x!, ys, options).conf };
+
   if (spec.method === "pce" || spec.method === "shapley") return { ...kernels.intervals.surrogate(data.problem, data.x!, ys, spec.order ?? 3, options)[0].conf };
 
   throw new Error(`unknown interval method ${spec.method}`);
@@ -376,6 +392,19 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
       });
     });
   }
+
+  it("the noise floor of optimal transport is in the range of the Python ones", () => {
+    const { input, y, low, high } = fixture.transportFloor;
+    const { problem, x } = prepared(input);
+    const [values] = valuesOf(fixture.inputs[input], [y]);
+    const { slices: [slice] } = analyzeCloud(kernels, "optimal_transport", problem, x!, { columns: [{ output: "y", time: 0, values }], rowCount: values.length, label: "" }, 1);
+    const [index, , , , floor] = slice.columns;
+
+    expect(slice.columns.map((c) => c.key)).toEqual(["ot", "advective", "diffusive", "S1", "ot_dummy"]);
+    expect(index.values).toHaveLength(problem.names.length);
+    expect(floor.values[0]).toBeGreaterThan(low);
+    expect(floor.values[0]).toBeLessThan(high);
+  });
 
   describe("intervals", () => {
     it.each(fixture.intervals)("$id", (spec) => {

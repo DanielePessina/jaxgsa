@@ -111,11 +111,27 @@ function Morris() {
   );
 }
 
+/** The rows of a slice move away from all rows, and lie closer together. */
+function Transport() {
+  const [all, slice] = [density(ALL), density(SLICE)];
+  const [from, to] = [0.45 * WIDTH, 0.62 * WIDTH];
+
+  return (
+    <>
+      <path d={path(all)} className={REST} />
+      <path d={path(slice)} className={INPUT} />
+      <path d={`M${from} ${FLOOR}V8M${to} ${FLOOR}V8`} className="stroke-foreground/50" strokeDasharray="2 3" />
+      <path d={`M${from} 14H${to - 1}m-6 -4l6 4l-6 4`} className="fill-none stroke-foreground stroke-2" />
+    </>
+  );
+}
+
 const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
   morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
+  optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },
   pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The black line is the largest gap." },
 };
 

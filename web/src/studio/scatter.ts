@@ -49,11 +49,19 @@ function firstPlace(sorted: Float64Array, v: number): number {
   return low;
 }
 
+/** The rows in one part of the range of an input. */
+interface Slice {
+  /** The middle of the input. */
+  x: number;
+  /** The outputs, in order. */
+  outputs: Float64Array;
+}
+
 /**
- * The middle of the output in slices with equal numbers of rows. An input with
- * few levels gets one point per level, because a slice must not split a level.
+ * The rows in slices with equal numbers of rows. An input with few levels gets
+ * one slice per level, because a slice must not split a level.
  */
-export function sliceMedians(x: Float64Array, y: Float64Array) {
+function slicesOf(x: Float64Array, y: Float64Array, most: number) {
   const inOrder = Float64Array.from(x).sort();
   const outputs = new Float64Array(y.length);
   const seen = new Uint32Array(x.length);
@@ -65,17 +73,48 @@ export function sliceMedians(x: Float64Array, y: Float64Array) {
   }
 
   const starts = Array.from(seen.keys()).filter((i) => seen[i] > 0);
-  const levels = starts.length <= SLICES;
-  const slices = Math.min(SLICES, x.length);
-  const cuts = levels ? starts : Array.from({ length: slices }, (_, s) => Math.floor((s * x.length) / slices));
+  const levels = starts.length <= most;
+  const count = Math.min(most, x.length);
+  const cuts = levels ? starts : Array.from({ length: count }, (_, s) => Math.floor((s * x.length) / count));
 
-  const points = cuts.map((from, s) => {
+  const slices = cuts.map((from, s) => {
     const to = cuts[s + 1] ?? x.length;
 
-    return { x: middleOf(inOrder.subarray(from, to)), y: middleOf(outputs.slice(from, to).sort()) } satisfies Point;
+    return { x: middleOf(inOrder.subarray(from, to)), outputs: outputs.slice(from, to).sort() } satisfies Slice;
   });
 
-  return { points, levels };
+  return { slices, levels };
+}
+
+/** The middle of the output in each slice. */
+export function sliceMedians(x: Float64Array, y: Float64Array) {
+  const { slices, levels } = slicesOf(x, y, SLICES);
+
+  return { points: slices.map((s) => ({ x: s.x, y: middleOf(s.outputs) }) satisfies Point), levels };
+}
+
+export interface Spread {
+  mean: number;
+  /** The ends of the middle 80% of the output. */
+  band: [number, number];
+}
+
+function spreadOf(sorted: Float64Array): Spread {
+  const at = (share: number) => {
+    const place = share * (sorted.length - 1);
+    const below = Math.floor(place);
+
+    return sorted[below] + (place - below) * (sorted[Math.ceil(place)] - sorted[below]);
+  };
+
+  return { mean: sorted.reduce((a, v) => a + v / sorted.length, 0), band: [at(0.1), at(0.9)] };
+}
+
+/** The mean and the middle 80% of the output, in each slice and for all rows. More rows give more slices, up to the 25 of optimal transport. */
+export function sliceSpreads(x: Float64Array, y: Float64Array) {
+  const { slices, levels } = slicesOf(x, y, Math.min(25, Math.max(SLICES, Math.floor(x.length / 40))));
+
+  return { slices: slices.map((s) => ({ x: s.x, ...spreadOf(s.outputs) })), all: spreadOf(Float64Array.from(y).sort()), levels };
 }
 
 /** Round numbers for an axis, about `count` of them, from just below `low` to just above `high`. */

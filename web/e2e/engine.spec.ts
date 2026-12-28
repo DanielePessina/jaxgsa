@@ -114,10 +114,10 @@ test("engine: a blocked Rust file shows one message and offers JAX, keeping resu
 test("engine: Try again loads Rust after a temporary network fault", async ({ studio, page }) => {
   await studio.done();
   const before = await studio.results();
-  await page.route(RUST_FILE, (route) => (/[?&]import/.test(route.request().url()) ? route.continue() : route.abort()));
+  const unblock = await studio.block(RUST_FILE, /[?&]import/);
   await page.getByRole("radio", { name: "Rust" }).click();
   await expect(page.getByText("The Rust engine could not start in this browser.")).toBeVisible();
-  await page.unroute(RUST_FILE);
+  await unblock();
   const alert = page.getByRole("alert").filter({ hasText: "The Rust engine could not start in this browser." });
   await alert.getByRole("button", { name: "Try again" }).click();
   await studio.done();
@@ -129,7 +129,7 @@ test("engine: Try again loads Rust after a temporary network fault", async ({ st
 test("engine: a blocked Rust script shows one message and Try again recovers", async ({ studio, page }) => {
   await studio.done();
   const script = /rustKernels/;
-  await page.route(script, (route) => route.abort());
+  const unblock = await studio.block(script);
   await page.getByRole("radio", { name: "Rust" }).click();
 
   const message = page.getByText("The Rust engine could not start in this browser.");
@@ -140,16 +140,16 @@ test("engine: a blocked Rust script shows one message and Try again recovers", a
   await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
   await expect(page.getByText(/Failed to fetch dynamically imported module/)).toHaveCount(1);
 
-  await page.unroute(script);
+  await unblock();
   await alert.getByRole("button", { name: "Try again" }).click();
   await studio.done();
   await studio.method("Borgonovo");
   await expect(page.getByText(/Rust computed this in/)).toBeVisible();
 });
 
-test("engine: a blocked JAX script shows one message and Try again recovers", async ({ page }) => {
+test("engine: a blocked JAX script shows one message and Try again recovers", async ({ studio, page }) => {
   const script = /jaxKernels/;
-  await page.route(script, (route) => route.abort());
+  const unblock = await studio.block(script);
   await page.goto("/");
   await page.getByRole("button", { name: "Load an example" }).click();
   await page.getByRole("menuitem", { name: /^Reactor/ }).click();
@@ -161,7 +161,7 @@ test("engine: a blocked JAX script shows one message and Try again recovers", as
   await expect(alert).toContainText(/Failed to fetch dynamically imported module/);
   await expect(alert.getByRole("button", { name: "Use JAX" })).toHaveCount(0);
 
-  await page.unroute(script);
+  await unblock();
   await alert.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Results are ready" })).toBeAttached({ timeout: 30_000 });
   await page.getByRole("button", { name: "Details of PAWN", exact: true }).click();

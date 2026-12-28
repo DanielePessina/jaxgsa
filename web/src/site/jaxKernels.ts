@@ -15,6 +15,9 @@ import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { bootstrapKucherenko } from "@/jaxgsa/kucherenko/bootstrap";
 import { analyzeMorris } from "@/jaxgsa/morris/analyze";
 import { bootstrapMorris } from "@/jaxgsa/morris/bootstrap";
+import { analyzeOptimalTransport } from "@/jaxgsa/optimalTransport/analyze";
+import { bootstrapOptimalTransport } from "@/jaxgsa/optimalTransport/bootstrap";
+import { analyzeJointTransport, bootstrapJointTransport } from "@/jaxgsa/optimalTransport/joint";
 import { analyzePawn } from "@/jaxgsa/pawn/analyze";
 import { bootstrapPawn } from "@/jaxgsa/pawn/bootstrap";
 import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
@@ -84,6 +87,8 @@ export const jaxKernels: Kernels = {
     }),
   borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
+  optimalTransport: analyzeOptimalTransport,
+  jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
     morris: (design, y, options) => bootstrapMorris(design, y, options),
@@ -91,6 +96,8 @@ export const jaxKernels: Kernels = {
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
     borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
+    optimalTransport: bootstrapOptimalTransport,
+    jointTransport: bootstrapJointTransport,
   },
 };
 

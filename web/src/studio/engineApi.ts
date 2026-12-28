@@ -4,7 +4,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import type { GeneratedDesign, TimedIntervals, TimedResult, YData } from "@/site/model";
+import type { GeneratedDesign, JointIntervals, JointResult, TimedIntervals, TimedResult, YData } from "@/site/model";
 import type { DesignRecipe } from "@/tables/exportTable";
 import type { MethodKey } from "./methodFacts";
 
@@ -17,6 +17,15 @@ export interface AnalysisJob {
   y: YData;
   methods: MethodKey[];
   order: number;
+}
+
+/** Optimal transport of several outputs together. */
+export interface JointJob {
+  problem: ProblemSpec;
+  /** Row-major inputs, (N, D). */
+  x: Float64Array;
+  /** The outputs, N values each. */
+  ys: Float64Array[];
 }
 
 export interface Progress {
@@ -42,6 +51,9 @@ export interface Engine {
   ) => Promise<boolean>;
   /** The intervals of one method. PCE and Shapley share theirs. Null when it was cancelled. */
   intervals: (job: AnalysisJob, resamples: number, onDraws: (share: number) => void) => Promise<TimedIntervals | null>;
+  /** Null when it was cancelled. */
+  joint: (job: JointJob) => Promise<JointResult | null>;
+  jointIntervals: (job: JointJob, resamples: number, onDraws: (share: number) => void) => Promise<JointIntervals | null>;
   /** Stop the current work at once. Does nothing when idle. New work also stops the old. */
   cancel: () => void;
 }

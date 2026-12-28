@@ -1,17 +1,17 @@
 /** The computing side of the studio. It runs inside `analysis.worker.ts`. */
 
 import { messageOf } from "@/lib/messageOf";
-import { analyzeCloud, analyzeGenerated, generateDesign } from "@/site/engine";
+import { analyzeCloud, analyzeGenerated, analyzeJoint, generateDesign } from "@/site/engine";
 import { EngineStartError } from "@/site/engineStart";
 import type { IntervalKernels, Kernels } from "@/site/kernels";
-import type { AnalysisResult, FailedOutput, GeneratedDesign, TimedIntervals, TimedResult, YColumn } from "@/site/model";
+import type { AnalysisResult, FailedOutput, GeneratedDesign, JointIntervals, JointResult, TimedIntervals, TimedResult, YColumn } from "@/site/model";
 import { throwIfAllFailed, together } from "@/site/perOutput";
 import type { Intervals } from "@/jaxgsa/bootstrap";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { DesignRecipe } from "@/tables/exportTable";
 import { METHOD_FACTS } from "./methodFacts";
-import type { AnalysisJob, Progress } from "./engineApi";
+import type { AnalysisJob, JointJob, Progress } from "./engineApi";
 import type { EngineKey } from "./engines";
 
 /** Each engine loads only when it is used. The import and its start are one failure. */
@@ -49,7 +49,7 @@ export async function computeJob(
     const timed = (r: AnalysisResult) => ({ ...r, engine, milliseconds: performance.now() - began });
 
     try {
-      if (method === "pce" || method === "shapley" || method === "borgonovo" || method === "pawn") {
+      if (method === "pce" || method === "shapley" || method === "borgonovo" || method === "pawn" || method === "optimal_transport") {
         const result = timed(analyzeCloud(kernels, method, job.problem, job.x, job.y, job.order, onSlice));
 
         if (oneFit && method === "shapley") onResult(pceFromShapley(result));
@@ -99,6 +99,8 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
 
     if (method === "pawn") return kernels.pawn(problem, x, values, options(k));
 
+    if (method === "optimal_transport") return kernels.optimalTransport(problem, x, values, options(k));
+
     if (design?.method !== method) throw new Error("this method needs its own sampling design");
 
     if (method === "sobol") {
@@ -128,6 +130,21 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
     weakDraws: found.reduce((sum, [, f]) => sum + (f.weakDraws ?? 0), 0),
     slices: found.map(([{ output, time }, { conf }]) => ({ output, time, conf })),
   };
+}
+
+export async function computeJoint(engine: EngineKey, { problem, x, ys }: JointJob): Promise<JointResult> {
+  const kernels = await load(engine);
+  const began = performance.now();
+
+  return { ...analyzeJoint(kernels, problem, x, ys), milliseconds: performance.now() - began };
+}
+
+export async function computeJointIntervals(engine: EngineKey, { problem, x, ys }: JointJob, resamples: number, onShare: (share: number) => void): Promise<JointIntervals> {
+  const { intervals } = await load(engine);
+  const began = performance.now();
+  const found = intervals.jointTransport(problem, x, ys, { resamples, seed: SEED, level: LEVEL, onDraws: (done) => onShare(done / resamples) });
+
+  return { ...found, resamples, milliseconds: performance.now() - began };
 }
 
 /** The PCE result inside a Shapley result: S1 and ST of the same fitted polynomial. */

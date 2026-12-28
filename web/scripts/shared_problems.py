@@ -38,6 +38,7 @@ from jaxgsa import (  # noqa: E402
     efast,
     kucherenko,
     morris,
+    optimal_transport,
     pawn,
     pce,
     shapley,
@@ -46,7 +47,17 @@ from jaxgsa import (  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "src" / "site" / "shared-problems.golden.json"
 
-METHODS = ("sobol", "efast", "morris", "kucherenko", "borgonovo", "pawn", "pce", "shapley")
+METHODS = (
+    "sobol",
+    "efast",
+    "morris",
+    "kucherenko",
+    "borgonovo",
+    "pawn",
+    "optimal_transport",
+    "pce",
+    "shapley",
+)
 KEYS = {
     "sobol": ("S1", "ST"),
     "efast": ("S1", "ST"),
@@ -54,9 +65,20 @@ KEYS = {
     "kucherenko": ("S1", "ST"),
     "borgonovo": ("delta", "S1"),
     "pawn": ("pawn",),
+    "optimal_transport": ("ot", "advective", "diffusive", "S1"),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
 }
+
+# The modes of optimal transport that take several outputs as one point per row. Each case has one
+# answer for all of its outputs.
+JOINT = {
+    "optimal_transport_multivariate": "multivariate",
+    "optimal_transport_trajectory": "trajectory",
+}
+KEYS |= dict.fromkeys(JOINT, KEYS["optimal_transport"])
+JOINT_RTOL = 1e-7
+JOINT_REASON = "the solvers take other steps and stop at an error of 1e-9"
 
 CONSTANTS = (("0", 0.0), ("0.1", 0.1), ("3.3", 3.3), ("1e300", 1e300))
 SCALES = (
@@ -221,6 +243,8 @@ def _call_design_or_given(
         return borgonovo.analyze(problem, x, y, verbose=False, engine="jax")
     if method == "pawn":
         return pawn.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "optimal_transport":
+        return optimal_transport.analyze(problem, x, y, verbose=False, engine="jax")
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
     if method == "pce":
         return pce.analyze(problem, x, y, order=order or 3, verbose=False, engine="jax")
@@ -252,6 +276,24 @@ def _answers(
         else:
             outcomes.append(_encode_result(method, result))
     return outcomes
+
+
+def _joint_transport(
+    method: str, runtime: dict[str, Any], labels: list[str], **options: Any
+) -> Any:
+    """Run optimal transport on all the named outputs together."""
+    y = np.column_stack([runtime["ys"][label] for label in labels])
+    mode = JOINT[method]
+    return optimal_transport.analyze(
+        runtime["problem"],
+        jnp.asarray(runtime["x"]),
+        # The outputs are the times of one output for "trajectory".
+        jnp.asarray(y if mode == "multivariate" else y[:, :, None]),
+        mode=mode,
+        verbose=False,
+        engine="jax",
+        **options,
+    )
 
 
 def _register_input(
@@ -398,7 +440,9 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
     ys = [jnp.asarray(runtime["ys"][label]) for label in spec["ys"]]
     n_bootstrap = int(spec["resamples"])
     key = int(spec["seed"])
-    if method == "sobol":
+    if method in JOINT:
+        result = _joint_transport(method, runtime, spec["ys"], n_bootstrap=n_bootstrap, key=key)
+    elif method == "sobol":
         result = sobol.analyze(
             runtime["design"],
             ys[0],
@@ -440,6 +484,16 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
             verbose=False,
             engine="jax",
         )
+    elif method == "optimal_transport":
+        result = optimal_transport.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
     elif method == "pce":
         result = pce.analyze(
             runtime["problem"],
@@ -467,6 +521,8 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
     values: dict[str, Any] = {}
     for name in spec["keys"]:
         conf = np.asarray(getattr(result, f"{name}_conf"), dtype=float)
+        if method in JOINT:
+            conf = conf.reshape(2, -1)
         if conf.ndim != 2 or conf.shape[0] != 2:
             raise AssertionError(f"unexpected interval shape {conf.shape} for {method} {name}")
         values[name] = {"low": _plain_values(conf[0]), "high": _plain_values(conf[1])}
@@ -820,6 +876,7 @@ def build() -> dict[str, Any]:
         "kucherenko": ("kucherenko_ordinary", "kucherenko_gaussian", "kucherenko_small"),
         "borgonovo": ("given_ordinary", "given_gaussian", "given_small"),
         "pawn": ("given_ordinary", "given_gaussian", "given_small"),
+        "optimal_transport": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
     }
@@ -851,13 +908,57 @@ def build() -> dict[str, Any]:
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "pce", "shapley"):
+    for method in ("borgonovo", "pawn", "optimal_transport", "pce", "shapley"):
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])
     for method in ("pce", "shapley"):
         for order in (3, 5):
             add_case(method, f"range-order-{order}", "given_range", ["base"], order=order)
+
+    for method, case_id, input_id, labels in (
+        ("optimal_transport_multivariate", "ordinary", "given_ordinary", ["base", "second"]),
+        ("optimal_transport_multivariate", "one-output", "given_ordinary", ["base"]),
+        (
+            "optimal_transport_multivariate",
+            "constant",
+            "given_ordinary",
+            ["const_0.1", "const_3.3"],
+        ),
+        (
+            "optimal_transport_multivariate",
+            "constant-beside-varying",
+            "given_ordinary",
+            ["base", "const_0.1", "second"],
+        ),
+        ("optimal_transport_multivariate", "few-rows", "given_ordinary", ["few_1", "few_3"]),
+        (
+            "optimal_transport_multivariate",
+            "one-huge-row",
+            "given_ordinary",
+            ["huge_row", "second"],
+        ),
+        (
+            "optimal_transport_multivariate",
+            "scales",
+            "given_ordinary",
+            ["scale_1e-150", "scale_1e200", "second"],
+        ),
+        ("optimal_transport_multivariate", "repeated-rows", "given_repeated", ["base", "second"]),
+        (
+            "optimal_transport_trajectory",
+            "ordinary",
+            "given_ordinary",
+            ["base", "second", "noisy"],
+        ),
+        ("optimal_transport_trajectory", "class-edges", "given_edges", ["base"]),
+        ("optimal_transport_trajectory", "non-uniform", "given_gaussian", ["base"]),
+    ):
+        outcome = _encode_result(method, _joint_transport(method, runtime[input_id], labels))
+        outcome |= {"rtol": JOINT_RTOL, "atol": JOINT_RTOL, "reason": JOINT_REASON}
+        cases.setdefault(method, []).append(
+            {"id": case_id, "input": input_id, "ys": labels, "expected": [outcome]}
+        )
 
     interval_specs: list[dict[str, Any]] = [
         {
@@ -982,6 +1083,39 @@ def build() -> dict[str, Any]:
             "reason": "one class has a single row with a far output; 1000 draws and a 12% share",
         },
         {
+            "id": "optimal-transport-interval",
+            "method": "optimal_transport",
+            "input": "given_ordinary",
+            "ys": ["base"],
+            "keys": ["ot", "advective", "diffusive", "S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "row bootstrap with 1000 draws",
+        },
+        {
+            "id": "optimal-transport-rare-interval",
+            "method": "optimal_transport",
+            "input": "given_ordinary",
+            "ys": ["few_3"],
+            "keys": ["ot", "advective", "diffusive", "S1"],
+            "resamples": 2000,
+            "seed": 0,
+            "share": 0.2,
+            "reason": "some resamples draw one output value only and count as the estimate",
+        },
+        {
+            "id": "optimal-transport-joint-interval",
+            "method": "optimal_transport_multivariate",
+            "input": "given_ordinary",
+            "ys": ["base", "second"],
+            "keys": ["ot", "advective", "diffusive", "S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "row bootstrap with 1000 draws",
+        },
+        {
             "id": "pce-interval",
             "method": "pce",
             "input": "given_ordinary",
@@ -1013,12 +1147,34 @@ def build() -> dict[str, Any]:
         entry["expected"] = _interval_answer(spec, runtime[spec["input"]])
         intervals.append(entry)
 
+    # The noise floor of one input is a random draw, so the file holds its range over many keys.
+    given = runtime["given_ordinary"]
+    floors = [
+        optimal_transport.analyze(
+            given["problem"],
+            jnp.asarray(given["x"]),
+            jnp.asarray(given["ys"]["base"]),
+            dummy=True,
+            key=key,
+            verbose=False,
+            engine="jax",
+        ).ot_dummy
+        for key in range(200)
+    ]
+    floor = {
+        "input": "given_ordinary",
+        "y": "base",
+        "low": float(np.min(floors)),
+        "high": float(np.max(floors)),
+    }
+
     return {
         "format": 1,
         "problems": problem_specs,
         "inputs": inputs_json,
         "cases": cases,
         "intervals": intervals,
+        "transportFloor": floor,
     }
 
 

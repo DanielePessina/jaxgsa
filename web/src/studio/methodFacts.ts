@@ -6,7 +6,7 @@ export type MethodKey = DesignMethod | GivenDataMethod;
 
 export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as const satisfies readonly DesignMethod[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
 
 interface MethodFacts {
   title: string;
@@ -113,6 +113,17 @@ export const METHOD_FACTS = {
     reading: "PAWN is between 0 and 1. 0 means that fixing the input changes nothing.",
     interval: "The interval covers the noise only. It does not correct PAWN, which is too high when there are few rows.",
     docs: `${DOCS}pawn`,
+  },
+  optimal_transport: {
+    title: "Optimal transport",
+    ownRuns: false,
+    main: "ot",
+    symbol: "ot",
+    measures: "How far the output distribution moves when an input is fixed (ot), split into a shift of the mean (advective) and a change of the spread or the shape (diffusive).",
+    needs: "Any set of rows. Does not use your ranges.",
+    reading: "ot is between 0 and 1. 0 means that fixing the input changes nothing, and 1 that the input alone sets the output. ot is the sum of advective and diffusive. S1 is the share of output variation from the input alone, and advective is half of it. The noise floor is the ot of an input without any effect at this number of rows.",
+    interval: "The interval covers the noise only. It does not correct ot, which is too high when there are few rows.",
+    docs: `${DOCS}optimal-transport`,
   },
 } satisfies Record<MethodKey, MethodFacts>;
 

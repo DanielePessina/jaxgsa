@@ -235,6 +235,20 @@ export class Studio {
       .map(([method, output, time, input, index, value]) => ({ method, output, time, input, index, value: Number(value) }));
   }
 
+  /**
+   * Make the matching requests fail. The returned function lets them pass again, after all work has stopped.
+   * The route stays: Playwright can lose a request that is sent while `unroute` runs, and its worker then waits for ever.
+   */
+  async block(url: RegExp, spare?: RegExp): Promise<() => Promise<void>> {
+    let blocked = true;
+    await this.page.route(url, (route) => (blocked && !spare?.test(route.request().url()) ? route.abort() : route.continue()));
+
+    return async () => {
+      await expect(this.page.getByText(/^Computing/)).toHaveCount(0);
+      blocked = false;
+    };
+  }
+
   /** Fail on any error, or on any request that leaves the site. */
   expectClean(): void {
     expect(this.problems, "console errors, page errors and failed requests").toEqual([]);

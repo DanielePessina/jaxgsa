@@ -93,7 +93,7 @@ const STOP_AFTER_MS = 2000;
 const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
-const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
+export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
 
 /** The result of a method for one output. */
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
@@ -108,7 +108,7 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
 
-  return 0.02 + (method === "borgonovo" ? 1.3e-6 : 2e-7) * rows * inputs;
+  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" ? 5e-7 : 2e-7) * rows * inputs;
 }
 
 /** Rough time of the intervals of one method on one output, in seconds. */
@@ -122,7 +122,7 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
     return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
 
-  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" ? drawCost[method] : drawCost.design);
+  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" ? drawCost[method] : drawCost.design);
 }
 
 /** Terms of the polynomial that is really fitted: at most one per two rows, as in the fit itself. */
@@ -197,7 +197,7 @@ function startFailure(queries: readonly { error: Error | null; isFetching: boole
 }
 
 /** The reason kept on a method or its intervals. The engine message stands once, above the results. */
-const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
+export const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
 
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
