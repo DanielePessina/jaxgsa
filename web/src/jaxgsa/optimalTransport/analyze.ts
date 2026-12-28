@@ -13,6 +13,7 @@
  */
 
 import { extent, powerOfTwoScale, varianceState } from "@/jaxgsa/moments";
+import { rowSorter } from "@/jaxgsa/order";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 
 const MAX_CLASSES = 25;
@@ -73,34 +74,7 @@ export function classesOf(problem: ProblemSpec, x: Float64Array, n: number) {
   const starts = Array.from({ length: classes + 1 }, (_, c) => Math.floor((c * n) / classes));
   const sizes = starts.slice(1).map((to, c) => to - starts[c]);
 
-  // The place of every row in the order of each input. Equal values share a place.
-  const places = Array.from({ length: D }, (_, d) => {
-    const order = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => x[a * D + d] - x[b * D + d]);
-    const place = new Int32Array(n);
-
-    for (let i = 1; i < n; i++) place[order[i]] = place[order[i - 1]] + (x[order[i] * D + d] === x[order[i - 1] * D + d] ? 0 : 1);
-
-    return place;
-  });
-
-  const next = new Int32Array(n + 1);
-  const drawn = new Int32Array(n);
-
-  const order = (rows: Int32Array, d: number) => {
-    // A counting sort by place. It keeps the drawn order of equal values.
-    const place = places[d];
-    next.fill(0);
-
-    for (const row of rows) next[place[row] + 1]++;
-
-    for (let p = 0; p < n; p++) next[p + 1] += next[p];
-
-    for (const row of rows) drawn[next[place[row]]++] = row;
-
-    return drawn;
-  };
-
-  return { classes, starts, sizes, order };
+  return { classes, starts, sizes, order: rowSorter(x, D, n) };
 }
 
 /** Sorts the table once, and returns the function that gives the indices of any `n` of its rows. */

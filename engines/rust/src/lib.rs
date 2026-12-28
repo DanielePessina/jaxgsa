@@ -4,7 +4,7 @@
 //! Each C export is `unsafe` because it reads raw caller pointers; the Python loader passes NumPy
 //! buffers valid for the stated lengths, and all other callers must do the same.
 #![allow(clippy::missing_safety_doc)]
-// The WebAssembly module for the studio exports only what the studio calls: four of the kernels here
+// The WebAssembly module for the studio exports only what the studio calls: some of the kernels here
 // and those in web.rs. The rest of the engine then has no caller.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_macros))]
 
@@ -520,7 +520,6 @@ pub unsafe extern "C" fn gsa_pawn(
 }
 
 /// The rank estimates of the first-order indices on samples of rows.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_rank(
@@ -693,7 +692,6 @@ pub unsafe extern "C" fn gsa_kucherenko(
 }
 
 /// The HSIC of each output with each input, the permutation counts and the total-index values.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hsic(
@@ -1002,7 +1000,6 @@ pce_fit_export!(gsa_pce_fit, f64);
 pce_fit_export!(gsa32_pce_fit, f32);
 
 /// Fits an HDMR expansion of order 1 or 2 on row resamples.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr(
@@ -1038,7 +1035,6 @@ pub unsafe extern "C" fn gsa_hdmr(
 }
 
 /// The B-spline bases of every row.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_basis(
@@ -1062,7 +1058,6 @@ pub unsafe extern "C" fn gsa_hdmr_basis(
 }
 
 /// Fits an HDMR expansion on the full sample.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_fit(

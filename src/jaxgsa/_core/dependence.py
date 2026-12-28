@@ -20,6 +20,7 @@ the end with :meth:`Draws.to_physical` (Kucherenko designs) or
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
 from operator import index as _as_index
 from typing import Protocol
 
@@ -52,6 +53,9 @@ from jaxgsa.problem import (
 
 # Keeps the probit and the marginal inverse CDFs finite at exact 0 and 1.
 _UNIT_CLIP = 1e-12
+
+# Bits of a Sobol' point, as in SciPy.
+_SOBOL_BITS = 30
 
 
 def probit(u: np.ndarray) -> np.ndarray:
@@ -126,6 +130,49 @@ class InputSampler(Protocol):
         ...
 
 
+@lru_cache(maxsize=16)
+def _sobol_directions(dimension: int, count: int) -> np.ndarray:
+    """Return the first ``count`` direction numbers of the plain Sobol' sequence.
+
+    Point ``2**j`` of the sequence, in Gray-code order, is direction ``j`` xor
+    direction ``j - 1``.
+
+    Args:
+        dimension: Coordinates per point.
+        count: Directions per coordinate, at least 1.
+
+    Returns:
+        Unsigned integers of ``_SOBOL_BITS`` bits, shape ``(count, dimension)``.
+    """
+    engine = qmc.Sobol(d=dimension, scramble=False)
+    points = engine.random(2**count)[2 ** np.arange(count)]
+    steps = (points * 2.0**_SOBOL_BITS).astype(np.uint32)
+    return np.bitwise_xor.accumulate(steps, axis=0)
+
+
+def _scrambled_sobol(n: int, dimension: int, rng: np.random.Generator) -> np.ndarray:
+    """Return the points that ``scipy.stats.qmc.Sobol`` draws with the same generator.
+
+    SciPy scrambles all 30 direction numbers of a coordinate. ``n`` points read
+    only the first ``log2(n)``, so this scrambles those.
+    """
+    weights = np.uint32(1) << np.arange(_SOBOL_BITS, dtype=np.uint32)
+    size = (dimension, _SOBOL_BITS)
+    shift = rng.integers(2, size=size, dtype=np.uint32) @ weights
+    # Row p of each lower triangular bit matrix, as one integer. Its diagonal is 1.
+    high = weights[::-1]
+    lower = rng.integers(2, size=(*size, _SOBOL_BITS), dtype=np.uint32) @ high
+    lower = lower & ~(high - np.uint32(1)) | high  # (dimension, bits)
+    count = max(1, (n - 1).bit_length())
+    x = np.empty((2**count, dimension), dtype=np.uint32)
+    x[0] = shift
+    for j, direction in enumerate(_sobol_directions(dimension, count)):
+        parity = np.bitwise_count(lower & direction[:, None]) & 1  # a product of bits
+        # The Gray code runs backwards through the points so far.
+        x[2**j : 2 ** (j + 1)] = x[: 2**j][::-1] ^ (parity @ high)
+    return x[:n] * 0.5**_SOBOL_BITS
+
+
 def sobol_uniforms(
     n: int,
     dimension: int,
@@ -147,9 +194,13 @@ def sobol_uniforms(
     Returns:
         ``(n, dimension)`` uniform points.
     """
-    engine = qmc.Sobol(d=dimension, scramble=scramble, seed=seed)
-    if not scramble:
-        engine.fast_forward(1)
+    if scramble:
+        # SciPy draws from a child of a generator.
+        own = isinstance(seed, np.random.Generator)
+        rng = seed.spawn(1)[0] if own else np.random.default_rng(seed)
+        return _scrambled_sobol(n, dimension, rng)
+    engine = qmc.Sobol(d=dimension, scramble=False)
+    engine.fast_forward(1)
     return engine.random(n)
 
 
@@ -354,6 +405,21 @@ class Draws(Protocol):
         """Keep every column except ``index`` and redraw it from its conditional."""
         ...
 
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return the unit-cube values of ``x_i`` that :meth:`self_given_rest` draws.
+
+        ``u`` holds ``r`` points for each of the ``n`` rows, shape
+        ``(n, r, self_dimension)``. The result has shape ``(n, r)``.
+        """
+        ...
+
+    def rest_slopes(self, index: int) -> np.ndarray | None:
+        """Return the slopes ``b`` if ``x_-i = F(b z_i + noise)`` with normal scores, or ``None``.
+
+        All zero means that :meth:`rest_given_self` draws the same rest for every ``x_i``.
+        """
+        ...
+
     def free_given_fixed(
         self, u: np.ndarray, rows: np.ndarray, fixed: tuple[int, ...]
     ) -> np.ndarray:
@@ -456,6 +522,15 @@ class GaussianDraws:
         z_rest = rows[:, others]
         z_self = draw_self_given_rest(self.plan, index, z_rest, probit(u[:, 0]))
         return assemble_latent(index, others, z_self, z_rest)
+
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return ``Phi(Z_i)`` for ``r`` draws of ``Z_i | Z_-i`` at each row."""
+        z_rest = rows[:, None, self.plan.others[index]]
+        return ndtr(draw_self_given_rest(self.plan, index, z_rest, probit(u[..., 0])))
+
+    def rest_slopes(self, index: int) -> np.ndarray:
+        """Return the regression of ``Z_-i`` on ``Z_i``, the correlations of input ``i``."""
+        return self.plan.beta_rest(index)
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``D - len(fixed)``, one noise column per free parameter."""
@@ -561,6 +636,16 @@ class CustomDraws:
         """Keep ``x_-i`` and redraw ``x_i`` through the sampler."""
         fixed = tuple(j for j in range(self.problem.n_params) if j != index)
         return self.free_given_fixed(u, rows, fixed)
+
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return ``F_i(x_i)`` for ``r`` draws of ``x_i`` at each row, through the sampler."""
+        n, r, width = u.shape
+        drawn = self.self_given_rest(u.reshape(-1, width), np.repeat(rows, r, axis=0), index)
+        return self.to_unit(drawn)[:, index].reshape(n, r)
+
+    def rest_slopes(self, index: int) -> None:
+        """Return ``None``; a custom sampler does not declare its dependence."""
+        del index
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``dimension``; a custom sampler always reads every column."""

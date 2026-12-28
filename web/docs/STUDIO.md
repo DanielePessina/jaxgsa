@@ -16,6 +16,8 @@ The table header, the grid and the plot share one chosen input. A click on a met
 
 - A bar compares the inputs within one column. Each column has its own scale.
 - The bar of optimal transport has two parts: solid for the shift of the mean (`advective`), hatched for the change of the spread or the shape (`diffusive`). Its interval is that of the whole bar. A dotted line marks the noise floor: the index of one extra input with random values. `TransportKey.tsx` holds these marks, and the line under the grid and the page of the method explain them.
+- Beside the R2 of HSIC stands the p-value of its test, such as p = 0.35, where the other methods have their interval.
+- With more than 5 columns, the grid scrolls sideways. The names of the inputs stay in view, and every column has at least 144 px.
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
 - The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
 - The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
@@ -50,13 +52,35 @@ The table header, the grid and the plot share one chosen input. A click on a met
 There is no Run button. The studio runs every method that fits the table and that the user did not turn off. `whyNot` in `plan.ts` decides what fits, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
 
 - The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
-- PCE, Shapley, Borgonovo, PAWN and optimal transport accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE, Shapley, HDMR, rank, Borgonovo, PAWN, optimal transport and HSIC accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo, PAWN and optimal transport need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
+- HDMR needs at least 26 rows (6 with one input), and inputs that are not constant and do not follow exactly from others. It accepts inputs that move together, and normal inputs with limits. The Rust engine also needs 25 rows for each pair of inputs, as `engine="rust"` in Python: 375 rows for 6 inputs, 2,625 for 15 (`pairRows` in `engines.ts`). JAX then still takes the table. HDMR is left out when one fit is expected to take more than 10 minutes.
+- Rank needs at least 3 rows. It accepts inputs that depend on each other, and outputs with few different values.
+- HSIC needs at least 4 rows. It accepts inputs that depend on each other, and outputs with few different values. It compares all pairs of rows, and is left out when that is expected to take more than 10 minutes (`MAX_SECONDS` in `engines.ts`). With 6 inputs, this is about 65,000 rows with JAX and 115,000 rows with Rust.
+- PCE, Shapley, HDMR, rank and HSIC are left out for an output with the same value in every row.
 
-`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Rust fits all outputs of a table at once.
+`useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Rust fits all outputs of a table at once. HDMR does so with both engines.
 
 A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
+
+Time of HSIC with its 200 permutations, for one output on an Apple M1 Pro:
+
+| Engine | 400 rows, 6 inputs | 2,000 rows, 6 inputs | 2,000 rows, 15 inputs | 8,000 rows, 6 inputs |
+| --- | ---: | ---: | ---: | ---: |
+| JAX | 0.2 s | 1.6 s | 3.2 s | 12 s |
+| Rust | 0.06 s | 0.3 s | 0.6 s | 3.1 s |
+
+An output with extreme outliers takes longer than the estimate: 6.5 s with JAX and 16 s with Rust for 2,000 rows and 6 inputs. The page then says that it is late, and Stop ends it.
+
+Time of HDMR for one output on the same computer. The intervals have 1,000 resamples, and each one is a new fit:
+
+| Engine | Work | 400 rows, 6 inputs | 2,000 rows, 6 inputs | 8,000 rows, 6 inputs | 4,000 rows, 15 inputs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| JAX | fit | 0.03 s | 0.08 s | 0.3 s | 6.2 s |
+| JAX | intervals | 21 s | 57 s | 3 min | 1 h 37 min |
+| Rust | fit | 0.01 s | 0.02 s | 0.08 s | 1.3 s |
+| Rust | intervals | 2.7 s | 10 s | 41 s | 16 min |
 
 Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo and PAWN. These times are from before optimal transport was added. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
 
@@ -73,9 +97,9 @@ Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo
 
 ## Which methods are on
 
-`MethodBox.tsx` stands above the grid. It is one line that counts the methods. Opened, it shows the methods in three groups: share of variation, change of distribution, size of change. A click turns a method on or off. Methods that cannot use the table are grey, and one line per reason stands below them. The reasons come from `whyNot`.
+`MethodBox.tsx` stands above the grid. It is one line that counts the methods. Opened, it shows the methods in four groups: share of variation, change of distribution, size of change, dependence. A click turns a method on or off. Methods that cannot use the table are grey, and one line per reason stands below them. The reasons come from `whyNot`.
 
-The browser keeps the names of the methods and "on" or "off" (`methods` in `session.ts`). A method that is not in the list starts on. The grid, the order of the rows, "Results are ready" and the exported files hold only the methods that are on.
+The browser keeps the names of the methods and "on" or "off" (`methods` in `session.ts`). A method that is not in the list starts on, except the ones in `START_OFF` (`methodFacts.ts`): HDMR, rank and HSIC. The grid, the order of the rows, "Results are ready" and the exported files hold only the methods that are on.
 
 - Turning a method off ends its worker, or takes it out of the queue. The same holds for its intervals. On again, unfinished work starts from the beginning.
 - Finished results and intervals stay, also those of single outputs. On again shows them without a new calculation. `useCleanup` in `useAnalyses.ts` removes them when the table, the ranges or the settings change.
@@ -165,7 +189,11 @@ The equations are LaTeX files in `src/studio/equations/`. The build turns them i
 
 ## Intervals
 
-Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
+Every method except eFAST and HSIC gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. HSIC has a permutation test in place of an interval, as in Python: a repeated row would raise the index. The grid shows its p-value beside the number. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
+
+A resample of HDMR is a new fit of all curves and surfaces. Resampling raises the indices, so the draws are shifted until their mean is the estimate, as in Python.
+
+Rank does not draw rows with repeats, because a repeated row would pair with itself. Each resample has 80% of the rows, all different, and the spread is scaled up to the size of the table. The interval also covers the estimate without its bias, as in Python.
 
 The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/shared_problems.py` makes the Python numbers and stores them in `src/site/shared-problems.golden.json`.
 
@@ -195,9 +223,9 @@ With 4 inputs, the limit of 10 minutes is at about 3,250 rows with Rust and 1,45
 
 ## Shared test problems
 
-`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the nine studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
+`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the twelve studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, rank, HSIC, PCE, Shapley and HDMR. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
 
-`src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
+`src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. HDMR compares with 1e-7, because each solve rounds in its own way. The p-values of HSIC compare within what 200 random orders allow. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
 
 To add a case, add its input and output in `build()` in the Python script, call `add_case`, regenerate the file, and run `npm test` in `web/`. Adding an engine needs one line in `ENGINES` in `sharedProblems.spec.ts`.
 

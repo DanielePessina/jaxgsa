@@ -7,9 +7,10 @@
 //! one outside. Only then does the basis at the other points matter, and one matrix product brings
 //! it up to date. The centres are those of the one-by-one rule, up to rounding.
 
-use crate::blas::{cholesky, gram, multiply, solve, LOWER, NO_TRANS, TRANS};
+use crate::blas::{cholesky, gram, multiply, solve, solve_vector, LOWER, NO_TRANS, TRANS};
 use crate::kde::{Density, EXP_LIMIT};
 use crate::par;
+use crate::real::Real;
 use crate::rows::sum_squares;
 
 /// Relative diagonal shift of the normal matrix: jaxgsa's `_JITTER`.
@@ -17,7 +18,7 @@ const JITTER: f64 = 1e-8;
 /// Most centres picked between two updates of the basis.
 const PICKS: usize = 48;
 /// Points among which a block of centres is picked.
-const SHORTLIST: usize = 256;
+const SHORTLIST: usize = 128;
 /// Points evaluated together, before rounding up to whole groups.
 const EVAL_ROWS: usize = 256;
 /// The largest size that BLAS takes.
@@ -67,7 +68,7 @@ fn kernel_row(points: &[f64], a: impl Iterator<Item = f64>, gamma: f64, out: &mu
     for (row, c) in points.chunks_exact(out.len()).zip(a) {
         for (to, &p) in out.iter_mut().zip(row) {
             let e = p - c;
-            *to += e * e;
+            *to = Real::mul_add(e, e, *to);
         }
     }
     for v in out {
@@ -183,6 +184,11 @@ fn pick_block(
             *to = row[at];
         }
         kernel_row(&near, point_at(&near, q, at), rule.gamma, &mut column);
+        for (j, live) in live.iter_mut().enumerate() {
+            if column[j] == 1.0 && same_point(&near, q, at, j) {
+                *live = false;
+            }
+        }
         if have > 0 {
             multiply(
                 NO_TRANS,
@@ -210,9 +216,6 @@ fn pick_block(
         }
         fresh[at] = root;
         lower[have] = root;
-        for (j, live) in live.iter_mut().enumerate() {
-            *live = *live && j != at && !same_point(&near, q, at, j);
-        }
         basis.picks.push(list[at]);
     }
     (room, false)
@@ -237,8 +240,12 @@ fn extend(
     // The new functions at all points: L new = K - (old part).
     for (&i, row) in picks.iter().zip(fresh.chunks_exact_mut(n)) {
         kernel_row(g.x, point_at(g.x, n, i), rule.gamma, row);
+        open[i] = false;
+        // The kernel is 1 at a copy.
         for (k, open) in open.iter_mut().enumerate() {
-            *open = *open && k != i && !same_point(g.x, n, i, k);
+            if row[k] == 1.0 && same_point(g.x, n, i, k) {
+                *open = false;
+            }
         }
     }
     if m > 0 {
@@ -400,8 +407,13 @@ fn ridge_solve(
         return false;
     }
     beta.copy_from_slice(rhs);
-    solve(LOWER, NO_TRANS, l, m, beta, s);
-    solve(LOWER, TRANS, l, m, beta, s);
+    for trans in [NO_TRANS, TRANS] {
+        if s == 1 {
+            solve_vector(LOWER, trans, l, m, beta);
+        } else {
+            solve(LOWER, trans, l, m, beta, s);
+        }
+    }
     true
 }
 

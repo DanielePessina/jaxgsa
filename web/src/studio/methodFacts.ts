@@ -11,7 +11,15 @@ export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as cons
 /** Everything the studio can plan. A random sample is not for one method. */
 export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "hdmr", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
+
+export const isGiven = (method: MethodKey): method is GivenDataMethod => GIVEN_METHODS.some((m) => m === method);
+
+/** Off until the user turns them on. */
+export const START_OFF: ReadonlySet<MethodKey> = new Set(["hdmr", "rank", "hsic"]);
+
+/** eFAST has nothing to resample. HSIC has a permutation test in place of an interval. */
+export const NO_INTERVALS: ReadonlySet<MethodKey> = new Set(["efast", "hsic"]);
 
 interface MethodFacts {
   title: string;
@@ -97,6 +105,28 @@ export const METHOD_FACTS = {
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}shapley`,
   },
+  hdmr: {
+    title: "HDMR",
+    ownRuns: false,
+    main: "ST",
+    symbol: "ST",
+    measures: "Shares of output variation (S1, ST) from a curve for each input and a surface for each pair of inputs, fitted to your rows.",
+    needs: "A random sample. Uses your ranges.",
+    reading: `${SHARES} HDMR sees interactions of two inputs, not of three or more. The numbers describe the fitted curves and surfaces, so read them together with the fit. When inputs move together, ST also counts what they share. It is then not a Sobol total and can fall below 0.`,
+    interval: "The interval shows how much the numbers depend on your rows. It does not show how well the curves and surfaces fit.",
+    docs: `${DOCS}hdmr`,
+  },
+  rank: {
+    title: "Rank",
+    ownRuns: false,
+    main: "S1",
+    symbol: "S1",
+    measures: "Share of output variation from each input alone (S1), read from the order of your rows.",
+    needs: "A random sample. Does not use your ranges.",
+    reading: "S1 is the share of output variation from one input alone. It does not see interactions, so an input that acts only together with others gets about 0. Noise can push S1 a little below 0. When inputs move together, S1 also counts what an input shares with the others.",
+    interval: "The interval comes from tables with 80% of your rows each, drawn without repeats. It also covers a correction for a small error of the method that shrinks with more rows.",
+    docs: `${DOCS}rank`,
+  },
   borgonovo: {
     title: "Borgonovo",
     ownRuns: false,
@@ -130,6 +160,17 @@ export const METHOD_FACTS = {
     interval: "The interval covers the noise only. It does not correct ot, which is too high when there are few rows.",
     docs: `${DOCS}optimal-transport`,
   },
+  hsic: {
+    title: "HSIC",
+    ownRuns: false,
+    main: "R2",
+    symbol: "R2",
+    measures: "How strongly the output depends on each input, in any form (R2), with a test for no dependence (p).",
+    needs: "A random sample.",
+    reading: "R2 is between 0 and 1. It is not a share, so the values of the inputs do not add up to 1. T is the part of the dependence on all inputs together that is lost without this input. p comes from 200 random orders of the output. It is the share of these orders, with your own order counted in, that reach the same dependence. A small p means that chance alone rarely gives this R2.",
+    interval: "HSIC has no interval, because repeated rows would raise the index. The p-value takes its place.",
+    docs: `${DOCS}hsic`,
+  },
 } satisfies Record<MethodKey, MethodFacts>;
 
 export function isMethodKey(method: string): method is MethodKey {
@@ -142,9 +183,10 @@ export function factsOf(method: string): MethodFacts | null {
 
 /** The methods as the page groups them: by what they answer. */
 export const METHOD_GROUPS = [
-  ["Share of variation", ["pce", "shapley", "sobol", "kucherenko", "efast"]],
+  ["Share of variation", ["pce", "shapley", "hdmr", "rank", "sobol", "kucherenko", "efast"]],
   ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
   ["Size of change", ["morris"]],
+  ["Dependence", ["hsic"]],
 ] as const satisfies readonly (readonly [string, readonly MethodKey[]])[];
 
 /** "random sample" or "Sobol design". */

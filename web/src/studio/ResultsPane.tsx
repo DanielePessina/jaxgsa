@@ -23,13 +23,13 @@ import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { MethodBox } from "./MethodBox";
-import { designName, factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS } from "./methodFacts";
+import { designName, factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS, NO_INTERVALS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
 import { Estimate } from "./Numbers";
 import { patternText } from "./RowSampling";
-import { shortText } from "./numberText";
+import { pText, shortText } from "./numberText";
 import { durationText, listText, plural, timeText } from "./text";
 import { TransportKey, transportParts } from "./TransportKey";
 import { sliceOf, type MethodState } from "./useAnalyses";
@@ -73,7 +73,7 @@ function Settings({ study }: { study: Study }) {
             <Field>
               <FieldLabel>Input ranges</FieldLabel>
               <Button variant="outline" onClick={study.roundRanges}>Round the ranges outward</Button>
-              <FieldDescription>Each range is in the header of its column. PCE, Shapley and PAWN use them.</FieldDescription>
+              <FieldDescription>Each range is in the header of its column. PCE, Shapley, HDMR and PAWN use them.</FieldDescription>
             </Field>
           )}
         </FieldGroup>
@@ -94,9 +94,15 @@ function settingsText(result: AnalysisResult): string {
 
 function fitText({ fit }: ResultSlice): string {
   if (!fit) return "";
-  const ratio = fit.cvRmse / fit.stdY;
   // Rounded down, so 99.96% never reads as a perfect fit.
-  const explained = `The fitted polynomial explains ${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
+  const share = `${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
+
+  if (!("cvRmse" in fit)) {
+    return Number.isFinite(fit.rmse) ? `The fitted curves and surfaces explain ${share} Their error is ${shortText(fit.rmse / fit.stdY)} times the spread of the output. Both numbers come from the rows of the fit. They say nothing about other rows.` : "";
+  }
+
+  const ratio = fit.cvRmse / fit.stdY;
+  const explained = `The fitted polynomial explains ${share}`;
 
   return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${shortText(ratio)} times the spread of the output (leave-one-out).` : explained;
 }
@@ -110,7 +116,7 @@ const UNDER = "block text-xs font-normal text-muted-foreground";
 function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSlice }) {
   const main = mainColumn(result.method, slice);
 
-  const largest = Math.max(...slice.columns.flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
+  const largest = Math.max(...slice.columns.filter((c) => c.key !== "p_values").flatMap((c) => [...c.values, ...(c.low ?? []), ...(c.high ?? [])]).filter(Number.isFinite).map(Math.abs));
   const digits = largest < 1 ? 4 : largest < 10 ? 3 : 2;
 
   return (
@@ -129,7 +135,7 @@ function ValueTable({ result, slice }: { result: AnalysisResult; slice: ResultSl
             <TableCell className="max-w-48 truncate" title={result.parameters[i]}>{result.parameters[i]}</TableCell>
             {slice.columns.map((c) => (
               <TableCell key={c.key} className="text-right tabular-nums">
-                <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />
+                {c.key === "p_values" ? <span className="font-semibold">{pText(c.values[i])}</span> : <Estimate value={c.values[i]} low={c.low?.[i] ?? NaN} high={c.high?.[i] ?? NaN} decimals={digits} />}
               </TableCell>
             ))}
           </TableRow>
@@ -248,6 +254,9 @@ function DrawNotes({ intervals }: { intervals: TimedResult["intervals"] }) {
   );
 }
 
+/** Methods that do not use the ranges of the inputs. */
+const NO_RANGES: ReadonlySet<string> = new Set(["borgonovo", "optimal_transport", "rank", "hsic"]);
+
 const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
 
 function MethodResult({ study, state, output }: { study: Study; state: MethodState; output: string }) {
@@ -256,7 +265,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const facts = METHOD_FACTS[state.method];
 
   if (!result || !slice) return <NoSlice state={state} output={output} />;
-  const usesRanges = !study.recipe && !facts.ownRuns && state.method !== "borgonovo" && state.method !== "optimal_transport";
+  const usesRanges = !study.recipe && !facts.ownRuns && !NO_RANGES.has(state.method);
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
   const joint = state.method === "optimal_transport" && study.joint.length > 0;
@@ -517,7 +526,7 @@ function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void
   const results = methods.every((m) => m.status === "done" && m.failures.size === 0) ? "All results" : "Computed results";
   const hasResults = methods.some((m) => m.result !== null);
   // The files hold every output, not only the one on screen.
-  const waiting = methods.some((m) => m.method !== "efast" && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
+  const waiting = methods.some((m) => !NO_INTERVALS.has(m.method) && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
 
   const openMethods = (next: boolean) => {
     setChoosing(next);
@@ -566,9 +575,9 @@ function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void
             <div ref={picture} className="flex shrink-0 grow flex-col gap-3 data-whole:min-w-min">
               {open ? (
                 <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 *:shrink-0">
                     <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
-                    {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+                    {methods.length > 1 && <TabsList className="h-auto! shrink! flex-wrap justify-start">{methods.map((m) => <TabsTrigger key={m.method} value={m.method} className="h-6.5 flex-none">{m.title}</TabsTrigger>)}</TabsList>}
                     <MethodHelpButton method={open.method} />
                   </div>
                   {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}

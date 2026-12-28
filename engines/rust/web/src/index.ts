@@ -5,11 +5,14 @@
  * what the studio's functions of the same name do, in float64. Only `analyzeKucherenko` differs: it
  * takes plain arrays. Nothing falls back to another engine.
  *
- * All but `analyzeEfast` take the option `bootstrap` and then also return intervals. The indices
- * themselves are the same with and without it.
+ * All but `analyzeEfast` and `analyzeHsic` take the option `bootstrap` and then also return intervals.
+ * The indices themselves are the same with and without it.
  */
 
 import { classEdges } from "./pawnEdges.ts";
+import { shareOf, unitColumn } from "./unit.ts";
+
+export { normalCdf } from "./unit.ts";
 
 export type MarginalSpec =
   | { kind: "uniform"; low: number; high: number }
@@ -301,10 +304,25 @@ export function integers(seed: number, n: number): () => number {
   };
 }
 
+/** Fill `out` with random orders of `n` units, of which each keeps the first `keep`. `next` gives whole numbers below 2^32. */
+function shuffled(out: Int32Array, keep: number, n: number, next: () => number): void {
+  const all = rowNumbers(n);
+
+  for (let from = 0; from < out.length; from += keep) {
+    // Any start order is as good as another.
+    for (let k = 0; k < keep; k++) {
+      const at = k + Math.floor((next() / 2 ** 32) * (n - k));
+      [all[k], all[at]] = [all[at], all[k]];
+    }
+
+    out.set(all.subarray(0, keep), from);
+  }
+}
+
 /**
- * Draw `n` of `n` units with replacement, `resamples` times, and return `width` values of each resample.
+ * Draw `n` of `n` units with replacement, or `keep` different ones, `resamples` times, and return `width` values of each resample.
  *
- * `draw` gets `count` resamples as unit numbers, `(count, n)`, and returns their values, `(count, width)`.
+ * `draw` gets `count` resamples as unit numbers, `(count, keep)`, and returns their values, `(count, width)`.
  * `size` is how many numbers one resample needs in its largest array. It sets `count`, so the memory
  * does not grow with the number of resamples.
  */
@@ -314,21 +332,27 @@ function resample(
   width: number,
   size: number,
   draw: (units: Int32Array, count: number) => Float64Array,
+  keep?: number,
 ): Float64Array {
   if (!Number.isInteger(resamples) || resamples < 1) throw new Error(`bootstrap: resamples must be a whole number >= 1, got ${resamples}`);
 
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`bootstrap: seed must be a whole number >= 0, got ${seed}`);
 
   if (!(level > 0 && level < 1)) throw new Error(`bootstrap: level must be between 0 and 1, got ${level}`);
-  const next = integers(seed, n);
+  const next = integers(seed, keep === undefined ? n : 2 ** 32);
   const out = new Float64Array(resamples * width);
   const most = Math.max(1, Math.floor(BATCH / Math.max(size, n)));
 
   for (let from = 0; from < resamples; from += most) {
     const count = Math.min(most, resamples - from);
-    const units = new Int32Array(count * n);
+    const units = new Int32Array(count * (keep ?? n));
 
-    for (let i = 0; i < units.length; i++) units[i] = next();
+    if (keep === undefined) {
+      for (let i = 0; i < units.length; i++) units[i] = next();
+    } else {
+      shuffled(units, keep, n, next);
+    }
+
     out.set(draw(units, count), from * width);
     onDraws?.(from + count);
   }
@@ -621,49 +645,10 @@ export interface PawnOptions {
   bootstrap?: BootstrapOptions;
 }
 
-/** The standard normal distribution function, to rounding: a series near 0, a continued fraction outside. */
-export function normalCdf(z: number): number {
-  const a = Math.abs(z);
-
-  if (!(a < Infinity)) return Number.isNaN(z) ? NaN : z > 0 ? 1 : 0;
-  const density = Math.exp(-0.5 * a * a) / Math.sqrt(2 * Math.PI);
-  let upper: number;
-
-  if (a < 3) {
-    let [term, sum] = [a, a];
-
-    for (let k = 3; term > 1e-17 * sum; k += 2) {
-      term *= (a * a) / k;
-      sum += term;
-    }
-
-    upper = 0.5 - density * sum;
-  } else {
-    let tail = a;
-
-    for (let k = 100; k > 0; k--) tail = a + k / tail;
-    upper = density / tail;
-  }
-
-  return z > 0 ? 1 - upper : upper;
-}
-
 /** The class of each value of an input: equal shares of its distribution, or `classes` when outside it. */
 function classesOf(spec: MarginalSpec, values: Float64Array, classes: number): Int32Array {
-  let share: (v: number) => number;
-
   if (spec.kind === "categorical") throw new Error("pawn: categorical marginals are not yet ported");
-
-  if (spec.kind === "uniform") {
-    const scale = 1 / (spec.high - spec.low);
-    share = (v) => (v - spec.low) * scale;
-  } else {
-    const std = Math.sqrt(spec.variance);
-    const low = normalCdf(((spec.low ?? -Infinity) - spec.mean) / std);
-    const range = normalCdf(((spec.high ?? Infinity) - spec.mean) / std) - low;
-    share = (v) => (normalCdf((v - spec.mean) / std) - low) / range;
-  }
-
+  const share = shareOf(spec);
   const edges = classEdges(classes);
   const out = new Int32Array(values.length);
 
@@ -722,6 +707,122 @@ export function analyzePawn(problem: ProblemSpec, x: Values, y: Values, options:
   centreDraws(all, d, pawn);
 
   return { pawn, ...intervals(boot, all, ["pawn"], d) };
+}
+
+// ---------------------------------------------------------------------------
+// Rank
+// ---------------------------------------------------------------------------
+
+/** The rows of `x`, one input after another, `(d, n)`. */
+function byInput(x: Float64Array, d: number): Float64Array {
+  const n = x.length / d;
+  const out = new Float64Array(x.length);
+
+  for (let k = 0; k < d; k++) out.set(column(x, d, k), k * n);
+
+  return out;
+}
+
+/**
+ * First-order indices from the order of the rows in each input. A resample keeps 80% of the rows, all
+ * different: a row that is there twice would pair with itself.
+ */
+export function analyzeRank(problem: ProblemSpec, x: Values, y: Values, options: { bootstrap?: BootstrapOptions } = {}): Result<Floats<"S1">, "S1"> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("rank", d, xs, ys);
+
+  if (problem.marginals.some(({ kind }) => kind === "categorical")) throw new Error("rank: categorical inputs are not supported");
+
+  if (n < 3) throw new Error(`rank: at least 3 rows are required, got ${n}`);
+  const [inputs, outputs] = [byInput(xs, d), scaled(ys)];
+
+  const run = (rows: Int32Array, count: number) => {
+    const out = new Float64Array(count * d);
+    check("rank", call("gsa_rank", [outputs, inputs, rows, BigInt(n), BigInt(rows.length / count), 2 ** -1022], out));
+
+    return out;
+  };
+
+  const S1 = run(rowNumbers(n), 1);
+  const boot = options.bootstrap;
+
+  if (!boot) return { S1 };
+  const m = Math.min(Math.max(Math.floor(0.8 * n), 2), n - 1);
+  const all = resample(boot, n, d, n, run, m);
+  const { conf, droppedDraws } = intervals(boot, all, ["S1"], d);
+  const { low, high } = conf.S1;
+
+  for (let k = 0; k < d; k++) {
+    const used = column(all, d, k).filter((v) => !Number.isNaN(v));
+    const mean = used.reduce((sum, v) => sum + v, 0) / used.length;
+    // A smaller sample has a larger bias, so the gap to the mean of the resamples measures it. The
+    // interval covers the one around the estimate and the one around the estimate without its bias.
+    const bias = ((mean - S1[k]) * m) / (n - m);
+    const scale = Math.sqrt(m / (n - m));
+    low[k] = S1[k] + scale * (low[k] - mean) - Math.max(bias, 0);
+    high[k] = S1[k] + scale * (high[k] - mean) - Math.min(bias, 0);
+  }
+
+  return { S1, conf, droppedDraws };
+}
+
+// ---------------------------------------------------------------------------
+// HSIC
+// ---------------------------------------------------------------------------
+
+export interface HsicOptions {
+  permutations?: number;
+  seed?: number;
+  /** Times the median distance between two values, which sets the width of the kernels. */
+  bandwidth?: number;
+}
+
+/** The smallest usable HSIC of a variable with itself. Below it, the kernel is mostly rounding error. */
+const LEAST_HSIC = (32 * Number.EPSILON) ** 2;
+
+/**
+ * The dependence of an output on each input: R2-HSIC, the total index T, and the p-value of a
+ * permutation test. It compares all pairs of rows. There is no bootstrap, as in jaxgsa.
+ */
+export function analyzeHsic(problem: ProblemSpec, x: Values, y: Values, options: HsicOptions = {}): Floats<"R2" | "T" | "p_values"> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("hsic", d, xs, ys);
+  const { permutations: b = 200, seed = 0, bandwidth = 1 } = options;
+  requireWhole("hsic: permutations", b, 1);
+  requireWhole("hsic: seed", seed, 0);
+
+  if (n < 4) throw new Error(`hsic: at least 4 rows are required, got ${n}`);
+
+  if (!(bandwidth > 0 && bandwidth < Infinity)) throw new Error(`hsic: bandwidth must be above 0, got ${bandwidth}`);
+  const inputs = new Float64Array(d * n);
+  problem.marginals.forEach((spec, k) => inputs.set(unitColumn(spec, xs, d, k), k * n));
+  const [R2, T, pValues] = [new Float64Array(d), new Float64Array(d), new Float64Array(d)];
+  const result = { R2, T, p_values: pValues };
+
+  // The indices of an output without variance are NaN.
+  if (!(variance(ys) >= 2 ** -1022)) {
+    for (const values of Object.values(result)) values.fill(NaN);
+
+    return result;
+  }
+
+  const scale = spreadScale(...extremes(ys));
+  const orders = new Int32Array(b * n);
+  shuffled(orders, n, n, integers(seed, 2 ** 32));
+  const out = new Float64Array(4 * d + 2);
+  check("hsic", call("gsa_hsic", [ys.map((v) => v * scale), inputs, orders, ...[n, d, 1, b].map(BigInt), bandwidth ** 2], out));
+  const [full, own] = out.subarray(3 * d);
+
+  for (let k = 0; k < d; k++) {
+    const [together, reached, without, self] = [out[k], out[d + k], out[2 * d + k], out[3 * d + 2 + k]];
+    const [low, high] = extremes(inputs.subarray(k * n, (k + 1) * n));
+    const lost = own < LEAST_HSIC || self < LEAST_HSIC;
+    R2[k] = low === high ? 0 : lost ? NaN : together / (Math.sqrt(self) * Math.sqrt(own));
+    T[k] = Math.abs(full) < Number.EPSILON ? NaN : 1 - without / full;
+    pValues[k] = lost && low !== high ? NaN : (reached + 1) / (b + 1);
+  }
+
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -949,7 +1050,7 @@ function reference(problem: ProblemSpec, x: Float64Array) {
  * Refuse an input that is constant, or that equals a linear combination of the inputs before it to within
  * rounding. A fit cannot tell such inputs apart.
  */
-function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
+function requireIndependent(method: string, problem: ProblemSpec, x: Float64Array): void {
   const { names } = problem;
   const n = x.length / names.length;
   const basis: Float64Array[] = [];
@@ -958,7 +1059,7 @@ function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
     const own = column(x, names.length, k);
     const [low, high] = extremes(own);
 
-    if (low === high) throw new Error(`pce: input "${name}" has the same value in every row`);
+    if (low === high) throw new Error(`${method}: input "${name}" has the same value in every row`);
     const mean = own.reduce((sum, v) => sum + v, 0) / n;
     const rest = own.map((v) => v - mean);
     const size = length(rest);
@@ -974,7 +1075,7 @@ function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
     const left = length(rest);
 
     if (left < size * Math.min((100 * 2 ** -52 * length(own)) / size, 1e-3)) {
-      throw new Error(`pce: input "${name}" is a linear combination of the inputs before it`);
+      throw new Error(`${method}: input "${name}" is a linear combination of the inputs before it`);
     }
 
     basis.push(rest.map((v) => v / left));
@@ -1044,7 +1145,7 @@ export function analyzePceOutputs(
   while (order > 1 && termCount(d, order) > most) order -= 1;
 
   if (!xs.every(Number.isFinite)) throw new Error("pce: x holds a value that is not finite");
-  requireIndependent(problem, xs);
+  requireIndependent("pce", problem, xs);
   const width = 3 * d + 5;
   const terms = termCount(d, order);
   const boot = options.bootstrap;
@@ -1104,6 +1205,128 @@ export function analyzePce(
   const droppedDraws = (dropped * 2) / 3;
 
   return { S1, ST, order, diagnostics, conf: { S1: conf.S1, ST: conf.ST }, droppedDraws, weakDraws };
+}
+
+// ---------------------------------------------------------------------------
+// HDMR
+// ---------------------------------------------------------------------------
+
+/** Cubic B-splines on two intervals: 5 for each input, and their 25 products for each pair of inputs. */
+const [INTERVALS, SPLINES] = [2, 5];
+/** The ridge of the fit, over the mean square of a column. */
+const HDMR_RIDGE = 1e-6;
+/** Most passes over the inputs in the fit of the first order. */
+const SWEEPS = 100;
+
+/** How well the sum of all terms matches the output, on the rows of the fit. */
+export interface HdmrDiagnostics {
+  explainedVariance: number;
+  /** The sum of S over all terms. */
+  total: number;
+  rmse: number;
+  stdY: number;
+}
+
+export interface HdmrResult {
+  S1: Float64Array;
+  ST: Float64Array;
+  diagnostics: HdmrDiagnostics;
+  conf?: Intervals<"S1" | "ST">["conf"];
+  droppedDraws?: number;
+}
+
+/** The coefficients of all pairs of `d` inputs. The Rust kernel needs as many rows. */
+const pairColumns = (d: number) => SPLINES ** 2 * ((d * (d - 1)) / 2);
+
+/**
+ * Fit a sum of one curve per input and one surface per pair of inputs, and read the variance shares off
+ * it. `ys` holds one array per output. All outputs share the costly part of the fit.
+ */
+export function analyzeHdmrOutputs(problem: ProblemSpec, x: Values, ys: Values[], options: { bootstrap?: BootstrapOptions } = {}): HdmrResult[] {
+  const [xs, d, m] = [floats(x), problem.names.length, ys.length];
+
+  if (m === 0) return [];
+  const n = countRows("hdmr", d, xs, floats(ys[0]));
+  const [pairs, least] = [(d * (d - 1)) / 2, SPLINES ** Math.min(2, d) + 1];
+
+  if (n < least) throw new Error(`hdmr: at least ${least} rows are required, got ${n}`);
+
+  if (n < pairColumns(d)) throw new Error(`hdmr: the Rust engine needs at least ${pairColumns(d)} rows for ${d} inputs, got ${n}`);
+
+  if (!xs.every(Number.isFinite)) throw new Error("hdmr: x holds a value that is not finite");
+  requireIndependent("hdmr", problem, xs);
+  const outputs = new Float64Array(n * m);
+
+  for (const [o, y] of ys.entries()) {
+    if (y.length !== n) throw new Error(`hdmr: x has ${n} rows but output ${o} of ys has ${y.length} values`);
+
+    for (let i = 0; i < n; i++) outputs[i * m + o] = y[i];
+  }
+
+  const unit = new Float64Array(n * d);
+
+  for (const [k, spec] of problem.marginals.entries()) {
+    const own = unitColumn(spec, xs, d, k);
+
+    for (let i = 0; i < n; i++) unit[i * d + k] = own[i];
+  }
+
+  const [columns, terms] = [SPLINES * d + pairColumns(d), d + pairs];
+  const bases = new Float64Array(n * columns);
+  check("hdmr", call("gsa_hdmr_basis", [unit, ...[n, d, INTERVALS].map(BigInt)], bases));
+  const sizes = [n, m, d, SPLINES, SWEEPS].map(BigInt);
+  const [coefficients, out] = [new Float64Array(columns * m), new Float64Array(4 * m * terms + 5 * m)];
+  const code = call("gsa_hdmr_fit", [outputs, bases, ...sizes, HDMR_RIDGE, 0], coefficients, out);
+
+  if (code === 2) throw new Error("hdmr: the rows do not determine the terms. Add rows.");
+  check("hdmr", code);
+
+  /** S1 and ST of every output, from the shares of its terms: `own` alone, and `all` with what the terms share. */
+  const indices = (found: Float64Array, to: Float64Array) => {
+    for (let o = 0; o < m; o++) {
+      const [own, all] = [found.subarray(o * terms), found.subarray((m + o) * terms)];
+      const [S1, ST] = [to.subarray(2 * o * d), to.subarray((2 * o + 1) * d)];
+
+      for (let j = 0; j < d; j++) [S1[j], ST[j]] = [own[j], all[j]];
+
+      for (let j = 0, t = d; j < d; j++) {
+        for (let l = j + 1; l < d; l++, t++) {
+          ST[j] += all[t];
+          ST[l] += all[t];
+        }
+      }
+    }
+  };
+
+  const estimate = new Float64Array(2 * m * d);
+  indices(out, estimate);
+  const boot = options.bootstrap;
+
+  const draws = boot && resample(boot, n, 2 * m * d, columns ** 2 / 4, (rows, count) => {
+    const width = 2 * m * terms + 1;
+    const found = new Float64Array(count * width);
+    check("hdmr", call("gsa_hdmr", [outputs, bases, rows, ...sizes, HDMR_RIDGE], found));
+    const own = new Float64Array(count * 2 * m * d);
+
+    for (let r = 0; r < count; r++) indices(found.subarray(r * width, (r + 1) * width), own.subarray(r * 2 * m * d, (r + 1) * 2 * m * d));
+
+    return own;
+  });
+
+  if (draws) centreDraws(draws, 2 * m * d, estimate);
+  const last = out.subarray(4 * m * terms);
+
+  return ys.map((_, o) => {
+    const [squares, left, scale] = [last[m + o], last[3 * m + o], last[4 * m + o]];
+    const total = out.subarray((m + o) * terms, (m + o + 1) * terms).reduce((sum, v) => sum + v, 0);
+
+    return {
+      S1: estimate.slice(2 * o * d, (2 * o + 1) * d),
+      ST: estimate.slice((2 * o + 1) * d, (2 * o + 2) * d),
+      diagnostics: { explainedVariance: Number.isNaN(total) ? NaN : 1 - left / squares, total, rmse: Math.sqrt(left / n) / scale, stdY: Math.sqrt(squares / n) / scale },
+      ...(boot && draws && intervals(boot, draws, ["S1", "ST"], d, 2 * o * d)),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

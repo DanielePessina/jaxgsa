@@ -8,6 +8,7 @@ import { messageOf } from "@/lib/messageOf";
 import { generator } from "@/jaxgsa/bootstrap";
 import { sampleEfast, type EfastDesign } from "@/jaxgsa/efast/sample";
 import { negligibleVariance } from "@/jaxgsa/borgonovo/analyze";
+import { hasNearTies, PERMUTATIONS, type HsicIndices } from "@/jaxgsa/hsic/analyze";
 import { varianceState } from "@/jaxgsa/moments";
 import { sampleKucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
@@ -16,7 +17,7 @@ import { splitmix32 } from "@/jaxgsa/sobol/sampler";
 import { transformSamples, type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels, Shares } from "./kernels";
 import { failedOutput, throwIfAllFailed, together } from "./perOutput";
-import { EFAST_NO_INTERVAL, efastLowNWarning, pceFitWarnings, type SliceFit } from "./analysisGuards";
+import { EFAST_NO_INTERVAL, efastLowNWarning, hdmrFitWarnings, pceFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   DesignConfig,
@@ -263,6 +264,21 @@ export function analyzeJoint(kernels: Kernels, problem: ProblemSpec, x: Float64A
   };
 }
 
+/** What a reader of the HSIC numbers must know about these rows. */
+function hsicWarnings({ names }: ProblemSpec, x: Float64Array, y: Float64Array, label: string, { R2, T }: HsicIndices): string[] {
+  const inputs = names.map((name, j) => ({ name, values: Float64Array.from({ length: y.length }, (_, i) => x[i * names.length + j]) }));
+  const still = inputs.flatMap(({ name, values }) => (values.every((v) => v === values[0]) ? [name] : []));
+  const tied = [...inputs, { name: label, values: y }].flatMap(({ name, values }) => (hasNearTies(values) ? [name] : []));
+  const lost = names.filter((_, j) => Number.isNaN(R2[j]));
+
+  return [
+    ...(still.length > 0 ? [`${still.join(", ")}: the same value in every row, so R2 is 0.`] : []),
+    ...(tied.length > 0 ? [`${tied.join(", ")}: most values are almost equal, but not exactly. HSIC then only sees whether two values are almost equal, and small changes in the rows change its numbers.`] : []),
+    ...(lost.length > 0 ? [`${lost.join(", ")}: no R2, because rounding hides it. This happens when the values lie far outside the range of the input.`] : []),
+    ...(lost.length === 0 && T.some(Number.isNaN) ? [`${label} has no T, because the dependence on all inputs together rounds to 0.`] : []),
+  ];
+}
+
 /**
  * Run a method that takes any rows on an (X, Y) point cloud. `x` is (N, D)
  * row-major; `y` carries one or more output columns of length N, one slice
@@ -313,7 +329,7 @@ export function analyzeCloud(
         );
       }
 
-      if (usesOrder) {
+      if (usesOrder || method === "hdmr") {
         sound.push(col);
         const state = varianceState(col.values);
 
@@ -339,6 +355,17 @@ export function analyzeCloud(
         });
 
         if (negligibleVariance(col.values)) warnings.push(`${yColumnLabel(col.output, col.time)} has zero variance in these rows, so every index is 0.`);
+      } else if (method === "rank") {
+        slices.push({ output: col.output, time: col.time, columns: [column("S1", kernels.rank(problem, xf, col.values).S1)] });
+        const state = varianceState(col.values);
+
+        if (state) warnings.push(varianceWarning(yColumnLabel(col.output, col.time), state, "every index is NaN."));
+      } else if (method === "hsic") {
+        const found = kernels.hsic(problem, xf, col.values);
+        const label = yColumnLabel(col.output, col.time);
+        const state = varianceState(col.values);
+        slices.push({ output: col.output, time: col.time, columns: [column("R2", found.R2), column("T", found.T), column("p_values", found.p_values, "p-value")] });
+        warnings.push(...(state ? [varianceWarning(label, state, "every index is NaN.")] : hsicWarnings(problem, xf, col.values, label, found)));
       } else {
         const { pawn } = kernels.pawn(problem, xf, col.values);
         slices.push({ output: col.output, time: col.time, columns: [column("pawn", pawn, "PAWN")] });
@@ -348,10 +375,28 @@ export function analyzeCloud(
     }
   }
 
+  if (method === "hdmr") {
+    const found = together(sound, failed, (ys) => kernels.hdmr(problem, xf, ys)).map(([{ output, time }, fit]) => ({ output, time, fit, label: yColumnLabel(output, time) }));
+    throwIfAllFailed(y.columns, failed);
+
+    return {
+      method,
+      parameters: problem.names,
+      slices: found.map(({ output, time, fit }) => ({ output, time, columns: shares(fit), fit: fit.diagnostics })),
+      notes: [],
+      settings: { order: Math.min(2, D), n_intervals: 2 },
+      warnings: [
+        ...found.flatMap(({ label }) => (states.has(label) ? [varianceWarning(label, states.get(label)!, "every index is NaN.")] : [])),
+        ...hdmrFitWarnings(found.map(({ label, fit }) => ({ ...fit.diagnostics, label })), N, D),
+      ],
+      failed,
+    };
+  }
+
   if (!usesOrder) {
     throwIfAllFailed(y.columns, failed);
 
-    return { method, parameters: problem.names, slices, notes: [], settings: {}, warnings, failed };
+    return { method, parameters: problem.names, slices, notes: [], settings: method === "hsic" ? { permutations: PERMUTATIONS } : {}, warnings: [...new Set(warnings)], failed };
   }
 
   // Outputs of one table can share a part of the fit, so an engine gets them together.

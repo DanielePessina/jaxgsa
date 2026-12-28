@@ -90,6 +90,8 @@ type Input = GivenInput | SobolInput | EfastInput | MorrisInput | KucherenkoInpu
 interface Expected {
   status: "value" | "no-value" | "error";
   values?: Record<string, NumberText[]>;
+  /** HSIC only: the shares of 5,000 random orders. */
+  p_values?: NumberText[];
   rtol?: number;
   atol?: number;
 }
@@ -99,6 +101,8 @@ interface Case {
   input: string;
   ys: string[];
   order?: number;
+  /** An engine that has no answer for this case and must say so. */
+  refusedBy?: string;
   expected: Expected[];
 }
 
@@ -255,6 +259,10 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
     return fits.map((fit) => ({ S1: fit.S1, ST: fit.ST }));
   }
 
+  if (method === "hdmr") {
+    return kernels.hdmr(data.problem, data.x!, ys).map(({ S1, ST, diagnostics: { explainedVariance, rmse } }) => ({ S1, ST, explained_variance: Float64Array.of(explainedVariance), rmse: Float64Array.of(rmse) }));
+  }
+
   if (method === "optimal_transport_multivariate" || method === "optimal_transport_trajectory") {
     const { ot, advective, diffusive, S1, unsolved } = kernels.jointTransport(data.problem, data.x!, ys);
     expect(unsolved).toBe(0);
@@ -282,6 +290,10 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
       out.push({ delta, S1 });
     } else if (method === "optimal_transport") {
       out.push({ ...kernels.optimalTransport(data.problem, data.x!, y) });
+    } else if (method === "hsic") {
+      out.push({ ...kernels.hsic(data.problem, data.x!, y) });
+    } else if (method === "rank") {
+      out.push(kernels.rank(data.problem, data.x!, y));
     } else {
       const { pawn } = kernels.pawn(data.problem, data.x!, y);
       out.push({ pawn });
@@ -298,6 +310,12 @@ function expectOutcome(got: Record<string, Float64Array>, expected: Expected, wh
 
     return;
   }
+
+  // The studio takes 200 random orders. A share of them stays within 4.5 of its standard deviations and one order.
+  expected.p_values?.map(decode).forEach((p, index) => {
+    const allowance = 4.5 * Math.sqrt((p * (1 - p)) / 200) + 1 / 201;
+    expect(Math.abs(got.p_values[index] - p), `${where}: p-value ${index} got ${got.p_values[index]}, Python ${p}`).toBeLessThanOrEqual(allowance);
+  });
 
   for (const [key, want] of Object.entries(expected.values!)) {
     const actual = got[key];
@@ -346,14 +364,18 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
 
   if (spec.method === "optimal_transport") return { ...kernels.intervals.optimalTransport(data.problem, data.x!, ys[0], options).conf };
 
+  if (spec.method === "rank") return { ...kernels.intervals.rank(data.problem, data.x!, ys[0], options).conf };
+
   if (spec.method === "optimal_transport_multivariate") return { ...kernels.intervals.jointTransport(data.problem, data.x!, ys, options).conf };
 
   if (spec.method === "pce" || spec.method === "shapley") return { ...kernels.intervals.surrogate(data.problem, data.x!, ys, spec.order ?? 3, options)[0].conf };
 
+  if (spec.method === "hdmr") return { ...kernels.intervals.hdmr(data.problem, data.x!, ys, options)[0].conf };
+
   throw new Error(`unknown interval method ${spec.method}`);
 }
 
-describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngine) => {
+describe.each(ENGINES)("%s against the shared Python problems", (name, loadEngine) => {
   let kernels: Kernels;
 
   beforeAll(async () => {
@@ -366,7 +388,7 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
         const input = fixture.inputs[testCase.input];
         const data = prepared(testCase.input);
         const ys = valuesOf(input, testCase.ys);
-        const wantedError = testCase.expected.every((entry) => entry.status === "error");
+        const wantedError = testCase.refusedBy === name || testCase.expected.every((entry) => entry.status === "error");
 
         if (wantedError) {
           let failed = false;

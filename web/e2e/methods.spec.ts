@@ -2,6 +2,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
+import { readXlsx } from "hucre/xlsx";
 import efastGolden from "../src/tables/efast-tables.golden.json" with { type: "json" };
 import golden from "../src/tables/sobol-tables.golden.json" with { type: "json" };
 import { expect, expectClose, file, labTable, seededRandom, test, toText, values, type Grid, type Studio } from "./helpers";
@@ -225,7 +226,7 @@ test("methods: the choice stays after a reload, and the page and the files follo
   for (const name of ["PCE", "PAWN", "Optimal transport"]) await studio.chip(name).click();
   await studio.restart();
   await expect(studio.chip("PCE")).toHaveAttribute("aria-pressed", "false");
-  await expect(studio.box).toContainText("2 on, 3 off, 4 cannot use these rows");
+  await expect(studio.box).toContainText("2 on, 6 off, 4 cannot use these rows");
   const rows = await studio.results();
   await expect(studio.ready).toHaveText("Results are ready for 2 methods.");
   expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["shapley", "borgonovo"]));
@@ -254,7 +255,7 @@ test("methods: a method that cannot use the table says why, for the mouse, the k
   await expect(sobol).toHaveAttribute("aria-disabled", "true");
   await expect(sobol).toHaveAccessibleDescription("Sobol, Kucherenko, eFAST and Morris: only for runs of a sampling design for that method.");
   await expect(studio.reasons).toBeVisible();
-  await studio.chip("Shapley").focus();
+  await studio.chip("Rank").focus();
   await page.keyboard.press("Tab");
   await expect(sobol).toBeFocused();
   await page.keyboard.press("Enter");
@@ -317,12 +318,25 @@ test("rows: the other methods use the A and B rows of a Sobol design, and the us
   await expect(page.getByRole("radio", { name: /^Sobol/ })).toBeChecked();
   await expect(page.getByText("Every row fits a Sobol design: 100 base points, 3 inputs, 5 rows per base point.")).toBeVisible();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await studio.closePopover();
 
+  // The methods that start off take the same rows.
+  await studio.openBox();
+
+  for (const name of ["HDMR", "Rank", "HSIC"]) await studio.chip(name).click();
+  await studio.done();
+  expect(await studio.methods()).toHaveLength(9);
+  const { sheets } = await readXlsx(new Uint8Array((await studio.export("Excel")).bytes));
+  const about = sheets.find((sheet) => sheet.name === "About")?.rows.map((row) => row.join(" ")).join("\n") ?? "";
+
+  for (const key of ["hdmr", "rank", "hsic"]) expect(about).toMatch(new RegExp(`^${key} .*rows: 200`, "m"));
+
+  await studio.sampling.click();
   await page.getByRole("radio", { name: /^Random sample/ }).check();
   await studio.closePopover();
   await studio.done();
   await expect(studio.sampling).toHaveText("Rows: random sample");
-  expect(await studio.methods()).toHaveLength(5);
+  expect(await studio.methods()).toHaveLength(8);
   expect(await studio.methods()).not.toContain("Sobol");
 });
 
@@ -378,6 +392,8 @@ for (const engine of ["JAX", "Rust"] as const) {
     await expect(page.getByText("eFAST uses all 771 rows.")).toBeVisible();
     await studio.openBox();
     await expect(studio.reasons).toContainText("the rows of an eFAST design follow paths, so they are not a random sample");
+
+    for (const name of ["PCE", "HDMR", "Rank", "HSIC"]) await expect(studio.chip(name)).toHaveAttribute("aria-disabled", "true");
     await studio.sampling.click();
     await expect(page.getByText("Every row fits an eFAST design: 257 points per curve, 3 inputs.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -494,6 +510,8 @@ for (const scheme of ["light", "dark"] as const) {
       await check("a design made elsewhere");
       await studio.sampling.click();
       await expect(page.getByRole("radio", { name: /^Another design for one method/ })).toBeChecked();
+      // While the popover fades in, its text is too light.
+      await expect(page.locator("[data-slot=popover-content]")).toHaveCSS("opacity", "1");
       await check("how the rows were sampled");
       await studio.closePopover();
 
