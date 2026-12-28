@@ -20,6 +20,8 @@ export interface TableData {
 export interface RowProblem {
   row: number;
   problems: string[];
+  /** The inputs can be used. Only a result is missing or not a number. */
+  inputsFit: boolean;
 }
 
 /** True when a table may be the CSV of a sampling design: it has a `run_id` column. */
@@ -34,13 +36,11 @@ export function findRowProblems(
   table: Interpretation,
   roles: Map<number, Role>,
 ): RowProblem[] {
-  const byRow = new Map<number, string[]>();
+  const byRow = new Map<number, RowProblem>();
 
-  const add = (row: number, text: string) => {
-    const list = byRow.get(row);
-
-    if (list) list.push(text);
-    else byRow.set(row, [text]);
+  const add = (row: number, text: string, inputsFit = false) => {
+    const found = byRow.get(row);
+    byRow.set(row, { row, problems: [...(found?.problems ?? []), text], inputsFit: inputsFit && (found?.inputsFit ?? true) });
   };
 
   const inData = new Set(table.dataRows);
@@ -58,10 +58,10 @@ export function findRowProblems(
 
     if (role !== "input" && role !== "output") continue;
 
-    for (const b of c.bad) add(b.row, describeBadCell(b, c.name));
+    for (const b of c.bad) add(b.row, describeBadCell(b, c.name), role === "output");
   }
 
-  return [...byRow].sort((a, b) => a[0] - b[0]).map(([row, problems]) => ({ row, problems }));
+  return [...byRow.values()].sort((a, b) => a.row - b.row);
 }
 
 const SUMMARY_RE =
@@ -162,6 +162,30 @@ export function findConstantColumns({ inputNames, x, outputs, rows }: TableData)
   ].map((name) => `"${name}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
 }
 
+function readCell(sheet: RawSheet, table: Interpretation, row: number, column: number): number {
+  const value = readNumber(sheet.rows[row][column], table.decimalMark);
+
+  if (!isNumber(value)) throw new Error(`Row ${row + 1} ${value}.`);
+
+  return value;
+}
+
+/** Read the input columns, leaving out `skip`. Throws on any unusable cell. */
+export function readInputs(
+  sheet: RawSheet,
+  table: Interpretation,
+  roles: Map<number, Role>,
+  skip: ReadonlySet<number> = new Set(),
+): Pick<TableData, "inputNames" | "x" | "rows"> {
+  const inputs = columnsWith(roles, table, "input");
+  const rows = table.dataRows.filter((r) => !skip.has(r));
+  const x = new Float64Array(rows.length * inputs.length);
+
+  rows.forEach((r, i) => inputs.forEach((c, j) => (x[i * inputs.length + j] = readCell(sheet, table, r, c.index))));
+
+  return { inputNames: inputs.map((c) => c.name), x, rows };
+}
+
 /** Read the chosen columns, leaving out `skip`. Throws on any unusable cell. */
 export function readData(
   sheet: RawSheet,
@@ -169,32 +193,18 @@ export function readData(
   roles: Map<number, Role>,
   skip: ReadonlySet<number> = new Set(),
 ): TableData {
-  const inputs = columnsWith(roles, table, "input");
-  const outputs = columnsWith(roles, table, "output");
-  const rows = table.dataRows.filter((r) => !skip.has(r));
+  const inputs = readInputs(sheet, table, roles, skip);
 
-  const read = (row: number, column: number): number => {
-    const value = readNumber(sheet.rows[row][column], table.decimalMark);
-
-    if (!isNumber(value)) throw new Error(`Row ${row + 1} ${value}.`);
-
-    return value;
-  };
-
-  const x = new Float64Array(rows.length * inputs.length);
-
-  rows.forEach((r, i) => inputs.forEach((c, j) => (x[i * inputs.length + j] = read(r, c.index))));
-
-  const columns = outputs.map((c) => ({
+  const columns = columnsWith(roles, table, "output").map((c) => ({
     ...classifyYColumn(c.name),
-    values: Float64Array.from(rows, (r) => read(r, c.index)),
+    values: Float64Array.from(inputs.rows, (r) => readCell(sheet, table, r, c.index)),
   }));
 
   const order = [...new Set(columns.map((c) => c.output))];
 
   columns.sort((a, b) => order.indexOf(a.output) - order.indexOf(b.output) || a.time - b.time);
 
-  return { inputNames: inputs.map((c) => c.name), x, outputs: columns, rows };
+  return { ...inputs, outputs: columns };
 }
 
 // ---------------------------------------------------------------------------

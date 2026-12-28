@@ -23,7 +23,7 @@ import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { MethodBox } from "./MethodBox";
-import { factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS, NO_INTERVALS } from "./methodFacts";
+import { designName, factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS, NO_INTERVALS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
@@ -265,7 +265,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const facts = METHOD_FACTS[state.method];
 
   if (!result || !slice) return <NoSlice state={state} output={output} />;
-  const usesRanges = !study.recipe && !NO_RANGES.has(state.method);
+  const usesRanges = !study.recipe && !facts.ownRuns && !NO_RANGES.has(state.method);
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
   const joint = state.method === "optimal_transport" && study.joint.length > 0;
@@ -339,16 +339,18 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
 }
 
 /** Which rows the numbers come from. */
-function rowsText({ recipe, complete, methods, rowsUsed, independentRows, rowsLeftOut }: Study): string {
+function rowsText({ recipe, design, rows, complete, methods, rowsUsed, independentRows, rowsLeftOut }: Study): string {
   const word = recipe ? "run" : "row";
   const left = rowsLeftOut > 0 ? ` ${plural(rowsLeftOut, word)} left out. The Excel file lists them.` : "";
 
   // Under the plot stands how many rows there are.
-  if (!recipe || recipe.method === "random") return left.trim();
+  if (!design || design.method === "random") return left.trim();
   const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
-  const own = complete ? `${METHOD_FACTS[recipe.method].title} uses all ${plural(rowsUsed, word)}.` : "";
+  const extra = rows.reading?.method === "sobol" ? rows.reading.extraRows : 0;
+  const used = extra > 0 ? `${(rowsUsed - extra).toLocaleString("en")} of ${plural(rowsUsed, word)}. The rest are for second-order indices` : `all ${plural(rowsUsed, word)}`;
+  const own = complete ? `${METHOD_FACTS[design.method].title} uses ${used}.` : "";
 
-  return `${own}${others ? ` The other methods use the ${independentRows.toLocaleString("en")} independent runs, because the rest repeat their values.` : ""}${left}`.trim();
+  return `${own}${others ? ` The other methods use the ${independentRows.toLocaleString("en")} independent ${word}s, because the rest repeat their values.` : ""}${left}`.trim();
 }
 
 /** One output, or one time of an output. */
@@ -482,10 +484,14 @@ function ViewSwitch({ view, onChange }: { view: PlotView; onChange: (view: PlotV
 function NoMethods({ study, onEdit, onReasons }: { study: Study; onEdit: () => void; onReasons: () => void }) {
   const available = METHOD_GROUPS.some(([, keys]) => keys.some((m) => !study.left.has(m)));
 
-  if (study.elsewhere) {
+  if (study.rows.elsewhere) {
+    const { sampling, pattern, refusal } = study.rows;
+    /** The design that the user names, and that the rows are not. */
+    const named = sampling === "sobol" || sampling === "efast" ? designName(sampling) : null;
+
     return (
-      <NoGrid title={study.pattern ? "These rows look like a design for one method" : "These rows are a design for one method"} actions={<><Button variant="outline" size="sm" onClick={onEdit}>Generate a design here</Button><Button variant="outline" size="sm" onClick={() => study.setSampling("random")}>Take the rows as a random sample</Button></>}>
-        {patternText(study)} Such rows are not a random sample, and the studio does not know their order, so no method can use them.
+      <NoGrid title={named ? `These rows are not a complete ${named}` : pattern ? "These rows look like a design for one method" : "These rows are a design for one method"} actions={<><Button variant="outline" size="sm" onClick={onEdit}>Generate a design here</Button><Button variant="outline" size="sm" onClick={() => study.setSampling("random")}>Take the rows as a random sample</Button></>}>
+        {named ? refusal : `${patternText(study)} Such rows are not a random sample, and the studio does not know their order, so no method can use them. ${refusal ? `They are not a complete Sobol design: ${refusal}` : ""}`}
       </NoGrid>
     );
   }

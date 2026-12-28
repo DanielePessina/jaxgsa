@@ -82,6 +82,16 @@ describe("which methods fit a table", () => {
     for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("does not know the order");
   });
 
+  it("runs Sobol on a design from elsewhere, but not when many independent rows show linked inputs", () => {
+    const d = design("sobol");
+    const linked = [{ a: "a", b: "b", correlation: 0.6 }];
+    expect(whyNot("sobol", input({ design: d, complete: true }))).toBeNull();
+    expect(whyNot("sobol", input({ design: d, complete: true, linked }))).toContain("a and b move together");
+    // A short Sobol sequence can link inputs by chance.
+    expect(whyNot("sobol", input({ design: d, complete: true, linked, sample: sampleOf(128) }))).toBeNull();
+    expect(whyNot("sobol", input({ design: d, linked }))).toContain("every run");
+  });
+
   it("takes every method for any table when the rows are enough and independent", () => {
     for (const m of GIVEN_METHODS) expect(whyNot(m, input())).toBeNull();
     expect(whyNot("sobol", input())).toContain("sampling design");
