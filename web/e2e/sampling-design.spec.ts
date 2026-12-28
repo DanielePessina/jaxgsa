@@ -160,6 +160,7 @@ test("sampling design: the form explains what is missing and takes inputs pasted
   await expect(page.getByLabel("Name of input 2")).toHaveValue("Pressure");
 
   await page.getByLabel("Name of result 1").fill("pressure");
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await page.getByLabel("Base samples").fill("100");
   await studio.button("Generate the design").click();
   await expect(page.getByText('"pressure" is used twice.')).toBeVisible();
@@ -173,6 +174,7 @@ test("sampling design: the form explains what is missing and takes inputs pasted
 test("sampling design: normal inputs with limits, and the methods that cannot use them", async ({ studio, page }) => {
   await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Linear");
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await studio.choose("Distribution of x1", "Normal");
   await page.getByLabel("Mean of x1").fill("0.5");
   await page.getByLabel("Variance of x1").fill("0.04");
