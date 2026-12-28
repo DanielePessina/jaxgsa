@@ -103,6 +103,24 @@ Every PCE resample chooses its ridge from its own rows, as in Python. The page a
 
 In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
 
+## Several outputs together in optimal transport
+
+The page of optimal transport has a second table (`JointTable.tsx`). It compares the output on screen at one time with all times of that output (`mode="trajectory"` in Python) and with all outputs (`mode="multivariate"`). A column is there only when the table has several times or several outputs. The first column is the result of the page itself.
+
+There is no closed form for these modes. Every class of every input needs an entropic solver, 25 per input. So nothing here starts by itself (`useJoint.ts`): one click computes the indices, and a second click the intervals. Both can be stopped. A solve that does not reach the tolerance is reported under the table.
+
+Every resample costs as much as the indices, so the intervals use 200 resamples and not the number in the settings. The page says so. On the spill model with 400 rows, the ends of the `ot` intervals from 200 resamples were within 0.006 of those from 1,000 (four seeds). The time is that of the chosen engine. Work that is expected to take more than 10 minutes is not offered, and the page says why.
+
+Time of 200 resamples for 4 inputs on an Apple M1 Pro. The number of outputs hardly changes it.
+
+| Engine | Rows | Expected | Measured |
+| --- | ---: | ---: | ---: |
+| Rust | 400 | 7 s | 6.7 s |
+| Rust | 1,000 | 45 s | 49 s |
+| JAX | 400 | 35 s | 35 s |
+
+With 4 inputs, the limit of 10 minutes is at about 3,250 rows with Rust and 1,450 rows with JAX. The exported files do not hold these numbers.
+
 ## Shared test problems
 
 `web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the nine studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.

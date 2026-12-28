@@ -23,11 +23,9 @@ const withoutPower = (v: number) => (Math.abs(v) < 1e-6 ? 0 : v);
 /** Shown when the mouse or the keyboard reaches the column. A touch screen has neither, so there it always shows. */
 const QUIET_ARROW = "opacity-0 group-focus-within:opacity-70 group-hover:opacity-70 [@media(hover:none)]:opacity-70";
 
-interface GridColumn {
-  key: string;
-  state: MethodState;
-  /** The first column of its method carries the name and the state. */
-  first: boolean;
+/** One index of every input, ready to draw. */
+interface Bars {
+  title: string;
   shown: ResultColumn | null;
   places: (number | null)[];
   /** The two parts of the bar and the noise floor. Optimal transport only. */
@@ -35,6 +33,19 @@ interface GridColumn {
   /** The ends of the bars and intervals of the column. Zero is always between them. */
   bottom: number;
   top: number;
+}
+
+interface GridColumn extends Bars {
+  key: string;
+  state: MethodState;
+  /** The first column of its method carries the name and the state. */
+  first: boolean;
+}
+
+export function barsOf(title: string, shown: ResultColumn | null, parts: TransportParts | null): Bars {
+  const ends = [...(shown?.values ?? []), ...(shown?.low ?? []), ...(shown?.high ?? []), parts?.floor ?? 0].filter(Number.isFinite);
+
+  return { title, shown, parts, places: shown ? ranks(shown.values) : [], bottom: Math.min(0, ...ends), top: Math.max(0, ...ends) };
 }
 
 /** One column per method, with the index that ranks the inputs. A single method has room for all its indices. */
@@ -48,16 +59,10 @@ function columnsOf(methods: MethodState[], output: string): GridColumn[] {
     const ranked = all.filter((c) => c.key === main);
     const found = methods.length === 1 ? [...ranked, ...all.filter((c) => c.key !== main)] : ranked;
 
-    return (found.length > 0 ? found : [null]).map((shown, i) => {
-      const parts = shown?.key === main ? whole : null;
-      const ends = [...(shown?.values ?? []), ...(shown?.low ?? []), ...(shown?.high ?? []), parts?.floor ?? 0].filter(Number.isFinite);
-
-      return {
-        key: gridColumnKey(state.method, shown?.key ?? ""), state, first: i === 0, shown, parts,
-        places: shown ? ranks(shown.values) : [],
-        bottom: Math.min(0, ...ends), top: Math.max(0, ...ends),
-      };
-    });
+    return (found.length > 0 ? found : [null]).map((shown, i) => ({
+      ...barsOf(state.title, shown, shown?.key === main ? whole : null),
+      key: gridColumnKey(state.method, shown?.key ?? ""), state, first: i === 0,
+    }));
   });
 }
 
@@ -110,7 +115,7 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
   }
 }
 
-function Cell({ column: { shown, places, parts, bottom, top, state }, at, input, colour, tall }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean }) {
+export function Cell({ column: { shown, places, parts, bottom, top, title }, at, input, colour, tall }: { column: Bars; at: number; input: string; colour: string; tall: boolean }) {
   if (!shown) return null;
   const value = shown.values[at];
   const [low, high] = [shown.low?.[at] ?? NaN, shown.high?.[at] ?? NaN];
@@ -126,7 +131,7 @@ function Cell({ column: { shown, places, parts, bottom, top, state }, at, input,
 
   return (
     <Meter.Root
-      value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`}
+      value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${title} ${shown.label}`}
       aria-valuenow={withoutPower(value || 0)} aria-valuemin={withoutPower(bottom)} aria-valuemax={withoutPower(top > bottom ? top : bottom + 1)}
       title={[split, known && `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}`].filter(Boolean).join("; ") || undefined}
       getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}${split ? `, ${split}` : ""}`}

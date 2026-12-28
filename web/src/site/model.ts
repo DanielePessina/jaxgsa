@@ -154,6 +154,25 @@ export interface TimedResult extends AnalysisResult {
   intervals?: IntervalRun & { outputs: number };
 }
 
+/** One index per input for several outputs together, or for all times of one. */
+export interface JointResult {
+  columns: ResultColumn[];
+  /** The transport problems behind the indices, and those that stopped before the tolerance. */
+  solves: number;
+  unsolved: number;
+  milliseconds: number;
+}
+
+/** The intervals of a `JointResult`, by the key of its columns. */
+export interface JointIntervals {
+  conf: Partial<Record<string, { low: Float64Array; high: Float64Array }>>;
+  resamples: number;
+  droppedDraws: number;
+  solves: number;
+  unsolved: number;
+  milliseconds: number;
+}
+
 export interface IntervalRun {
   level: number;
   resamples: number;

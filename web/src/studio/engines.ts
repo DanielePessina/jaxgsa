@@ -14,11 +14,13 @@ interface EngineFacts {
   refitSpeed: number;
   /** Seconds per resample, row and input. */
   drawCost: { borgonovo: number; pawn: number; optimal_transport: number; design: number };
+  /** Several outputs in optimal transport: seconds per input and squared row, and the rows at which that doubles. */
+  joint: { cost: number; doubles: number };
 }
 
 export const ENGINES = {
-  jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false, refitSpeed: 1.05e9, drawCost: { borgonovo: 2.3e-7, pawn: 5e-8, optimal_transport: 6e-8, design: 4e-9 } },
-  rust: { title: "Rust", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 4e9, sharesFit: true, refitSpeed: 1.3e10, drawCost: { borgonovo: 5e-8, pawn: 6e-9, optimal_transport: 3.5e-8, design: 4e-9 } },
+  jax: { title: "JAX", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 6.5e8, sharesFit: false, refitSpeed: 1.05e9, drawCost: { borgonovo: 2.3e-7, pawn: 5e-8, optimal_transport: 6e-8, design: 4e-9 }, joint: { cost: 2.5e-7, doubles: 4000 } },
+  rust: { title: "Rust", methods: [...DESIGN_METHODS, ...GIVEN_METHODS], fitSpeed: 4e9, sharesFit: true, refitSpeed: 1.3e10, drawCost: { borgonovo: 5e-8, pawn: 6e-9, optimal_transport: 3.5e-8, design: 4e-9 }, joint: { cost: 5e-8, doubles: 8000 } },
 } satisfies Record<string, EngineFacts>;
 
 export type EngineKey = keyof typeof ENGINES;

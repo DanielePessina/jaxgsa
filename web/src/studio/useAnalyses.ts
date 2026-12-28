@@ -93,7 +93,7 @@ const STOP_AFTER_MS = 2000;
 const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
-const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
+export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
 
 /** The result of a method for one output. */
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
@@ -197,7 +197,7 @@ function startFailure(queries: readonly { error: Error | null; isFetching: boole
 }
 
 /** The reason kept on a method or its intervals. The engine message stands once, above the results. */
-const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
+export const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
 
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {

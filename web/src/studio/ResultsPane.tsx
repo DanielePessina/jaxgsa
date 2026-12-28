@@ -18,6 +18,7 @@ import type { EngineStartError } from "@/site/engineStart";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import type { PlotView } from "./DataPlot";
 import { EffectGrid } from "./EffectGrid";
+import { JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { DESIGN_METHODS, factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
@@ -275,6 +276,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
       )}
       <ValueTable result={result} slice={slice} />
+      {state.method === "optimal_transport" && study.joint.length > 0 && <JointTable study={study} slice={slice} />}
       <div className={`flex flex-col gap-2 ${QUIET}`}>
         {reference?.reference && slice.columns.some((c) => c.key === "ST") && (
           <p>

@@ -233,6 +233,20 @@ function withNoise({ names, marginals }: ProblemSpec, x: Float64Array): [Problem
   return [{ names: [...names, "noise"], marginals: [...marginals, { kind: "uniform", low: 0, high: N }] }, wide];
 }
 
+/** Optimal transport of all `ys` together, with its noise floor. */
+export function analyzeJoint(kernels: Kernels, problem: ProblemSpec, x: Float64Array, ys: Float64Array[]) {
+  const D = problem.names.length;
+  const { ot, advective, diffusive, S1, solves, unsolved } = kernels.jointTransport(...withNoise(problem, x), ys);
+
+  return {
+    columns: [
+      ...Object.entries({ ot, advective, diffusive, S1 }).map(([key, values]) => column(key, values.slice(0, D))),
+      column("ot_dummy", new Float64Array(D).fill(ot[D]), "noise floor"),
+    ],
+    solves, unsolved,
+  };
+}
+
 /**
  * Run a method that takes any rows on an (X, Y) point cloud. `x` is (N, D)
  * row-major; `y` carries one or more output columns of length N, one slice
