@@ -2,7 +2,10 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
-import { expect, file, labTable, seededRandom, test, toText, type Grid, type Studio } from "./helpers";
+import { readXlsx } from "hucre/xlsx";
+import efastGolden from "../src/tables/efast-tables.golden.json" with { type: "json" };
+import golden from "../src/tables/sobol-tables.golden.json" with { type: "json" };
+import { expect, expectClose, file, labTable, seededRandom, test, toText, values, type Grid, type Studio } from "./helpers";
 
 /** One calculation, as its worker saw it. */
 interface Work {
@@ -21,10 +24,14 @@ declare global {
   }
 }
 
-/** Note every worker from now on, and hold those that `held` names. Then open the lab table with a second output. */
+/**
+ * Note every worker on the lab table, and hold those that `held` names. Then open that table with a second output.
+ * The intervals of the example can still start until the table opens, and do not count.
+ */
 async function watched(studio: Studio, held: string[] = []): Promise<void> {
   await studio.done();
-  await studio.page.evaluate((names) => {
+  const table = labTable();
+  await studio.page.evaluate(([names, rows]) => {
     const Real = window.Worker;
     let waiting: (() => void)[] = [];
     window.work = [];
@@ -38,8 +45,10 @@ async function watched(studio: Studio, held: string[] = []): Promise<void> {
 
     window.Worker = class extends Real {
       note: Work | null = null;
-      override postMessage(message: { kind: string; job?: { methods: string[]; y: { columns: { output: string }[] } } }) {
-        const note = { kind: message.kind, method: message.job?.methods[0] ?? "", outputs: message.job?.y.columns.map((c) => c.output) ?? [], ended: false };
+      override postMessage(message: { kind: string; job?: { methods: string[]; y: { rowCount: number; columns: { output: string }[] } } }) {
+        if (message.job?.y.rowCount !== rows) return super.postMessage(message);
+
+        const note = { kind: message.kind, method: message.job.methods[0], outputs: message.job.y.columns.map((c) => c.output), ended: false };
         this.note = note;
         window.work.push(note);
         const name = `${note.kind} ${note.method}`;
@@ -52,8 +61,8 @@ async function watched(studio: Studio, held: string[] = []): Promise<void> {
         super.terminate();
       }
     };
-  }, held);
-  await studio.open(file("lab.csv", toText(labTable().map((r, i) => [...r, i === 0 ? "Purity" : Number(r[2]) * Number(r[5])]))));
+  }, [held, table.length - 1] as const);
+  await studio.open(file("lab.csv", toText(table.map((r, i) => [...r, i === 0 ? "Purity" : Number(r[2]) * Number(r[5])]))));
   await studio.openBox();
 }
 
@@ -244,7 +253,7 @@ test("methods: a method that cannot use the table says why, for the mouse, the k
   await studio.openBox();
   const sobol = studio.chip("Sobol");
   await expect(sobol).toHaveAttribute("aria-disabled", "true");
-  await expect(sobol).toHaveAccessibleDescription("Sobol, Kucherenko, eFAST and Morris: only for runs of a sampling design made here for that method.");
+  await expect(sobol).toHaveAccessibleDescription("Sobol, Kucherenko, eFAST and Morris: only for runs of a sampling design for that method.");
   await expect(studio.reasons).toBeVisible();
   await studio.chip("Rank").focus();
   await page.keyboard.press("Tab");
@@ -269,11 +278,176 @@ function saltelli(base: number): Grid {
   return [COLUMNS, ...rows.map((x) => [...x, model(x)])];
 }
 
-test("rows: a design made elsewhere is recognised, and the user can take it as a random sample", async ({ studio, page }) => {
+/** The same table with one input value changed: row 14 of the file is a mixed row of the third base point. */
+const damaged = (base: number): Grid => saltelli(base).map((r, i) => (i === 13 ? [r[0], 0.12345, ...r.slice(2)] : r));
+
+/** The second-order design of SALib with 3 inputs, and its indices from Python. */
+const SALIB = golden.find((t) => t.name === "SALib, second order, 3 inputs, 6 digits")!;
+
+const salibGrid = (): Grid => [["x1", "x2", "x3", "y"], ...SALIB.x.map((x, i) => [...x, SALIB.y[i]])];
+
+for (const engine of ["JAX", "Rust"] as const) {
+  test(`rows: a Sobol design of SALib is recognised, and gives the indices of Python with ${engine}`, async ({ studio, page }) => {
+    await page.getByRole("radio", { name: engine }).click();
+    await studio.open(file("salib.csv", toText(salibGrid())));
+    await studio.done();
+    await expect(studio.sampling).toHaveText("Rows: Sobol design, 32 base points");
+    const rows = await studio.results();
+    expectClose(values(rows, "sobol", "S1"), SALIB.S1, 1e-9, "S1");
+    expectClose(values(rows, "sobol", "ST"), SALIB.ST, 1e-9, "ST");
+    await studio.about();
+    await expect(page.getByText("Sobol uses 160 of 256 rows. The rest are for second-order indices.")).toBeVisible();
+    await studio.method("Sobol");
+    await expect(page.getByText("96 rows of this design are for second-order indices. Sobol does not use them here, and gives S1 and ST only.")).toBeVisible();
+    // Sobol does not use the ranges, so nothing is said about them.
+    await expect(page.getByText(/a guess from your table/)).toHaveCount(0);
+    studio.expectClean();
+  });
+}
+
+test("rows: the other methods use the A and B rows of a Sobol design, and the user can take all rows as a random sample", async ({ studio, page }) => {
   await studio.open(file("salib.csv", toText(saltelli(100))));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: Sobol design, 100 base points");
+  expect(await studio.methods()).toContain("Sobol");
+  expect(await studio.methods()).toHaveLength(6);
+  await expect(page.getByRole("figure", { name: /against/ })).toContainText("200");
+  await studio.about();
+  await expect(page.getByText("Sobol uses all 500 rows. The other methods use the 200 independent rows, because the rest repeat their values.")).toBeVisible();
+  await studio.sampling.click();
+  await expect(page.getByRole("radio", { name: /^Sobol/ })).toBeChecked();
+  await expect(page.getByText("Every row fits a Sobol design: 100 base points, 3 inputs, 5 rows per base point.")).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await studio.closePopover();
+
+  // The methods that start off take the same rows.
+  await studio.openBox();
+
+  for (const name of ["HDMR", "Rank", "HSIC"]) await studio.chip(name).click();
+  await studio.done();
+  expect(await studio.methods()).toHaveLength(9);
+  const { sheets } = await readXlsx(new Uint8Array((await studio.export("Excel")).bytes));
+  const about = sheets.find((sheet) => sheet.name === "About")?.rows.map((row) => row.join(" ")).join("\n") ?? "";
+
+  for (const key of ["hdmr", "rank", "hsic"]) expect(about).toMatch(new RegExp(`^${key} .*rows: 200`, "m"));
+
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^Random sample/ }).check();
+  await studio.closePopover();
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+  expect(await studio.methods()).toHaveLength(8);
+  expect(await studio.methods()).not.toContain("Sobol");
+});
+
+test("rows: Sobol needs a result for every row of its design, and the other methods do not", async ({ studio, page }) => {
+  await studio.open(file("failed.csv", toText(saltelli(100).map((r, i) => (i === 7 ? [...r.slice(0, 3), "failed"] : r)))));
+  await expect(studio.alerts).toContainText("Sobol needs every row. Without this row, only methods that accept any random sample can be used.");
+  await studio.button("Leave it out").click();
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: Sobol design, 100 base points");
+  expect(await studio.methods()).toHaveLength(5);
+  await studio.openBox();
+  await expect(studio.reasons).toContainText("Sobol: a result for every run is required.");
+  await expect(page.getByRole("figure", { name: /against/ })).toBeVisible();
+});
+
+test("rows: a table that the user calls a Sobol design is checked, and refused with the rows that do not fit", async ({ studio, page }) => {
+  await studio.open(file("changed.csv", toText(damaged(100))));
+  await expect(studio.sampling).toHaveText("Rows: design made elsewhere");
+  const reason = page.getByText(/Rows 14 and 16 have different values of b\. In a complete Sobol design they are equal\./);
+  await expect(reason).toBeVisible();
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
+  await expect(studio.sampling).toHaveText("Rows: not a complete Sobol design");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await studio.closePopover();
+  await expect(page.getByRole("heading", { name: "These rows are not a complete Sobol design" })).toBeVisible();
+  await expect(reason).toBeVisible();
+  await expect(studio.grid).toHaveCount(0);
+
+  // The corrected copy keeps the choice, and now it fits.
+  await studio.open(file("corrected.csv", toText(saltelli(100))));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: Sobol design, 100 base points");
+  expect(await studio.methods()).toContain("Sobol");
+});
+
+/** An eFAST design of SALib with 3 inputs and 257 points per curve, and its indices from Python. */
+const EFAST = efastGolden.find((t) => t.name === "SALib, 3 inputs, M = 4")!;
+
+const efastGrid = (table = EFAST): Grid => [["x1", "x2", "x3", "y"], ...table.x.map((x, i) => [...x, table.y[i]])];
+
+for (const engine of ["JAX", "Rust"] as const) {
+  test(`rows: an eFAST design of SALib is recognised, and gives the indices of Python with ${engine}`, async ({ studio, page }) => {
+    await page.getByRole("radio", { name: engine }).click();
+    await studio.open(file("fast.csv", toText(efastGrid())));
+    await studio.done();
+    await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+    expect(await studio.methods()).toEqual(["eFAST"]);
+    const rows = await studio.results();
+    expectClose(values(rows, "efast", "S1"), EFAST.S1, 1e-9, "S1");
+    expectClose(values(rows, "efast", "ST"), EFAST.ST, 1e-9, "ST");
+    await studio.about();
+    await expect(page.getByText("eFAST uses all 771 rows.")).toBeVisible();
+    await studio.openBox();
+    await expect(studio.reasons).toContainText("the rows of an eFAST design follow paths, so they are not a random sample");
+
+    for (const name of ["PCE", "HDMR", "Rank", "HSIC"]) await expect(studio.chip(name)).toHaveAttribute("aria-disabled", "true");
+    await studio.sampling.click();
+    await expect(page.getByText("Every row fits an eFAST design: 257 points per curve, 3 inputs.")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    studio.expectClean();
+  });
+}
+
+test("rows: a table that the user calls an eFAST design is checked, and every row needs a result", async ({ studio, page }) => {
+  const change = (row: number, column: number, value: number | string): Grid => efastGrid().map((r, i) => (i === row ? r.map((v, j) => (j === column ? value : v)) : r));
+
+  await studio.open(file("changed.csv", toText(change(300, 1, 299))));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^eFAST/ }).check();
+  await expect(studio.sampling).toHaveText("Rows: not a complete eFAST design");
+  await studio.closePopover();
+  await expect(page.getByRole("heading", { name: "These rows are not a complete eFAST design" })).toBeVisible();
+  await expect(page.getByText("The value of x2 in row 301 does not fit. In an eFAST design, the values of each input go up and down evenly.")).toBeVisible();
+  await expect(studio.grid).toHaveCount(0);
+
+  await studio.open(file("failed.csv", toText(change(300, 3, "failed"))));
+  await expect(studio.alerts).toContainText("eFAST needs every row, and no other method can use the rows of this design. So correct your file and open it again.");
+  await expect(studio.button("Leave it out")).toHaveCount(0);
+
+  await studio.open(file("corrected.csv", toText(efastGrid())));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+});
+
+test("rows: an eFAST design with normal inputs is recognised when their distribution is set", async ({ studio, page }) => {
+  await studio.open(file("normal.csv", toText(efastGrid(efastGolden.find((t) => t.normal !== null)))));
+  await studio.done();
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^eFAST/ }).check();
+  await expect(page.getByText(/^Not a complete eFAST design\. In rows 2 to 258, the values of x1 .* If this input has a normal distribution, set it in the header of its column\.$/)).toBeVisible();
+  await studio.closePopover();
+
+  for (const name of ["x1", "x3"]) {
+    await studio.column(name);
+    await studio.choose(`Distribution of ${name}`, "Normal");
+    await studio.closePopover();
+  }
+
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+  expect(await studio.methods()).toEqual(["eFAST"]);
+});
+
+test("rows: a design that the studio cannot read is recognised, and the user can take it as a random sample", async ({ studio, page }) => {
+  await studio.open(file("salib.csv", toText(damaged(100))));
   await expect(studio.sampling).toHaveText("Rows: design made elsewhere");
   await expect(page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
-  await expect(page.getByText(/Only one input changes in 300 of 500 rows/)).toBeVisible();
+  await expect(page.getByText(/Only one input changes in \d+ of 500 rows/)).toBeVisible();
   await expect(studio.grid).toHaveCount(0);
   await studio.openBox();
   await expect(studio.reasons).toContainText("the rows of a design for one method are not a random sample");
@@ -291,7 +465,7 @@ test("rows: a design made elsewhere is recognised, and the user can take it as a
   await page.keyboard.press("Enter");
   await expect(page.getByRole("radio", { name: /^Random sample/ })).toBeChecked();
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-  await page.getByRole("radio", { name: /^A design for one method/ }).check();
+  await page.getByRole("radio", { name: /^Another design for one method/ }).check();
   await studio.closePopover();
   await expect(studio.grid).toHaveCount(0);
   await studio.button("Generate a design here").click();
@@ -303,7 +477,7 @@ test("rows: an ordinary table counts as a random sample, and the user can say th
   await studio.done();
   await expect(studio.sampling).toHaveText("Rows: random sample");
   await studio.sampling.click();
-  await page.getByRole("radio", { name: /^A design for one method/ }).check();
+  await page.getByRole("radio", { name: /^Another design for one method/ }).check();
   await studio.closePopover();
   await expect(page.getByRole("heading", { name: "These rows are a design for one method" })).toBeVisible();
 
@@ -331,11 +505,11 @@ for (const scheme of ["light", "dark"] as const) {
       await check("the open box");
       expect(await studio.box.evaluate((e) => e.scrollWidth - e.clientWidth), "nothing runs out of the box").toBeLessThanOrEqual(0);
 
-      await studio.open(file("salib.csv", toText(saltelli(40))));
+      await studio.open(file("salib.csv", toText(damaged(40))));
       await expect(page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
       await check("a design made elsewhere");
       await studio.sampling.click();
-      await expect(page.getByRole("radio", { name: /^A design for one method/ })).toBeChecked();
+      await expect(page.getByRole("radio", { name: /^Another design for one method/ })).toBeChecked();
       // While the popover fades in, its text is too light.
       await expect(page.locator("[data-slot=popover-content]")).toHaveCSS("opacity", "1");
       await check("how the rows were sampled");

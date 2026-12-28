@@ -182,6 +182,9 @@ export function vkogaFitWarnings({ cvRmse, stdY }: HeldOutFit, label: string): s
  */
 export const EFAST_LOW_N = 257;
 
+/** Goes with every eFAST design. */
+export const EFAST_NO_INTERVAL = "eFAST has no interval, because each input has one search curve and there is nothing to resample.";
+
 export function efastLowNWarning(nPerCurve: number): string | null {
   if (!Number.isFinite(nPerCurve) || nPerCurve >= EFAST_LOW_N) return null;
 

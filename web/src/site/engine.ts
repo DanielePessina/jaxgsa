@@ -17,7 +17,7 @@ import { splitmix32 } from "@/jaxgsa/sobol/sampler";
 import { transformSamples, type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels, Shares } from "./kernels";
 import { failedOutput, throwIfAllFailed, together } from "./perOutput";
-import { efastLowNWarning, hdmrFitWarnings, pceFitWarnings, vkogaFitWarnings, type SliceFit } from "./analysisGuards";
+import { EFAST_NO_INTERVAL, efastLowNWarning, hdmrFitWarnings, pceFitWarnings, vkogaFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   DesignConfig,
@@ -123,7 +123,7 @@ export function generateDesign(
       ["n_per_curve", String(cfg.nPerCurve)],
       ["M", String(cfg.M)],
       ["n_runs", String(runs(port))],
-    ], ["eFAST has no interval, because each input has one search curve and there is nothing to resample."]);
+    ], [EFAST_NO_INTERVAL]);
   }
 
   // SAFETY: the remaining method branch is Kucherenko and therefore uses KucherenkoConfig.
