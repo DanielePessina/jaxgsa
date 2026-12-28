@@ -108,14 +108,14 @@ function gather(values: Float64Array, map: Int32Array): Float64Array {
 
 const floats = (values: Values) => (values instanceof Float64Array ? values : Float64Array.from(values));
 
-/** Run a kernel on copies of the arrays. `out`, the last argument, is copied back. */
-function call(name: `gsa_${string}`, args: (Block | number | bigint)[], out: Float64Array): number {
+/** Run a kernel on copies of the arrays. `outs`, the last arguments, are copied back. */
+function call(name: `gsa_${string}`, args: (Block | number | bigint)[], ...outs: Float64Array[]): number {
   if (!kernels || !compiled) throw new Error("rust: call and await initRust first");
   const k = kernels;
   const blocks: [number, Block][] = [];
 
   try {
-    const flat = [...args, out].flatMap((a) => {
+    const flat = [...args, ...outs].flatMap((a) => {
       if (typeof a !== "object") return [a];
       const at = k.jaxgsa_alloc(Math.max(a.byteLength, 1), 16) >>> 0;
 
@@ -131,7 +131,7 @@ function call(name: `gsa_${string}`, args: (Block | number | bigint)[], out: Flo
     }
 
     const code = k[name](...flat);
-    out.set(new Float64Array(k.memory.buffer, blocks[blocks.length - 1][0], out.length));
+    outs.forEach((out, i) => out.set(new Float64Array(k.memory.buffer, blocks[blocks.length - outs.length + i][0], out.length)));
 
     return code;
   } catch (error) {
@@ -735,43 +735,39 @@ export interface OptimalTransportOptions {
 
 type Transport = "ot" | "advective" | "diffusive" | "S1";
 
-/** The transport indices of one output (`mode="univariate"`). `ot` is `advective` plus `diffusive`. */
-export function analyzeOptimalTransport(problem: ProblemSpec, x: Values, y: Values, options: OptimalTransportOptions = {}): Result<Floats<Transport>, Transport> {
-  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
-  const n = countRows("optimal transport", d, xs, ys);
+const TRANSPORT_PARTS = ["ot", "advective", "diffusive"] as const;
 
+/** Equal classes of the rows of each input, `m` per input. */
+function transportClasses(problem: ProblemSpec, x: Float64Array, n: number, nClasses?: number) {
   if (problem.marginals.some(({ kind }) => kind === "categorical")) throw new Error("optimal transport: categorical inputs are not supported");
-  const m = options.nClasses ?? Math.min(25, Math.floor(n / 2));
+  const m = nClasses ?? Math.min(25, Math.floor(n / 2));
   requireWhole("optimal transport: nClasses", m, 2, Math.floor(n / 2));
-  const { members, counts, draw } = classLayout(xs, d, m);
-  // jaxgsa takes a variance below the normal numbers for 0, and the indices of a constant output are 0.
-  const still = variance(ys) < 2 ** -1022;
-  const scale = spreadScale(...extremes(ys));
-  const outputs = ys.map((v) => v * scale);
-  const step = 3 * d + 1;
 
-  /** The three indices of `count` samples, then whether the sample is constant. */
-  const run = (rows: Int32Array, classes: Int32Array, count: number) => {
-    const out = new Float64Array(count * step);
+  return { m, ...classLayout(x, problem.names.length, m) };
+}
 
-    if (still) return out;
-    const sizes = Int32Array.from({ length: count * counts.length }, (_, i) => counts[i % counts.length]);
-    check("optimal transport", call("gsa_ot1d", [outputs, rows, classes, sizes, ...[n, d, m].map(BigInt)], out));
-
-    return out;
-  };
-
+/**
+ * The indices from `run`, which returns the three indices of `count` samples, then whether a sample is
+ * constant. `size` is how many numbers one resample needs in its largest array.
+ */
+function transportResult(
+  n: number,
+  d: number,
+  size: number,
+  boot: BootstrapOptions | undefined,
+  run: (rows: Int32Array | null, count: number) => Float64Array,
+): Result<Floats<Transport>, Transport> {
   // S1 divides by the variance with n and not n - 1.
   const toS1 = (values: Float64Array) => values.map((v) => ((2 * n) / (n - 1)) * v);
-  const out = run(rowNumbers(n), members, 1);
+  const out = run(null, 1);
   const [ot, advective, diffusive] = [0, 1, 2].map((q) => out.slice(q * d, (q + 1) * d));
   const result = { ot, advective, diffusive, S1: toS1(advective) };
-  const boot = options.bootstrap;
 
   if (!boot) return result;
+  const step = 3 * d + 1;
 
-  const all = resample(boot, n, step, members.length, (units, count) => {
-    const draws = run(units, draw(units, count), count);
+  const all = resample(boot, n, step, size, (units, count) => {
+    const draws = run(units, count);
 
     // A resample with one output value has no information, so it counts as the estimate.
     for (let i = 0; i < count; i++) if (draws[i * step + 3 * d] === 1) draws.set(out, i * step);
@@ -780,10 +776,98 @@ export function analyzeOptimalTransport(problem: ProblemSpec, x: Values, y: Valu
   });
 
   centreDraws(all, step, out.subarray(0, 3 * d));
-  const { conf, droppedDraws } = intervals(boot, all, ["ot", "advective", "diffusive"], d);
+  const { conf, droppedDraws } = intervals(boot, all, TRANSPORT_PARTS, d);
   const { low, high } = conf.advective;
 
   return { ...result, conf: { ...conf, S1: { low: toS1(low), high: toS1(high) } }, droppedDraws };
+}
+
+/** The transport indices of one output (`mode="univariate"`). `ot` is `advective` plus `diffusive`. */
+export function analyzeOptimalTransport(problem: ProblemSpec, x: Values, y: Values, options: OptimalTransportOptions = {}): Result<Floats<Transport>, Transport> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("optimal transport", d, xs, ys);
+  const { m, members, counts, draw } = transportClasses(problem, xs, n, options.nClasses);
+  // jaxgsa takes a variance below the normal numbers for 0, and the indices of a constant output are 0.
+  const still = variance(ys) < 2 ** -1022;
+  const scale = spreadScale(...extremes(ys));
+  const outputs = ys.map((v) => v * scale);
+
+  return transportResult(n, d, members.length, options.bootstrap, (rows, count) => {
+    const out = new Float64Array(count * (3 * d + 1));
+
+    if (still) return out;
+    const sizes = Int32Array.from({ length: count * counts.length }, (_, i) => counts[i % counts.length]);
+    const classes = rows ? draw(rows, count) : members;
+    check("optimal transport", call("gsa_ot1d", [outputs, rows ?? rowNumbers(n), classes, sizes, ...[n, d, m].map(BigInt)], out));
+
+    return out;
+  });
+}
+
+export interface JointTransportOptions extends OptimalTransportOptions {
+  /** The regularisation, relative to twice the total variance. */
+  epsilon?: number;
+  maxIter?: number;
+  /** Largest error of the class weights at which a solve stops. */
+  tol?: number;
+}
+
+export type JointTransport = Result<Floats<Transport>, Transport> & {
+  solves: number;
+  /** Solves that stopped at `maxIter` with an error above `tol`. */
+  unsolved: number;
+};
+
+/**
+ * The transport indices of several outputs taken together as one point per row. With all outputs it
+ * is `mode="multivariate"`, with the times of one output `mode="trajectory"`. Each output is divided
+ * by its standard deviation.
+ */
+export function analyzeJointTransport(problem: ProblemSpec, x: Values, ys: Values[], options: JointTransportOptions = {}): JointTransport {
+  const [xs, outputs, d] = [floats(x), ys.map(floats), problem.names.length];
+
+  if (outputs.length === 0) throw new Error("optimal transport: at least one output is required");
+  const n = countRows("optimal transport", d, xs, outputs[0]);
+
+  for (const y of outputs) countRows("optimal transport", d, xs, y);
+  const { m, members, counts, draw } = transportClasses(problem, xs, n, options.nClasses);
+  const { epsilon = 0.03, maxIter = 2000, tol = 1e-9 } = options;
+  const z = new Float64Array(n * outputs.length);
+
+  outputs.forEach((y, e) => z.set(y, e * n));
+  // A constant output adds nothing to a distance.
+  const factors = Float64Array.from(outputs, (y) => (variance(y) < 2 ** -1022 ? 0 : spreadScale(...extremes(y))));
+  let [solves, unsolved] = [0, 0];
+
+  // One resample per call, so that a caller hears of each one.
+  const result = transportResult(n, d, BATCH, options.bootstrap, (rows) => {
+    const classes = rows ? draw(rows, 1) : members;
+    const [found, scale] = [new Float64Array(3 * d * m), new Float64Array(1)];
+    const settings = [...[n, maxIter, 1].map(BigInt), 1, epsilon, tol, 2 ** -1022];
+    check("optimal transport", call("gsa_ot", [z, factors, rows ?? rowNumbers(n), classes, counts, ...settings], found, scale));
+    const out = new Float64Array(3 * d + 1);
+
+    solves += d * m;
+    unsolved += found.subarray(2 * d * m).filter((error) => !(error <= tol)).length;
+
+    if (scale[0] === 0) {
+      out[3 * d] = 1;
+
+      return out;
+    }
+
+    for (let c = 0; c < d * m; c++) {
+      const [k, cost, shift] = [Math.floor(c / m), found[c], found[d * m + c]];
+      const weight = counts[c] / n / scale[0];
+      out[k] += weight * cost;
+      out[d + k] += weight * shift;
+      out[2 * d + k] += weight * Math.max(cost - shift, 0);
+    }
+
+    return out;
+  });
+
+  return { ...result, solves, unsolved };
 }
 
 // ---------------------------------------------------------------------------

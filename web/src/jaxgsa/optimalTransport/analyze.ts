@@ -54,10 +54,15 @@ function shares(sorted: Float64Array, size: number) {
   return { centres, cost: cost / (n * size) };
 }
 
-/** Sorts the table once, and returns the function that gives the indices of any `n` of its rows. */
-export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Array): (rows: Int32Array) => OptimalTransportIndices {
+/** No index moves: the result for a constant output. */
+export const stillIndices = (D: number): OptimalTransportIndices => ({ ot: new Float64Array(D), advective: new Float64Array(D), diffusive: new Float64Array(D), S1: new Float64Array(D) });
+
+/**
+ * The classes of each input: equal numbers of rows in ascending order. `order(rows, d)` sorts `n` drawn
+ * rows by input `d`, and class c has the places `starts[c]` to `starts[c + 1]`. The array is used again.
+ */
+export function classesOf(problem: ProblemSpec, x: Float64Array, n: number) {
   const D = problem.names.length;
-  const n = y.length;
 
   if (x.length !== n * D) throw new Error(`optimal transport: x has ${x.length / D} rows but y has ${n} values`);
 
@@ -67,15 +72,6 @@ export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Arr
   const classes = Math.min(MAX_CLASSES, Math.floor(n / 2));
   const starts = Array.from({ length: classes + 1 }, (_, c) => Math.floor((c * n) / classes));
   const sizes = starts.slice(1).map((to, c) => to - starts[c]);
-  const empty = (): OptimalTransportIndices => ({ ot: new Float64Array(D), advective: new Float64Array(D), diffusive: new Float64Array(D), S1: new Float64Array(D) });
-
-  // A constant output does not move, so every index is 0.
-  if (varianceState(y)) return empty;
-  // The indices do not depend on the scale or the shift. A power of 2 keeps the squares finite.
-  const scale = powerOfTwoScale(...extent(y));
-  const middle = y.reduce((sum, v) => sum + (v * scale) / n, 0);
-  const plain = y.map((v) => v * scale - middle);
-  const byOutput = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => plain[a] - plain[b]);
 
   // The place of every row in the order of each input. Equal values share a place.
   const places = Array.from({ length: D }, (_, d) => {
@@ -87,12 +83,46 @@ export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Arr
     return place;
   });
 
+  const next = new Int32Array(n + 1);
+  const drawn = new Int32Array(n);
+
+  const order = (rows: Int32Array, d: number) => {
+    // A counting sort by place. It keeps the drawn order of equal values.
+    const place = places[d];
+    next.fill(0);
+
+    for (const row of rows) next[place[row] + 1]++;
+
+    for (let p = 0; p < n; p++) next[p + 1] += next[p];
+
+    for (const row of rows) drawn[next[place[row]]++] = row;
+
+    return drawn;
+  };
+
+  return { classes, starts, sizes, order };
+}
+
+/** Sorts the table once, and returns the function that gives the indices of any `n` of its rows. */
+export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Array): (rows: Int32Array) => OptimalTransportIndices {
+  const D = problem.names.length;
+  const n = y.length;
+
+  const { classes, starts, sizes, order } = classesOf(problem, x, n);
+
+  // A constant output does not move, so every index is 0.
+  if (varianceState(y)) return () => stillIndices(D);
+  // The indices do not depend on the scale or the shift. A power of 2 keeps the squares finite.
+  const scale = powerOfTwoScale(...extent(y));
+  const middle = y.reduce((sum, v) => sum + (v * scale) / n, 0);
+  const plain = y.map((v) => v * scale - middle);
+  const byOutput = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => plain[a] - plain[b]);
+
   // The copies of row i in a resample have the numbers copies[i] to copies[i + 1].
   const copies = new Int32Array(n + 1);
   const sorted = new Float64Array(n);
   const copyOf = new Int32Array(n);
   const next = new Int32Array(n + 1);
-  const drawn = new Int32Array(n);
   const classOf = new Int32Array(n);
   const seen = new Int32Array(classes);
   const gaps = new Float64Array(classes);
@@ -112,7 +142,7 @@ export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Arr
       }
     }
 
-    const out = empty();
+    const out = stillIndices(D);
 
     if (sorted[0] === sorted[n - 1]) return out;
     const mean = sorted.reduce((a, v) => a + v, 0) / n;
@@ -121,15 +151,8 @@ export function transportOf(problem: ProblemSpec, x: Float64Array, y: Float64Arr
     const tables = new Map([...new Set(sizes)].map((size) => [size, shares(sorted, size)]));
     const own = sizes.map((size) => tables.get(size) ?? shares(sorted, size));
 
-    for (const [d, place] of places.entries()) {
-      // A counting sort by place. It keeps the drawn order of equal values.
-      next.fill(0);
-
-      for (const row of rows) next[place[row] + 1]++;
-
-      for (let p = 0; p < n; p++) next[p + 1] += next[p];
-
-      for (const row of rows) drawn[next[place[row]]++] = row;
+    for (let d = 0; d < D; d++) {
+      const drawn = order(rows, d);
       next.set(copies);
 
       for (let c = 0; c < classes; c++) for (let i = starts[c]; i < starts[c + 1]; i++) classOf[next[drawn[i]]++] = c;

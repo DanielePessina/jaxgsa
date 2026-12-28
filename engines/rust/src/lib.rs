@@ -550,7 +550,6 @@ pub unsafe extern "C" fn gsa_rank(
 }
 
 /// The entropic transport cost of a point cloud onto each class, by Sinkhorn's iteration.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_ot(

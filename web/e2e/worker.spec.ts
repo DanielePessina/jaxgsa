@@ -149,12 +149,12 @@ test("worker: Try again repeats only the failed part", async ({ studio, page }) 
   expect(asked).not.toContain("y3");
 });
 
-test("worker: a crash is reported, and trying again works", async ({ studio, page }) => {
+test("worker: a crash is reported, and trying again works", async ({ studio }) => {
   await studio.done();
-  await page.route(WORKER, (r) => r.abort());
+  const unblock = await studio.block(WORKER);
   await studio.open(file("lab.csv", toText(labTable())));
   await expect(studio.alerts.first()).toContainText("The calculation stopped.");
-  await page.unroute(WORKER);
+  await unblock();
 
   // From the grid, and from the page of a method.
   await studio.grid.getByRole("button", { name: "Try again" }).first().click();
