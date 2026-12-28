@@ -6,7 +6,7 @@ import { expect, expectClose, file, ISHIGAMI, labTable, test, toText, values } f
 test("an example opens with its results", async ({ studio, page }) => {
   await studio.done();
   await expect(studio.counts).toHaveText("400 rows, 4 inputs, 2 outputs");
-  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN"]);
+  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"]);
   await expect(page.getByRole("figure", { name: "Yield (%) against Temperature (°C)" })).toBeVisible();
   await studio.method("PCE");
   await expect(page.locator(".recharts-bar-rectangle").first()).toBeVisible();
