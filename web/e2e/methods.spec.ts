@@ -1,0 +1,347 @@
+/** The box that turns methods on and off, the work behind it, and how the rows were sampled. */
+
+import AxeBuilder from "@axe-core/playwright";
+import type { Page } from "@playwright/test";
+import { expect, file, labTable, seededRandom, test, toText, type Grid, type Studio } from "./helpers";
+
+/** One calculation, as its worker saw it. */
+interface Work {
+  kind: string;
+  method: string;
+  outputs: string[];
+  ended: boolean;
+}
+
+declare global {
+  interface Window {
+    work: Work[];
+    /** "run pawn", or "run pawn Purity" for one output. Such work gets no answer until `release`. */
+    held: string[];
+    release: () => void;
+  }
+}
+
+/** Note every worker from now on, and hold those that `held` names. Then open the lab table with a second output. */
+async function watched(studio: Studio, held: string[] = []): Promise<void> {
+  await studio.done();
+  await studio.page.evaluate((names) => {
+    const Real = window.Worker;
+    let waiting: (() => void)[] = [];
+    window.work = [];
+    window.held = names;
+    window.release = () => {
+      window.held = [];
+
+      for (const go of waiting) go();
+      waiting = [];
+    };
+
+    window.Worker = class extends Real {
+      note: Work | null = null;
+      override postMessage(message: { kind: string; job?: { methods: string[]; y: { columns: { output: string }[] } } }) {
+        const note = { kind: message.kind, method: message.job?.methods[0] ?? "", outputs: message.job?.y.columns.map((c) => c.output) ?? [], ended: false };
+        this.note = note;
+        window.work.push(note);
+        const name = `${note.kind} ${note.method}`;
+
+        if (window.held.includes(name) || note.outputs.some((o) => window.held.includes(`${name} ${o}`))) waiting.push(() => !note.ended && super.postMessage(message));
+        else super.postMessage(message);
+      }
+      override terminate() {
+        if (this.note) this.note.ended = true;
+        super.terminate();
+      }
+    };
+  }, held);
+  await studio.open(file("lab.csv", toText(labTable().map((r, i) => [...r, i === 0 ? "Purity" : Number(r[2]) * Number(r[5])]))));
+  await studio.openBox();
+}
+
+const work = (page: Page, kind: string, method: string) =>
+  page.evaluate(([k, m]) => window.work.filter((w) => w.kind === k && w.method === m), [kind, method]);
+
+const release = (page: Page) => page.evaluate(() => window.release());
+
+const withInterval = (studio: Studio, method: string) => studio.grid.locator(`[role="meter"][aria-label*="${method}"][aria-valuetext*="95% interval"]`);
+
+/** All results and all intervals of the output on screen, and no worker that still computes. */
+async function settled(studio: Studio, columns = 5): Promise<void> {
+  await studio.done();
+  await expect(studio.grid.locator('[role="meter"][aria-valuetext*="95% interval"]')).toHaveCount(4 * columns, { timeout: 40_000 });
+  await expect.poll(() => studio.page.evaluate(() => window.work.filter((w) => !w.ended).length)).toBe(0);
+}
+
+test("methods: off while it runs ends its worker, and on again starts it from the beginning", async ({ studio, page }) => {
+  await watched(studio, ["run pawn"]);
+  await expect.poll(async () => (await work(page, "run", "pawn")).length).toBe(2);
+  await studio.chip("PAWN").click();
+  await expect(studio.chip("PAWN")).toHaveAttribute("aria-pressed", "false");
+  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "Optimal transport"]);
+  expect((await work(page, "run", "pawn")).every((w) => w.ended)).toBe(true);
+  await studio.done();
+
+  await release(page);
+  await studio.chip("PAWN").click();
+  await settled(studio);
+  expect(await work(page, "run", "pawn")).toHaveLength(4);
+  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"]);
+  await expect(studio.alerts).toHaveCount(0);
+  studio.expectClean();
+});
+
+test("methods: off while its intervals run ends them too, and keeps the finished results", async ({ studio, page }) => {
+  await watched(studio, ["intervals borgonovo"]);
+  await expect.poll(async () => (await work(page, "intervals", "borgonovo")).length).toBeGreaterThan(0);
+  await studio.chip("Borgonovo").click();
+  expect((await work(page, "intervals", "borgonovo")).every((w) => w.ended)).toBe(true);
+  const before = (await work(page, "intervals", "borgonovo")).length;
+  await release(page);
+  await studio.chip("Borgonovo").click();
+  await settled(studio);
+  expect(await work(page, "run", "borgonovo"), "the results are not computed again").toHaveLength(2);
+  expect(await work(page, "intervals", "borgonovo")).toHaveLength(before + 2);
+});
+
+test("methods: off while it waits for a place takes it out of the queue", async ({ studio, page }) => {
+  await watched(studio, ["run pce", "run borgonovo"]);
+  await expect.poll(async () => (await work(page, "run", "borgonovo")).length).toBeGreaterThan(0);
+  expect(await work(page, "run", "optimal_transport")).toHaveLength(0);
+  await studio.chip("Optimal transport").click();
+  await release(page);
+  await settled(studio, 4);
+  expect(await work(page, "run", "optimal_transport")).toHaveLength(0);
+  expect(await work(page, "intervals", "optimal_transport")).toHaveLength(0);
+});
+
+test("methods: off after it finished keeps results and intervals until the table changes", async ({ studio, page }) => {
+  await watched(studio);
+  await settled(studio);
+  const count = () => page.evaluate(() => window.work.length);
+  const [before, text] = [await count(), await studio.grid.textContent()];
+  await page.clock.install();
+
+  await studio.chip("Borgonovo").click();
+  await studio.chip("PAWN").click();
+  await expect(studio.grid).not.toContainText("PAWN");
+  // Longer than an unused result lives in general.
+  await page.clock.fastForward("10:00");
+  await studio.chip("Borgonovo").click();
+  await studio.chip("PAWN").click();
+  await expect(withInterval(studio, "PAWN")).toHaveCount(4);
+  await expect(studio.grid).toHaveText(text ?? "");
+  // Work that starts would show after the pause for an edit.
+  await page.clock.fastForward("00:02");
+  expect(await count(), "no new worker").toBe(before);
+
+  // Another range and back: the old results are gone, so they are computed again.
+  await studio.column("pH");
+  const low = page.getByLabel("Lowest value");
+  const old = await low.inputValue();
+  await low.fill("5");
+  await studio.closePopover();
+  await settled(studio);
+  const between = (await work(page, "run", "pawn")).length;
+  await studio.column("pH");
+  await low.fill(old);
+  await studio.closePopover();
+  await expect.poll(async () => (await work(page, "run", "pawn")).length).toBe(between + 2);
+});
+
+test("methods: an output that finished stays when its method goes off and on", async ({ studio, page }) => {
+  await watched(studio, ["run pawn Purity"]);
+  await expect(studio.grid.getByRole("meter", { name: /PAWN/ })).toHaveCount(4);
+  await expect.poll(async () => (await work(page, "run", "pawn")).length).toBe(2);
+  await studio.chip("PAWN").click();
+  await release(page);
+  await studio.chip("PAWN").click();
+  await settled(studio);
+  expect((await work(page, "run", "pawn")).map((w) => w.outputs[0]).sort()).toEqual(["Purity", "Purity", "Yield (%)"]);
+});
+
+test("methods: PCE and Shapley share a fit, and one of them off leaves the other alone", async ({ studio, page }) => {
+  await watched(studio, ["run pce"]);
+  await expect.poll(async () => (await work(page, "run", "pce")).length).toBe(2);
+  await studio.chip("PCE").click();
+  expect((await work(page, "run", "pce")).some((w) => w.ended), "the fit goes on").toBe(false);
+  await release(page);
+  await settled(studio, 4);
+  expect(await studio.methods()).toEqual(["Shapley", "Borgonovo", "PAWN", "Optimal transport"]);
+  const before = await page.evaluate(() => window.work.length);
+
+  await studio.chip("PCE").click();
+  await expect(withInterval(studio, "PCE")).toHaveCount(4);
+  await studio.chip("Shapley").click();
+  await studio.chip("Shapley").click();
+  await expect(withInterval(studio, "Shapley")).toHaveCount(4);
+  expect(await page.evaluate(() => window.work.length)).toBe(before);
+});
+
+test("methods: PCE and Shapley both off end their fit", async ({ studio, page }) => {
+  await watched(studio, ["run pce"]);
+  await expect.poll(async () => (await work(page, "run", "pce")).length).toBe(2);
+  await studio.chip("PCE").click();
+  await studio.chip("Shapley").click();
+  expect((await work(page, "run", "pce")).every((w) => w.ended)).toBe(true);
+});
+
+test("methods: quick clicks leave one job, and the others do not start again", async ({ studio, page }) => {
+  await watched(studio, ["run pawn"]);
+  await expect.poll(async () => (await work(page, "run", "pawn")).length).toBe(2);
+  await expect.poll(async () => (await work(page, "run", "optimal_transport")).filter((w) => w.ended).length).toBe(2);
+  const rows = () => studio.grid.getByRole("row").allTextContents().then((r) => r.length);
+  const place = await studio.grid.boundingBox();
+
+  // Clicks inside the page, because clicks from outside can be further apart than the pause before work starts.
+  await studio.chip("PAWN").evaluate(async (chip: HTMLElement) => {
+    for (let i = 0; i < 6; i++) {
+      chip.click();
+      await new Promise((done) => setTimeout(done, 20));
+    }
+  });
+  await expect(studio.chip("PAWN")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(async () => (await work(page, "run", "pawn")).filter((w) => !w.ended).length).toBe(2);
+  expect(await studio.grid.boundingBox()).toEqual(place);
+  expect(await rows()).toBe(5);
+  await release(page);
+  await settled(studio);
+  // One worker per output before the clicks, and one after.
+  expect(await work(page, "run", "pawn")).toHaveLength(4);
+
+  for (const other of ["pce", "borgonovo", "optimal_transport"]) expect(await work(page, "run", other), other).toHaveLength(2);
+  await expect(studio.alerts).toHaveCount(0);
+});
+
+test("methods: the choice stays after a reload, and the page and the files follow it", async ({ studio, page }) => {
+  await studio.openBox();
+
+  for (const name of ["PCE", "PAWN", "Optimal transport"]) await studio.chip(name).click();
+  await studio.restart();
+  await expect(studio.chip("PCE")).toHaveAttribute("aria-pressed", "false");
+  await expect(studio.box).toContainText("2 on, 3 off, 4 cannot use these rows");
+  const rows = await studio.results();
+  await expect(studio.ready).toHaveText("Results are ready for 2 methods.");
+  expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["shapley", "borgonovo"]));
+  await expect(studio.grid.locator('th[aria-sort="descending"]')).toContainText("Shapley");
+
+  await page.getByRole("radio", { name: "Rust" }).click();
+  await studio.done();
+  expect(await studio.methods()).toEqual(["Shapley", "Borgonovo"]);
+
+  // A design adds its own method, and the choice for the others holds.
+  await studio.example("Ishigami");
+  await studio.done();
+  expect(await studio.methods()).toEqual(["Sobol", "Shapley", "Borgonovo"]);
+
+  for (const name of ["Sobol", "Shapley", "Borgonovo"]) await studio.chip(name).click();
+  await expect(page.getByRole("heading", { name: "No method is on" })).toBeVisible();
+  await expect(studio.button("Export")).toBeDisabled();
+  await expect(page.getByRole("figure", { name: /against/ })).toBeVisible();
+  studio.expectClean();
+});
+
+test("methods: a method that cannot use the table says why, for the mouse, the keyboard and a screen reader", async ({ studio, page }) => {
+  await studio.done();
+  await studio.openBox();
+  const sobol = studio.chip("Sobol");
+  await expect(sobol).toHaveAttribute("aria-disabled", "true");
+  await expect(sobol).toHaveAccessibleDescription("Sobol, Kucherenko, eFAST and Morris: only for runs of a sampling design made here for that method.");
+  await expect(studio.reasons).toBeVisible();
+  await studio.chip("Shapley").focus();
+  await page.keyboard.press("Tab");
+  await expect(sobol).toBeFocused();
+  await page.keyboard.press("Enter");
+  await sobol.click({ force: true });
+  await expect(sobol).toHaveAttribute("aria-pressed", "false");
+  expect(await studio.methods()).toHaveLength(5);
+});
+
+const COLUMNS = ["a", "b", "c", "y"];
+
+const model = (x: number[]) => x[0] + 2 * x[1] * x[2];
+
+/** A Saltelli table in the order of SALib, without run_id. */
+function saltelli(base: number): Grid {
+  const random = seededRandom(8);
+  const draw = () => Array.from({ length: 3 }, () => Number(random().toFixed(5)));
+
+  const rows = Array.from({ length: base }, () => [draw(), draw()]).flatMap(([a, b]) => [a, ...a.map((_, j) => a.map((v, k) => (k === j ? b[k] : v))), b]);
+
+  return [COLUMNS, ...rows.map((x) => [...x, model(x)])];
+}
+
+test("rows: a design made elsewhere is recognised, and the user can take it as a random sample", async ({ studio, page }) => {
+  await studio.open(file("salib.csv", toText(saltelli(100))));
+  await expect(studio.sampling).toHaveText("Rows: design made elsewhere");
+  await expect(page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
+  await expect(page.getByText(/Only one input changes in 300 of 500 rows/)).toBeVisible();
+  await expect(studio.grid).toHaveCount(0);
+  await studio.openBox();
+  await expect(studio.reasons).toContainText("the rows of a design for one method are not a random sample");
+  await expect(studio.reasons).toContainText("the studio does not know the order of a design made elsewhere");
+  await expect(studio.chip("PCE")).toHaveAttribute("aria-disabled", "true");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  await studio.button("Take the rows as a random sample").click();
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+  expect(await studio.methods()).toHaveLength(5);
+
+  // The way back, with the keyboard.
+  await studio.sampling.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("radio", { name: /^Random sample/ })).toBeChecked();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  await page.getByRole("radio", { name: /^A design for one method/ }).check();
+  await studio.closePopover();
+  await expect(studio.grid).toHaveCount(0);
+  await studio.button("Generate a design here").click();
+  await expect(page.getByRole("dialog", { name: "Generate a sampling design" })).toBeVisible();
+});
+
+test("rows: an ordinary table counts as a random sample, and the user can say that it is a design", async ({ studio, page }) => {
+  await studio.open(file("lab.csv", toText(labTable())));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^A design for one method/ }).check();
+  await studio.closePopover();
+  await expect(page.getByRole("heading", { name: "These rows are a design for one method" })).toBeVisible();
+
+  // A corrected copy of the same table keeps what the user said. Another table starts again.
+  await studio.open(file("lab2.csv", toText(labTable(200))));
+  await expect(studio.sampling).toHaveText("Rows: design made elsewhere");
+  await studio.example();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  for (const width of [390, 768, 1280, 1440]) {
+    test(`methods: the new parts pass the accessibility checks in ${scheme} mode at ${width} px`, async ({ studio, page }) => {
+      const check = async (state: string) => {
+        const { violations } = await new AxeBuilder({ page }).analyze();
+        expect.soft(violations.map((v) => `${v.id}: ${v.nodes[0].html.slice(0, 200)} ${v.nodes[0].failureSummary}`), state).toEqual([]);
+      };
+
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width, height: 900 });
+      await studio.restart();
+      await studio.done();
+      await studio.openBox();
+      await studio.chip("PAWN").click();
+      await check("the open box");
+      expect(await studio.box.evaluate((e) => e.scrollWidth - e.clientWidth), "nothing runs out of the box").toBeLessThanOrEqual(0);
+
+      await studio.open(file("salib.csv", toText(saltelli(40))));
+      await expect(page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
+      await check("a design made elsewhere");
+      await studio.sampling.click();
+      await expect(page.getByRole("radio", { name: /^A design for one method/ })).toBeChecked();
+      await check("how the rows were sampled");
+      await studio.closePopover();
+
+      await studio.button("Generate a design here").click();
+      await page.getByRole("radio", { name: /^Random sample/ }).check();
+      await check("the form for a random sample");
+    });
+  }
+}

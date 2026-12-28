@@ -11,7 +11,7 @@ import type { KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { DesignMethod, GeneratedDesign, GivenDataMethod, YColumn } from "@/site/model";
 import type { LinkedPair } from "@/tables/study";
-import { DESIGN_METHODS, METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { DESIGN_METHODS, designName, type MethodKey } from "./methodFacts";
 import { listText } from "./text";
 
 /** Rows for a calculation: inputs row by row, one array per output, and where each row came from. */
@@ -31,9 +31,11 @@ const PAWN_SLICES = 10;
 /**
  * Runs of a design that are independent draws of the inputs. The rest of a
  * Sobol or Kucherenko design repeats values from these runs, so its rows are
- * not a random sample. Morris and eFAST rows follow paths: none are.
+ * not a random sample. A random sample is all independent. Morris and eFAST rows follow paths: none are.
  */
 export function independentRuns(design: GeneratedDesign): number[] {
+  if (design.method === "random") return Array.from({ length: design.nRuns }, (_, i) => i);
+
   if (design.method === "sobol") {
     // SAFETY: the method discriminator says which port made the design.
     const { expandedToUnique } = design.port as SobolDesign;
@@ -92,20 +94,26 @@ export interface PlanInput {
   /** Every run of the design has a result. */
   complete: boolean;
   linked: LinkedPair[];
+  /** The rows are a design that was made for one method, outside the studio. */
+  elsewhere: boolean;
 }
 
-/** Why a method is left out for every output, or null. The text completes "PCE is left out: …". */
-export function whyNot(method: MethodKey, { problem, sample, design, complete, linked }: PlanInput): string | null {
+/** Why a method is left out for every output, or null. Several methods can share a reason, so the text names none of them. */
+export function whyNot(method: MethodKey, { problem, sample, design, complete, linked, elsewhere }: PlanInput): string | null {
   const own = DESIGN_METHODS.find((m) => m === method);
 
   if (own) {
-    if (design?.method !== own) return "it needs its own sampling design";
+    if (elsewhere) return "the studio does not know the order of a design made elsewhere";
 
-    return complete ? null : "it needs a result for every run";
+    if (design?.method !== own) return "only for runs of a sampling design made here for that method";
+
+    return complete ? null : "a result for every run is required";
   }
 
+  if (elsewhere) return "the rows of a design for one method are not a random sample";
+
   if (design && independentRuns(design).length === 0) {
-    return `the rows of ${design.method === "efast" ? "an" : "a"} ${METHOD_FACTS[design.method].title} sampling design follow paths, so they are not a random sample`;
+    return `the rows of ${design.method === "efast" ? "an" : "a"} ${designName(design.method)} follow paths, so they are not a random sample`;
   }
 
   const N = sample.ids.length;

@@ -266,6 +266,71 @@ export function findLinkedInputs(data: TableData, threshold = 0.3): LinkedPair[]
   return out.sort((p, q) => Math.abs(q.correlation) - Math.abs(p.correlation));
 }
 
+/** Rows that follow the pattern of a Saltelli or Morris design. */
+export interface StepPattern {
+  /** Rows in which exactly one input differs from the row above, or from the first row of their group. */
+  steps: number;
+  rows: number;
+}
+
+/**
+ * Look for the pattern of a design that was made for one method. In a Saltelli or Morris design, most rows change one
+ * input only, and each input takes its turn equally often. In a random sample or a Latin hypercube this happens by
+ * chance only, when the inputs have few different values. In a grid it happens too, but mostly for the input that
+ * changes fastest. The check reads the rows in the order of the table. It does not see a Kucherenko or eFAST design,
+ * or a table that was sorted again.
+ */
+export function findStepPattern({ inputNames, x, rows }: Pick<TableData, "inputNames" | "x" | "rows">): StepPattern | null {
+  const D = inputNames.length;
+  const N = rows.length;
+
+  if (D < 2 || N < 8) return null;
+
+  /** The only input that differs between two rows, -1 for equal rows, or null when several differ. */
+  const change = (a: number, b: number): number | null => {
+    let only = -1;
+
+    for (let j = 0; j < D; j++) {
+      if (x[a * D + j] === x[b * D + j]) continue;
+
+      if (only >= 0) return null;
+      only = j;
+    }
+
+    return only;
+  };
+
+  const steps = Array.from({ length: D }, () => 0);
+  let first = 0;
+
+  for (let i = 1; i < N; i++) {
+    const input = change(i - 1, i) ?? change(first, i);
+
+    if (input === null) first = i;
+    else if (input >= 0) steps[input]++;
+  }
+
+  const total = steps.reduce((sum, n) => sum + n, 0);
+  const share = total / (N - 1);
+
+  // Most tables end here.
+  if (share <= 0.3 || Math.min(...steps) < total / D / 2) return null;
+
+  // How often two rows in a random order differ in one input only.
+  const same = inputNames.map((_, j) => {
+    const counts = new Map<number, number>();
+
+    for (let i = j; i < x.length; i += D) counts.set(x[i], (counts.get(x[i]) ?? 0) + 1);
+
+    return [...counts.values()].reduce((sum, n) => sum + (n / N) ** 2, 0);
+  });
+
+  const chance = same.reduce((sum, p, j) => sum + same.reduce((q, other, k) => q * (k === j ? 1 - p : other), 1), 0);
+
+  // Every row is compared with two others, so chance counts twice.
+  return share > 0.3 + 2 * chance ? { steps: total, rows: N } : null;
+}
+
 // ---------------------------------------------------------------------------
 // Matching a filled-in sampling design to the design it came from
 // ---------------------------------------------------------------------------

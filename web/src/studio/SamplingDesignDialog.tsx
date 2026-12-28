@@ -9,12 +9,13 @@ import { DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTit
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { efastDefaultPoints, morrisLevelsWarning, plannedRuns, SIZE_KEY, type DesignForm } from "@/site/designForm";
-import type { DesignMethod } from "@/site/model";
+import type { DesignKind } from "@/site/model";
 import { blankRow } from "@/site/problemRows";
 import type { DesignRecipe } from "@/tables/exportTable";
+import { Choice } from "./Choice";
 import { DISTRIBUTIONS, rangeFields } from "./ColumnSettings";
 import { EXAMPLES } from "./examples";
-import { DESIGN_METHODS, METHOD_FACTS } from "./methodFacts";
+import { DESIGN_USE, DESIGNS, METHOD_FACTS } from "./methodFacts";
 import { rowsFromPaste } from "./pasteInputs";
 import { Pick } from "./Pick";
 import { BLANK_DRAFT, loadDraft, recipeOf, saveDraft, saveRecipe, studyForm, type StudyDraft } from "./recipe";
@@ -114,19 +115,20 @@ function Outputs({ form }: { form: Form }) {
 }
 
 const SIZE_LABEL = {
+  random: "Runs",
   sobol: "Base samples",
   morris: "Paths through the input space",
   kucherenko: "Runs to aim for",
   efast: "Points per input",
-} satisfies Record<DesignMethod, string>;
+} satisfies Record<DesignKind, string>;
 
 function useRuns(control: Control<StudyDraft>) {
   const [size, inputs] = useWatch({ control, name: ["size", "inputs"] });
 
-  return (m: DesignMethod) => plannedRuns(m, size, inputs.length);
+  return (m: DesignKind) => plannedRuns(m, size, inputs.length);
 }
 
-function Method({ form, methods }: { form: Form; methods: readonly DesignMethod[] }) {
+function Design({ form, designs }: { form: Form; designs: readonly DesignKind[] }) {
   const { control, register, formState } = form;
   const method = useWatch({ control, name: "method" });
   const inputs = useWatch({ control, name: "inputs" });
@@ -145,22 +147,18 @@ function Method({ form, methods }: { form: Form; methods: readonly DesignMethod[
 
   return (
     <FieldSet>
-      <FieldLegend>Method</FieldLegend>
-      <FieldDescription>Each method needs its own set of runs. More runs give steadier results.</FieldDescription>
-      <div className="grid gap-3">
-        {methods.map((m) => {
+      <FieldLegend>Design</FieldLegend>
+      <FieldDescription>The design decides which methods can use the runs. More runs give steadier results.</FieldDescription>
+      <div className="grid gap-2">
+        {designs.map((m) => {
           const runs = runsOf(m);
 
+          const planned = runs === null ? undefined : plural(runs, "run");
+
           return (
-            <label key={m} className="cursor-pointer rounded-lg border p-3 text-sm hover:bg-muted has-checked:border-primary has-checked:bg-primary/10 has-focus-visible:ring-2 has-focus-visible:ring-ring">
-              <span className="flex items-center gap-2 font-medium">
-                <input type="radio" value={m} className="size-4 accent-primary" {...register("method")} />
-                {METHOD_FACTS[m].title}
-                {/* Duplicate points are dropped, so this is an upper bound. */}
-                <span className="ml-auto font-normal text-muted-foreground tabular-nums">{runs === null ? "" : `up to ${plural(runs, "run")}`}</span>
-              </span>
-              <span className="mt-1 block text-muted-foreground">{METHOD_FACTS[m].measures}</span>
-            </label>
+            <Choice key={m} value={m} title={m === "random" ? "Random sample" : METHOD_FACTS[m].title} aside={planned && m !== "random" ? `up to ${planned}` : planned} {...register("method")}>
+              {DESIGN_USE[m]}
+            </Choice>
           );
         })}
       </div>
@@ -208,7 +206,7 @@ export default function SamplingDesignDialog({ available, onMake }: { available:
             <Inputs form={form} />
             <Outputs form={form} />
           </div>
-          <Method form={form} methods={DESIGN_METHODS.filter((m) => available.includes(m))} />
+          <Design form={form} designs={DESIGNS.filter((m) => m === "random" || available.includes(m))} />
         </div>
         <DialogFooter className="m-0 items-center px-6">
           <Pick label="Fill in an example" className="mr-auto" value="" options={[["", "Fill in an example"], ...EXAMPLES.map((x): [string, string] => [x.id, x.label])]} onChange={loadExample} />

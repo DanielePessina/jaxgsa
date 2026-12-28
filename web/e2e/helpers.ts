@@ -134,6 +134,30 @@ export class Studio {
     return this.page.getByRole("region", { name: "Table", exact: true }).locator("h2 + span");
   }
 
+  /** How the studio takes the rows. */
+  get sampling(): Locator {
+    return this.page.getByRole("region", { name: "Table", exact: true }).getByText(/^Rows:/);
+  }
+
+  /** The names of the methods, to turn them on and off. It is one line until it opens. */
+  get box(): Locator {
+    return this.page.getByRole("region", { name: "Methods", exact: true });
+  }
+
+  /** The reasons why methods cannot use the table. The list stands in the box. */
+  get reasons(): Locator {
+    return this.box.getByRole("list", { name: "Methods left out" });
+  }
+
+  async openBox(): Promise<void> {
+    await this.box.getByRole("button", { name: /^Methods/, expanded: false }).click();
+  }
+
+  /** The switch of one method in the box. */
+  chip(method: string): Locator {
+    return this.box.getByRole("button", { name: method, exact: true });
+  }
+
   /** Every method that starts by itself is done. */
   get ready(): Locator {
     return this.page.getByRole("status").filter({ hasText: "Results are ready" });

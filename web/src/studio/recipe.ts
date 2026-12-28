@@ -10,7 +10,7 @@ import { load, save } from "@/site/session";
 import { isText, type RawTable } from "@/tables/cells";
 import { MAX_CELL_TEXT, RECIPE_LABEL, type DesignRecipe } from "@/tables/exportTable";
 import { matchName, RUN_ID } from "@/tables/interpret";
-import { DESIGN_METHODS } from "./methodFacts";
+import { DESIGNS } from "./methodFacts";
 
 // ---------------------------------------------------------------- the form
 
@@ -26,14 +26,14 @@ const sizeSchema = z.object({
 const formSchema = z.object({
   inputs: z.array(rowSchema).min(1),
   outputs: z.array(z.object({ name: z.string() })).min(1),
-  method: z.enum(DESIGN_METHODS),
+  method: z.enum(DESIGNS),
   size: sizeSchema,
 });
 
 export type StudyDraft = z.infer<typeof formSchema>;
 
 export const BLANK_DRAFT: StudyDraft = {
-  inputs: [blankRow()], outputs: [{ name: "" }], method: "sobol", size: DEFAULT_DESIGN_FORM,
+  inputs: [blankRow()], outputs: [{ name: "" }], method: "random", size: DEFAULT_DESIGN_FORM,
 };
 
 /** The form with its rules. Every message lands on the field to correct. */
@@ -94,6 +94,7 @@ const shared = {
 
 const recipeSchema = z
   .discriminatedUnion("method", [
+    z.object({ method: z.literal("random"), config: z.object({ nSamples: count(4e6), seed: z.int() }), ...shared }),
     z.object({ method: z.literal("sobol"), config: z.object({ baseN: count(1 << 20), calcSecondOrder: z.literal(false), seed: z.int() }), ...shared }),
     z.object({ method: z.literal("morris"), config: z.object({ nTrajectories: count(1e6), nLevels: count(1e4), seed: z.int() }), ...shared }),
     z.object({ method: z.literal("kucherenko"), config: z.object({ nSamples: count(4e6), seed: z.int() }), ...shared }),

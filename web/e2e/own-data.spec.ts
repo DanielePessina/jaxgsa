@@ -348,6 +348,8 @@ for (const [method, labels] of GOLDENS) {
     // SAFETY: the golden files are part of this repository and have this shape.
     const golden = JSON.parse(await readFile(`../goldens/v1.1.0/${method}.json`, "utf8")) as Golden;
     await studio.open(file("golden.csv", toText([["x1", "x2", "x3", "y"], ...golden.x.map((r, i) => [...r, golden.y[i]])])));
+    // The reference rows are a whole Saltelli table, and Python takes them as a random sample.
+    await studio.button("Take the rows as a random sample").click();
 
     for (const name of ["x1", "x2", "x3"]) {
       await studio.column(name);
@@ -383,19 +385,17 @@ test("own data: summary rows and columns that are easy to misread are pointed ou
 });
 
 test("own data: methods that do not fit are left out, each with its reason", async ({ studio, page }) => {
-  const reasons = page.getByRole("list", { name: "Methods left out" });
   const linked = lab.slice(1).map((r) => [r[2], Number(r[2]) * 2 + Number(r[3]), r[7]]);
   await studio.open(file("linked.csv", toText([["a", "b", "y"], ...linked])));
   await studio.done();
   expect(await studio.methods()).toEqual(["Borgonovo", "PAWN", "Optimal transport"]);
-  await studio.about();
-  await expect(reasons).toContainText("PCE and Shapley are left out: independent inputs are required, but a and b move together");
+  await studio.openBox();
+  await expect(studio.reasons).toContainText("PCE and Shapley: independent inputs are required, but a and b move together");
 
   await studio.open(file("short.csv", toText(lab.slice(0, 41).map((r) => [r[2], r[3], r[7]]))));
   await studio.done();
   expect(await studio.methods()).toEqual(["PCE", "Shapley"]);
-  await studio.about();
-  await expect(reasons).toContainText("at least 100 rows. There are 40");
+  await expect(studio.reasons).toContainText("Borgonovo, PAWN and Optimal transport: comparing distributions takes at least 100 rows. There are 40");
 
   // An output with a few levels: delta has no meaning for it.
   await studio.open(file("levels.csv", toText([["a", "b", "score"], ...lab.slice(1).map((r) => [r[2], r[3], Math.round(Number(r[7]) / 20)])])));

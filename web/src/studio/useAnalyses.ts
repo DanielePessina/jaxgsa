@@ -1,23 +1,26 @@
 /**
  * Runs every method that fits, each in its own worker. The key of a task holds
  * everything its numbers depend on. When a setting changes, the old tasks lose
- * their place on the page, and TanStack Query stops them.
+ * their place on the page, and TanStack Query stops them. A method that the user
+ * turns off loses its place in the same way. What it finished stays until the
+ * table changes.
  */
 
 import { useEffect, useMemo, useState } from "react";
 import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
 import { ENGINES, type EngineKey } from "./engines";
-import { METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { isMethodKey, METHOD_FACTS, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 export interface Job extends PlanInput {
-  /** Everything the numbers depend on, except the method. */
+  /** Everything the numbers depend on, except the method and the engine. */
   key: string;
   problem: ProblemSpec;
   design: GeneratedDesign | null;
@@ -92,6 +95,15 @@ const STOP_AFTER_MS = 2000;
 /** Work is late after five times its expected time, and never within 20 s. It goes on: the computer may be slow. */
 const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
+/** The methods that the user turned on or off, kept between visits. The others start on. */
+function loadChoice(): ReadonlyMap<MethodKey, boolean> {
+  return new Map((load("methods") ?? "").split(" ").flatMap((text): [MethodKey, boolean][] => {
+    const [method, on] = text.split(":");
+
+    return isMethodKey(method) ? [[method, on === "on"]] : [];
+  }));
+}
+
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
 export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
 
@@ -154,6 +166,9 @@ const chunks = <T,>(list: T[]): T[][] => {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 };
 
+/** The same map when the key is not there, so that nothing draws again. */
+export const without = <T,>(map: ReadonlyMap<string, T>, key: string): ReadonlyMap<string, T> => (map.has(key) ? new Map([...map].filter(([other]) => other !== key)) : map);
+
 const unique = (list: string[]) => [...new Set(list)];
 
 /** One result from the parts that are ready, in the order of the outputs, with the intervals that are ready. */
@@ -199,6 +214,24 @@ function startFailure(queries: readonly { error: Error | null; isFetching: boole
 /** The reason kept on a method or its intervals. The engine message stands once, above the results. */
 export const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
 
+/**
+ * Finished work stays as long as its table and its settings, also while its method is off. Then it goes.
+ * Call it after the hooks that show the work: they let go of the old work first.
+ */
+export function useCleanup(job: Job | null): void {
+  const client = useQueryClient();
+
+  useEffect(() => {
+    if (!job) return;
+
+    client.removeQueries({
+      type: "inactive",
+      predicate: ({ queryKey: [kind, key, , resamples] }) =>
+        (kind === "analysis" || kind === "intervals" || kind === "joint") && (key !== job.key || (kind === "intervals" && resamples !== job.resamples)),
+    });
+  }, [client, job]);
+}
+
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
   const client = useQueryClient();
@@ -208,10 +241,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const [shares, setShares] = useState<ReadonlyMap<string, number>>(new Map());
   /** Running work that takes a while, by the key of its task. */
   const [marks, setMarks] = useState<ReadonlyMap<string, "long" | "late">>(new Map());
-  const choice = (work: string) => (choices.key === job?.key ? choices.work.get(work) : undefined);
+  /** The methods that the user turned on or off. */
+  const [picked, setPicked] = useState(loadChoice);
+  const isOn = (method: MethodKey) => picked.get(method) ?? true;
+  const runKey = `${engine} ${job?.key}`;
+  const choice = (work: string) => (choices.key === runKey ? choices.work.get(work) : undefined);
 
   const choose = (work: string, what: "started" | "stopped") =>
-    setChoices((c) => ({ key: job?.key ?? "", work: new Map(c.key === job?.key ? c.work : []).set(work, what) }));
+    setChoices((c) => ({ key: runKey, work: new Map(c.key === runKey ? c.work : []).set(work, what) }));
+
+  useEffect(() => save("methods", [...picked].map(([method, on]) => `${method}:${on ? "on" : "off"}`).join(" ")), [picked]);
 
   /** Wait for a place, run one worker, and mark the work while it takes a while. */
   const inWorker = async <T,>(queryKey: readonly unknown[], signal: AbortSignal, priority: number, seconds: number, run: (worker: Engine) => Promise<T>): Promise<T> => {
@@ -230,7 +269,8 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
         } finally {
           for (const t of timers) clearTimeout(t);
 
-          setMarks((m) => (m.has(id) ? new Map([...m].filter(([other]) => other !== id)) : m));
+          setMarks((m) => without(m, id));
+          setShares((s) => without(s, id));
         }
       },
       { signal, id, priority },
@@ -238,16 +278,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   };
 
   const plan = useMemo(() => {
-    if (!job) return { tasks: [], left: [] };
-    const left: { method: MethodKey; reason: string }[] = [];
+    const left = new Map<MethodKey, string>();
+
+    if (!job) return { tasks: [], left };
     const available: readonly MethodKey[] = ENGINES[engine].methods;
 
     const tasks = TASKS.flatMap((group) => {
       const methods = group.filter((m) => {
         const reason = whyNot(m, job) ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`);
 
-        // Methods that need another design are no surprise. They are not listed one by one.
-        if (reason && (!METHOD_FACTS[m].ownRuns || job.design?.method === m)) left.push({ method: m, reason });
+        if (reason) left.set(m, reason);
 
         return reason === null;
       });
@@ -276,6 +316,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     return { tasks, left };
   }, [job, engine]);
 
+  // PCE and Shapley share one task. It stays the same task when only one of them is on, so the other loses nothing.
+  const tasks = plan.tasks.filter((task) => task.methods.some(isOn));
+
   const jobOf = (work: Job, task: (typeof plan.tasks)[number], columns: Sample["columns"]): AnalysisJob => ({
     problem: work.problem,
     design: task.own ? work.design : null,
@@ -301,11 +344,12 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     });
   };
 
-  const parts = plan.tasks.flatMap((task, t) => cut(task, t, task.methods[0], task.seconds, task.together, ["analysis", job?.key]));
+  const parts = tasks.flatMap((task, t) => cut(task, t, task.methods[0], task.seconds, task.together, ["analysis", job?.key, engine]));
 
   const queries = useQueries({
     queries: parts.map(({ queryKey, columns, task, job: work, onScreen, seconds }) => ({
       queryKey,
+      gcTime: Infinity,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         inWorker(queryKey, signal, onScreen ? 3 : 2, seconds, async (worker) => {
           const results: TimedResult[] = [];
@@ -320,15 +364,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   // The intervals start when the results that start by themselves are there. A late one does not hold them up.
   const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending && marks.get(hashKey(p.queryKey)) !== "late");
 
-  const drawParts = plan.tasks.flatMap((task, t) =>
+  const drawParts = tasks.flatMap((task, t) =>
     task.methods[0] === "efast"
       ? []
-      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, job?.resamples]),
+      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, engine, job?.resamples]),
   );
 
   const draws = useQueries({
     queries: drawParts.map(({ t, queryKey, columns, task, job: work, onScreen, seconds }) => ({
       queryKey,
+      gcTime: Infinity,
       enabled: !resultsWait && queries.some((q, i) => parts[i].t === t && q.data !== undefined),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         inWorker(queryKey, signal, onScreen ? 1 : 0, seconds, async (worker) => {
@@ -384,14 +429,14 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     };
   };
 
-  const methods = plan.tasks.flatMap((task, t) => {
+  const methods = tasks.flatMap((task, t) => {
     const drawn = draws.flatMap((q, i) => (drawParts[i].t === t && q.data ? [q.data] : []));
     const intervals = intervalState(task, t);
     const own = parts.flatMap((p, i) => (p.t === t ? [{ ...p, query: queries[i] }] : []));
     const pending = own.some((p) => p.query.isPending || p.query.isFetching);
     const running = marksOf(parts, t);
 
-    return task.methods.map((method): MethodState => {
+    return task.methods.filter(isOn).map((method): MethodState => {
       const ready = own.flatMap((p) => p.query.data?.find((r) => r.method === method) ?? []);
       const done = ready.reduce((n, r) => n + r.slices.length, 0);
 
@@ -430,5 +475,15 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     for (const query of [...queries, ...draws]) if (query.error instanceof EngineStartError) void query.refetch();
   };
 
-  return { methods, left: plan.left, startError: startFailure(queries, draws), retryStart };
+  /** Turn a method on or off. One that was stopped starts again when it comes back. */
+  const toggle = (method: MethodKey) => {
+    const task = plan.tasks.find((t) => t.methods.includes(method));
+    setPicked((p) => new Map(p).set(method, !(p.get(method) ?? true)));
+
+    if (task && isOn(method) && !task.methods.some((m) => m !== method && isOn(m))) {
+      setChoices((c) => ({ ...c, work: new Map([...c.work].filter(([work, what]) => what === "started" || work.split(" ")[0] !== task.methods[0])) }));
+    }
+  };
+
+  return { methods, isOn, toggle, left: plan.left, startError: startFailure(queries, draws), retryStart };
 }

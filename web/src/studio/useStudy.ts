@@ -24,7 +24,7 @@ import {
 import { openFile, openText } from "@/tables/openFile";
 import { readText } from "@/tables/readText";
 import {
-  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, findConstantColumns, inputExtents, looksLikeDesignCsv, matchRuns, readData, readRunOutputs,
+  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, findStepPattern, findConstantColumns, inputExtents, looksLikeDesignCsv, matchRuns, readData, readRunOutputs,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
 import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample, type Example } from "./examples";
@@ -32,12 +32,15 @@ import { inputColour } from "./inputLook";
 import { METHOD_FACTS } from "./methodFacts";
 import { independentRuns, type Sample } from "./plan";
 import { gridColumnKey, keepOrder, rankOrder, type RowOrder } from "./ranking";
-import { sliceOf, useAnalyses, type Job } from "./useAnalyses";
+import { sliceOf, useAnalyses, useCleanup, type Job } from "./useAnalyses";
 import { useJoint } from "./useJoint";
 import { createWorkerEngine } from "./workerEngine";
 
 /** The distribution fields of a row, without its name. */
 export type InputRange = Omit<ProblemRow, "name">;
+
+/** How the rows of a table without a study were sampled: at random, or as a design for one method that was made elsewhere. */
+export type Sampling = "random" | "elsewhere";
 
 interface View {
   /** Counts the opened tables, so results never move from one to the next. */
@@ -56,13 +59,14 @@ interface View {
   /** What the user set. Anything else is a guess. */
   roles: ReadonlyMap<number, Role>;
   ranges: ReadonlyMap<string, InputRange>;
+  sampling: Sampling | undefined;
   /** What the user agreed to. A change to the data takes it back. */
   leaveOut: boolean;
   orderAccepted: boolean;
 }
 
 const FRESH = {
-  headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(),
+  headerRow: undefined, decimalMark: undefined, roles: new Map<number, Role>(), ranges: new Map<string, InputRange>(), sampling: undefined,
   leaveOut: false, orderAccepted: false, filling: false, designCsv: false,
 } satisfies Partial<View>;
 
@@ -212,6 +216,11 @@ export function useStudy(engine: EngineKey) {
 
   const linked = useMemo(() => (data ? findLinkedInputs(data) : []), [data]);
 
+  /** The rows follow the pattern of a design for one method. */
+  const pattern = useMemo(() => (data ? findStepPattern(data) : null), [data]);
+  const sampling: Sampling = view.sampling ?? (pattern ? "elsewhere" : "random");
+  const elsewhere = !recipe && sampling === "elsewhere";
+
   /** Everything worth knowing that stops nothing. */
   const notes = useMemo(() => {
     const count = (rows: number) => `${rows.toLocaleString("en")} row${rows === 1 ? " has" : "s have"}`;
@@ -226,12 +235,12 @@ export function useStudy(engine: EngineKey) {
       }),
       ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
       ...(table?.decimalUnclear && raw?.format === "text" ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
-      ...(view.designCsv && !view.recipe
-        ? ["This file has a run_id column. If it is a sampling design from the studio, open its runs.xlsx instead: the rows of a design are not a random sample, so these results can be wrong."]
+      ...(view.designCsv && !view.recipe && !elsewhere
+        ? ["This file has a run_id column. If it is a sampling design from the studio, open its runs.xlsx instead. The rows of a design for one method are not a random sample, so these results can be wrong. How the studio takes the rows stands above the table, and you can change it there."]
         : []),
       ...(match?.notes ?? []),
     ];
-  }, [table, raw, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe]);
+  }, [table, raw, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe, elsewhere]);
 
   // ------------------------------------------------------------- calculation
 
@@ -260,19 +269,20 @@ export function useStudy(engine: EngineKey) {
   const parsedOrder = parseOrder(order);
   const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
   const changes = [view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
-  const jobKey = hashKey([engine, ...changes]);
+  const jobKey = hashKey(changes);
   const parsedResamples = parseResamples(resamples.text);
 
   const job = useMemo((): Job | null => {
     if (!samples || !problem || usedOrder === null) return null;
 
-    return { key: jobKey, problem, design, all: samples.all, sample: samples.random, complete, linked, order: usedOrder, resamples: resamples.value };
-  }, [samples, problem, usedOrder, jobKey, design, complete, linked, resamples.value]);
+    return { key: jobKey, problem, design, all: samples.all, sample: samples.random, complete, linked, elsewhere, order: usedOrder, resamples: resamples.value };
+  }, [samples, problem, usedOrder, jobKey, design, complete, linked, elsewhere, resamples.value]);
 
   const outputs = (samples?.random.columns ?? []).map((c) => ({ ...c, label: yColumnLabel(c.output, c.time) }));
   const output = outputs.find((o) => o.label === shown) ?? outputs[0] ?? null;
-  const { methods, left, startError, retryStart } = useAnalyses(engine, job, output?.label ?? null);
-  const joint = useJoint(engine, job, output);
+  const { methods, isOn, toggle, left, startError, retryStart } = useAnalyses(engine, job, output?.label ?? null);
+  const joint = useJoint(engine, methods.some((m) => m.method === "optimal_transport") ? job : null, output);
+  useCleanup(job);
   const inputs = problem?.names ?? [];
   // The first method with a result sorts the rows. One that still runs is waited for, unless it is late.
   const lead = methods.find((m) => (m.status === "computing" && !m.late) || sliceOf(m, output?.label));
@@ -339,6 +349,7 @@ export function useStudy(engine: EngineKey) {
             // A corrected copy of the same table keeps the choices made on it.
             roles: same ? v.roles : FRESH.roles,
             ranges: same ? v.ranges : FRESH.ranges,
+            sampling: same ? v.sampling : FRESH.sampling,
           };
         });
       } catch (err) {
@@ -444,6 +455,9 @@ export function useStudy(engine: EngineKey) {
           }),
         ]),
       }),
+    /** The way the rows were sampled, and the pattern behind the first guess. */
+    elsewhere, pattern,
+    setSampling: (next: Sampling) => patch({ sampling: next }),
     setLeaveOut: (leaveOut: boolean) => patch({ leaveOut }),
     setOrderAccepted: (orderAccepted: boolean) => patch({ orderAccepted }),
     order, setOrder,
@@ -456,7 +470,9 @@ export function useStudy(engine: EngineKey) {
 
     /** Null while something stands between the table and a result. */
     ready: job !== null,
-    outputs, output, showOutput: setShown, methods, joint, left, startError, retryStart,
+    outputs, output, showOutput: setShown, methods, joint, startError, retryStart,
+    /** Whether a method is on, how to turn it on or off, and why the others cannot use this table. */
+    isOn, toggle, left,
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(inputs.length, inputs.indexOf(name), name === input),

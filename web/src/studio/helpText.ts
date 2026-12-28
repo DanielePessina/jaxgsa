@@ -54,7 +54,7 @@ export const METHOD_HELP = {
     question: "How much of the output variance comes from each input, read from rows that you already have?",
     how: "PCE stands for polynomial chaos expansion. First, a polynomial of the inputs is fitted to your rows. It is built from terms that do not overlap: each term adds its own part to the variance, and that part is its coefficient squared. Adding the parts of the terms with one input, or with several, gives S1 and ST.",
     read: "From 0 to 1, like Sobol indices. The numbers are exact for the polynomial, not for your model. So the page also shows how well the polynomial predicts rows that it has not seen. A poor fit can still give numbers that look tidy.",
-    data: "Any set of rows, with independent inputs and their ranges. The rows must fill the ranges. More inputs and a higher degree need more rows.",
+    data: "A random sample, with independent inputs and their ranges. The rows must fill the ranges. More inputs and a higher degree need more rows.",
     sobol: "S1 and ST are the Sobol indices of the fitted polynomial.",
     references: [{ text: "Sudret (2008)", doi: "10.1016/j.ress.2007.04.002" }],
   },
@@ -62,7 +62,7 @@ export const METHOD_HELP = {
     question: "How can the output variance be divided between the inputs, so that the parts add up to all of it?",
     how: "Part of the variance comes from one input alone, and part from groups of inputs that interact. The part of a group is split evenly between its members. The studio reads all parts from the same polynomial as PCE.",
     read: "From 0 to 1, and the values of all inputs add up to 1. 0 means that the input has no part in the variance of the polynomial. The sum is 1 even when the polynomial fits badly, so it says nothing about the fit.",
-    data: "Any set of rows, with independent inputs and their ranges. The rows must fill the ranges, like for PCE.",
+    data: "A random sample, with independent inputs and their ranges. The rows must fill the ranges, like for PCE.",
     sobol: "The value lies between S1 and ST. S1 leaves interactions out, and ST counts them in full for each input that takes part.",
     references: [
       { text: "Owen (2014)", doi: "10.1137/130936233" },
@@ -74,7 +74,7 @@ export const METHOD_HELP = {
     question: "How much does the whole distribution of the output move when one input is known?",
     how: "The rows are cut into slices of one input. In each slice, a smooth curve shows how the output values are spread. delta is half the area between this curve and the curve of all rows, averaged over the slices.",
     read: "From 0 to 1. 0 means that knowing the input does not change the distribution of the output. For an input without effect, noise still pushes the curves apart, so with few rows its delta is above 0. For a strong input, delta comes out too low, so its interval can miss the true value.",
-    data: "Any set of rows, with an output that takes continuous values. It does not use the ranges of the inputs.",
+    data: "A random sample, with an output that takes continuous values. It does not use the ranges of the inputs.",
     sobol: "Sobol indices look at the variance only. delta looks at the whole distribution, so it also sees an input that changes the shape. The S1 next to it is the Sobol S1, estimated from the same slices.",
     references: [
       { text: "Borgonovo (2007)", doi: "10.1016/j.ress.2006.04.015" },
@@ -85,7 +85,7 @@ export const METHOD_HELP = {
     question: "How far apart are the output distributions with one input known and not known?",
     how: "The rows are cut into slices of one input. For each slice, a rising curve shows the share of rows below each output value. The largest vertical gap to the same curve of all rows is measured. PAWN is the median of these gaps.",
     read: "From 0 to 1. Near 0 means that in at least half of the slices, knowing the input hardly changes the distribution of the output. An effect in only a few slices hardly shows. The gap is a maximum, so noise pushes it up, and with few rows even an input without effect gets a value above 0.",
-    data: "Any set of rows. It uses the ranges of the inputs to cut the slices.",
+    data: "A random sample. It uses the ranges of the inputs to cut the slices.",
     sobol: "Like delta, PAWN looks at the whole distribution and not at the variance.",
     references: [
       { text: "Pianosi & Wagener (2015)", doi: "10.1016/j.envsoft.2015.01.004" },
@@ -96,7 +96,7 @@ export const METHOD_HELP = {
     question: "How far does the distribution of the output move when one input is known, and how does it move?",
     how: "The rows are cut into slices of one input. For each slice, the studio finds the cheapest way to move the output values of all rows onto those of the slice. Moving a value costs the square of the distance. ot is this cost, averaged over the slices and divided by twice the variance. The cost has two parts that add up exactly. The advective part is the shift of the mean. The diffusive part is the change of the spread or the shape.",
     read: "From 0 to 1. 0 means that knowing the input does not change the distribution of the output. 1 means that the input alone sets the output. Noise also moves the values, so with few rows even an input without effect gets a value above 0. The noise floor shows how large it is: the ot of an extra input with random values. In the bars, the solid part is the advective part, the hatched part is the diffusive part, and the dotted line is the noise floor. The plot of the rows shows the same two parts under 'Shift and spread': the mean and the middle 80% of the output in each slice, against those of all rows.",
-    data: "Any set of rows. It does not use the ranges of the inputs. The page of the method can also take all times of an output together, or all outputs. Each row is then one point with several coordinates, and the cost is that of moving the whole cloud of points. Each coordinate is first divided by its standard deviation, so all count the same. This needs a solver, so it starts with a click. The noise floor is higher there, because a cloud with many coordinates has more room to move.",
+    data: "A random sample. It does not use the ranges of the inputs. The page of the method can also take all times of an output together, or all outputs. Each row is then one point with several coordinates, and the cost is that of moving the whole cloud of points. Each coordinate is first divided by its standard deviation, so all count the same. This needs a solver, so it starts with a click. The noise floor is higher there, because a cloud with many coordinates has more room to move.",
     sobol: "The advective part is half of the Sobol S1, estimated from the same slices. The diffusive part shows effects that S1 does not see.",
     references: [{ text: "Borgonovo, Figalli, Plischke & Savaré (2024)", doi: "10.1287/mnsc.2023.01796" }],
   },
@@ -116,6 +116,8 @@ export const INTERVAL_HELP = [
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
   "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN and ot each have their own scale.",
-  "PCE, Shapley, Borgonovo, PAWN and optimal transport work on any table of runs. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design.",
+  "PCE, Shapley, Borgonovo, PAWN and optimal transport work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
+  "The line Methods above the results opens the list of methods. A click turns a method on or off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
+  "Above the table stands how the studio takes the rows. A random sample can come from Monte Carlo, a Latin hypercube, a Sobol sequence or past runs. 'Generate a sampling design' also makes one, and starts on it. In a Sobol (Saltelli), Morris, Kucherenko or eFAST design, the rows belong together. When such a table was made elsewhere, no method can use it. The studio recognises most Sobol and Morris tables. For the others, you set it with a click on the line.",
   "For results over time, end the column name with _t and the time, for example level_t10 and level_t20. The studio then shows one output, level, and you choose the time.",
 ];

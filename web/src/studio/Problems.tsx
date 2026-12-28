@@ -98,9 +98,9 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
         title={`${plural(missing.length, "run")} of ${design.nRuns.toLocaleString("en")} ${missing.length === 1 ? "has" : "have"} no usable result: ${some(missing)}.`}
         action={othersFit && <Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {missing.length === 1 ? "it" : "them"} out</Button>}
       >
-        {METHOD_FACTS[design.method].title} needs every run. {othersFit
+        {design.method === "random" ? "The other runs are still a random sample." : <>{METHOD_FACTS[design.method].title} needs every run. {othersFit
           ? "Without these runs, only methods that accept any random sample can be used."
-          : `Run ${missing.length === 1 ? "it" : "them"} again, because no other method can use the rows of this design.`}
+          : `Run ${missing.length === 1 ? "it" : "them"} again, because no other method can use the rows of this design.`}</>}
       </Stop>
     );
   }

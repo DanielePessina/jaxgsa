@@ -16,16 +16,19 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { downloadBlob } from "@/site/download";
 import type { EngineStartError } from "@/site/engineStart";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
+import { load, save } from "@/site/session";
 import type { PlotView } from "./DataPlot";
 import { EffectGrid } from "./EffectGrid";
 import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
-import { DESIGN_METHODS, factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
+import { MethodBox } from "./MethodBox";
+import { factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
 import { Estimate } from "./Numbers";
+import { patternText } from "./RowSampling";
 import { shortText } from "./numberText";
 import { durationText, listText, plural, timeText } from "./text";
 import { TransportKey, transportParts } from "./TransportKey";
@@ -326,26 +329,13 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   );
 }
 
-/** Methods that do not fit, with one line per reason. */
-function LeftOut({ study }: { study: Study }) {
-  const byReason = new Map<string, string[]>();
-
-  for (const { method, reason } of study.left) byReason.set(reason, [...(byReason.get(reason) ?? []), METHOD_FACTS[method].title]);
-
-  return byReason.size === 0 ? null : (
-    <ul aria-label="Methods left out" className={`flex flex-col gap-1 border-t pt-4 ${QUIET}`}>
-      {[...byReason].map(([reason, names]) => <li key={reason}>{listText(names)} {names.length === 1 ? "is" : "are"} left out: {reason}.</li>)}
-    </ul>
-  );
-}
-
 /** Which rows the numbers come from. */
 function rowsText({ recipe, complete, methods, rowsUsed, independentRows, rowsLeftOut }: Study): string {
   const word = recipe ? "run" : "row";
   const left = rowsLeftOut > 0 ? ` ${plural(rowsLeftOut, word)} left out. The Excel file lists them.` : "";
 
   // Under the plot stands how many rows there are.
-  if (!recipe) return left.trim();
+  if (!recipe || recipe.method === "random") return left.trim();
   const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
   const own = complete ? `${METHOD_FACTS[recipe.method].title} uses all ${plural(rowsUsed, word)}.` : "";
 
@@ -413,19 +403,19 @@ function GridKey({ study }: { study: Study }) {
   );
 }
 
-/** What the user can want to know about all methods, behind one line. The line itself counts what is left out. */
+/** What the user can want to know about the results, behind one line. The line itself counts the rows that are left out. */
 function AboutResults({ study, grid }: { study: Study; grid: boolean }) {
-  const { left, rowsLeftOut, recipe, methods } = study;
-  const missing = [rowsLeftOut > 0 && plural(rowsLeftOut, recipe ? "run" : "row"), left.length > 0 && plural(left.length, "method")].filter((t) => t !== false);
+  const { rowsLeftOut, recipe, methods } = study;
   const rows = rowsText(study);
+
+  if (!rows && !(grid && methods.length > 0)) return null;
 
   return (
     <details data-tour="about" className={QUIET}>
-      <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{missing.length > 0 && `: ${listText(missing)} left out`}</summary>
+      <summary className="w-fit cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">About these results{rowsLeftOut > 0 && `: ${plural(rowsLeftOut, recipe ? "run" : "row")} left out`}</summary>
       <div className="flex flex-col gap-3 pt-3">
         {grid && methods.length > 0 && <GridKey study={study} />}
         {rows && <p>{rows}</p>}
-        <LeftOut study={study} />
       </div>
     </details>
   );
@@ -479,12 +469,38 @@ function ViewSwitch({ view, onChange }: { view: PlotView; onChange: (view: PlotV
   );
 }
 
-function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineKey) => void }) {
+/** In place of the grid when it has no column. */
+function NoMethods({ study, onEdit, onReasons }: { study: Study; onEdit: () => void; onReasons: () => void }) {
+  const available = METHOD_GROUPS.some(([, keys]) => keys.some((m) => !study.left.has(m)));
+
+  if (study.elsewhere) {
+    return (
+      <NoGrid title={study.pattern ? "These rows look like a design for one method" : "These rows are a design for one method"} actions={<><Button variant="outline" size="sm" onClick={onEdit}>Generate a design here</Button><Button variant="outline" size="sm" onClick={() => study.setSampling("random")}>Take the rows as a random sample</Button></>}>
+        {patternText(study)} Such rows are not a random sample, and the studio does not know their order, so no method can use them.
+      </NoGrid>
+    );
+  }
+
+  return available
+    ? <NoGrid title="No method is on" actions={null}>Turn one on under Methods.</NoGrid>
+    : <NoGrid title="No method can use this table" actions={<Button variant="outline" size="sm" onClick={onReasons}>Show the reasons</Button>}>Each method needs something that this table does not have.</NoGrid>;
+}
+
+const NoGrid = ({ title, children, actions }: { title: string; children: ReactNode; actions: ReactNode }) => (
+  <div className="flex flex-col items-start gap-2 rounded-lg border bg-card p-4 text-sm">
+    <h3 className="font-medium">{title}</h3>
+    <p className="text-muted-foreground">{children}</p>
+    {actions && <div className="flex flex-wrap gap-2 pt-1">{actions}</div>}
+  </div>
+);
+
+function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void; onEngine: (engine: EngineKey) => void }) {
   const { methods, output, problem, input, points, startError } = study;
   /** The method whose page is open. Null for the grid. */
   const [detail, setDetail] = useState<string | null>(null);
   const [view, setView] = useState<PlotView>("median");
   const [failed, setFailed] = useState(false);
+  const [choosing, setChoosing] = useState(() => load("methods-open") === "yes");
   const picture = useRef<HTMLDivElement>(null);
 
   if (!output || !problem) return null;
@@ -496,6 +512,11 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
   const hasResults = methods.some((m) => m.result !== null);
   // The files hold every output, not only the one on screen.
   const waiting = methods.some((m) => m.method !== "efast" && m.result !== null && (m.result.intervals?.outputs ?? 0) < m.result.slices.length);
+
+  const openMethods = (next: boolean) => {
+    setChoosing(next);
+    save("methods-open", next ? "yes" : "no");
+  };
 
   const saveImage = async () => {
     setFailed(false);
@@ -535,6 +556,7 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
         {startError && <EngineStart failure={startError} onEngine={onEngine} onRetry={study.retryStart} />}
         {(!startError || hasResults) && (
           <>
+            {!open && <MethodBox study={study} open={choosing} onOpen={openMethods} />}
             <div ref={picture} className="flex shrink-0 grow flex-col gap-3 data-whole:min-w-min">
               {open ? (
                 <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
@@ -547,9 +569,8 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
                 </Tabs>
               ) : (
                 <>
-                  {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+                  {methods.length === 0 ? <NoMethods study={study} onEdit={onEdit} onReasons={() => openMethods(true)} /> : <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
                   {transport && <TransportKey colour="var(--foreground)"><span>Optimal transport:</span></TransportKey>}
-                  {methods.length > 0 && !study.recipe && <p className={QUIET}>{listText(DESIGN_METHODS.map((m) => METHOD_FACTS[m].title))} need runs from their own sampling design.</p>}
                   {input !== null && points && (
                     <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                       <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
@@ -625,7 +646,7 @@ export function ResultsPane({ study, visit, onOpen, onEdit, onEngine }: { study:
   return (
     <section aria-label="Results" className="flex h-full flex-col">
       {study.ready ? (
-        <Results key={`${study.view.opened} ${visit}`} study={study} onEngine={onEngine} />
+        <Results key={`${study.view.opened} ${visit}`} study={study} onEdit={onEdit} onEngine={onEngine} />
       ) : (
         <>
           <PaneHead title={<h2 className="font-medium">{study.recipe && !study.raw ? "Next steps" : "Results"}</h2>} />

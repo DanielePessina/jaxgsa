@@ -17,7 +17,7 @@ import { ExampleInfo, TABLE_SIDE } from "@/studio/ExampleInfo";
 import { HelpProvider, useHelp } from "@/studio/Help";
 import { ENGINES } from "@/studio/engines";
 import { EXAMPLES } from "@/studio/examples";
-import { METHOD_FACTS } from "@/studio/methodFacts";
+import { designTitle } from "@/studio/methodFacts";
 import { ResultsPane } from "@/studio/ResultsPane";
 import { ExampleMenu, StartPane } from "@/studio/StartPane";
 import { TablePane } from "@/studio/TablePane";
@@ -116,7 +116,7 @@ function Page() {
   });
 
   usePastedTable(study.openText);
-  const name = study.opening ? `Opening ${study.opening}` : (study.raw?.source ?? (study.recipe ? `${METHOD_FACTS[study.recipe.method].title} sampling design` : ""));
+  const name = study.opening ? `Opening ${study.opening}` : (study.raw?.source ?? (study.recipe ? designTitle(study.recipe.method) : ""));
   const blank = !study.raw && !study.recipe;
 
   return (

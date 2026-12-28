@@ -7,7 +7,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign, type TimedResult } from "@/site/model";
+import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignKind, type GeneratedDesign, type TimedResult } from "@/site/model";
 import { isText } from "./cells";
 import { RUN_ID } from "./interpret";
 
@@ -68,7 +68,7 @@ export async function toWorkbook(sheets: OutSheet[]): Promise<Blob> {
 
 /** Everything needed to make the same design again. */
 export interface DesignRecipe {
-  method: DesignMethod;
+  method: DesignKind;
   config: DesignConfig;
   problem: ProblemSpec;
   outputs: string[];
