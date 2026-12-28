@@ -21,7 +21,7 @@ const STOPS: Stop[] = [
   step("next", "What comes next", "Download the design, run your model once per row, and bring the table back. The results then appear here.", "left"),
   step("waiting", "The results appear here", "The line above the table says what is needed first.", "left"),
   step("output", "One output at a time", "All numbers on this side belong to this output. A click on an output in the table changes it too.", "bottom"),
-  step("methods", "Choose the methods", "This line opens the list of methods. A click turns one on or off. The grey ones cannot use this table, and the reason stands below them.", "bottom"),
+  step("methods", "Choose the methods", "This line opens the list of methods. A click turns one on or off, and some start off. The grey ones cannot use this table, and the reason stands below them.", "bottom"),
   step("grid", "Every input in every method", "Each column has its own scale, so compare bars within a column. ± is the 95% interval, and the small number at the right is the rank. The arrow beside a method sorts by it.", "left"),
   step("method", "One method in detail", "The name opens all its numbers and how well it worked. The question mark explains what it measures. Under it stands the index that the column shows.", "bottom"),
   step("plot", "The rows behind the numbers", "Your rows for one input and the output. A click on another input changes it. With optimal transport, a switch shows the mean and the spread in place of the median.", "top"),

@@ -126,10 +126,29 @@ function Transport() {
   );
 }
 
+/** The outputs in the order of an input that matters, and of one that does not. */
+function Neighbours() {
+  const wave = Array.from({ length: 14 }, (_, i) => 48 - 30 * Math.sin((i / 13) * 5));
+  // The same heights in another order.
+  const mixed = wave.map((_, i) => wave[(i * 5 + 3) % 14]);
+
+  return [wave, mixed].map((heights, half) => {
+    const points = heights.map((y, i): [number, number] => [12 + half * 190 + i * 11.5, y]);
+
+    return (
+      <g key={half}>
+        <path d={path(points)} className={half === 0 ? INPUT : REST} />
+        {points.map(([x, y]) => <circle key={x} cx={x} cy={y} r="3" className={half === 0 ? "fill-primary" : "fill-muted-foreground"} />)}
+      </g>
+    );
+  });
+}
+
 const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
   morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
+  rank: { picture: Neighbours, text: "The same outputs, sorted by an input that matters (left) and by one that does not (right). On the left, neighbours have similar outputs." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
   optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },
   pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The black line is the largest gap." },

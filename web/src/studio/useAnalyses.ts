@@ -14,7 +14,7 @@ import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
 import { ENGINES, type EngineKey } from "./engines";
-import { isMethodKey, METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { isMethodKey, METHOD_FACTS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
@@ -95,7 +95,7 @@ const STOP_AFTER_MS = 2000;
 /** Work is late after five times its expected time, and never within 20 s. It goes on: the computer may be slow. */
 const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
-/** The methods that the user turned on or off, kept between visits. The others start on. */
+/** The methods that the user turned on or off, kept between visits. */
 function loadChoice(): ReadonlyMap<MethodKey, boolean> {
   return new Map((load("methods") ?? "").split(" ").flatMap((text): [MethodKey, boolean][] => {
     const [method, on] = text.split(":");
@@ -103,6 +103,8 @@ function loadChoice(): ReadonlyMap<MethodKey, boolean> {
     return isMethodKey(method) ? [[method, on === "on"]] : [];
   }));
 }
+
+const onIn = (picked: ReadonlyMap<MethodKey, boolean>, method: MethodKey) => picked.get(method) ?? !START_OFF.has(method);
 
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
 export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
@@ -120,7 +122,7 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
 
-  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" ? 5e-7 : 2e-7) * rows * inputs;
+  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" || method === "rank" ? 5e-7 : 2e-7) * rows * inputs;
 }
 
 /** Rough time of the intervals of one method on one output, in seconds. */
@@ -134,7 +136,7 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
     return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
 
-  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" ? drawCost[method] : drawCost.design);
+  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);
 }
 
 /** Terms of the polynomial that is really fitted: at most one per two rows, as in the fit itself. */
@@ -243,7 +245,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const [marks, setMarks] = useState<ReadonlyMap<string, "long" | "late">>(new Map());
   /** The methods that the user turned on or off. */
   const [picked, setPicked] = useState(loadChoice);
-  const isOn = (method: MethodKey) => picked.get(method) ?? true;
+  const isOn = (method: MethodKey) => onIn(picked, method);
   const runKey = `${engine} ${job?.key}`;
   const choice = (work: string) => (choices.key === runKey ? choices.work.get(work) : undefined);
 
@@ -478,7 +480,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   /** Turn a method on or off. One that was stopped starts again when it comes back. */
   const toggle = (method: MethodKey) => {
     const task = plan.tasks.find((t) => t.methods.includes(method));
-    setPicked((p) => new Map(p).set(method, !(p.get(method) ?? true)));
+    setPicked((p) => new Map(p).set(method, !onIn(p, method)));
 
     if (task && isOn(method) && !task.methods.some((m) => m !== method && isOn(m))) {
       setChoices((c) => ({ ...c, work: new Map([...c.work].filter(([work, what]) => what === "started" || work.split(" ")[0] !== task.methods[0])) }));

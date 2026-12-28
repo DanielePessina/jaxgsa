@@ -36,7 +36,8 @@ every method that fits and is on automatically (`web/src/studio/useStudy.ts`,
 `web/src/studio/useAnalyses.ts`, `web/src/studio/plan.ts`), sorting the rows
 once. The Methods box above the grid (`web/src/studio/MethodBox.tsx`) turns
 methods on and off. Methods that do not fit are grey there, with one short
-reason each. Turning a method off stops its work; finished results stay until
+reason each. Some methods start off (`START_OFF` in
+`methodFacts.ts`). Turning a method off stops its work; finished results stay until
 the table or its settings change. The line "Rows:" in the table header
 (`web/src/studio/RowSampling.tsx`) says how the rows were sampled. For a table
 that looks like a design made elsewhere, no method runs until the user says

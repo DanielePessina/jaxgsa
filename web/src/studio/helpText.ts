@@ -70,6 +70,17 @@ export const METHOD_HELP = {
       { text: "SHAP values: Lundberg & Lee (2017)", url: "https://proceedings.neurips.cc/paper/2017/hash/8a20a8621978632d76c43dfd28b67767-Abstract.html" },
     ],
   },
+  rank: {
+    question: "How much of the output variance comes from each input alone, read from rows that you already have?",
+    how: "The rows are sorted by one input. Then each output is compared with the output of the next row in that order. When the input matters, neighbours have similar outputs. The index is the mean product of these pairs, after the mean of the output is taken off, divided by the variance. The last row pairs with the first. Rows with equal values of the input keep their order in the table.",
+    read: "From 0 to 1. Noise can push a value a little below 0. 0 means that the input explains nothing alone. An input that acts only together with others also gets about 0, because the index does not see interactions. When inputs move together, S1 also counts what an input shares with the others. Many equal values in an input make its index less reliable, because the order of the table then decides which rows pair.",
+    data: "A random sample with at least 3 rows. Inputs may depend on each other. It does not use the ranges of the inputs and has no settings.",
+    sobol: "S1 estimates the Sobol S1. There is no ST.",
+    references: [
+      { text: "Gamboa, Gremaud, Klein & Lagnoux (2022)", doi: "10.3150/21-BEJ1421" },
+      { text: "Chatterjee (2021)", doi: "10.1080/01621459.2020.1758115" },
+    ],
+  },
   borgonovo: {
     question: "How much does the whole distribution of the output move when one input is known?",
     how: "The rows are cut into slices of one input. In each slice, a smooth curve shows how the output values are spread. delta is half the area between this curve and the curve of all rows, averaged over the slices.",
@@ -107,7 +118,7 @@ export const SHAP_HELP =
   "Shapley effects are not SHAP values. A SHAP value explains one prediction of a model: how much one input contributes to the difference between that prediction and the average prediction. It has the unit of the output and can be negative. A Shapley effect describes the output over the whole range of the inputs: the share of its variance that belongs to one input. Both use the same rule from game theory to split a total.";
 
 export const INTERVAL_HELP = [
-  "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together.",
+  "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together. For the rank method, it draws 80% of the rows without repeats and widens the result to match, because a repeated row would pair with itself.",
   "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a polynomial that fits badly, and the upward push of noise on delta, PAWN and ot.",
   "When two inputs have intervals that overlap widely, the order of these inputs is not certain.",
   "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval.",
@@ -116,8 +127,8 @@ export const INTERVAL_HELP = [
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
   "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN and ot each have their own scale.",
-  "PCE, Shapley, Borgonovo, PAWN and optimal transport work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
-  "The line Methods above the results opens the list of methods. A click turns a method on or off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
+  "PCE, Shapley, rank, Borgonovo, PAWN and optimal transport work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
+  "The line Methods above the results opens the list of methods. A click turns a method on or off. Some methods start off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
   "Above the table stands how the studio takes the rows. A random sample can come from Monte Carlo, a Latin hypercube, a Sobol sequence or past runs. In a Sobol (Saltelli), Morris, Kucherenko or eFAST design, the rows belong together. When such a table was made elsewhere, no method can use it. The studio recognises most Sobol and Morris tables. For the others, you set it with a click on the line.",
   "For results over time, end the column name with _t and the time, for example level_t10 and level_t20. The studio then shows one output, level, and you choose the time.",
 ];

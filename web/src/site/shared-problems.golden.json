@@ -38127,6 +38127,423 @@
     ]
    }
   ],
+  "rank": [
+   {
+    "id": "ordinary",
+    "input": "given_ordinary",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604623,
+        0.1662062793464528,
+        0.1290825713268785
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "several-outputs",
+    "input": "given_ordinary",
+    "ys": [
+     "base",
+     "second"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604623,
+        0.1662062793464528,
+        0.1290825713268785
+       ]
+      }
+     },
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5816584301862096,
+        0.21660906845904399,
+        -0.008213133438839058
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "constant-0",
+    "input": "given_ordinary",
+    "ys": [
+     "const_0"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-0.1",
+    "input": "given_ordinary",
+    "ys": [
+     "const_0.1"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-3.3",
+    "input": "given_ordinary",
+    "ys": [
+     "const_3.3"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-1e300",
+    "input": "given_ordinary",
+    "ys": [
+     "const_1e300"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "few-rows-1",
+    "input": "given_ordinary",
+    "ys": [
+     "few_1"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        -0.00840336134453781,
+        -0.008403361344537815,
+        -0.00840336134453781
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "few-rows-2",
+    "input": "given_ordinary",
+    "ys": [
+     "few_2"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        -0.016949152542372847,
+        -0.01694915254237287,
+        -0.016949152542372836
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "few-rows-3",
+    "input": "given_ordinary",
+    "ys": [
+     "few_3"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        -0.025641025641025675,
+        -0.025641025641025675,
+        -0.025641025641025675
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-200",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-200"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-150",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-150"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604622,
+        0.1662062793464527,
+        0.12908257132687853
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-30",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-30"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604621,
+        0.16620627934645268,
+        0.1290825713268785
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "scale-1e10",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e10"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604622,
+        0.1662062793464528,
+        0.1290825713268785
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "scale-1e150",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e150"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604621,
+        0.1662062793464527,
+        0.12908257132687848
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "scale-1e200",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e200"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582604621,
+        0.16620627934645274,
+        0.1290825713268785
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "mean-1e6",
+    "input": "given_ordinary",
+    "ys": [
+     "mean_1e6"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484582628996,
+        0.16620627933827176,
+        0.129082571337899
+       ]
+      },
+      "rtol": 1e-08,
+      "reason": "the output is 1e6 plus a spread of 1, so centring loses about six digits"
+     }
+    ]
+   },
+   {
+    "id": "mean-1e9",
+    "input": "given_ordinary",
+    "ys": [
+     "mean_1e9"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.5412484568412851,
+        0.1662062805879264,
+        0.12908256768571438
+       ]
+      },
+      "rtol": 1e-06,
+      "reason": "the output is 1e9 plus a spread of 1, so centring loses about nine digits"
+     }
+    ]
+   },
+   {
+    "id": "one-huge-row",
+    "input": "given_ordinary",
+    "ys": [
+     "huge_row"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        -0.008403361344537794,
+        -0.008403361344537815,
+        -0.00840336134453779
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "non-uniform",
+    "input": "given_gaussian",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.29928900432510147,
+        0.557210391200764,
+        0.13214650957299345
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "small-n",
+    "input": "given_small",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.3312314162681401,
+        -0.16307427939640984
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "class-edges",
+    "input": "given_edges",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.15193773368597838,
+        0.7795428546628528
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "repeated-rows",
+    "input": "given_repeated",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.8439318708003749,
+        0.8285854546009811,
+        0.790587272105146
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "id": "constant-input-column",
+    "input": "given_constant_col",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.684379621136386,
+        0.29957067513584634,
+        -0.0375691405028981
+       ]
+      }
+     }
+    ]
+   }
+  ],
   "pce": [
    {
     "id": "ordinary",
@@ -40402,6 +40819,100 @@
        0.7177504225433872,
        0.4715797880772364,
        0.36347537486979226
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "rank-interval",
+   "method": "rank",
+   "input": "given_ordinary",
+   "ys": [
+    "base"
+   ],
+   "keys": [
+    "S1"
+   ],
+   "resamples": 1000,
+   "seed": 0,
+   "share": 0.12,
+   "reason": "1000 subsamples without replacement",
+   "expected": {
+    "status": "value",
+    "values": {
+     "S1": {
+      "low": [
+       0.34137724282000725,
+       -0.11474023592422243,
+       -0.14018935036066282
+      ],
+      "high": [
+       0.8175405378264009,
+       0.4521574081026009,
+       0.44606481445367274
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "rank-equal-inputs-interval",
+   "method": "rank",
+   "input": "given_edges",
+   "ys": [
+    "base"
+   ],
+   "keys": [
+    "S1"
+   ],
+   "resamples": 1000,
+   "seed": 0,
+   "share": 0.12,
+   "reason": "equal inputs keep the drawn order of each subsample",
+   "expected": {
+    "status": "value",
+    "values": {
+     "S1": {
+      "low": [
+       -0.03603369355873923,
+       0.7122372622403147
+      ],
+      "high": [
+       0.8336605974079481,
+       1.014218179401862
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "rank-rare-interval",
+   "method": "rank",
+   "input": "given_ordinary",
+   "ys": [
+    "few_1"
+   ],
+   "keys": [
+    "S1"
+   ],
+   "resamples": 2000,
+   "seed": 0,
+   "share": 0.2,
+   "reason": "a fifth of the subsamples draw one output value only and give no index",
+   "expected": {
+    "status": "value",
+    "values": {
+     "S1": {
+      "low": [
+       -0.008403361344538465,
+       -0.00840336134453847,
+       -0.008403361344538465
+      ],
+      "high": [
+       8.845643520387358e-05,
+       8.845643520383716e-05,
+       8.845643520387358e-05
       ]
      }
     }

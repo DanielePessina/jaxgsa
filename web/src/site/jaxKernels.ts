@@ -21,6 +21,8 @@ import { analyzeJointTransport, bootstrapJointTransport } from "@/jaxgsa/optimal
 import { analyzePawn } from "@/jaxgsa/pawn/analyze";
 import { bootstrapPawn } from "@/jaxgsa/pawn/bootstrap";
 import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
+import { analyzeRank } from "@/jaxgsa/rank/analyze";
+import { bootstrapRank } from "@/jaxgsa/rank/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
 import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
@@ -88,6 +90,7 @@ export const jaxKernels: Kernels = {
   borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
+  rank: (problem, x, y) => analyzeRank(problem, x, small(y)),
   jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
@@ -97,6 +100,7 @@ export const jaxKernels: Kernels = {
     borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
     optimalTransport: bootstrapOptimalTransport,
+    rank: (problem, x, y, options) => bootstrapRank(problem, x, small(y), options),
     jointTransport: bootstrapJointTransport,
   },
 };

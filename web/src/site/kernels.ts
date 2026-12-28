@@ -36,6 +36,7 @@ export interface Kernels {
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { delta: Float64Array; S1: Float64Array };
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { pawn: Float64Array };
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => OptimalTransportIndices;
+  rank: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { S1: Float64Array };
   /** All `ys` together: one index per input. */
   jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[]) => OptimalTransportIndices & SolveCount;
   intervals: IntervalKernels;
@@ -51,5 +52,6 @@ export interface IntervalKernels {
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"delta" | "S1">;
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"pawn">;
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1">;
+  rank: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"S1">;
   jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1"> & SolveCount;
 }

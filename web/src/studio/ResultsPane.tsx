@@ -248,6 +248,9 @@ function DrawNotes({ intervals }: { intervals: TimedResult["intervals"] }) {
   );
 }
 
+/** Methods that do not use the ranges of the inputs. */
+const NO_RANGES: ReadonlySet<string> = new Set(["borgonovo", "optimal_transport", "rank"]);
+
 const sharedFit = ({ methods }: Study) => ["pce", "shapley"].every((key) => methods.some((m) => m.method === key));
 
 function MethodResult({ study, state, output }: { study: Study; state: MethodState; output: string }) {
@@ -256,7 +259,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const facts = METHOD_FACTS[state.method];
 
   if (!result || !slice) return <NoSlice state={state} output={output} />;
-  const usesRanges = !study.recipe && state.method !== "borgonovo" && state.method !== "optimal_transport";
+  const usesRanges = !study.recipe && !NO_RANGES.has(state.method);
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
   const joint = state.method === "optimal_transport" && study.joint.length > 0;

@@ -55,7 +55,7 @@ export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 /** What a sampling design can be: the runs of one method, or independent draws for every method that takes any rows. */
 export type DesignKind = "random" | DesignMethod;
 
-export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport";
+export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport" | "rank";
 
 export interface RandomConfig {
   nSamples: number;

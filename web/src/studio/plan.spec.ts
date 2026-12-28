@@ -5,6 +5,7 @@ import { analyzeCloud, generateDesign } from "@/site/engine";
 import { initJax, jaxKernels } from "@/site/jaxKernels";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
+import { GIVEN_METHODS } from "./methodFacts";
 import { independentRuns, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 const problem: ProblemSpec = {
@@ -56,7 +57,7 @@ describe("which rows of a design are independent", () => {
     const d = design(method);
     expect(independentRuns(d)).toEqual([]);
 
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) {
+    for (const m of GIVEN_METHODS) {
       expect(whyNot(m, input({ design: d, complete: true }))).toContain("follow paths");
     }
 
@@ -70,19 +71,19 @@ describe("which methods fit a table", () => {
     const d = generateDesign("random", problem, { nSamples: 200, seed: 1 });
     expect(independentRuns(d)).toHaveLength(200);
 
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input({ design: d }))).toBeNull();
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input({ design: d }))).toBeNull();
 
     for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ design: d, complete: true }))).toContain("only for runs of a sampling design");
   });
 
   it("takes nothing for a design made elsewhere", () => {
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("not a random sample");
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input({ elsewhere: true }))).toContain("not a random sample");
 
     for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("does not know the order");
   });
 
   it("takes every method for any table when the rows are enough and independent", () => {
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input())).toBeNull();
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input())).toBeNull();
     expect(whyNot("sobol", input())).toContain("sampling design");
   });
 
@@ -104,6 +105,13 @@ describe("which methods fit a table", () => {
     expect(whyNot("borgonovo", input({ linked }))).toBeNull();
   });
 
+  it("takes rank for linked inputs and from 3 rows on", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    expect(whyNot("rank", input({ linked }))).toBeNull();
+    expect(whyNot("rank", input({ sample: sampleOf(3) }))).toBeNull();
+    expect(whyNot("rank", input({ sample: sampleOf(2) }))).toBe("at least 3 rows are required. There are 2");
+  });
+
   it("does not take a chance link in a small table for a real one", () => {
     const link = { a: "a", b: "b", correlation: 0.4 };
     expect(strongLinks([link], 20)).toEqual([]);
@@ -123,10 +131,10 @@ describe("which methods fit a table", () => {
     expect(discreteValues(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(0);
   });
 
-  it("leaves an output with one value out of PCE and Shapley", () => {
+  it("leaves an output with one value out of the methods that share out the variance", () => {
     const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
 
-    for (const method of ["pce", "shapley"] as const) {
+    for (const method of ["pce", "shapley", "rank"] as const) {
       expect(whyNotOutput(method, same)).toContain("the same value in every row");
       expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
     }

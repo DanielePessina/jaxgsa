@@ -282,6 +282,8 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
       out.push({ delta, S1 });
     } else if (method === "optimal_transport") {
       out.push({ ...kernels.optimalTransport(data.problem, data.x!, y) });
+    } else if (method === "rank") {
+      out.push(kernels.rank(data.problem, data.x!, y));
     } else {
       const { pawn } = kernels.pawn(data.problem, data.x!, y);
       out.push({ pawn });
@@ -345,6 +347,8 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
   if (spec.method === "pawn") return { ...kernels.intervals.pawn(data.problem, data.x!, ys[0], options).conf };
 
   if (spec.method === "optimal_transport") return { ...kernels.intervals.optimalTransport(data.problem, data.x!, ys[0], options).conf };
+
+  if (spec.method === "rank") return { ...kernels.intervals.rank(data.problem, data.x!, ys[0], options).conf };
 
   if (spec.method === "optimal_transport_multivariate") return { ...kernels.intervals.jointTransport(data.problem, data.x!, ys, options).conf };
 

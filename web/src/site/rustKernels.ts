@@ -1,7 +1,7 @@
 /** The Rust engine: compiled kernels in one WebAssembly file. It runs in the analysis worker. */
 
 import {
-  analyzeBorgonovo, analyzeEfast, analyzeJointTransport, analyzeKucherenko, analyzeMorris, analyzeOptimalTransport, analyzePawn, analyzePceOutputs, analyzeSobol, initRust,
+  analyzeBorgonovo, analyzeEfast, analyzeJointTransport, analyzeKucherenko, analyzeMorris, analyzeOptimalTransport, analyzePawn, analyzePceOutputs, analyzeRank, analyzeSobol, initRust,
 } from "../../../engines/rust/web/src/index";
 import url from "../../../engines/rust/web/wasm/jaxgsa_rust.wasm?url";
 import type { Kernels } from "./kernels";
@@ -22,6 +22,7 @@ export const rustKernels: Kernels = {
   borgonovo: analyzeBorgonovo,
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
+  rank: analyzeRank,
   jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, bootstrap) => drawn(analyzeSobol(y, design.nParams, { expandedToUnique: design.expandedToUnique, bootstrap })),
@@ -31,6 +32,7 @@ export const rustKernels: Kernels = {
     borgonovo: (problem, x, y, bootstrap) => drawn(analyzeBorgonovo(problem, x, y, { bootstrap })),
     pawn: (problem, x, y, bootstrap) => drawn(analyzePawn(problem, x, y, { bootstrap })),
     optimalTransport: (problem, x, y, bootstrap) => drawn(analyzeOptimalTransport(problem, x, y, { bootstrap })),
+    rank: (problem, x, y, bootstrap) => drawn(analyzeRank(problem, x, y, { bootstrap })),
     jointTransport: (problem, x, ys, bootstrap) => {
       const found = analyzeJointTransport(problem, x, ys, { bootstrap });
 

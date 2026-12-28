@@ -4,7 +4,7 @@
 //! Each C export is `unsafe` because it reads raw caller pointers; the Python loader passes NumPy
 //! buffers valid for the stated lengths, and all other callers must do the same.
 #![allow(clippy::missing_safety_doc)]
-// The WebAssembly module for the studio exports only what the studio calls: four of the kernels here
+// The WebAssembly module for the studio exports only what the studio calls: some of the kernels here
 // and those in web.rs. The rest of the engine then has no caller.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_macros))]
 
@@ -520,7 +520,6 @@ pub unsafe extern "C" fn gsa_pawn(
 }
 
 /// The rank estimates of the first-order indices on samples of rows.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_rank(

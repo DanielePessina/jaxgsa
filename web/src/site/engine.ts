@@ -339,6 +339,11 @@ export function analyzeCloud(
         });
 
         if (negligibleVariance(col.values)) warnings.push(`${yColumnLabel(col.output, col.time)} has zero variance in these rows, so every index is 0.`);
+      } else if (method === "rank") {
+        slices.push({ output: col.output, time: col.time, columns: [column("S1", kernels.rank(problem, xf, col.values).S1)] });
+        const state = varianceState(col.values);
+
+        if (state) warnings.push(varianceWarning(yColumnLabel(col.output, col.time), state, "every index is NaN."));
       } else {
         const { pawn } = kernels.pawn(problem, xf, col.values);
         slices.push({ output: col.output, time: col.time, columns: [column("pawn", pawn, "PAWN")] });

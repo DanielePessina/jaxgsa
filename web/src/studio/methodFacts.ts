@@ -11,7 +11,12 @@ export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as cons
 /** Everything the studio can plan. A random sample is not for one method. */
 export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "rank", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
+
+export const isGiven = (method: MethodKey): method is GivenDataMethod => GIVEN_METHODS.some((m) => m === method);
+
+/** Off until the user turns them on. */
+export const START_OFF: ReadonlySet<MethodKey> = new Set(["rank"]);
 
 interface MethodFacts {
   title: string;
@@ -97,6 +102,17 @@ export const METHOD_FACTS = {
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}shapley`,
   },
+  rank: {
+    title: "Rank",
+    ownRuns: false,
+    main: "S1",
+    symbol: "S1",
+    measures: "Share of output variation from each input alone (S1), read from the order of your rows.",
+    needs: "A random sample. Does not use your ranges.",
+    reading: "S1 is the share of output variation from one input alone. It does not see interactions, so an input that acts only together with others gets about 0. Noise can push S1 a little below 0. When inputs move together, S1 also counts what an input shares with the others.",
+    interval: "The interval comes from tables with 80% of your rows each, drawn without repeats. It also covers a correction for a small error of the method that shrinks with more rows.",
+    docs: `${DOCS}rank`,
+  },
   borgonovo: {
     title: "Borgonovo",
     ownRuns: false,
@@ -142,7 +158,7 @@ export function factsOf(method: string): MethodFacts | null {
 
 /** The methods as the page groups them: by what they answer. */
 export const METHOD_GROUPS = [
-  ["Share of variation", ["pce", "shapley", "sobol", "kucherenko", "efast"]],
+  ["Share of variation", ["pce", "shapley", "rank", "sobol", "kucherenko", "efast"]],
   ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
   ["Size of change", ["morris"]],
 ] as const satisfies readonly (readonly [string, readonly MethodKey[]])[];

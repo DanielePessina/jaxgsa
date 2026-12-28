@@ -50,9 +50,11 @@ The table header, the grid and the plot share one chosen input. A click on a met
 There is no Run button. The studio runs every method that fits the table and that the user did not turn off. `whyNot` in `plan.ts` decides what fits, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
 
 - The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
-- PCE, Shapley, Borgonovo, PAWN and optimal transport accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE, Shapley, rank, Borgonovo, PAWN and optimal transport accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo, PAWN and optimal transport need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
+- Rank needs at least 3 rows. It accepts inputs that depend on each other, and outputs with few different values.
+- PCE, Shapley and rank are left out for an output with the same value in every row.
 
 `useAnalyses.ts` runs up to three workers at once. The output on screen goes first. An edit stops the old work and starts again after 250 ms. PCE and Shapley share one fit. Rust fits all outputs of a table at once.
 
@@ -75,7 +77,7 @@ Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo
 
 `MethodBox.tsx` stands above the grid. It is one line that counts the methods. Opened, it shows the methods in three groups: share of variation, change of distribution, size of change. A click turns a method on or off. Methods that cannot use the table are grey, and one line per reason stands below them. The reasons come from `whyNot`.
 
-The browser keeps the names of the methods and "on" or "off" (`methods` in `session.ts`). A method that is not in the list starts on. The grid, the order of the rows, "Results are ready" and the exported files hold only the methods that are on.
+The browser keeps the names of the methods and "on" or "off" (`methods` in `session.ts`). A method that is not in the list starts on, except the ones in `START_OFF` (`methodFacts.ts`): rank. The grid, the order of the rows, "Results are ready" and the exported files hold only the methods that are on.
 
 - Turning a method off ends its worker, or takes it out of the queue. The same holds for its intervals. On again, unfinished work starts from the beginning.
 - Finished results and intervals stay, also those of single outputs. On again shows them without a new calculation. `useCleanup` in `useAnalyses.ts` removes them when the table, the ranges or the settings change.
@@ -121,6 +123,8 @@ The equations are LaTeX files in `src/studio/equations/`. The build turns them i
 
 Every method except eFAST gets a 95% bootstrap interval for each index. eFAST has one search curve per input, so there is nothing to resample. The rules are those of the Python package: the unit that is resampled, the percentile rule, and what happens to a draw that gives no number. `src/jaxgsa/bootstrap.ts` holds the common part. Each method has its own `bootstrap.ts`.
 
+Rank does not draw rows with repeats, because a repeated row would pair with itself. Each resample has 80% of the rows, all different, and the spread is scaled up to the size of the table. The interval also covers the estimate without its bias, as in Python.
+
 The random draws differ from those of Python, and between the engines. So the tests compare the intervals with a tolerance that is a share of their width. `web/scripts/shared_problems.py` makes the Python numbers and stores them in `src/site/shared-problems.golden.json`.
 
 The intervals never hold up the results. They start when the results that start by themselves are there, and the output on screen goes first. The same limits apply: more than 5 s for one output waits for a click, and more than 60 s for all outputs together computes only the output on screen. `expectedIntervalSeconds` in `useAnalyses.ts` makes the estimate. The number of resamples is a setting (1,000 at the start, 100 to 10,000). The studio never lowers it by itself.
@@ -149,7 +153,7 @@ With 4 inputs, the limit of 10 minutes is at about 3,250 rows with Rust and 1,45
 
 ## Shared test problems
 
-`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the nine studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
+`web/scripts/shared_problems.py` writes `src/site/shared-problems.golden.json`. It holds small problems with their marginals, inputs and outputs, and what `jaxgsa` returns with `engine="jax"` in float64 for the ten studio methods: Sobol, eFAST, Morris, Kucherenko, Borgonovo, PAWN, optimal transport, rank, PCE and Shapley. The cases cover an ordinary problem, several outputs, non-uniform marginals, small N, repeated rows, whole-number inputs on class edges, constant outputs and outputs that differ in a few rows, equal Sobol A/B runs and a constant Kucherenko joint block, large means, output scales and one very large row. The file also holds the Python bootstrap intervals and the PCE range case.
 
 `src/site/sharedProblems.spec.ts` runs every case and interval through the common `Kernels` interface for each engine in `ENGINES`. An outcome is a value, a missing value (`"NaN"` in the file) or an error, and the studio must agree on which one it is. Point values compare with 1e-9 relative; a case that needs a looser tolerance stores `rtol` and the reason. Interval endpoints compare within `share` of the interval width, because the random draws differ between the languages.
 

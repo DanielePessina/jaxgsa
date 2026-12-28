@@ -129,7 +129,7 @@ function theModule() {
   const imports = WebAssembly.Module.imports(module);
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
-  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "surrogate", "surrogate_draws"];
+  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "surrogate", "surrogate_draws"];
   const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
@@ -217,6 +217,7 @@ function behaviour() {
     borgonovo: (y, options) => rust.analyzeBorgonovo(p, x, y, options),
     pawn: (y, options) => rust.analyzePawn(p, x, y, options),
     "optimal transport": (y, options) => rust.analyzeOptimalTransport(p, x, y, options),
+    rank: (y, options) => rust.analyzeRank(p, x, y, options),
     pce: (y, options) => rust.analyzePce(p, x, y, options),
     shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
     morris: (_, options) => rust.analyzeMorris(paths, runs, options),
@@ -251,13 +252,15 @@ function behaviour() {
 
   const still = y.map(() => 0.1);
   check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
+  check("a constant output has no rank indices", allNaN(methods.rank(still).S1));
+  throws("rank, two rows", () => rust.analyzeRank(p, x.slice(0, 6), y.slice(0, 2)), "at least 3 rows");
   check("a constant output has no Sobol indices", allNaN(methods.sobol(still).S1));
   check("a constant output has delta 0", methods.borgonovo(still).delta.every((v) => v === 0));
   const none = methods.pce(still, { bootstrap: lasting });
   check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
   const huge = y.map((v) => v * 2 ** 660);
 
-  for (const name of ["sobol", "borgonovo", "optimal transport", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
+  for (const name of ["sobol", "borgonovo", "optimal transport", "rank", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
 
   const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
   const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
@@ -382,6 +385,7 @@ function asBefore() {
     compare(`borgonovo N=${n} D=6`, () => rust.analyzeBorgonovo(p, x, y), 1e-9, true);
     compare(`pawn N=${n} D=6`, () => rust.analyzePawn(p, x, y), 1e-11, true);
     compare(`optimal transport N=${n} D=6`, () => rust.analyzeOptimalTransport(p, x, y), 1e-11, true);
+    compare(`rank N=${n} D=6`, () => rust.analyzeRank(p, x, y), 1e-11, true);
     if (n > 2000) continue;
     compare(`joint transport N=${n} D=6`, () => {
       const { ot, diffusive } = rust.analyzeJointTransport(p, x, [y, y.map((v) => v * v)]);
@@ -390,6 +394,7 @@ function asBefore() {
     }, 1e-7, true);
     compare(`borgonovo N=${n} D=6, intervals`, () => rust.analyzeBorgonovo(p, x, y, { bootstrap: lasting }), 1e-9, true);
     compare(`pawn N=${n} D=6, intervals`, () => rust.analyzePawn(p, x, y, { bootstrap: lasting }), 1e-11, true);
+    compare(`rank N=${n} D=6, intervals`, () => rust.analyzeRank(p, x, y, { bootstrap: lasting }), 1e-11, true);
     compare(`optimal transport N=${n} D=6, intervals`, () => rust.analyzeOptimalTransport(p, x, y, { bootstrap: lasting }), 1e-11, true);
   }
 

@@ -10,7 +10,7 @@ import type { Intervals } from "@/jaxgsa/bootstrap";
 import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { DesignRecipe } from "@/tables/exportTable";
-import { METHOD_FACTS } from "./methodFacts";
+import { isGiven, METHOD_FACTS } from "./methodFacts";
 import type { AnalysisJob, JointJob, Progress } from "./engineApi";
 import type { EngineKey } from "./engines";
 
@@ -49,7 +49,7 @@ export async function computeJob(
     const timed = (r: AnalysisResult) => ({ ...r, engine, milliseconds: performance.now() - began });
 
     try {
-      if (method === "pce" || method === "shapley" || method === "borgonovo" || method === "pawn" || method === "optimal_transport") {
+      if (isGiven(method)) {
         const result = timed(analyzeCloud(kernels, method, job.problem, job.x, job.y, job.order, onSlice));
 
         if (oneFit && method === "shapley") onResult(pceFromShapley(result));
@@ -100,6 +100,8 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
     if (method === "pawn") return kernels.pawn(problem, x, values, options(k));
 
     if (method === "optimal_transport") return kernels.optimalTransport(problem, x, values, options(k));
+
+    if (method === "rank") return kernels.rank(problem, x, values, options(k));
 
     if (design?.method !== method) throw new Error("this method needs its own sampling design");
 

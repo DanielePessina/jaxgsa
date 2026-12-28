@@ -41,6 +41,7 @@ from jaxgsa import (  # noqa: E402
     optimal_transport,
     pawn,
     pce,
+    rank,
     shapley,
     sobol,
 )
@@ -55,6 +56,7 @@ METHODS = (
     "borgonovo",
     "pawn",
     "optimal_transport",
+    "rank",
     "pce",
     "shapley",
 )
@@ -66,6 +68,7 @@ KEYS = {
     "borgonovo": ("delta", "S1"),
     "pawn": ("pawn",),
     "optimal_transport": ("ot", "advective", "diffusive", "S1"),
+    "rank": ("S1",),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
 }
@@ -245,6 +248,8 @@ def _call_design_or_given(
         return pawn.analyze(problem, x, y, verbose=False, engine="jax")
     if method == "optimal_transport":
         return optimal_transport.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "rank":
+        return rank.analyze(problem, x, y, verbose=False, engine="jax")
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
     if method == "pce":
         return pce.analyze(problem, x, y, order=order or 3, verbose=False, engine="jax")
@@ -486,6 +491,16 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
         )
     elif method == "optimal_transport":
         result = optimal_transport.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
+    elif method == "rank":
+        result = rank.analyze(
             runtime["problem"],
             jnp.asarray(runtime["x"]),
             ys[0],
@@ -877,6 +892,7 @@ def build() -> dict[str, Any]:
         "borgonovo": ("given_ordinary", "given_gaussian", "given_small"),
         "pawn": ("given_ordinary", "given_gaussian", "given_small"),
         "optimal_transport": ("given_ordinary", "given_gaussian", "given_small"),
+        "rank": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
     }
@@ -908,7 +924,7 @@ def build() -> dict[str, Any]:
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "optimal_transport", "pce", "shapley"):
+    for method in ("borgonovo", "pawn", "optimal_transport", "rank", "pce", "shapley"):
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])
@@ -1114,6 +1130,39 @@ def build() -> dict[str, Any]:
             "seed": 0,
             "share": 0.12,
             "reason": "row bootstrap with 1000 draws",
+        },
+        {
+            "id": "rank-interval",
+            "method": "rank",
+            "input": "given_ordinary",
+            "ys": ["base"],
+            "keys": ["S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "1000 subsamples without replacement",
+        },
+        {
+            "id": "rank-equal-inputs-interval",
+            "method": "rank",
+            "input": "given_edges",
+            "ys": ["base"],
+            "keys": ["S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "equal inputs keep the drawn order of each subsample",
+        },
+        {
+            "id": "rank-rare-interval",
+            "method": "rank",
+            "input": "given_ordinary",
+            "ys": ["few_1"],
+            "keys": ["S1"],
+            "resamples": 2000,
+            "seed": 0,
+            "share": 0.2,
+            "reason": "a fifth of the subsamples draw one output value only and give no index",
         },
         {
             "id": "pce-interval",

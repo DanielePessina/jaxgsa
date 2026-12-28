@@ -302,9 +302,9 @@ export function integers(seed: number, n: number): () => number {
 }
 
 /**
- * Draw `n` of `n` units with replacement, `resamples` times, and return `width` values of each resample.
+ * Draw `n` of `n` units with replacement, or `keep` different ones, `resamples` times, and return `width` values of each resample.
  *
- * `draw` gets `count` resamples as unit numbers, `(count, n)`, and returns their values, `(count, width)`.
+ * `draw` gets `count` resamples as unit numbers, `(count, keep)`, and returns their values, `(count, width)`.
  * `size` is how many numbers one resample needs in its largest array. It sets `count`, so the memory
  * does not grow with the number of resamples.
  */
@@ -314,21 +314,37 @@ function resample(
   width: number,
   size: number,
   draw: (units: Int32Array, count: number) => Float64Array,
+  keep?: number,
 ): Float64Array {
   if (!Number.isInteger(resamples) || resamples < 1) throw new Error(`bootstrap: resamples must be a whole number >= 1, got ${resamples}`);
 
   if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`bootstrap: seed must be a whole number >= 0, got ${seed}`);
 
   if (!(level > 0 && level < 1)) throw new Error(`bootstrap: level must be between 0 and 1, got ${level}`);
-  const next = integers(seed, n);
+  const next = integers(seed, keep === undefined ? n : 2 ** 32);
   const out = new Float64Array(resamples * width);
   const most = Math.max(1, Math.floor(BATCH / Math.max(size, n)));
 
   for (let from = 0; from < resamples; from += most) {
     const count = Math.min(most, resamples - from);
-    const units = new Int32Array(count * n);
+    const units = new Int32Array(count * (keep ?? n));
 
-    for (let i = 0; i < units.length; i++) units[i] = next();
+    if (keep === undefined) {
+      for (let i = 0; i < units.length; i++) units[i] = next();
+    } else {
+      const all = rowNumbers(n);
+
+      for (let i = 0; i < count; i++) {
+        // The first `keep` places of a random order. Any start order is as good as another.
+        for (let k = 0; k < keep; k++) {
+          const at = k + Math.floor((next() / 2 ** 32) * (n - k));
+          [all[k], all[at]] = [all[at], all[k]];
+        }
+
+        units.set(all.subarray(0, keep), i * keep);
+      }
+    }
+
     out.set(draw(units, count), from * width);
     onDraws?.(from + count);
   }
@@ -722,6 +738,63 @@ export function analyzePawn(problem: ProblemSpec, x: Values, y: Values, options:
   centreDraws(all, d, pawn);
 
   return { pawn, ...intervals(boot, all, ["pawn"], d) };
+}
+
+// ---------------------------------------------------------------------------
+// Rank
+// ---------------------------------------------------------------------------
+
+/** The rows of `x`, one input after another, `(d, n)`. */
+function byInput(x: Float64Array, d: number): Float64Array {
+  const n = x.length / d;
+  const out = new Float64Array(x.length);
+
+  for (let k = 0; k < d; k++) out.set(column(x, d, k), k * n);
+
+  return out;
+}
+
+/**
+ * First-order indices from the order of the rows in each input. A resample keeps 80% of the rows, all
+ * different: a row that is there twice would pair with itself.
+ */
+export function analyzeRank(problem: ProblemSpec, x: Values, y: Values, options: { bootstrap?: BootstrapOptions } = {}): Result<Floats<"S1">, "S1"> {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("rank", d, xs, ys);
+
+  if (problem.marginals.some(({ kind }) => kind === "categorical")) throw new Error("rank: categorical inputs are not supported");
+
+  if (n < 3) throw new Error(`rank: at least 3 rows are required, got ${n}`);
+  const [inputs, outputs] = [byInput(xs, d), scaled(ys)];
+
+  const run = (rows: Int32Array, count: number) => {
+    const out = new Float64Array(count * d);
+    check("rank", call("gsa_rank", [outputs, inputs, rows, BigInt(n), BigInt(rows.length / count), 2 ** -1022], out));
+
+    return out;
+  };
+
+  const S1 = run(rowNumbers(n), 1);
+  const boot = options.bootstrap;
+
+  if (!boot) return { S1 };
+  const m = Math.min(Math.max(Math.floor(0.8 * n), 2), n - 1);
+  const all = resample(boot, n, d, n, run, m);
+  const { conf, droppedDraws } = intervals(boot, all, ["S1"], d);
+  const { low, high } = conf.S1;
+
+  for (let k = 0; k < d; k++) {
+    const used = column(all, d, k).filter((v) => !Number.isNaN(v));
+    const mean = used.reduce((sum, v) => sum + v, 0) / used.length;
+    // A smaller sample has a larger bias, so the gap to the mean of the resamples measures it. The
+    // interval covers the one around the estimate and the one around the estimate without its bias.
+    const bias = ((mean - S1[k]) * m) / (n - m);
+    const scale = Math.sqrt(m / (n - m));
+    low[k] = S1[k] + scale * (low[k] - mean) - Math.max(bias, 0);
+    high[k] = S1[k] + scale * (high[k] - mean) - Math.min(bias, 0);
+  }
+
+  return { S1, conf, droppedDraws };
 }
 
 // ---------------------------------------------------------------------------
