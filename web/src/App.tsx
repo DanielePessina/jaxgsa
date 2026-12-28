@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Separator } from "@/components/ui/separator";
+import { GitHubLink } from "@/site/GitHubLink";
 import { RUST_LICENCES } from "@/site/rustLicences";
 import { ThemeToggle } from "@/site/ThemeToggle";
 import { EngineSwitch, useEngine } from "@/studio/EngineSwitch";
@@ -123,6 +124,7 @@ function Page() {
     <div {...getRootProps()} className="relative flex h-dvh min-w-4xl flex-col outline-none">
       <header className="flex h-14 shrink-0 items-center gap-4 border-b bg-card px-4 text-foreground">
         <span className="shrink-0 font-semibold">jaxgsa <span className="font-normal text-muted-foreground">studio</span></span>
+        <GitHubLink />
         {name && <Separator orientation="vertical" className="my-4" />}
         {name && (
           <span className="flex min-w-[15rem] items-center gap-2 text-sm">
