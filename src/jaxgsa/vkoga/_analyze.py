@@ -97,7 +97,8 @@ _CENTER_BUCKET = 32
 _PREDICT_BUDGET_SHARE = 2
 
 # Hyperparameter search grid, following Hilhorst et al. Section 2.4.1: ten
-# log-spaced values each, cross-validated as a 10x10 product.
+# log-spaced widths, and ten ridges (14 in float64), cross-validated as a
+# product.
 _GAMMA_GRID = np.logspace(-2, np.log10(50.0), 10)
 # Ridge candidates for a float32 fit: ten log-spaced values from 1e-6.
 # Candidates below 1e-6 were measured on six problems (Ishigami N=600/2048,
