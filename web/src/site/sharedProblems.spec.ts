@@ -94,6 +94,8 @@ interface Expected {
   p_values?: NumberText[];
   rtol?: number;
   atol?: number;
+  /** The relative tolerance of some values, in place of the two above. */
+  near?: Record<string, number>;
 }
 
 interface Case {
@@ -292,6 +294,9 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
       out.push({ ...kernels.optimalTransport(data.problem, data.x!, y) });
     } else if (method === "hsic") {
       out.push({ ...kernels.hsic(data.problem, data.x!, y) });
+    } else if (method === "vkoga") {
+      const { S1, ST, diagnostics } = kernels.vkoga(data.problem, data.x!, y);
+      out.push({ S1, ST, cv_rmse: Float64Array.of(diagnostics.cvRmse) });
     } else if (method === "rank") {
       out.push(kernels.rank(data.problem, data.x!, y));
     } else {
@@ -321,9 +326,10 @@ function expectOutcome(got: Record<string, Float64Array>, expected: Expected, wh
     const actual = got[key];
     expect(actual, `${where}: no index ${key}`).toBeDefined();
     expect(actual.length, `${where}: ${key} length`).toBe(want.length);
-    const rtol = expected.rtol ?? 1e-9;
+    const near = expected.near?.[key];
+    const rtol = near ?? expected.rtol ?? 1e-9;
     const scale = Math.max(0, ...want.map(decode).filter(Number.isFinite).map(Math.abs));
-    const atol = (expected.atol ?? 1e-12) * scale;
+    const atol = near === undefined ? (expected.atol ?? 1e-12) * scale : 0;
 
     want.forEach((number, index) => {
       const target = decode(number);
@@ -365,6 +371,8 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
   if (spec.method === "optimal_transport") return { ...kernels.intervals.optimalTransport(data.problem, data.x!, ys[0], options).conf };
 
   if (spec.method === "rank") return { ...kernels.intervals.rank(data.problem, data.x!, ys[0], options).conf };
+
+  if (spec.method === "vkoga") return { ...kernels.intervals.vkoga(data.problem, data.x!, ys[0], options).conf };
 
   if (spec.method === "optimal_transport_multivariate") return { ...kernels.intervals.jointTransport(data.problem, data.x!, ys, options).conf };
 

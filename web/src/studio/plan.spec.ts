@@ -126,6 +126,17 @@ describe("which methods fit a table", () => {
     expect(whyNot("hdmr", input({ sample: same }))).toBe("b has the same value in every row");
   });
 
+  it("leaves VKOGA out for linked inputs, few rows and one input, but not for limits", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
+    expect(whyNot("vkoga", input({ linked }))).toBe("independent inputs are required, but a and b move together (correlation -0.60)");
+    expect(whyNot("vkoga", input({ problem: { ...problem, marginals }, sample: sampleOf(10) }))).toBeNull();
+    expect(whyNot("vkoga", input({ sample: sampleOf(9) }))).toBe("at least 10 rows are required. There are 9");
+    const sample = sampleOf(100);
+    const one = { ...sample, x: sample.x.filter((_, i) => i % problem.names.length === 0) };
+    expect(whyNot("vkoga", input({ problem: { names: ["a"], marginals: marginals.slice(1, 2) }, sample: one }))).toBe("at least 2 inputs are required");
+  });
+
   it("takes rank and HSIC for linked inputs and few rows", () => {
     const linked = [{ a: "a", b: "b", correlation: -0.6 }];
     expect(whyNot("rank", input({ linked }))).toBeNull();
@@ -158,7 +169,7 @@ describe("which methods fit a table", () => {
   it("leaves an output with one value out of the methods that share out the variance", () => {
     const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
 
-    for (const method of ["pce", "shapley", "hdmr", "rank"] as const) {
+    for (const method of ["pce", "shapley", "hdmr", "vkoga", "rank"] as const) {
       expect(whyNotOutput(method, same)).toContain("the same value in every row");
       expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
     }

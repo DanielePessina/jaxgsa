@@ -190,6 +190,22 @@ def test_independent_inputs_recover_sobol_indices():
     np.testing.assert_allclose(np.asarray(result.S_U), S_TC, atol=3e-2)
 
 
+def test_total_indices_of_an_additive_model_add_up_to_one():
+    """Tier T0: without interactions, the total shares are the whole variance.
+
+    The integration sizes are the defaults. Dividing the inner variance by
+    ``n_inner - 1`` would give 1.008, because the inner Sobol' points are more
+    even than independent draws.
+    """
+    with jax.enable_x64():
+        X = jaxgsa.sampling.monte_carlo(UNIFORM_PROBLEM, 256, seed=0)
+        Y = X @ np.array([2.0, 1.0])
+        result = jaxgsa.vkoga.analyze(
+            UNIFORM_PROBLEM, X, Y, gamma=0.5, ridge=1e-10, key=0, verbose=False
+        )
+    np.testing.assert_allclose(np.sum(result.S_TU), 1.0, atol=2e-3)
+
+
 @pytest.mark.slow
 def test_asymmetric_correlation_structure(asym_result):
     """A D=4 case with six distinct off-diagonals of mixed sign.

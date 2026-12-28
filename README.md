@@ -105,7 +105,7 @@ JAX stays the default. See the
 
 ## jaxgsa studio
 
-[jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) runs twelve of
+[jaxgsa studio](https://danielepessina.github.io/jaxgsa/studio/) runs thirteen of
 the methods in the browser. You open a table of inputs and outputs, load an
 example, or generate a sampling design for your own model. The studio shows the
 indices with 95% intervals (eFAST and HSIC have none) and exports them. Your data stay on

@@ -103,6 +103,8 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
 
     if (method === "rank") return kernels.rank(problem, x, values, options(k));
 
+    if (method === "vkoga") return kernels.vkoga(problem, x, values, options(k));
+
     if (design?.method !== method) throw new Error("this method needs its own sampling design");
 
     if (method === "sobol") {

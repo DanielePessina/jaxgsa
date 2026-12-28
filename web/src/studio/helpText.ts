@@ -81,6 +81,18 @@ export const METHOD_HELP = {
       { text: "Li et al. (2010)", doi: "10.1021/jp9096919" },
     ],
   },
+  vkoga: {
+    question: "How much of the output variance comes from each input, read from rows that you already have?",
+    how: "VKOGA stands for vectorial kernel orthogonal greedy algorithm. It fits a smooth surface to your rows. The surface is a sum of bumps, all with the same width. The bumps are placed one by one, each on the row that the bumps so far cover least, up to 300. The width comes from your rows. The studio tries 10 widths and 14 amounts of smoothing, and keeps the pair with the smallest error on rows that were held out. S1 and ST then come from the surface.",
+    read: "From 0 to 1, like Sobol indices. The numbers describe the surface, not your model. So the page shows the error on rows that the fit has not seen, next to the spread of the output. Above 0.5, the page warns that the numbers and their order can be wrong. This happens when the output has many waves, or when there are many inputs and few rows. The surface can hold interactions of any number of inputs.",
+    data: "A random sample with at least 10 rows and 2 inputs, and the ranges of the inputs. The studio needs independent inputs. The Python package also handles dependent ones. Every output gets its own fit. In Python, all outputs of one call share the bumps and their width, so their numbers can differ a little. The time grows with the number of rows, and hardly with the number of inputs. The intervals start with a click, because every resample is a new fit.",
+    sobol: "S1 and ST estimate the Sobol indices. In Python they are called S_TC and S_TU, because with dependent inputs they mean more.",
+    references: [
+      { text: "Hilhorst, Quicken, van de Vosse & Huberts (2024)", doi: "10.1002/cnm.3797" },
+      { text: "Wirtz & Haasdonk (2013)", doi: "10.14658/PUPJ-DRNA-2013-Special_Issue-10" },
+      { text: "Li et al. (2010)", doi: "10.1021/jp9096919" },
+    ],
+  },
   rank: {
     question: "How much of the output variance comes from each input alone, read from rows that you already have?",
     how: "The rows are sorted by one input. Then each output is compared with the output of the next row in that order. When the input matters, neighbours have similar outputs. The index is the mean product of these pairs, after the mean of the output is taken off, divided by the variance. The last row pairs with the first. Rows with equal values of the input keep their order in the table.",
@@ -141,7 +153,7 @@ export const SHAP_HELP =
 
 export const INTERVAL_HELP = [
   "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together. For the rank method, it draws 80% of the rows without repeats and widens the result to match, because a repeated row would pair with itself.",
-  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a bad fit in PCE or HDMR, and the upward push of noise on delta, PAWN and ot.",
+  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a bad fit in PCE, HDMR or VKOGA, and the upward push of noise on delta, PAWN and ot.",
   "When two inputs have intervals that overlap widely, the order of these inputs is not certain.",
   "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval. HSIC has a p-value in its place.",
 ];
@@ -149,7 +161,7 @@ export const INTERVAL_HELP = [
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
   "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN, ot and R2 each have their own scale.",
-  "PCE, Shapley, HDMR, rank, Borgonovo, PAWN, optimal transport and HSIC work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design. The studio makes these designs. It can also read a Sobol or eFAST design that was made elsewhere.",
+  "PCE, Shapley, HDMR, VKOGA, rank, Borgonovo, PAWN, optimal transport and HSIC work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design. The studio makes these designs. It can also read a Sobol or eFAST design that was made elsewhere.",
   "The line Methods above the results opens the list of methods. A click turns a method on or off. Some methods start off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
   "Above the table stands how the studio takes the rows. A random sample can come from Monte Carlo, a Latin hypercube, a Sobol sequence or past runs. 'Generate a sampling design' also makes one, and starts on it.",
   "In a Sobol (Saltelli), Morris, Kucherenko or eFAST design, the rows belong together. The studio reads a Sobol or eFAST design that was made elsewhere, for example with SALib, when every row is there and in its original order. Its own method then uses the design. The other methods can use the two random parts of a Sobol design, A and B, and no part of an eFAST design. For an eFAST design with normal inputs, first set the distribution in the header of each column. The studio cannot use a Morris or Kucherenko design from elsewhere. It recognises most Morris tables. For the others, you set it with a click on the line.",

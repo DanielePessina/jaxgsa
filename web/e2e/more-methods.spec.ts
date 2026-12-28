@@ -1,4 +1,4 @@
-/** The methods that start off: HDMR, rank and HSIC. */
+/** The methods that start off: HDMR, VKOGA, rank and HSIC. */
 
 import { readXlsx } from "hucre/xlsx";
 import { expect, file, labTable, test, toText } from "./helpers";
@@ -8,6 +8,7 @@ const PRESENT = ["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"];
 /** The name, the key in the files, the indices, and the columns of the grid with the method on. */
 const MORE = [
   { name: "HDMR", key: "hdmr", indices: ["S1", "ST"], grid: ["PCE", "Shapley", "HDMR", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
+  { name: "VKOGA", key: "vkoga", indices: ["S1", "ST"], grid: ["PCE", "Shapley", "VKOGA", "Borgonovo", "PAWN", "Optimal transport"], intervals: true, onClick: true },
   { name: "Rank", key: "rank", indices: ["S1"], grid: ["PCE", "Shapley", "Rank", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
   { name: "HSIC", key: "hsic", indices: ["R2", "T", "p-value"], grid: [...PRESENT, "HSIC"], intervals: false },
 ];
@@ -33,9 +34,10 @@ test("more methods: they start off, and a click brings each of them until the ne
   studio.expectClean();
 });
 
-for (const { name, key, indices, intervals } of MORE) {
+for (const { name, key, indices, intervals, onClick } of MORE) {
   test(`more methods: ${name} gives the same numbers with both engines, on its page and in the files`, async ({ studio, page }) => {
-    await studio.open(file("lab.csv", toText(labTable())));
+    // The search and the fits of VKOGA grow fast with the rows, and a slow computer runs them too.
+    await studio.open(file("lab.csv", toText(labTable(onClick ? 120 : 300))));
     await studio.openBox();
 
     for (const other of PRESENT) await studio.chip(other).click();
@@ -44,7 +46,8 @@ for (const { name, key, indices, intervals } of MORE) {
     await expect(page.getByText(/JAX computed this in/)).toBeVisible();
     const line = page.getByText(/^The thin lines are 95% intervals/);
 
-    if (intervals) await expect(line).toBeVisible();
+    if (onClick) await expect(page.getByText(/^The 95% intervals take about/)).toBeVisible();
+    else if (intervals) await expect(line).toBeVisible();
     else await expect(line).toBeHidden();
     const jax = await studio.results();
     expect(new Set(jax.map((r) => r.method))).toEqual(new Set([key]));
@@ -52,6 +55,14 @@ for (const { name, key, indices, intervals } of MORE) {
 
     await page.getByRole("radio", { name: "Rust" }).click();
     await expect(page.getByText(/Rust computed this in/)).toBeVisible();
+
+    if (onClick) {
+      // Every resample is a new fit, so take the fewest that the page allows.
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByLabel("Resamples for the intervals").fill("100");
+      await studio.closePopover();
+      await page.getByRole("button", { name: "Compute the intervals" }).click();
+    }
 
     if (intervals) await expect(line).toBeVisible();
     const rust = await studio.results();
@@ -65,7 +76,7 @@ for (const { name, key, indices, intervals } of MORE) {
     const about = sheets.find((s) => s.name === "About")?.rows.map((r) => r.join(" ")).join("\n") ?? "";
     expect(about).toContain("engine rust");
 
-    if (intervals) expect(about).toContain("95% bootstrap intervals from 1000 resamples");
+    if (intervals) expect(about).toContain(`95% bootstrap intervals from ${onClick ? 100 : 1000} resamples`);
     studio.expectClean();
   });
 }
@@ -82,4 +93,24 @@ test("more methods: HDMR needs more rows with Rust, and comes back with JAX", as
   await expect(page.getByText(/^The fitted curves and surfaces explain \d/)).toBeVisible();
   await expect(page.getByText("Below 300 rows, the numbers of HDMR may be unstable. There are 120.")).toBeVisible();
   studio.expectClean();
+});
+
+test("more methods: the number of a negative index stands clear of its bar and its interval", async ({ studio, page }) => {
+  await studio.openBox();
+  await studio.chip("Rank").click();
+  await studio.method("Rank");
+  await expect(page.getByText(/^The thin lines are 95% intervals/)).toBeVisible();
+  // pH is last, and the only value below 0.
+  const number = page.locator(".recharts-label-list text").last();
+  await expect(number).toHaveText(/^[-−]0\.\d/);
+
+  // The chart can still be drawn anew, and then a part has no place for a moment.
+  await expect(async () => {
+    const left = (await number.boundingBox())?.x ?? 0;
+
+    for (const part of [".recharts-bar-rectangle path", ".recharts-errorBar"]) {
+      const box = await page.locator(part).filter({ visible: true }).nth(3).boundingBox({ timeout: 1000 });
+      expect(left, part).toBeGreaterThanOrEqual((box?.x ?? Infinity) + (box?.width ?? 0));
+    }
+  }).toPass({ timeout: 15_000 });
 });

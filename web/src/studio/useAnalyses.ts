@@ -14,7 +14,7 @@ import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
 import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
-import { isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
+import { INTERVALS_ON_CLICK, isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
 import { timeText } from "./text";
@@ -124,6 +124,14 @@ function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
   return 5e-4 + (rows * columns * size + size ** 3) / ENGINES[engine].hdmr.speed;
 }
 
+/** Rough time of the search of VKOGA over 10 widths and 14 ridges, on 10 parts of the rows, in seconds. */
+function vkogaSeconds(rows: number, engine: EngineKey): number {
+  const { speed, solve } = ENGINES[engine].vkoga;
+  const bumps = Math.min(300, rows);
+
+  return (bumps ** 2 * (rows + solve * bumps)) / speed;
+}
+
 /** Why an engine cannot take a method for a table of this size, or null. */
 function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
   const { title, methods, hdmr }: (typeof ENGINES)[EngineKey] = ENGINES[engine];
@@ -135,6 +143,8 @@ function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: n
   if (method === "hdmr" && rows < least) return `the ${title} engine needs at least ${least.toLocaleString("en")} rows for ${inputs} inputs. There are ${rows.toLocaleString("en")}`;
 
   if (method === "hdmr" && seconds > MAX_SECONDS) return `it fits a surface for each pair of inputs, and that would take about ${timeText(seconds)} for ${inputs} inputs`;
+
+  if (method === "vkoga" && seconds > MAX_SECONDS) return `it tries 140 fits on 10 parts of the rows, and that would take about ${timeText(seconds)} for ${rows.toLocaleString("en")} rows`;
 
   if (method === "hsic" && seconds > MAX_SECONDS) return `it compares all pairs of rows, and that would take about ${timeText(seconds)} for ${rows.toLocaleString("en")} rows`;
 
@@ -151,6 +161,8 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
   }
 
   if (method === "hdmr") return 0.02 + hdmrSeconds(rows, inputs, engine);
+
+  if (method === "vkoga") return 0.1 + vkogaSeconds(rows, engine);
 
   if (method === "hsic") {
     const { row, pair } = ENGINES[engine].hsic;
@@ -173,6 +185,13 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
   }
 
   if (method === "hdmr") return 0.02 + resamples * hdmrSeconds(rows, inputs, engine);
+
+  if (method === "vkoga") {
+    const search = vkogaSeconds(rows, engine);
+
+    // The search runs once. A resample is one fit, and the interactions at 2,048 points.
+    return search + resamples * (search / 100 + 4e-5 * inputs * Math.min(300, rows));
+  }
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);
 }
@@ -370,10 +389,10 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   });
 
   /** The parts of a task that must run now. A stopped task keeps the parts that are ready. */
-  const cut = (task: (typeof plan.tasks)[number], t: number, work: string, seconds: number, together: boolean, key: readonly unknown[]) => {
+  const cut = (task: (typeof plan.tasks)[number], t: number, work: string, seconds: number, together: boolean, key: readonly unknown[], onClick = false) => {
     const chosen = choice(work);
 
-    if (!job || (seconds > MAX_AUTO_SECONDS && chosen === undefined)) return [];
+    if (!job || ((onClick || seconds > MAX_AUTO_SECONDS) && chosen === undefined)) return [];
     const auto = seconds * (together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
 
     return (together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
@@ -408,7 +427,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const drawParts = tasks.flatMap((task, t) =>
     NO_INTERVALS.has(task.methods[0])
       ? []
-      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "hdmr" || fitsPolynomial(task.methods[0]), ["intervals", job?.key, engine, job?.resamples]),
+      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "hdmr" || fitsPolynomial(task.methods[0]), ["intervals", job?.key, engine, job?.resamples], INTERVALS_ON_CLICK.has(task.methods[0])),
   );
 
   const draws = useQueries({

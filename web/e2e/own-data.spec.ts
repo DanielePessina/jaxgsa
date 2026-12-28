@@ -390,7 +390,7 @@ test("own data: methods that do not fit are left out, each with its reason", asy
   await studio.done();
   expect(await studio.methods()).toEqual(["Borgonovo", "PAWN", "Optimal transport"]);
   await studio.openBox();
-  await expect(studio.reasons).toContainText("PCE and Shapley: independent inputs are required, but a and b move together");
+  await expect(studio.reasons).toContainText("PCE, Shapley and VKOGA: independent inputs are required, but a and b move together");
 
   await studio.open(file("short.csv", toText(lab.slice(0, 41).map((r) => [r[2], r[3], r[7]]))));
   await studio.done();

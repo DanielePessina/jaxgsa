@@ -17,7 +17,7 @@ import { splitmix32 } from "@/jaxgsa/sobol/sampler";
 import { transformSamples, type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels, Shares } from "./kernels";
 import { failedOutput, throwIfAllFailed, together } from "./perOutput";
-import { EFAST_NO_INTERVAL, efastLowNWarning, hdmrFitWarnings, pceFitWarnings, type SliceFit } from "./analysisGuards";
+import { EFAST_NO_INTERVAL, efastLowNWarning, hdmrFitWarnings, pceFitWarnings, vkogaFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   DesignConfig,
@@ -360,6 +360,12 @@ export function analyzeCloud(
         const state = varianceState(col.values);
 
         if (state) warnings.push(varianceWarning(yColumnLabel(col.output, col.time), state, "every index is NaN."));
+      } else if (method === "vkoga") {
+        const { diagnostics, ...found } = kernels.vkoga(problem, xf, col.values);
+        const label = yColumnLabel(col.output, col.time);
+        const state = varianceState(col.values);
+        slices.push({ output: col.output, time: col.time, columns: shares(found), fit: { cvRmse: diagnostics.cvRmse, stdY: diagnostics.stdY } });
+        warnings.push(...(state ? [varianceWarning(label, state, "every index is NaN.")] : vkogaFitWarnings(diagnostics, label)));
       } else if (method === "hsic") {
         const found = kernels.hsic(problem, xf, col.values);
         const label = yColumnLabel(col.output, col.time);

@@ -115,13 +115,13 @@ jaxgsa.vkoga.analyze
     2. x1  S_TC=0.3298
     3. x3  S_TC=3.409e-05
 S_TC [0.3298 0.515  0.    ]
-S_TU [0.4269 0.4306 0.2452]
+S_TU [0.4236 0.4273 0.2433]
 S_U [0.2389 0.4232 0.    ]
 S_C [ 0.0909  0.0918 -0.    ]
-S_IU [0.188  0.0074 0.2452]
+S_IU [0.1846 0.0041 0.2433]
 ```
 
-`x3` has `S_TC` below 0.0001 and `S_TU = 0.245`. It has essentially no first-order
+`x3` has `S_TC` below 0.0001 and `S_TU = 0.243`. It has essentially no first-order
 effect and a large interaction effect, so it is the case where prioritisation
 and fixing disagree completely. `x1` and `x2` each pick up about 0.09 of
 `S_C`, the share that arrives through their 0.7 correlation with each other.
@@ -130,7 +130,7 @@ and fixing disagree completely. `x1` and `x2` each pick up about 0.09 of
 The same problem run through
 [`jaxgsa.kucherenko`](/api/kucherenko) on the real model gives
 `S1 = [0.325, 0.525, -0.001]` against `S_TC = [0.330, 0.515, 0.000]`, and
-`ST = [0.412, 0.425, 0.243]` against `S_TU = [0.427, 0.431, 0.245]`. The two
+`ST = [0.412, 0.425, 0.243]` against `S_TU = [0.424, 0.427, 0.243]`. The two
 methods are estimating the same two quantities, one through a surrogate and one
 through 28672 model runs.
 

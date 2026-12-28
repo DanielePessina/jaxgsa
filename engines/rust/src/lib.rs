@@ -746,7 +746,6 @@ pub unsafe extern "C" fn gsa_near_ties(
 }
 
 /// The held-out squared errors of the VKOGA grid.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_vkoga_cv(
@@ -822,7 +821,6 @@ pub unsafe extern "C" fn gsa_vkoga_eval(
 }
 
 /// Fits the VKOGA surrogate: its centres and their coefficients.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_vkoga_fit(

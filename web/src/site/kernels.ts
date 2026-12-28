@@ -14,6 +14,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { OptimalTransportIndices } from "@/jaxgsa/optimalTransport/analyze";
 import type { SolveCount } from "@/jaxgsa/optimalTransport/joint";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
+import type { VkogaDiagnostics } from "@/jaxgsa/vkoga/analyze";
 import type { FitQuality } from "./model";
 
 export interface Shares {
@@ -41,6 +42,7 @@ export interface Kernels {
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { pawn: Float64Array };
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => OptimalTransportIndices;
   rank: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { S1: Float64Array };
+  vkoga: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => Shares & { diagnostics: VkogaDiagnostics };
   hsic: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => HsicIndices;
   /** All `ys` together: one index per input. */
   jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[]) => OptimalTransportIndices & SolveCount;
@@ -59,5 +61,6 @@ export interface IntervalKernels {
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"pawn">;
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1">;
   rank: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"S1">;
+  vkoga: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"S1" | "ST">;
   jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1"> & SolveCount;
 }

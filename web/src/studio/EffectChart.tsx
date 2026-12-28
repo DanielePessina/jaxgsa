@@ -46,8 +46,8 @@ export default function EffectChart({ result, slice }: { result: AnalysisResult;
   const widest = Math.max(...data.map((d) => d.name.length));
   const lowest = Math.min(0, ...data.map((d) => d.least));
   const highest = Math.max(parts?.floor ?? 0, ...data.map((d) => d.most)) || 1;
-  // An empty bar behind the interval, so that the number stands clear of it. The library drops the label of a bar of 0.
-  const rows = data.map((d) => ({ ...d, room: Math.max(highest / 1e4, d.mainMost - Math.max(0, d.main ?? 0)) }));
+  // An empty bar behind the interval, so that the number stands clear of it. It starts at the value, also below 0. The library drops the label of a bar of 0.
+  const rows = data.map((d) => ({ ...d, room: Math.max(highest / 1e4, Math.max(0, d.mainMost) - (d.main ?? 0)) }));
   const line = { direction: "x", width: 5, strokeWidth: 1.25, stroke: "var(--foreground)", isAnimationActive: false } as const;
 
   return (

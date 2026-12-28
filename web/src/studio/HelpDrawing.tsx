@@ -175,11 +175,27 @@ function CurveAndSurface() {
   );
 }
 
+/** Bumps of one width with other heights, and their sum through the rows. */
+function Bumps() {
+  const bumps = [[0.08, 22], [0.27, 40], [0.5, -16], [0.72, 34], [0.93, 14]].map(([at, height]) => (t: number) => height * Math.exp(-(((t - at) / 0.13) ** 2)));
+  const sum = (t: number) => bumps.reduce((all, bump) => all + bump(t), 0);
+  const point = (height: (t: number) => number) => (t: number): [number, number] => [6 + 348 * t, 66 - 1.15 * height(t)];
+
+  return (
+    <>
+      {bumps.map((bump, i) => <path key={i} d={path(STEPS.map(point(bump)))} className={REST} />)}
+      <path d={path(STEPS.map(point(sum)))} className={INPUT} />
+      {Array.from({ length: 24 }, (_, i) => point(sum)(i / 23)).map(([x, y], i) => <circle key={x} cx={x} cy={y + 4 * Math.sin(i * 7.3)} r="2.5" className="fill-muted-foreground" />)}
+    </>
+  );
+}
+
 const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
   morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
   hdmr: { picture: CurveAndSurface, text: "Left: the rows, sorted by one input, and the curve fitted to them. Right: the surface of two inputs seen from above, in a stronger colour where both together raise the output more." },
+  vkoga: { picture: Bumps, text: "The rows (dots), the bumps (grey) and their sum (coloured), along one input. All bumps have the same width. A bump can point down." },
   rank: { picture: Neighbours, text: "The same outputs, sorted by an input that matters (left) and by one that does not (right). On the left, neighbours have similar outputs." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
   optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },
