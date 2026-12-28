@@ -13,7 +13,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
-import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
+import { ENGINES, MAX_BYTES, MAX_SECONDS, type EngineKey } from "./engines";
 import { INTERVALS_ON_CLICK, isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
@@ -128,6 +128,14 @@ function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
   return 5e-4 + work / ENGINES[engine].hdmr.speed;
 }
 
+/** Memory of one fit of HDMR, in bytes: mostly the matrix that it solves. */
+function hdmrBytes(rows: number, inputs: number): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const matrix = rows < surfaces ? rows * (2 * surfaces + rows) : surfaces * (surfaces + 512);
+
+  return 8 * (matrix + 4 * surfaces * curves + 5 * rows * curves);
+}
+
 /** Rough time of the search of VKOGA over 10 widths and 14 ridges, on 10 parts of the rows, in seconds. */
 function vkogaSeconds(rows: number, engine: EngineKey): number {
   const { speed, solve } = ENGINES[engine].vkoga;
@@ -137,7 +145,7 @@ function vkogaSeconds(rows: number, engine: EngineKey): number {
 }
 
 /** Why an engine cannot take a method for a table of this size, or null. */
-function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
+export function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
   const { title, methods, hdmr }: (typeof ENGINES)[EngineKey] = ENGINES[engine];
   const offered: readonly MethodKey[] = methods;
 
@@ -145,6 +153,8 @@ function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: n
   const least = (hdmr.pairRows * inputs * (inputs - 1)) / 2;
 
   if (method === "hdmr" && rows < least) return `the ${title} engine needs at least ${least.toLocaleString("en")} rows for ${inputs} inputs. There are ${rows.toLocaleString("en")}`;
+
+  if (method === "hdmr" && hdmrBytes(rows, inputs) > MAX_BYTES) return `it fits a surface for each pair of inputs, and that would take about ${(hdmrBytes(rows, inputs) / 1e9).toFixed(1)} GB of memory for ${inputs} inputs and ${rows.toLocaleString("en")} rows`;
 
   if (method === "hdmr" && seconds > MAX_SECONDS) return `it fits a surface for each pair of inputs, and that would take about ${timeText(seconds)} for ${inputs} inputs`;
 

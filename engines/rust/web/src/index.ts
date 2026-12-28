@@ -1273,7 +1273,8 @@ export function analyzeHdmrOutputs(problem: ProblemSpec, x: Values, ys: Values[]
   }
 
   const [columns, terms] = [SPLINES * d + pairColumns(d), d + pairs];
-  const bases = new Float64Array(n * columns);
+  // The kernels make the products for the pairs themselves.
+  const bases = new Float64Array(n * SPLINES * d);
   check("hdmr", call("gsa_hdmr_basis", [unit, ...[n, d, INTERVALS].map(BigInt)], bases));
   const sizes = [n, m, d, SPLINES, SWEEPS].map(BigInt);
   const [coefficients, out] = [new Float64Array(columns * m), new Float64Array(4 * m * terms + 5 * m)];
