@@ -229,9 +229,11 @@ values; the fitted values are reported on the result and in the verbose block.
 
 ## Confidence intervals
 
-`n_bootstrap=0` is the default and is the right setting for a routine run.
-Every replicate refits the kernel surrogate **and** re-runs the nested
-conditional integration, so `n_bootstrap=100` costs roughly a hundred analyses.
+`n_bootstrap=0` is the default and computes no intervals. Every replicate refits
+the kernel surrogate **and** re-runs the nested conditional integration. The
+search for `gamma` and `ridge` runs only once. A replicate therefore costs about a
+tenth to a third of an analysis that searches, and about as much as one with both
+given.
 
 What the interval measures is total uncertainty in the reported index given this
 training sample. The training rows are resampled with replacement, a new

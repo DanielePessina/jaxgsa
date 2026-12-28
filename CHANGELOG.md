@@ -7,6 +7,10 @@
 - jaxgsa studio has a ninth method: optimal transport, for one output or one time of an output. It works on any table with at least 100 rows, with the JAX engine and with the Rust engine. The numbers are those of `optimal_transport.analyze(..., mode="univariate")`. The bar of an input has two parts: the shift of the mean, and the change of the spread or the shape. A dotted line shows the noise floor, which is `ot_dummy` in Python. The plot of the rows has a new view, "Shift and spread", with the mean and the middle 80% of the output along the input. The random draws differ from those of Python, so the intervals and the noise floor differ a little.
 - The page of optimal transport in jaxgsa studio can also take all times of an output together (`mode="trajectory"`), or all outputs (`mode="multivariate"`). The indices start with a click, and their intervals, from 200 resamples, with a second click. The page gives the expected time first, and does not offer work of more than 10 minutes. The exported files do not hold these numbers.
 
+### Changed
+
+- `vkoga.analyze` is faster in both engines and needs less memory. On an Apple M1 Pro, with 400 to 2,000 rows and 6 or 15 inputs, `engine="rust"` on one thread takes 0.5 to 1.7 s, against 1.8 to 7.2 s before. A repeated call with `engine="jax"` takes 0.5 to 1.4 s, against 0.9 to 3.3 s. The intervals gain most: with the Rust engine, 400 rows and 6 inputs, one resample takes 0.07 to 0.15 s, against about 1 s. With 15 inputs the peak memory of the Rust engine falls from 1.1 to 0.3 GB. The samples and the estimators are the same as before. With the automatic `gamma`, no index moved by more than 3e-9 in the tested cases. With a small `gamma` that you set yourself, rounding decides where the fit stops adding centres. On Ishigami with `gamma=0.05`, one to three centres differ and an index moved by up to 1e-3. The two engines already differed by as much there. `greedy_update="incremental"` no longer saves time.
+
 ## 1.4.0 (December 2026)
 
 ### Added

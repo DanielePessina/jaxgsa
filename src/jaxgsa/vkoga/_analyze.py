@@ -205,11 +205,11 @@ def analyze(
         n_variance: Sample size for the output variance and the component-
             function fit, at least 2. Rounded up to the next power of two.
         n_bootstrap: Number of bootstrap resamples for confidence intervals.
-            ``0`` (default) computes no intervals, and leaving it there is
-            the right call for a routine analysis: **each replicate refits
+            ``0`` (default) computes no intervals. **Each replicate refits
             the kernel surrogate and re-runs the nested conditional
-            integration**, so ``n_bootstrap=100`` costs about a hundred times
-            what the analysis costs without it.
+            integration.** The search for ``gamma`` and ``ridge`` runs only
+            once. A replicate therefore costs about a tenth to a third of an
+            analysis that searches, and about as much as one with both given.
 
             The interval measures **total uncertainty in the reported index
             given this training sample**: the training rows are resampled
