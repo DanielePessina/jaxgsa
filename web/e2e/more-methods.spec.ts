@@ -36,7 +36,8 @@ test("more methods: they start off, and a click brings each of them until the ne
 
 for (const { name, key, indices, intervals, onClick } of MORE) {
   test(`more methods: ${name} gives the same numbers with both engines, on its page and in the files`, async ({ studio, page }) => {
-    await studio.open(file("lab.csv", toText(labTable())));
+    // The search and the fits of VKOGA grow fast with the rows, and a slow computer runs them too.
+    await studio.open(file("lab.csv", toText(labTable(onClick ? 120 : 300))));
     await studio.openBox();
 
     for (const other of PRESENT) await studio.chip(other).click();
@@ -55,9 +56,15 @@ for (const { name, key, indices, intervals, onClick } of MORE) {
     await page.getByRole("radio", { name: "Rust" }).click();
     await expect(page.getByText(/Rust computed this in/)).toBeVisible();
 
-    if (onClick) await page.getByRole("button", { name: "Compute the intervals" }).click();
+    if (onClick) {
+      // Every resample is a new fit, so take the fewest that the page allows.
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByLabel("Resamples for the intervals").fill("100");
+      await studio.closePopover();
+      await page.getByRole("button", { name: "Compute the intervals" }).click();
+    }
 
-    if (intervals) await expect(line).toBeVisible({ timeout: onClick ? 50_000 : undefined });
+    if (intervals) await expect(line).toBeVisible();
     const rust = await studio.results();
     // The engines draw other random orders for a p-value.
     jax.filter((r) => r.index !== "p-value").forEach((r) => expect(Math.abs((rust.find((o) => o.input === r.input && o.index === r.index)?.value ?? NaN) - r.value), `${r.input} ${r.index}`).toBeLessThanOrEqual(1e-8 + 1e-6 * Math.abs(r.value)));
@@ -69,7 +76,7 @@ for (const { name, key, indices, intervals, onClick } of MORE) {
     const about = sheets.find((s) => s.name === "About")?.rows.map((r) => r.join(" ")).join("\n") ?? "";
     expect(about).toContain("engine rust");
 
-    if (intervals) expect(about).toContain("95% bootstrap intervals from 1000 resamples");
+    if (intervals) expect(about).toContain(`95% bootstrap intervals from ${onClick ? 100 : 1000} resamples`);
     studio.expectClean();
   });
 }
@@ -96,10 +103,14 @@ test("more methods: the number of a negative index stands clear of its bar and i
   // pH is last, and the only value below 0.
   const number = page.locator(".recharts-label-list text").last();
   await expect(number).toHaveText(/^[-−]0\.\d/);
-  const left = (await number.boundingBox())?.x ?? 0;
 
-  for (const part of [".recharts-bar-rectangle path", ".recharts-errorBar"]) {
-    const box = await page.locator(part).filter({ visible: true }).nth(3).boundingBox();
-    expect(left, part).toBeGreaterThanOrEqual((box?.x ?? Infinity) + (box?.width ?? 0));
-  }
+  // The chart can still be drawn anew, and then a part has no place for a moment.
+  await expect(async () => {
+    const left = (await number.boundingBox())?.x ?? 0;
+
+    for (const part of [".recharts-bar-rectangle path", ".recharts-errorBar"]) {
+      const box = await page.locator(part).filter({ visible: true }).nth(3).boundingBox({ timeout: 1000 });
+      expect(left, part).toBeGreaterThanOrEqual((box?.x ?? Infinity) + (box?.width ?? 0));
+    }
+  }).toPass({ timeout: 15_000 });
 });
