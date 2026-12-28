@@ -87,3 +87,19 @@ test("more methods: HDMR needs more rows with Rust, and comes back with JAX", as
   await expect(page.getByText("Below 300 rows, the numbers of HDMR may be unstable. There are 120.")).toBeVisible();
   studio.expectClean();
 });
+
+test("more methods: the number of a negative index stands clear of its bar and its interval", async ({ studio, page }) => {
+  await studio.openBox();
+  await studio.chip("Rank").click();
+  await studio.method("Rank");
+  await expect(page.getByText(/^The thin lines are 95% intervals/)).toBeVisible();
+  // pH is last, and the only value below 0.
+  const number = page.locator(".recharts-label-list text").last();
+  await expect(number).toHaveText(/^[-−]0\.\d/);
+  const left = (await number.boundingBox())?.x ?? 0;
+
+  for (const part of [".recharts-bar-rectangle path", ".recharts-errorBar"]) {
+    const box = await page.locator(part).filter({ visible: true }).nth(3).boundingBox();
+    expect(left, part).toBeGreaterThanOrEqual((box?.x ?? Infinity) + (box?.width ?? 0));
+  }
+});
