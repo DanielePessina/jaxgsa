@@ -201,15 +201,10 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
     await expect(other.alerts).toHaveCount(0);
     await expect(other.counts).toContainText("3 inputs, 1 output");
 
-    if (method === "eFAST") {
-      // Its rows show no pattern, so only run_id gives a hint.
-      await expect(other.grid).toBeVisible();
-      await other.page.getByRole("button", { name: /note/ }).click();
-      await expect(other.page.getByText(/not a random sample, so these results can be wrong/)).toBeVisible();
-    } else if (method === "Sobol") {
+    if (method !== "Morris") {
       await other.done();
-      await expect(other.sampling).toHaveText(/^Rows: Sobol design, \d+ base points\s*$/);
-      expect(await other.methods()).toContain("Sobol");
+      await expect(other.sampling).toHaveText(method === "Sobol" ? /^Rows: Sobol design, \d+ base points\s*$/ : /^Rows: eFAST design, \d+ points per curve\s*$/);
+      expect(await other.methods()).toContain(method);
     } else {
       await expect(other.page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
       await expect(other.page.getByText(/^Only one input changes in \d+ of \d+ rows/)).toBeVisible();

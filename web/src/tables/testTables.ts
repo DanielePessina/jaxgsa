@@ -22,6 +22,9 @@ export function shuffled<T>(list: T[], random: () => number): T[] {
   return out;
 }
 
+/** A copy of the list with `cut` items at `at` replaced by `items`. */
+export const splice = <T,>(list: T[], at: number, cut: number, ...items: T[]): T[] => [...list.slice(0, at), ...items, ...list.slice(at + cut)];
+
 export const toRows = (table: number[][]) => ({
   inputNames: table[0].map((_, j) => `x${j + 1}`), x: Float64Array.from(table.flat()), rows: table.map((_, i) => i),
 });

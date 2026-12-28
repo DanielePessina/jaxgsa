@@ -8,6 +8,7 @@
 - The page of optimal transport in jaxgsa studio can also take all times of an output together (`mode="trajectory"`), or all outputs (`mode="multivariate"`). The indices start with a click, and their intervals, from 200 resamples, with a second click. The page gives the expected time first, and does not offer work of more than 10 minutes. The exported files do not hold these numbers.
 - jaxgsa studio has a box above the results that turns each method on or off. Turning a method off stops its work, and finished results stay for when it is on again. The table header says how the studio takes the rows. It recognises most Morris tables that were made elsewhere, and no longer computes on them as if they were a random sample. "Generate a sampling design" can also make a random sample, and starts on it.
 - jaxgsa studio reads a Sobol (Saltelli) design that was made elsewhere, for example with SALib or with jaxgsa in Python. It checks every row, and then runs Sobol on the design. The other methods use the A and B rows. The rows must be complete and in their original order. When they are not, the page names two rows that do not fit. For a second-order design it gives S1 and ST only.
+- jaxgsa studio also reads an eFAST design that was made elsewhere, in the same way. Only eFAST can use such a table, because its rows are not a random sample. When an input has a normal distribution, set it first in the header of its column.
 
 ## 1.4.0 (December 2026)
 

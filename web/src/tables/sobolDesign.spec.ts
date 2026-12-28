@@ -9,7 +9,7 @@ import type { Kernels } from "@/site/kernels";
 import { rustKernels } from "@/site/rustKernels";
 import golden from "./sobol-tables.golden.json";
 import { readSobolDesign, whyNoSobolDesign } from "./sobolDesign";
-import { design, draws, generator, grid, hypercube, shuffled, toRows } from "./testTables";
+import { design, draws, generator, grid, hypercube, shuffled, splice, toRows } from "./testTables";
 
 const SOBOL = (baseN: number, seed = 1): DesignConfig => ({ baseN, calcSecondOrder: false, seed });
 
@@ -143,9 +143,6 @@ describe("tables that are no Sobol design", () => {
     expect(whyNoSobolDesign(toRows(design("sobol", 3, SOBOL(8))))).toBe("A Sobol design with 3 inputs needs at least 80 rows here. There are 40.");
   });
 });
-
-/** A copy of the list with `cut` items at `at` replaced by `items`. */
-const splice = <T,>(list: T[], at: number, cut: number, ...items: T[]): T[] => [...list.slice(0, at), ...items, ...list.slice(at + cut)];
 
 describe("a damaged Sobol design", () => {
   const whole = design("sobol", 3, SOBOL(64));

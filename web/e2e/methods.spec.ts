@@ -2,6 +2,7 @@
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
+import efastGolden from "../src/tables/efast-tables.golden.json" with { type: "json" };
 import golden from "../src/tables/sobol-tables.golden.json" with { type: "json" };
 import { expect, expectClose, file, labTable, seededRandom, test, toText, values, type Grid, type Studio } from "./helpers";
 
@@ -356,6 +357,74 @@ test("rows: a table that the user calls a Sobol design is checked, and refused w
   await studio.done();
   await expect(studio.sampling).toHaveText("Rows: Sobol design, 100 base points");
   expect(await studio.methods()).toContain("Sobol");
+});
+
+/** An eFAST design of SALib with 3 inputs and 257 points per curve, and its indices from Python. */
+const EFAST = efastGolden.find((t) => t.name === "SALib, 3 inputs, M = 4")!;
+
+const efastGrid = (table = EFAST): Grid => [["x1", "x2", "x3", "y"], ...table.x.map((x, i) => [...x, table.y[i]])];
+
+for (const engine of ["JAX", "Rust"] as const) {
+  test(`rows: an eFAST design of SALib is recognised, and gives the indices of Python with ${engine}`, async ({ studio, page }) => {
+    await page.getByRole("radio", { name: engine }).click();
+    await studio.open(file("fast.csv", toText(efastGrid())));
+    await studio.done();
+    await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+    expect(await studio.methods()).toEqual(["eFAST"]);
+    const rows = await studio.results();
+    expectClose(values(rows, "efast", "S1"), EFAST.S1, 1e-9, "S1");
+    expectClose(values(rows, "efast", "ST"), EFAST.ST, 1e-9, "ST");
+    await studio.about();
+    await expect(page.getByText("eFAST uses all 771 rows.")).toBeVisible();
+    await studio.openBox();
+    await expect(studio.reasons).toContainText("the rows of an eFAST design follow paths, so they are not a random sample");
+    await studio.sampling.click();
+    await expect(page.getByText("Every row fits an eFAST design: 257 points per curve, 3 inputs.")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    studio.expectClean();
+  });
+}
+
+test("rows: a table that the user calls an eFAST design is checked, and every row needs a result", async ({ studio, page }) => {
+  const change = (row: number, column: number, value: number | string): Grid => efastGrid().map((r, i) => (i === row ? r.map((v, j) => (j === column ? value : v)) : r));
+
+  await studio.open(file("changed.csv", toText(change(300, 1, 299))));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: random sample");
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^eFAST/ }).check();
+  await expect(studio.sampling).toHaveText("Rows: not a complete eFAST design");
+  await studio.closePopover();
+  await expect(page.getByRole("heading", { name: "These rows are not a complete eFAST design" })).toBeVisible();
+  await expect(page.getByText("The value of x2 in row 301 does not fit. In an eFAST design, the values of each input go up and down evenly.")).toBeVisible();
+  await expect(studio.grid).toHaveCount(0);
+
+  await studio.open(file("failed.csv", toText(change(300, 3, "failed"))));
+  await expect(studio.alerts).toContainText("eFAST needs every row, and no other method can use the rows of this design. So correct your file and open it again.");
+  await expect(studio.button("Leave it out")).toHaveCount(0);
+
+  await studio.open(file("corrected.csv", toText(efastGrid())));
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+});
+
+test("rows: an eFAST design with normal inputs is recognised when their distribution is set", async ({ studio, page }) => {
+  await studio.open(file("normal.csv", toText(efastGrid(efastGolden.find((t) => t.normal !== null)))));
+  await studio.done();
+  await studio.sampling.click();
+  await page.getByRole("radio", { name: /^eFAST/ }).check();
+  await expect(page.getByText(/^Not a complete eFAST design\. In rows 2 to 258, the values of x1 .* If this input has a normal distribution, set it in the header of its column\.$/)).toBeVisible();
+  await studio.closePopover();
+
+  for (const name of ["x1", "x3"]) {
+    await studio.column(name);
+    await studio.choose(`Distribution of ${name}`, "Normal");
+    await studio.closePopover();
+  }
+
+  await studio.done();
+  await expect(studio.sampling).toHaveText("Rows: eFAST design, 257 points per curve");
+  expect(await studio.methods()).toEqual(["eFAST"]);
 });
 
 test("rows: a design that the studio cannot read is recognised, and the user can take it as a random sample", async ({ studio, page }) => {

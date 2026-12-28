@@ -71,7 +71,7 @@ export const METHOD_FACTS = {
     main: "ST",
     symbol: "ST",
     measures: "Shares of output variation (S1, ST), read from sine-wave sweeps of each input.",
-    needs: "Runs from an eFAST sampling design.",
+    needs: "Runs from an eFAST sampling design, made here or elsewhere.",
     reading: SHARES,
     docs: `${DOCS}efast`,
   },

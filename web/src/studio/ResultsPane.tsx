@@ -23,7 +23,7 @@ import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { MethodBox } from "./MethodBox";
-import { factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS } from "./methodFacts";
+import { designName, factsOf, mainColumn, METHOD_FACTS, METHOD_GROUPS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
@@ -337,7 +337,7 @@ function rowsText({ recipe, design, rows, complete, methods, rowsUsed, independe
   // Under the plot stands how many rows there are.
   if (!design || design.method === "random") return left.trim();
   const others = methods.some((m) => !METHOD_FACTS[m.method].ownRuns);
-  const extra = rows.reading?.extraRows ?? 0;
+  const extra = rows.reading?.method === "sobol" ? rows.reading.extraRows : 0;
   const used = extra > 0 ? `${(rowsUsed - extra).toLocaleString("en")} of ${plural(rowsUsed, word)}. The rest are for second-order indices` : `all ${plural(rowsUsed, word)}`;
   const own = complete ? `${METHOD_FACTS[design.method].title} uses ${used}.` : "";
 
@@ -477,10 +477,12 @@ function NoMethods({ study, onEdit, onReasons }: { study: Study; onEdit: () => v
 
   if (study.rows.elsewhere) {
     const { sampling, pattern, refusal } = study.rows;
+    /** The design that the user names, and that the rows are not. */
+    const named = sampling === "sobol" || sampling === "efast" ? designName(sampling) : null;
 
     return (
-      <NoGrid title={sampling === "sobol" ? "These rows are not a complete Sobol design" : pattern ? "These rows look like a design for one method" : "These rows are a design for one method"} actions={<><Button variant="outline" size="sm" onClick={onEdit}>Generate a design here</Button><Button variant="outline" size="sm" onClick={() => study.setSampling("random")}>Take the rows as a random sample</Button></>}>
-        {sampling === "sobol" ? refusal : `${patternText(study)} Such rows are not a random sample, and the studio does not know their order, so no method can use them. ${refusal ? `They are not a complete Sobol design: ${refusal}` : ""}`}
+      <NoGrid title={named ? `These rows are not a complete ${named}` : pattern ? "These rows look like a design for one method" : "These rows are a design for one method"} actions={<><Button variant="outline" size="sm" onClick={onEdit}>Generate a design here</Button><Button variant="outline" size="sm" onClick={() => study.setSampling("random")}>Take the rows as a random sample</Button></>}>
+        {named ? refusal : `${patternText(study)} Such rows are not a random sample, and the studio does not know their order, so no method can use them. ${refusal ? `They are not a complete Sobol design: ${refusal}` : ""}`}
       </NoGrid>
     );
   }

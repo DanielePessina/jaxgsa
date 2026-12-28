@@ -107,6 +107,8 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
 
   if (rowProblems.length > 0 && !view.leaveOut) {
     const one = rowProblems.length === 1;
+    const own = study.rows.fits ? study.rows.reading?.method : undefined;
+    const correct = "correct your file and open it again.";
 
     return (
       <Stop
@@ -114,12 +116,14 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
         action={
           <>
             <ProblemList study={study} onShowRow={onShowRow} />
-            <Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {one ? "it" : "them"} out</Button>
+            {own !== "efast" && <Button size="sm" onClick={() => study.setLeaveOut(true)}>Leave {one ? "it" : "them"} out</Button>}
           </>
         }
       >
-        {rowProblems[0].problems[0]} Leave {one ? "this row" : "these rows"} out, or correct your file and open it again.
-        {study.rows.reading && study.rows.sampling === "sobol" && ` Sobol needs every row. Without ${one ? "this row" : "these rows"}, only methods that accept any random sample can be used.`}
+        {rowProblems[0].problems[0]} {own === "efast"
+          ? `eFAST needs every row, and no other method can use the rows of this design. So ${correct}`
+          : `Leave ${one ? "this row" : "these rows"} out, or ${correct}`}
+        {own === "sobol" && ` Sobol needs every row. Without ${one ? "this row" : "these rows"}, only methods that accept any random sample can be used.`}
       </Stop>
     );
   }

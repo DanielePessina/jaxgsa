@@ -39,9 +39,9 @@ methods on and off. Methods that do not fit are grey there, with one short
 reason each. Turning a method off stops its work; finished results stay until
 the table or its settings change. The line "Rows:" in the table header
 (`web/src/studio/RowSampling.tsx`) says how the rows were sampled. A
-complete Sobol (Saltelli) design from elsewhere is read from its rows
-(`web/src/tables/sobolDesign.ts`), and Sobol runs on it. For a table that looks
-like another design made elsewhere, no method runs until the user says that it
+complete Sobol (Saltelli) or eFAST design from elsewhere is read from its rows
+(`web/src/tables/sobolDesign.ts`, `efastDesign.ts`), and its method runs on it.
+For a table that looks like another design made elsewhere, no method runs until the user says that it
 is a random sample. The grid shows every input in every method; a method name
 opens its detail page, and the plot follows the chosen input/output. Help and
 the walkthrough stay in the header. The engine radio group

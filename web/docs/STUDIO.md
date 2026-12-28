@@ -90,9 +90,10 @@ The line "Rows:" in the table header always says how the studio takes the rows (
 - **A design made here.** `runs.xlsx` holds its settings, and a CSV with `run_id` is matched to the last design of this browser.
 - **Random sample.** Every other table counts as one: Monte Carlo, Latin hypercube, Sobol sequence, past runs.
 - **Sobol (Saltelli) design, made elsewhere.** The studio reads it from the rows. Sobol runs on it.
-- **Another design for one method, made elsewhere.** Morris, Kucherenko, eFAST or others. No method runs, because the rows are not a random sample and the studio does not know their order.
+- **eFAST design, made elsewhere.** The studio reads it from the rows. eFAST runs on it, and no other method can.
+- **Another design for one method, made elsewhere.** Morris, Kucherenko or others. No method runs, because the rows are not a random sample and the studio does not know their order.
 
-The user can change between the last three. The choice never skips the check of a Sobol design.
+The user can change between the last four. The choice never skips the check of a Sobol or eFAST design.
 
 ### Reading a Sobol design
 
@@ -123,9 +124,22 @@ The studio does not read:
 
 When the check fails, `whyNoSobolDesign` gives one reason. It names two rows that must be equal and are not, by their place in the file.
 
-`findStepPattern` in `tables/study.ts` finds other designs. It counts the rows in which only one input differs from the row above, or from the first row of their group. When there are more such rows than chance gives, the studio starts with "another design". Morris designs and incomplete Sobol designs look like this. Random samples, Latin hypercubes, whole-number tables and factorial grids are not flagged (`stepPattern.spec.ts`). The pattern does not find Kucherenko and eFAST designs, an incomplete Sobol design in blocks, or a design that was sorted again. A Morris design with 2 inputs looks like a small grid, so it is not flagged either. For these the user sets the line. A table with `run_id` that counts as a random sample gives a note.
+### Reading an eFAST design
 
-`sobolDesign.spec.ts` holds the tables that must be read and those that must not. `scripts/sobol_tables.py` writes real tables of jaxgsa and SALib with the indices of Python. CI does not run it, because it needs SALib.
+`tables/efastDesign.ts` reads it. In an eFAST design, every input goes up and down along a triangle wave. There is one curve for each input, and in its own curve an input has the fastest wave. The number of rows, the number of inputs and M fix how many times each input goes up and down.
+
+- The strongest wave of the first input shows M.
+- Then the wave that fits best is found for every input in every curve. Every value must lie on its wave, within 1% of the height. Values with 4 digits pass. With 3 digits, inputs whose range is small next to their size can fail.
+- The start of each wave is free, so the seed is not needed. The ranges are not needed either.
+- A normal input follows the wave only as a share of its distribution. So the user sets "Normal" in the header of the column. The mean and variance that the studio suggests from the column are close enough.
+
+The studio does not read a design with one input, one that was sorted or lost rows, or a short curve in which SALib gives two inputs the same wave. An eFAST design that fails has no pattern that `findStepPattern` can see. It counts as a random sample until the user names it. `whyNoEfastDesign` then names the wrong value when there is only one, or the curve and the input that do not fit.
+
+### Other designs
+
+`findStepPattern` in `tables/study.ts` finds other designs. It counts the rows in which only one input differs from the row above, or from the first row of their group. When there are more such rows than chance gives, the studio starts with "another design". Morris designs and incomplete Sobol designs look like this. Random samples, Latin hypercubes, whole-number tables and factorial grids are not flagged (`stepPattern.spec.ts`). The pattern does not find Kucherenko designs, eFAST designs with wrong values, an incomplete Sobol design in blocks, or a design that was sorted again. A Morris design with 2 inputs looks like a small grid, so it is not flagged either. For these the user sets the line. A table with `run_id` that counts as a random sample gives a note.
+
+`sobolDesign.spec.ts` and `efastDesign.spec.ts` hold the tables that must be read and those that must not. `scripts/design_tables.py` writes real tables of jaxgsa and SALib with the indices of Python. CI does not run it, because it needs SALib.
 
 A random sample made here may have missing runs, because the rest is still a random sample.
 
