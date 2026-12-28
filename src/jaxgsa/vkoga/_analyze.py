@@ -281,14 +281,18 @@ def analyze(
             this. The Rust engine does not take ``batch_size`` or
             ``greedy_update="incremental"``. With an integer ``key`` below
             ``2**32``, the point estimates of both engines agree to within
-            rounding while the kernel matrix is well conditioned. For float64
-            data with the default ``gamma``, the largest difference measured
-            was 1e-10. For a small ``gamma``, rounding decides the last centres
-            in either engine. The indices then differ more: by 1e-4 at
-            ``gamma=0.2`` and by 9e-4 at ``gamma=0.05`` on Ishigami with 1,024
-            rows. For float32 data they can differ much more, because the JAX
-            engine then fits in float32: one ``S_TC`` was 0.242 with JAX and
-            0.384 with Rust at ``gamma=0.2``.
+            rounding while the kernel matrix is well conditioned. Otherwise
+            rounding decides the last centres in either engine, and the
+            indices differ more. For float64 data with the default ``gamma``,
+            70 random problems gave a median difference of 2e-9 and a largest
+            one of 4e-4 where both engines chose the same ``gamma``. In one
+            problem two values of ``gamma`` scored almost the same, the
+            engines chose different ones, and an index differed by 3e-3. With
+            a given ``gamma``, the difference was 1e-4 at ``gamma=0.2`` and
+            9e-4 at ``gamma=0.05`` on Ishigami with 1,024 rows. For float32
+            data they can differ much more, because the JAX engine then fits
+            in float32: one ``S_TC`` was 0.242 with JAX and 0.384
+            with Rust at ``gamma=0.2``.
 
     Returns:
         A :class:`VKOGAResult` with ``S_TC``, ``S_TU``, ``S_U``, ``S_C``, and

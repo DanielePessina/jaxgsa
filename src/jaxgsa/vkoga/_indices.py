@@ -433,8 +433,10 @@ def estimate_correlated_indices(
             given, ``S_TC`` takes its inner means from it instead of from
             ``predict``. ``None`` (default) averages ``predict``'s outputs.
         kernel: Optional arrays of the surrogate behind ``predict``. When
-            given, ``S_TU``, and ``S_TC`` of an input that is independent of
-            the others, use the product form of the kernel.
+            given, ``S_TU`` uses the product form of the kernel. So does
+            ``S_TC`` of an input that is independent of the others. Under a
+            Gaussian copula, ``S_TC`` of the other inputs evaluates the
+            surrogate at fewer values of the input and interpolates.
         zero_variance: Optional boolean mask over the output slices, ``(S,)``,
             ``True`` where the training outputs have zero variance. Those
             slices get NaN indices and stay out of the ``S_U`` clip check.
