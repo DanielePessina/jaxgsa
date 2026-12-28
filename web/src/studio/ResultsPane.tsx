@@ -18,7 +18,7 @@ import type { EngineStartError } from "@/site/engineStart";
 import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import type { PlotView } from "./DataPlot";
 import { EffectGrid } from "./EffectGrid";
-import { JointTable } from "./JointTable";
+import { JOINT_ID, JointTable } from "./JointTable";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
 import { DESIGN_METHODS, factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
@@ -256,6 +256,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
   const usesRanges = !study.recipe && state.method !== "borgonovo" && state.method !== "optimal_transport";
   const guessed = study.inputRanges.filter((r) => r.guessed).length;
   const { reference } = study;
+  const joint = state.method === "optimal_transport" && study.joint.length > 0;
 
   return (
     <div className="flex flex-col gap-4">
@@ -266,7 +267,10 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
           <AlertDescription className="text-foreground/80">{(result.warnings ?? []).slice(0, 3).map((w) => <p key={w}>{w}</p>)}</AlertDescription>
         </Alert>
       )}
-      <IntervalLine state={state} result={result} />
+      <div className="flex flex-wrap items-center justify-between gap-x-4">
+        <IntervalLine state={state} result={result} />
+        {joint && <a href={`#${JOINT_ID}`} className="rounded-sm text-sm text-link underline underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-ring">Several outputs together</a>}
+      </div>
       <Suspense fallback={<Waiting>Drawing the chart</Waiting>}><EffectChart result={result} slice={slice} /></Suspense>
       {transportParts(slice.columns) && <TransportKey colour="var(--chart-1)" />}
       {result.parameters.length > CHART_ROWS && <p className={QUIET}>The chart shows the first {CHART_ROWS} inputs. The table lists all {result.parameters.length}.</p>}
@@ -276,7 +280,7 @@ function MethodResult({ study, state, output }: { study: Study; state: MethodSta
         <p className={QUIET}>{guessed === study.inputRanges.length ? "The input ranges are" : `${plural(guessed, "input range")} ${guessed === 1 ? "is" : "are"}`} a guess from your table. If an input can go further, change its range in the header of its column.</p>
       )}
       <ValueTable result={result} slice={slice} />
-      {state.method === "optimal_transport" && study.joint.length > 0 && <JointTable study={study} slice={slice} />}
+      {joint && <JointTable study={study} slice={slice} />}
       <div className={`flex flex-col gap-2 ${QUIET}`}>
         {reference?.reference && slice.columns.some((c) => c.key === "ST") && (
           <p>

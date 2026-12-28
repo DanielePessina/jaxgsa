@@ -24,6 +24,12 @@ test("joint: nothing starts by itself, and both engines agree", async ({ studio,
   await studio.method("Optimal transport");
   await expect(joint(studio).getByRole("columnheader")).toContainText(["Input", "a at time 1", "a, all 2 times", "Both outputs, all times"]);
   await expect(joint(studio).getByRole("meter")).toHaveCount(3);
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const link = page.getByRole("link", { name: "Several outputs together" });
+  await expect(joint(studio)).not.toBeInViewport({ ratio: 0.8 });
+  await link.focus();
+  await page.keyboard.press("Enter");
+  await expect(joint(studio)).toBeInViewport({ ratio: 0.8 });
   await page.setViewportSize({ width: 1024, height: 900 });
   const values: number[] = [];
 
@@ -69,5 +75,6 @@ test("joint: one output at one time has no table of several outputs", async ({ s
   await studio.done();
   await studio.method("Optimal transport");
   await expect(joint(studio)).toHaveCount(0);
+  await expect(studio.page.getByRole("link", { name: "Several outputs together" })).toHaveCount(0);
   studio.expectClean();
 });

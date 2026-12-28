@@ -10,6 +10,9 @@ import { transportParts } from "./TransportKey";
 import { JOINT_RESAMPLES, MAX_JOINT_SECONDS, type JointColumn, type JointWork } from "./useJoint";
 import type { Study } from "./useStudy";
 
+/** The link at the top of the page goes here. */
+export const JOINT_ID = "several-outputs";
+
 const barsFrom = (title: string, columns: ResultColumn[]) => barsOf(title, columns.find((c) => c.key === "ot") ?? null, transportParts(columns));
 
 /** The state of one click of work, with its button. `what` tells a screen reader which numbers it is about. */
@@ -36,7 +39,7 @@ function Work({ work, name, what, took }: { work: JointWork; name: string; what:
 }
 
 /** Python warns about these solves too. */
-function Unsolved({ column: { title, result, drawn } }: { column: JointColumn }) {
+export function Unsolved({ column: { title, result, drawn } }: { column: Pick<JointColumn, "title" | "result" | "drawn"> }) {
   const parts = [result && { ...result, name: "indices" }, drawn && { ...drawn, name: "intervals" }].flatMap((p) => (p && p.unsolved > 0 ? [`${p.unsolved.toLocaleString("en")} of ${plural(p.solves, "solve")} for the ${p.name}`] : []));
   const dropped = drawn?.droppedDraws ?? 0;
 
@@ -61,7 +64,7 @@ export function JointTable({ study, slice }: { study: Study; slice: ResultSlice 
   const cell = "px-2.5 py-2 align-middle";
 
   return (
-    <section aria-label="Several outputs together" className="flex flex-col gap-2">
+    <section id={JOINT_ID} tabIndex={-1} aria-label="Several outputs together" className="flex flex-col gap-2 outline-none">
       <h3 className="text-sm font-medium">Several outputs together</h3>
       <p className="text-sm text-muted-foreground">Each row of the table is one point, with one coordinate per time or output. ot is then how far the whole cloud of points moves when an input is known. Every coordinate counts the same.</p>
       <div className="overflow-x-auto rounded-lg border bg-card" tabIndex={0} role="region" aria-label="Table of several outputs together">
