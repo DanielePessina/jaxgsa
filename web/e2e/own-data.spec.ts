@@ -29,7 +29,7 @@ for (const [name, make] of FILES) {
     await expect(studio.counts).toHaveText("300 rows, 4 inputs, 1 output");
     const rows = await studio.results();
     expect(inputsOf(rows)).toEqual(LAB_INPUTS);
-    expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn"]));
+    expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn", "optimal_transport"]));
 
     // Every version of the file holds the same numbers.
     expectClose(values(rows, "pce", "ST"), REFERENCE_ST, 1e-9, "PCE ST");
@@ -387,7 +387,7 @@ test("own data: methods that do not fit are left out, each with its reason", asy
   const linked = lab.slice(1).map((r) => [r[2], Number(r[2]) * 2 + Number(r[3]), r[7]]);
   await studio.open(file("linked.csv", toText([["a", "b", "y"], ...linked])));
   await studio.done();
-  expect(await studio.methods()).toEqual(["Borgonovo", "PAWN"]);
+  expect(await studio.methods()).toEqual(["Borgonovo", "PAWN", "Optimal transport"]);
   await studio.about();
   await expect(reasons).toContainText("PCE and Shapley are left out: independent inputs are required, but a and b move together");
 

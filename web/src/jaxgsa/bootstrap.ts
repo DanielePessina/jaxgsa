@@ -34,7 +34,7 @@ export interface Intervals<K extends string> {
 }
 
 /** A small generator of whole numbers (mulberry32), good enough to pick rows. */
-function generator(seed: number): () => number {
+export function generator(seed: number): () => number {
   let state = seed >>> 0;
 
   return () => {

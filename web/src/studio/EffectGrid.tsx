@@ -11,6 +11,7 @@ import { gridColumnKey, isInOrder, ranks, type RowOrder } from "./ranking";
 import { Estimate, NumberView } from "./Numbers";
 import { numberText, shortText, spokenNumber } from "./numberText";
 import { timeText } from "./text";
+import { DOTTED, hatched, transportParts, type TransportParts } from "./TransportKey";
 import { sliceOf, type MethodState } from "./useAnalyses";
 
 /** With more inputs than this, a row is one line high. */
@@ -29,6 +30,8 @@ interface GridColumn {
   first: boolean;
   shown: ResultColumn | null;
   places: (number | null)[];
+  /** The two parts of the bar and the noise floor. Optimal transport only. */
+  parts: TransportParts | null;
   /** The ends of the bars and intervals of the column. Zero is always between them. */
   bottom: number;
   top: number;
@@ -38,15 +41,19 @@ interface GridColumn {
 function columnsOf(methods: MethodState[], output: string): GridColumn[] {
   return methods.flatMap((state) => {
     const { main } = METHOD_FACTS[state.method];
-    const all = sliceOf(state, output)?.columns ?? [];
+    const slice = sliceOf(state, output)?.columns ?? [];
+    const whole = transportParts(slice);
+    // The noise floor is a mark in the bars, so it needs no column of its own.
+    const all = slice.filter((c) => c.key !== "ot_dummy");
     const ranked = all.filter((c) => c.key === main);
     const found = methods.length === 1 ? [...ranked, ...all.filter((c) => c.key !== main)] : ranked;
 
     return (found.length > 0 ? found : [null]).map((shown, i) => {
-      const ends = [...(shown?.values ?? []), ...(shown?.low ?? []), ...(shown?.high ?? [])].filter(Number.isFinite);
+      const parts = shown?.key === main ? whole : null;
+      const ends = [...(shown?.values ?? []), ...(shown?.low ?? []), ...(shown?.high ?? []), parts?.floor ?? 0].filter(Number.isFinite);
 
       return {
-        key: gridColumnKey(state.method, shown?.key ?? ""), state, first: i === 0, shown,
+        key: gridColumnKey(state.method, shown?.key ?? ""), state, first: i === 0, shown, parts,
         places: shown ? ranks(shown.values) : [],
         bottom: Math.min(0, ...ends), top: Math.max(0, ...ends),
       };
@@ -103,7 +110,7 @@ function IntervalNote({ state: { intervals, title } }: { state: MethodState }) {
   }
 }
 
-function Cell({ column: { shown, places, bottom, top, state }, at, input, colour, tall }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean }) {
+function Cell({ column: { shown, places, parts, bottom, top, state }, at, input, colour, tall }: { column: GridColumn; at: number; input: string; colour: string; tall: boolean }) {
   if (!shown) return null;
   const value = shown.values[at];
   const [low, high] = [shown.low?.[at] ?? NaN, shown.high?.[at] ?? NaN];
@@ -113,6 +120,7 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
   const between = (from: number, to: number) => ({ left: `${part(from)}%`, width: `${part(to) - part(from)}%` });
   const size = Math.max(top, -bottom);
   const decimals = size >= 100 ? 0 : size >= 10 ? 1 : 2;
+  const split = parts && `shift of the mean ${shortText(parts.shift[at])}, change of the spread or the shape ${shortText(parts.spread[at])}, noise floor ${shortText(parts.floor)}`;
   // One width for the numbers of a column, so that its bars start in one line.
   const longest = tall ? 0 : Math.max(...Array.from(shown.values, (v) => numberText(v, decimals).length));
 
@@ -120,14 +128,16 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
     <Meter.Root
       value={value || 0} min={bottom} max={top > bottom ? top : bottom + 1} aria-label={`${input}, ${state.title} ${shown.label}`}
       aria-valuenow={withoutPower(value || 0)} aria-valuemin={withoutPower(bottom)} aria-valuemax={withoutPower(top > bottom ? top : bottom + 1)}
-      title={known ? `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}` : undefined}
-      getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}`}
+      title={[split, known && `95% interval ${shortText(low, 6)} to ${shortText(high, 6)}`].filter(Boolean).join("; ") || undefined}
+      getAriaValueText={() => `${spokenNumber(value)}, rank ${place ?? "none"}${known ? `, 95% interval ${spokenNumber(low)} to ${spokenNumber(high)}` : ""}${split ? `, ${split}` : ""}`}
       className={tall ? "grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-1" : "grid items-center gap-x-2"}
       style={tall ? undefined : { gridTemplateColumns: `${14 + 4.6 * longest}px 1fr auto` }}
     >
       {!tall && <span className="text-[0.8125rem] font-semibold whitespace-nowrap tabular-nums"><NumberView value={value} decimals={decimals} /></span>}
-      <Meter.Track className="relative h-2 border-b border-foreground/25">
-        <Meter.Indicator className="absolute h-full opacity-85" style={{ background: colour, ...between(Math.min(0, value || 0), Math.max(0, value || 0)) }} />
+      <Meter.Track className={`relative border-b border-foreground/25 ${parts ? "h-3" : "h-2"}`}>
+        <Meter.Indicator className="absolute h-full opacity-85" style={{ background: colour, ...between(Math.min(0, value || 0), Math.max(0, parts ? parts.shift[at] || 0 : value || 0)) }} />
+        {parts && <span aria-hidden className="absolute h-full" style={{ ...hatched(colour), ...between(parts.shift[at] || 0, value || 0) }} />}
+        {parts && <span aria-hidden className={`absolute -inset-y-1 ${DOTTED}`} style={{ left: `${part(parts.floor)}%` }} />}
         {bottom < 0 && <span aria-hidden className="absolute -inset-y-0.5 w-px bg-foreground/40" style={{ left: `${part(0)}%` }} />}
         {known && <span aria-hidden className="absolute -inset-y-0.5 border-x border-foreground bg-[linear-gradient(var(--foreground),var(--foreground))] bg-[length:100%_1px] bg-center bg-no-repeat" style={{ ...between(low, high), minWidth: 1 }} />}
       </Meter.Track>
@@ -135,6 +145,13 @@ function Cell({ column: { shown, places, bottom, top, state }, at, input, colour
       {tall && <span className="col-span-2 flex h-5 items-center text-[0.8125rem] tabular-nums"><Estimate value={value} low={low} high={high} decimals={decimals} /></span>}
     </Meter.Root>
   );
+}
+
+/** A long name loses its first word where the columns are narrow. A screen reader still gets all of it. */
+function ShortTitle({ method }: { method: MethodState["method"] }) {
+  const { title } = METHOD_FACTS[method];
+
+  return method === "optimal_transport" ? <><span className="sr-only">Optimal </span><span className="capitalize">transport</span></> : title;
 }
 
 interface EffectGridProps {
@@ -162,26 +179,29 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   const narrow = columns.length > 4;
   const line = `${narrow ? "px-1.5" : "px-3"} align-top`;
 
+  const sorter = (c: GridColumn): ReactNode => c.shown && (
+    <Button variant="ghost" size="xs" aria-pressed={c === sorted} className={`h-5 gap-0.5 text-muted-foreground @max-[42rem]:px-0 ${narrow ? "px-0" : "px-1"} ${single ? "" : "ml-auto"} ${c.first ? "" : "text-sm font-semibold text-foreground"}`} onClick={() => c.shown && onSort(c.key, c.shown.values)}>
+      <span className="sr-only">Sort by {c.state.title} </span>{single ? c.shown.label : <span className="sr-only">{c.shown.label}</span>}{c === sorted ? <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden className={QUIET_ARROW} />}
+    </Button>
+  );
+
   const head = (c: GridColumn): ReactNode => (
     <div className="flex h-full flex-col items-start gap-1 py-2 text-xs font-normal text-muted-foreground">
       <span className={`flex w-full items-center ${narrow ? "gap-0.5" : "gap-1"}`} data-tour={c === columns[0] ? "method" : undefined}>
         {c.first && (
-          <button type="button" onClick={() => onOpen(c.state.method)} className="min-w-0 cursor-pointer truncate rounded-sm text-sm font-semibold text-foreground underline decoration-foreground/35 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring">
-            <span className="sr-only">Details of </span>{c.state.title}
+          <button type="button" onClick={() => onOpen(c.state.method)} className={`min-w-0 cursor-pointer truncate rounded-sm ${narrow ? "text-[0.8125rem]" : "text-sm"} font-semibold text-foreground underline decoration-foreground/35 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring`}>
+            <span className="sr-only">Details of </span>{narrow ? <ShortTitle method={c.state.method} /> : c.state.title}
           </button>
         )}
         {c.first && <MethodHelpButton method={c.state.method} />}
         {(c.state.result?.warnings ?? []).length > 0 && c.first && <span title="Check this result: open the details" className="text-output-text"><TriangleAlert aria-hidden className="size-3.5" /><span className="sr-only">Check this result</span></span>}
-        {c.shown && (
-          <Button variant="ghost" size="xs" aria-pressed={c === sorted} className={`h-5 gap-0.5 text-muted-foreground @max-[42rem]:px-0 ${narrow ? "px-0" : "px-1"} ${single ? "" : "ml-auto"} ${c.first ? "" : "text-sm font-semibold text-foreground"}`} onClick={() => c.shown && onSort(c.key, c.shown.values)}>
-            <span className="sr-only">Sort by {c.state.title} </span>{single ? c.shown.label : <span className="sr-only">{c.shown.label}</span>}{c === sorted ? <ArrowDown aria-hidden /> : <ArrowUpDown aria-hidden className={QUIET_ARROW} />}
-          </Button>
-        )}
+        {!narrow && sorter(c)}
       </span>
       {c.first && (
         <span className="flex h-6 w-full items-center gap-1">
           {!single && METHOD_FACTS[c.state.method].symbol !== c.state.title && <span className="shrink-0">{METHOD_FACTS[c.state.method].symbol}</span>}
           {c.shown && c.state.intervals.status !== "done" && c.state.method !== "efast" && <IntervalNote state={c.state} />}
+          {narrow && sorter(c)}
         </span>
       )}
     </div>
@@ -189,7 +209,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
 
   return (
     <div data-tour="grid" className={`@container ${tall ? "max-h-[52dvh]" : "max-h-[43dvh]"} shrink-0 in-data-whole:max-h-none in-data-whole:[container-type:normal] overflow-auto rounded-lg border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring`} tabIndex={0} role="region" aria-label="All inputs and methods">
-      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * (narrow ? 120 : 128) }}>
+      <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: (narrow ? 128 : 144) + columns.length * (narrow ? 104 : 128) }}>
         <thead className="sticky top-0 z-10 bg-card">
           <tr>
             <th className={`${narrow ? "w-32" : "w-36"} sticky left-0 border-b bg-card px-3 align-bottom text-xs font-normal text-muted-foreground`}><span className="block pb-2">Input</span></th>

@@ -166,4 +166,5 @@ export const TASKS: readonly (readonly MethodKey[])[] = [
   ["pce", "shapley"] satisfies GivenDataMethod[],
   ["borgonovo"],
   ["pawn"],
+  ["optimal_transport"],
 ];

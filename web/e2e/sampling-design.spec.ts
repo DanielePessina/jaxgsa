@@ -34,8 +34,8 @@ function fill(table: Grid): Grid {
 }
 
 const CASES: [Method, [string, string] | undefined, string, number, string[]][] = [
-  ["Sobol", ["Base samples", "4096"], "ST", 0.03, ["Sobol", "PCE", "Shapley", "Borgonovo", "PAWN"]],
-  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06, ["Kucherenko", "PCE", "Shapley", "Borgonovo", "PAWN"]],
+  ["Sobol", ["Base samples", "4096"], "ST", 0.03, ["Sobol", "PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"]],
+  ["Kucherenko", ["Runs to aim for", "20000"], "ST", 0.06, ["Kucherenko", "PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"]],
   ["eFAST", ["Points per input", "1025"], "S1", 0.03, ["eFAST"]],
   ["Morris", undefined, "mu*", Infinity, ["Morris"]],
 ];
@@ -117,7 +117,7 @@ test("sampling design: missing runs leave only the methods that accept any rando
   await expect(studio.alerts).toContainText(/4 runs of \d+ have no usable result: 1, 9, 10, 11\..*Sobol needs every run\./);
   await studio.button("Leave them out").click();
   const rows = await studio.results();
-  expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn"]));
+  expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn", "optimal_transport"]));
   await studio.about();
   await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
 });
@@ -179,7 +179,7 @@ test("sampling design: normal inputs with limits, and the methods that cannot us
   const table = await takeCsv(studio);
   await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
   await studio.done();
-  expect(await studio.methods()).toEqual(["Sobol", "Borgonovo", "PAWN"]);
+  expect(await studio.methods()).toEqual(["Sobol", "Borgonovo", "PAWN", "Optimal transport"]);
   await studio.about();
   await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
 });

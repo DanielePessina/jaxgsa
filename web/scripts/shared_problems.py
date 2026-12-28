@@ -38,6 +38,7 @@ from jaxgsa import (  # noqa: E402
     efast,
     kucherenko,
     morris,
+    optimal_transport,
     pawn,
     pce,
     shapley,
@@ -46,7 +47,17 @@ from jaxgsa import (  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "src" / "site" / "shared-problems.golden.json"
 
-METHODS = ("sobol", "efast", "morris", "kucherenko", "borgonovo", "pawn", "pce", "shapley")
+METHODS = (
+    "sobol",
+    "efast",
+    "morris",
+    "kucherenko",
+    "borgonovo",
+    "pawn",
+    "optimal_transport",
+    "pce",
+    "shapley",
+)
 KEYS = {
     "sobol": ("S1", "ST"),
     "efast": ("S1", "ST"),
@@ -54,6 +65,7 @@ KEYS = {
     "kucherenko": ("S1", "ST"),
     "borgonovo": ("delta", "S1"),
     "pawn": ("pawn",),
+    "optimal_transport": ("ot", "advective", "diffusive", "S1"),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
 }
@@ -221,6 +233,8 @@ def _call_design_or_given(
         return borgonovo.analyze(problem, x, y, verbose=False, engine="jax")
     if method == "pawn":
         return pawn.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "optimal_transport":
+        return optimal_transport.analyze(problem, x, y, verbose=False, engine="jax")
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
     if method == "pce":
         return pce.analyze(problem, x, y, order=order or 3, verbose=False, engine="jax")
@@ -432,6 +446,16 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
         )
     elif method == "pawn":
         result = pawn.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
+    elif method == "optimal_transport":
+        result = optimal_transport.analyze(
             runtime["problem"],
             jnp.asarray(runtime["x"]),
             ys[0],
@@ -820,6 +844,7 @@ def build() -> dict[str, Any]:
         "kucherenko": ("kucherenko_ordinary", "kucherenko_gaussian", "kucherenko_small"),
         "borgonovo": ("given_ordinary", "given_gaussian", "given_small"),
         "pawn": ("given_ordinary", "given_gaussian", "given_small"),
+        "optimal_transport": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
     }
@@ -851,7 +876,7 @@ def build() -> dict[str, Any]:
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "pce", "shapley"):
+    for method in ("borgonovo", "pawn", "optimal_transport", "pce", "shapley"):
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])
@@ -982,6 +1007,28 @@ def build() -> dict[str, Any]:
             "reason": "one class has a single row with a far output; 1000 draws and a 12% share",
         },
         {
+            "id": "optimal-transport-interval",
+            "method": "optimal_transport",
+            "input": "given_ordinary",
+            "ys": ["base"],
+            "keys": ["ot", "advective", "diffusive", "S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "row bootstrap with 1000 draws",
+        },
+        {
+            "id": "optimal-transport-rare-interval",
+            "method": "optimal_transport",
+            "input": "given_ordinary",
+            "ys": ["few_3"],
+            "keys": ["ot", "advective", "diffusive", "S1"],
+            "resamples": 2000,
+            "seed": 0,
+            "share": 0.2,
+            "reason": "some resamples draw one output value only and count as the estimate",
+        },
+        {
             "id": "pce-interval",
             "method": "pce",
             "input": "given_ordinary",
@@ -1013,12 +1060,34 @@ def build() -> dict[str, Any]:
         entry["expected"] = _interval_answer(spec, runtime[spec["input"]])
         intervals.append(entry)
 
+    # The noise floor of one input is a random draw, so the file holds its range over many keys.
+    given = runtime["given_ordinary"]
+    floors = [
+        optimal_transport.analyze(
+            given["problem"],
+            jnp.asarray(given["x"]),
+            jnp.asarray(given["ys"]["base"]),
+            dummy=True,
+            key=key,
+            verbose=False,
+            engine="jax",
+        ).ot_dummy
+        for key in range(200)
+    ]
+    floor = {
+        "input": "given_ordinary",
+        "y": "base",
+        "low": float(np.min(floors)),
+        "high": float(np.max(floors)),
+    }
+
     return {
         "format": 1,
         "problems": problem_specs,
         "inputs": inputs_json,
         "cases": cases,
         "intervals": intervals,
+        "transportFloor": floor,
     }
 
 
