@@ -65,6 +65,7 @@ from math import factorial
 from typing import Callable, NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, probit, sobol_uniforms
@@ -197,6 +198,61 @@ class CorrelatedIndices(NamedTuple):
     variance: np.ndarray
 
 
+class KernelSum:
+    """The surrogate as arrays, for samples on which its kernel splits into factors.
+
+    ``exp(-gamma |u - c|^2)`` is a product over the inputs. Where a sample
+    changes some inputs and keeps the others, the kept factor is computed
+    once. Everything is float64 on the host, for both engines.
+
+    Attributes:
+        centers: Kernel centres, shape ``(m, D)``.
+        coefficients: Expansion coefficients, shape ``(m, S)``.
+        gamma: Gaussian shape parameter.
+        mean: Training output mean, shape ``(S,)``.
+    """
+
+    def __init__(
+        self,
+        centers: npt.ArrayLike,
+        coefficients: npt.ArrayLike,
+        gamma: npt.ArrayLike,
+        mean: npt.ArrayLike,
+    ) -> None:
+        """Copy a fitted surrogate to float64 host arrays."""
+        self.centers = np.asarray(centers, dtype=np.float64)
+        self.coefficients = np.asarray(coefficients, dtype=np.float64)
+        self.gamma = float(np.asarray(gamma))
+        self.mean = np.asarray(mean, dtype=np.float64)
+
+    def _factor(self, U: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """Return the kernel over some inputs, ``(n, m)``, for rows of only those inputs."""
+        distance = np.zeros((U.shape[0], self.centers.shape[0]))
+        for u, c in zip(U.T, self.centers[:, columns].T, strict=True):
+            distance += np.subtract.outer(u, c) ** 2
+        return np.exp(-self.gamma * distance)
+
+    def mean_over_rest(self, u: np.ndarray, U_rest: np.ndarray, index: int) -> np.ndarray:
+        """Return the mean surrogate over ``U_rest`` at each value of one input.
+
+        Args:
+            u: Values of input ``index``, shape ``(n,)``.
+            U_rest: Rows of the other inputs, shape ``(r, D - 1)``, the same for every value.
+            index: Position of the input.
+
+        Returns:
+            Means, shape ``(n, S)``.
+        """
+        others = np.delete(np.arange(self.centers.shape[1]), index)
+        weights = self._factor(U_rest, others).mean(axis=0)[:, None] * self.coefficients
+        out = np.empty((u.shape[0], self.mean.shape[0]))
+        chunk = resolve_batch_size(3 * 8 * self.centers.shape[0], u.shape[0], None)
+        for start in range(0, u.shape[0], chunk):
+            part = u[start : start + chunk, None]
+            out[start : start + chunk] = self._factor(part, np.array([index])) @ weights
+        return out + self.mean
+
+
 def queue_rows(n_params: int, n_slices: int, batch_size: int | None) -> int:
     """Resolve the sample rows the prediction queue holds before a flush.
 
@@ -231,6 +287,7 @@ def estimate_correlated_indices(
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
     predict_group_mean: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    kernel: KernelSum | None = None,
     zero_variance: np.ndarray | None = None,
 ) -> CorrelatedIndices:
     """Estimate the five correlated variance-based indices by quasi-Monte-Carlo.
@@ -274,6 +331,9 @@ def estimate_correlated_indices(
             blocks of ``g`` consecutive rows, ``(U, g) -> (n / g, S)``. When
             given, ``S_TC`` takes its inner means from it instead of from
             ``predict``. ``None`` (default) averages ``predict``'s outputs.
+        kernel: Optional arrays of the surrogate behind ``predict``. When
+            given, ``S_TC`` of an input that is independent of the others uses
+            the product form of the kernel.
         zero_variance: Optional boolean mask over the output slices, ``(S,)``,
             ``True`` where the training outputs have zero variance. Those
             slices get NaN indices and stay out of the ``S_U`` clip check.
@@ -343,6 +403,7 @@ def estimate_correlated_indices(
                 draws=draws,
                 index=i,
                 queue=queue,
+                kernel=kernel,
                 n_outer=n_outer,
                 n_inner=n_inner,
                 n_slices=n_slices,
@@ -806,6 +867,7 @@ def _total_correlated(
     draws: Draws,
     index: int,
     queue: _PredictQueue,
+    kernel: KernelSum | None = None,
     n_outer: int,
     n_inner: int,
     n_slices: int,
@@ -837,6 +899,7 @@ def _total_correlated(
         draws: Joint and conditional draws of the inputs.
         index: Position of the parameter ``X_i`` being conditioned on.
         queue: Prediction queue for the fitted surrogate.
+        kernel: Arrays of that surrogate, or ``None`` to send every row to ``queue``.
         n_outer: Outer (conditioning) sample size.
         n_inner: Inner (conditional) sample size per outer point.
         n_slices: Number of output slices ``S``.
@@ -857,6 +920,16 @@ def _total_correlated(
     # inner integration rule identical for all conditioning values, which
     # cancels much of its error out of the outer variance.
     inner = sobol_uniforms(n_inner, draws.rest_dimension, seed=_qmc_seed(inner_stream))
+
+    if kernel is not None and draws.is_separate(index):
+        # The redrawn rest is then the same for every outer point.
+        U_rest = draws.to_unit(
+            draws.rest_given_self(inner, np.repeat(outer[:1], n_inner, 0), index)
+        )
+        means = kernel.mean_over_rest(
+            draws.to_unit(outer)[:, index], np.delete(U_rest, index, axis=1), index
+        )
+        return lambda: means.var(axis=0)
 
     inner_mean = np.empty((n_outer, n_slices), dtype=np.float64)
     n_columns = draws.rest_dimension + 3 * outer.shape[1] + n_slices

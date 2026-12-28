@@ -20,6 +20,7 @@ the end with :meth:`Draws.to_physical` (Kucherenko designs) or
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
 from operator import index as _as_index
 from typing import Protocol
 
@@ -52,6 +53,9 @@ from jaxgsa.problem import (
 
 # Keeps the probit and the marginal inverse CDFs finite at exact 0 and 1.
 _UNIT_CLIP = 1e-12
+
+# Bits of a Sobol' point, as in SciPy.
+_SOBOL_BITS = 30
 
 
 def probit(u: np.ndarray) -> np.ndarray:
@@ -126,6 +130,49 @@ class InputSampler(Protocol):
         ...
 
 
+@lru_cache(maxsize=16)
+def _sobol_directions(dimension: int, count: int) -> np.ndarray:
+    """Return the first ``count`` direction numbers of the plain Sobol' sequence.
+
+    Point ``2**j`` of the sequence, in Gray-code order, is direction ``j`` xor
+    direction ``j - 1``.
+
+    Args:
+        dimension: Coordinates per point.
+        count: Directions per coordinate, at least 1.
+
+    Returns:
+        Unsigned integers of ``_SOBOL_BITS`` bits, shape ``(count, dimension)``.
+    """
+    engine = qmc.Sobol(d=dimension, scramble=False)
+    points = engine.random(2**count)[2 ** np.arange(count)]
+    steps = (points * 2.0**_SOBOL_BITS).astype(np.uint32)
+    return np.bitwise_xor.accumulate(steps, axis=0)
+
+
+def _scrambled_sobol(n: int, dimension: int, rng: np.random.Generator) -> np.ndarray:
+    """Return the points that ``scipy.stats.qmc.Sobol`` draws with the same generator.
+
+    SciPy scrambles all 30 direction numbers of a coordinate. ``n`` points read
+    only the first ``log2(n)``, so this scrambles those.
+    """
+    weights = np.uint32(1) << np.arange(_SOBOL_BITS, dtype=np.uint32)
+    size = (dimension, _SOBOL_BITS)
+    shift = rng.integers(2, size=size, dtype=np.uint32) @ weights
+    # Row p of each lower triangular bit matrix, as one integer. Its diagonal is 1.
+    high = weights[::-1]
+    lower = rng.integers(2, size=(*size, _SOBOL_BITS), dtype=np.uint32) @ high
+    lower = lower & ~(high - np.uint32(1)) | high  # (dimension, bits)
+    count = max(1, (n - 1).bit_length())
+    x = np.empty((2**count, dimension), dtype=np.uint32)
+    x[0] = shift
+    for j, direction in enumerate(_sobol_directions(dimension, count)):
+        parity = np.bitwise_count(lower & direction[:, None]) & 1  # a product of bits
+        # The Gray code runs backwards through the points so far.
+        x[2**j : 2 ** (j + 1)] = x[: 2**j][::-1] ^ (parity @ high)
+    return x[:n] * 0.5**_SOBOL_BITS
+
+
 def sobol_uniforms(
     n: int,
     dimension: int,
@@ -147,9 +194,13 @@ def sobol_uniforms(
     Returns:
         ``(n, dimension)`` uniform points.
     """
-    engine = qmc.Sobol(d=dimension, scramble=scramble, seed=seed)
-    if not scramble:
-        engine.fast_forward(1)
+    if scramble:
+        # SciPy draws from a child of a generator.
+        own = isinstance(seed, np.random.Generator)
+        rng = seed.spawn(1)[0] if own else np.random.default_rng(seed)
+        return _scrambled_sobol(n, dimension, rng)
+    engine = qmc.Sobol(d=dimension, scramble=False)
+    engine.fast_forward(1)
     return engine.random(n)
 
 
@@ -354,6 +405,13 @@ class Draws(Protocol):
         """Keep every column except ``index`` and redraw it from its conditional."""
         ...
 
+    def is_separate(self, index: int) -> bool:
+        """Return whether ``x_i`` is known to be independent of all other inputs.
+
+        :meth:`rest_given_self` then draws the same rest for every ``x_i``.
+        """
+        ...
+
     def free_given_fixed(
         self, u: np.ndarray, rows: np.ndarray, fixed: tuple[int, ...]
     ) -> np.ndarray:
@@ -456,6 +514,10 @@ class GaussianDraws:
         z_rest = rows[:, others]
         z_self = draw_self_given_rest(self.plan, index, z_rest, probit(u[:, 0]))
         return assemble_latent(index, others, z_self, z_rest)
+
+    def is_separate(self, index: int) -> bool:
+        """Return whether ``Z_i`` has no correlation with any other input."""
+        return not self.plan.beta_rest(index).any()
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``D - len(fixed)``, one noise column per free parameter."""
@@ -561,6 +623,11 @@ class CustomDraws:
         """Keep ``x_-i`` and redraw ``x_i`` through the sampler."""
         fixed = tuple(j for j in range(self.problem.n_params) if j != index)
         return self.free_given_fixed(u, rows, fixed)
+
+    def is_separate(self, index: int) -> bool:
+        """Return ``False``; a custom sampler does not declare its dependence."""
+        del index
+        return False
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``dimension``; a custom sampler always reads every column."""

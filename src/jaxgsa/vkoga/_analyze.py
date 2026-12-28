@@ -75,7 +75,7 @@ from jaxgsa.vkoga._engine import (
     _gaussian_kernel,
     _predict_vkoga,
 )
-from jaxgsa.vkoga._indices import estimate_correlated_indices, queue_rows
+from jaxgsa.vkoga._indices import KernelSum, estimate_correlated_indices, queue_rows
 from jaxgsa.vkoga._result import VKOGAResult
 
 # Memo of the compiled surrogate predictor, keyed on the fitted state and
@@ -805,6 +805,10 @@ def _fit_and_estimate(
         n_outer=n_outer,
         n_inner=n_inner,
         predict_group_mean=group_mean,
+        # The gamma of the fit: float32 for a float32 fit in JAX.
+        kernel=KernelSum(
+            state.centers, state.coefficients, state.gamma if rust is None else gamma, y_mean
+        ),
         n_variance=n_variance,
         entropy=entropy,
         batch_size=batch_size,
