@@ -57,7 +57,6 @@ import os
 from typing import Literal, NamedTuple
 
 import jax
-import jax.core
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
@@ -82,9 +81,9 @@ _DEFAULT_TOL_RESIDUAL = 1e-4
 # singular once many centres are selected.
 _JITTER = 1e-8
 
-# How the greedy updates the squared power function after each centre: rebuilt
-# from the whole Newton basis ("exact") or by subtracting the new column
-# ("incremental"). See jaxgsa.vkoga.analyze.
+# How the greedy updates the squared power function after each centre: 1 minus
+# the summed squares of the basis ("exact"), or the last value minus the new
+# square ("incremental"). See jaxgsa.vkoga.analyze.
 GreedyUpdate = Literal["exact", "incremental"]
 
 # Narrowest basis width of the greedy loop's first phase (see _phase_widths).
@@ -297,10 +296,11 @@ def _newton_greedy(
         # it instead of rebuilding it. The empty basis subtracts nothing, so an
         # open point starts at 1 and a blocked point is never a candidate.
         jnp.where(blocked0, -jnp.inf, jnp.ones((n,), dtype=dtype)),
+        jnp.zeros((n,), dtype=dtype),  # sum(V^2) of the basis so far
     )
 
     def _cond(state: tuple) -> Array:
-        _, _, _, _, _, _, m, power, res, _ = state
+        _, _, _, _, _, _, m, power, res, _, _ = state
         # All three stopping rules, first to trigger wins.
         return (m < max_centers) & (power > tol_power) & (res > tol_residual)
 
@@ -312,7 +312,7 @@ def _newton_greedy(
         return rel[worst], residual[:, worst], worst
 
     def _body(state: tuple) -> tuple:
-        V, C, r_w, w, blocked, idx, m, _, _, p2 = state
+        V, C, r_w, w, blocked, idx, m, _, _, p2, used = state
 
         i = jnp.argmax(p2)
         # p2 = 1 - sum(V^2) is a cancellation: once the basis nearly spans the
@@ -362,14 +362,14 @@ def _newton_greedy(
         # Stopping quantities for the next iteration. Clamp the power at zero
         # so exhausted candidates (all -inf) terminate instead of producing a
         # NaN under the square root.
-        # "exact" rebuilds p2 from the whole basis each step. "incremental"
-        # subtracts the new column's square only: one fewer read of V per
-        # step, but different rounding, and the greedy is sensitive enough to
-        # rounding that it then often picks different centres.
+        # "exact" sums the squares first and subtracts once. "incremental"
+        # subtracts at each step. The rounding differs, and the greedy is
+        # sensitive enough to it to often pick different centres.
         if greedy_update == "incremental":
             p2_next = jnp.where(blocked, -jnp.inf, p2 - v * v)
         else:
-            p2_next = jnp.where(blocked, -jnp.inf, 1.0 - jnp.sum(V * V, axis=1))
+            used = used + v * v
+            p2_next = jnp.where(blocked, -jnp.inf, 1.0 - used)
         power = jnp.sqrt(jnp.maximum(jnp.max(p2_next), 0.0))
         # Held-out rows are re-masked to exactly zero above, and selected
         # points are interpolated exactly, so summing over all rows equals
@@ -383,7 +383,7 @@ def _newton_greedy(
                 lambda: (res, r_w, w),
                 lambda: _all_slices(V, C),
             )
-        return (V, C, r_w, w, blocked, idx, m, power, res, p2_next)
+        return (V, C, r_w, w, blocked, idx, m, power, res, p2_next, used)
 
     for width in widths:
         V, C, *rest = state
@@ -394,7 +394,7 @@ def _newton_greedy(
             *rest,
         )
         state = jax.lax.while_loop(lambda s, width=width: _cond(s) & (s[6] < width), _body, state)
-    V, *_, idx, m, _, _, _ = state
+    V, *_, idx, m, _, _, _, _ = state
     return idx, m, V
 
 
@@ -531,16 +531,11 @@ def _solve_ridge(eq: _NormalEquations, ridge: Array | float) -> Array:
     # The default jitter is below float32 eps, so a singular system can still
     # give NaN there. Only then, re-solve with a larger jitter. A finite first
     # solve is returned unchanged, and the retry costs nothing unless it runs.
-    finite = jnp.all(jnp.isfinite(beta))
-    if isinstance(finite, jax.core.Tracer):
-        # Traced (the cross-validation scorer): branch on the device.
-        beta = jax.lax.cond(
-            finite, lambda: beta, lambda: _retry_solve(G, eq.VtY, eq.active, diag_mean)
-        )
-    elif not bool(finite):
-        # Eager (the final fit): branch on the host. An eager lax.cond would
-        # compile again on every call, because its branch closures are new.
-        beta = _retry_solve(G, eq.VtY, eq.active, diag_mean)
+    beta = jax.lax.cond(
+        jnp.all(jnp.isfinite(beta)),
+        lambda: beta,
+        lambda: _retry_solve(G, eq.VtY, eq.active, diag_mean),
+    )
     return jax.scipy.linalg.solve_triangular(eq.L.T, beta, lower=False)
 
 
@@ -558,6 +553,18 @@ def _retry_solve(G: Array, rhs: Array, active: Array, diag_mean: Array) -> Array
     """
     eps_jitter = jnp.maximum(_JITTER, _JITTER_EPS * jnp.finfo(G.dtype).eps)
     return jnp.linalg.solve(G + jnp.diag(jnp.where(active, eps_jitter * diag_mean, 1.0)), rhs)
+
+
+@jax.jit
+def _coefficients(
+    X: Array, Y: Array, idx: Array, m: Array, V: Array, ridge: Array, mask: Array
+) -> tuple[Array, Array, Array]:
+    """Return the centres, the mask of the filled slots and the coefficients of one fit.
+
+    The arguments are those of :func:`_solve_coefficients`.
+    """
+    eq = _normal_equations(X, Y, idx, m, V, train_mask=mask)
+    return eq.centers, eq.active, _solve_ridge(eq, ridge)
 
 
 def _solve_coefficients(
@@ -617,14 +624,13 @@ def _solve_coefficients(
     mask = jnp.ones((n,), dtype=bool) if train_mask is None else train_mask.astype(bool)
     n_train = jnp.sum(mask)
 
-    eq = _normal_equations(X, Y, idx, m, V, train_mask=mask)
-    centers = eq.centers
-    alpha = _solve_ridge(eq, ridge)  # (max_centers, S)
+    centers, active, alpha = _coefficients(X, Y, idx, m, V, ridge, mask)
 
     # Training-fit diagnostic, per slice, over the rows actually fitted. It
     # evaluates the kernel translates, as predict does, so it scores the
-    # surrogate the caller gets.
-    A_nm = _gaussian_kernel(X, centers, gamma) * eq.active[None, :]
+    # surrogate the caller gets. It is not compiled as one program: that
+    # rounds differently from predict, which shows in float32.
+    A_nm = _gaussian_kernel(X, centers, gamma) * active[None, :]
     sq_err = jnp.where(mask[:, None], (Y - A_nm @ alpha) ** 2, 0.0)
     rmse = jnp.sqrt(jnp.sum(sq_err, axis=0) / jnp.maximum(n_train, 1))
     rmse = jnp.where(n_train > 0, rmse, jnp.full((n_slices,), jnp.nan))
@@ -675,6 +681,11 @@ def _fit_vkoga(
     Returns:
         The fitted :class:`_VKOGAState`.
     """
+    if train_mask is None:
+        # The folds of the cross-validation have a mask too, so they and the
+        # final fit share one compiled greedy loop.
+        train_mask = jnp.asarray(np.ones(X.shape[0], dtype=bool))
+    gamma = jnp.asarray(gamma, dtype=X.dtype)
     idx, m, V = _newton_greedy(
         X,
         Y,
@@ -726,17 +737,13 @@ def _content_digest(*arrays: ArrayLike) -> bytes:
     return h.digest()
 
 
-@functools.partial(
-    jax.jit,
-    static_argnames=("max_centers", "n_folds", "tol_power", "tol_residual", "greedy_update"),
-)
 def _cv_fold_sse(
     X: Array,
     Y: Array,
-    fold_of: Array,
-    fold: Array,
+    fold_of: np.ndarray,
+    fold: int,
     ridge_vec: Array,
-    gamma: Array,
+    gamma: Array | np.ndarray,
     *,
     max_centers: int,
     greedy_update: GreedyUpdate = "exact",
@@ -746,17 +753,17 @@ def _cv_fold_sse(
 ) -> tuple[Array, Array]:
     """Held-out squared errors of one ``(gamma, fold)`` pair, for every ridge.
 
-    The data are arguments, not frozen constants, so the program compiles once
-    per shape, dtype and static setting and is reused by every new dataset
-    and every grid point.
+    Two compiled programs run one after the other: the greedy loop, which the
+    final fit uses too, and the scores of the ridge grid. The data are their
+    arguments, so each compiles once per shape, dtype and static setting.
 
     Args:
         X: Training inputs, shape ``(n, D)``.
         Y: Training outputs, shape ``(n, S)``.
         fold_of: Fold index of each row, shape ``(n,)``.
-        fold: Scalar index of the held-out fold.
+        fold: Index of the held-out fold.
         ridge_vec: Ridge grid, shape ``(R,)``.
-        gamma: Scalar Gaussian shape parameter.
+        gamma: Scalar Gaussian shape parameter, in the dtype of ``X``.
         greedy_update: ``"exact"`` or ``"incremental"``; see
             :func:`jaxgsa.vkoga.analyze`.
         max_centers: Centre cap passed through to each fit.
@@ -768,7 +775,6 @@ def _cv_fold_sse(
         ``(sse_slice, sse_total)`` of shapes ``(R, S)`` and ``(R,)``: the
         held-out sum of squared errors per slice, and over all slices.
     """
-    n = X.shape[0]
     train = fold_of != fold
     # One greedy sweep per (fold, gamma): selection is ridge-free.
     idx, m, V = _newton_greedy(
@@ -781,11 +787,42 @@ def _cv_fold_sse(
         tol_residual=tol_residual,
         train_mask=train,
     )
+    block = -(-X.shape[0] // n_folds)
+    return _ridge_scores(X, Y, idx, m, V, train, ridge_vec, gamma, block)
+
+
+@functools.partial(jax.jit, static_argnames=("block",))
+def _ridge_scores(
+    X: Array,
+    Y: Array,
+    idx: Array,
+    m: Array,
+    V: Array,
+    train: Array,
+    ridge_vec: Array,
+    gamma: Array,
+    block: int,
+) -> tuple[Array, Array]:
+    """Score every ridge on the held-out rows of one greedy sweep.
+
+    Args:
+        X: Training inputs, shape ``(n, D)``.
+        Y: Training outputs, shape ``(n, S)``.
+        idx: Selected rows from :func:`_newton_greedy`, ``(max_centers,)``.
+        m: Scalar count of centres selected.
+        V: Newton basis, shape ``(n, max_centers)``.
+        train: ``False`` for the held-out rows, shape ``(n,)``.
+        ridge_vec: Ridge grid, shape ``(R,)``.
+        gamma: Scalar Gaussian shape parameter.
+        block: Most rows in a fold.
+
+    Returns:
+        The pair that :func:`_cv_fold_sse` returns.
+    """
     # The normal-equation matrices and the prediction kernel are also
     # ridge-free: build them once per (fold, gamma) and reuse them for
     # the whole ridge grid. Only the assembly-and-solve repeats.
     eq = _normal_equations(X, Y, idx, m, V, train_mask=train)
-    block = -(-n // n_folds)
     (held_idx,) = jnp.nonzero(~train, size=block, fill_value=0)
     valid = jnp.arange(block) < jnp.sum(~train)
     K_pred = _gaussian_kernel(X[held_idx], eq.centers, gamma)
@@ -877,7 +914,7 @@ def _usable_cpus() -> int:
 def _cv_scores(
     X: Array,
     Y: Array,
-    fold_of: Array,
+    fold_of: np.ndarray,
     ridge_vec: Array,
     gammas: np.ndarray,
     *,
@@ -914,7 +951,6 @@ def _cv_scores(
     """
     n, n_slices = Y.shape
     tasks = [(g, f) for g in range(len(gammas)) for f in range(n_folds)]
-    fold_dtype = fold_of.dtype
 
     def _run(task: tuple[int, int]) -> tuple[Array, Array]:
         g, f = task
@@ -922,7 +958,7 @@ def _cv_scores(
             X,
             Y,
             fold_of,
-            np.asarray(f, dtype=fold_dtype),
+            f,
             ridge_vec,
             gammas[g],
             max_centers=max_centers,
@@ -939,10 +975,10 @@ def _cv_scores(
         n, n_slices, max_centers, int(ridge_vec.shape[0]), X.dtype.itemsize, len(tasks) - 1
     )
     results += run_tasks(_run, tasks[1:], workers)
-    sse_slice = jnp.stack([r[0] for r in results]).reshape(
-        len(gammas), n_folds, *results[0][0].shape
-    )
-    sse_total = jnp.stack([r[1] for r in results]).reshape(len(gammas), n_folds, -1)
+    # Stacked on the host: a program with one argument per pair is slow to compile.
+    slices, totals = (np.stack([np.asarray(r[k]) for r in results]) for k in (0, 1))
+    sse_slice = slices.reshape(len(gammas), n_folds, *slices.shape[1:])
+    sse_total = totals.reshape(len(gammas), n_folds, -1)
     return _cv_reduce(sse_slice, sse_total, n=n)
 
 
@@ -1030,7 +1066,7 @@ def _cross_validate(
     n = X.shape[0]
     n_folds = min(n_folds, n)
 
-    fold_of = jnp.asarray(_fold_of(n, n_folds, seed))
+    fold_of = _fold_of(n, n_folds, seed)
     ridge_vec = jnp.asarray(ridge_grid, dtype=X.dtype)
 
     return _cv_scores(

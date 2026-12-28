@@ -118,12 +118,16 @@ With float64 data, the estimates of both engines agree to rounding, with two
 exceptions. `optimal_transport` in the modes `"multivariate"` and
 `"trajectory"` solves by iteration: both solvers stop at `tol`, so converged
 indices agree to about `tol`, and the engine can converge where the JAX solver
-reaches `max_iter`. `vkoga` can differ more when `gamma` is small:
+reaches `max_iter`. `vkoga` can differ more, because rounding decides where its fit
+stops adding centres. In rare cases two values of `gamma` score almost the same in
+the search, and the engines choose different ones:
 
 | `vkoga` in float64 | Largest difference of an index |
 |---|---:|
-| Automatic `gamma`, Ishigami and Sobol G, 256 and 1,024 rows | 1e-10 |
-| `gamma=1`, Ishigami, 1,024 rows | 1e-7 |
+| Automatic `gamma`, 70 random problems with 2 to 6 inputs and 40 to 500 rows: median | 2e-9 |
+| The same problems, both engines chose the same `gamma` (69 of 70) | 4e-4 |
+| The same problems, the engines chose different `gamma` (1 of 70) | 3e-3 |
+| `gamma=1`, Ishigami, 1,024 rows | 4e-7 |
 | `gamma=0.2`, the same data | 1e-4 |
 | `gamma=0.05`, the same data | 9e-4 |
 
