@@ -4,7 +4,7 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 
 - **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
 - **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The others fill a Sobol design. For the benchmark functions, the page also shows the exact indices.
-- **Generate a sampling design.** For a model that runs elsewhere. It is a random sample, or the design of Sobol, Kucherenko, eFAST or Morris. The user downloads the runs, fills in the results and brings the table back.
+- **Generate a sampling design.** For a model that runs elsewhere. It is a random sample, or the design of Sobol, Kucherenko, eFAST or Morris. The form starts on the random sample. A saved form keeps its own choice. The user downloads the runs, fills in the results and brings the table back.
 
 The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
 

@@ -50,6 +50,7 @@ test("the boxes of a sampling design have headings that follow the distribution"
 test("a benchmark example shows the exact values next to the result", async ({ studio, page }) => {
   await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Ishigami");
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await page.getByLabel("Base samples").fill("2048");
   await studio.button("Generate the design").click();
   await studio.button("Fill in the Ishigami example").click();
@@ -59,14 +60,19 @@ test("a benchmark example shows the exact values next to the result", async ({ s
   studio.expectClean();
 });
 
-test("a reload keeps the study form, and the user can clear it", async ({ studio, page }) => {
+test("the study form starts on a random sample, a reload keeps it, and the user can clear it", async ({ studio, page }) => {
+  const [random, sobol] = [/^Random sample/, /^Sobol/].map((name) => page.getByRole("radio", { name }));
   await studio.button("Generate a sampling design").click();
+  await expect(random).toBeChecked();
   await page.getByLabel("Name of input 1").fill("Flow");
+  await sobol.check();
   await studio.restart();
   await studio.button("Generate a sampling design").click();
   await expect(page.getByLabel("Name of input 1")).toHaveValue("Flow");
+  await expect(sobol).toBeChecked();
   await studio.button("Clear the form").click();
   await expect(page.getByLabel("Name of input 1")).toHaveValue("");
+  await expect(random).toBeChecked();
 });
 
 test("damaged saved settings do not break the page", async ({ studio, page }) => {

@@ -33,7 +33,7 @@ const formSchema = z.object({
 export type StudyDraft = z.infer<typeof formSchema>;
 
 export const BLANK_DRAFT: StudyDraft = {
-  inputs: [blankRow()], outputs: [{ name: "" }], method: "sobol", size: DEFAULT_DESIGN_FORM,
+  inputs: [blankRow()], outputs: [{ name: "" }], method: "random", size: DEFAULT_DESIGN_FORM,
 };
 
 /** The form with its rules. Every message lands on the field to correct. */
