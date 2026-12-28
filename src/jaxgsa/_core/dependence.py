@@ -405,6 +405,14 @@ class Draws(Protocol):
         """Keep every column except ``index`` and redraw it from its conditional."""
         ...
 
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return the unit-cube values of ``x_i`` that :meth:`self_given_rest` draws.
+
+        ``u`` holds ``r`` points for each of the ``n`` rows, shape
+        ``(n, r, self_dimension)``. The result has shape ``(n, r)``.
+        """
+        ...
+
     def is_separate(self, index: int) -> bool:
         """Return whether ``x_i`` is known to be independent of all other inputs.
 
@@ -515,6 +523,11 @@ class GaussianDraws:
         z_self = draw_self_given_rest(self.plan, index, z_rest, probit(u[:, 0]))
         return assemble_latent(index, others, z_self, z_rest)
 
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return ``Phi(Z_i)`` for ``r`` draws of ``Z_i | Z_-i`` at each row."""
+        z_rest = rows[:, None, self.plan.others[index]]
+        return ndtr(draw_self_given_rest(self.plan, index, z_rest, probit(u[..., 0])))
+
     def is_separate(self, index: int) -> bool:
         """Return whether ``Z_i`` has no correlation with any other input."""
         return not self.plan.beta_rest(index).any()
@@ -623,6 +636,12 @@ class CustomDraws:
         """Keep ``x_-i`` and redraw ``x_i`` through the sampler."""
         fixed = tuple(j for j in range(self.problem.n_params) if j != index)
         return self.free_given_fixed(u, rows, fixed)
+
+    def unit_self_given_rest(self, u: np.ndarray, rows: np.ndarray, index: int) -> np.ndarray:
+        """Return ``F_i(x_i)`` for ``r`` draws of ``x_i`` at each row, through the sampler."""
+        n, r, width = u.shape
+        drawn = self.self_given_rest(u.reshape(-1, width), np.repeat(rows, r, axis=0), index)
+        return self.to_unit(drawn)[:, index].reshape(n, r)
 
     def is_separate(self, index: int) -> bool:
         """Return ``False``; a custom sampler does not declare its dependence."""

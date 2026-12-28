@@ -55,6 +55,8 @@ References:
     Mara & Tarantola (2012). Reliab. Eng. Syst. Saf. 107:115-121.
     Hilhorst, Quicken, van de Vosse & Huberts (2024). Int. J. Numer. Meth.
         Biomed. Engng. 40(2):e3797.
+    Trefethen (2013). Approximation Theory and Approximation Practice. SIAM.
+        The error bound of the interpolation behind ``S_TU``.
 """
 
 from __future__ import annotations
@@ -105,6 +107,13 @@ _QUEUE_BUDGET_SHARE = 4
 # of V(Y), so this is one percent of the output variance: below it the excess
 # is estimator noise, above it the additive projection is genuinely inadequate.
 _S_U_CLIP_TOLERANCE = 0.01
+
+
+# Error of one kernel value along a line, against its largest value of 1.
+_LINE_ERROR = 1e-16
+
+# Output slices that KernelSum.along_input takes together, to bound its memory.
+_LINE_SLICES = 64
 
 
 class _Streams(NamedTuple):
@@ -198,6 +207,20 @@ class CorrelatedIndices(NamedTuple):
     variance: np.ndarray
 
 
+def _line_points(gamma: float) -> int:
+    """Return how many points fix the surrogate as a function of one input.
+
+    ``exp(-gamma (u - c)^2)`` is analytic. On the ellipse of parameter ``rho``
+    around ``[0, 1]`` it stays below ``M = exp(gamma (rho - 1/rho)^2 / 16)``,
+    and ``n + 1`` Chebyshev points have an error below
+    ``4 M rho^-n / (rho - 1)`` (Trefethen 2013, Theorem 8.2). This is the
+    smallest ``n + 1`` for which some ``rho`` brings it to rounding level.
+    """
+    rho = 1 + np.logspace(-3, 4, 400)
+    size = gamma * (rho - 1 / rho) ** 2 / 16 + np.log(4 / (rho - 1))
+    return int(np.ceil(np.min((size - np.log(_LINE_ERROR)) / np.log(rho)))) + 1
+
+
 class KernelSum:
     """The surrogate as arrays, for samples on which its kernel splits into factors.
 
@@ -210,6 +233,7 @@ class KernelSum:
         coefficients: Expansion coefficients, shape ``(m, S)``.
         gamma: Gaussian shape parameter.
         mean: Training output mean, shape ``(S,)``.
+        line_points: Points that :meth:`along_input` needs per line.
     """
 
     def __init__(
@@ -224,6 +248,7 @@ class KernelSum:
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.gamma = float(np.asarray(gamma))
         self.mean = np.asarray(mean, dtype=np.float64)
+        self.line_points = _line_points(self.gamma)
 
     def _factor(self, U: np.ndarray, columns: np.ndarray) -> np.ndarray:
         """Return the kernel over some inputs, ``(n, m)``, for rows of only those inputs."""
@@ -250,6 +275,43 @@ class KernelSum:
         for start in range(0, u.shape[0], chunk):
             part = u[start : start + chunk, None]
             out[start : start + chunk] = self._factor(part, np.array([index])) @ weights
+        return out + self.mean
+
+    def along_input(self, U: np.ndarray, index: int, u: np.ndarray) -> np.ndarray:
+        """Return the surrogate where one input moves and the others stay.
+
+        Along that line the surrogate is a polynomial to rounding, so it is
+        evaluated at the Chebyshev points of :func:`_line_points` only.
+
+        Args:
+            U: Unit-cube rows, shape ``(n, D)``. Column ``index`` is not read.
+            index: Position of the input that moves.
+            u: Its values for each row, shape ``(n, r)``.
+
+        Returns:
+            Surrogate values, shape ``(n, r, S)``.
+        """
+        p = self.line_points
+        angles = np.pi * (np.arange(p) + 0.5) / p
+        points = self._factor((np.cos(angles)[:, None] + 1) / 2, np.array([index]))
+        # The Chebyshev coefficients, (p, m), of each centre's factor.
+        terms = np.cos(np.outer(np.arange(p), angles)) @ points * (2 / p)
+        terms[0] /= 2
+        others = np.delete(np.arange(self.centers.shape[1]), index)
+        rest = self._factor(U[:, others], others)
+        # The polynomials T_0 .. T_(p-1) at every value.
+        x = 2 * u - 1
+        basis = np.empty((u.shape[0], p, u.shape[1]))
+        basis[:, 0], basis[:, 1] = 1, x
+        x = 2 * x
+        for k in range(2, p):
+            basis[:, k] = x * basis[:, k - 1] - basis[:, k - 2]
+        out = np.empty((*u.shape, self.mean.shape[0]))
+        for start in range(0, out.shape[2], _LINE_SLICES):
+            part = slice(start, start + _LINE_SLICES)
+            weights = terms[:, None, :] * self.coefficients[:, part].T  # (p, slices, m)
+            line = rest @ weights.reshape(-1, weights.shape[2]).T
+            out[..., part] = basis.transpose(0, 2, 1) @ line.reshape(U.shape[0], p, -1)
         return out + self.mean
 
 
@@ -332,8 +394,8 @@ def estimate_correlated_indices(
             given, ``S_TC`` takes its inner means from it instead of from
             ``predict``. ``None`` (default) averages ``predict``'s outputs.
         kernel: Optional arrays of the surrogate behind ``predict``. When
-            given, ``S_TC`` of an input that is independent of the others uses
-            the product form of the kernel.
+            given, ``S_TU``, and ``S_TC`` of an input that is independent of
+            the others, use the product form of the kernel.
         zero_variance: Optional boolean mask over the output slices, ``(S,)``,
             ``True`` where the training outputs have zero variance. Those
             slices get NaN indices and stay out of the ``S_U`` clip check.
@@ -416,6 +478,7 @@ def estimate_correlated_indices(
                 draws=draws,
                 index=i,
                 queue=queue,
+                kernel=kernel,
                 component=None if coefficients is None else coefficients[:, i, :],
                 basis_kind=basis_kinds[i],
                 degree=0 if independent else degrees[i],
@@ -997,6 +1060,7 @@ def _total_uncorrelated_and_conditional(
     draws: Draws,
     index: int,
     queue: _PredictQueue,
+    kernel: KernelSum | None = None,
     component: np.ndarray | None,
     basis_kind: str,
     degree: int,
@@ -1022,6 +1086,7 @@ def _total_uncorrelated_and_conditional(
         draws: Joint and conditional draws of the inputs.
         index: Position of the parameter ``X_i`` being resampled.
         queue: Prediction queue for the fitted surrogate.
+        kernel: Arrays of that surrogate, or ``None`` to send every row to ``queue``.
         component: Basis coefficients of ``f_i``, shape ``(max_degree, S)``,
             or ``None`` to skip the component accumulation (independent inputs).
         basis_kind: ``"hermite"`` or ``"legendre"``, the basis ``component``
@@ -1042,10 +1107,13 @@ def _total_uncorrelated_and_conditional(
     """
     outer_stream, inner_stream = stream.spawn(2)
     outer = draws.joint(sobol_uniforms(n_outer, draws.dimension, seed=_qmc_seed(outer_stream)))
+    lines = kernel if kernel is not None and kernel.line_points < n_inner else None
 
     inner_var = np.empty((n_outer, n_slices), dtype=np.float64)
     f_hat = np.zeros((n_outer, n_slices), dtype=np.float64)
     n_columns = draws.self_dimension + 3 * outer.shape[1] + n_slices
+    if lines is not None:
+        n_columns += lines.line_points
     chunk = _outer_chunk(n_outer, n_inner, n_columns, batch_size)
     # A fresh inner block per outer point (see _inner_noise). A single shared
     # block would freeze the inner sampling error into a
@@ -1058,21 +1126,26 @@ def _total_uncorrelated_and_conditional(
             start = block_start + offset
             noise = block[offset : offset + chunk]
             stop = start + noise.shape[0]
-            conditioning = np.repeat(outer[start:stop], n_inner, axis=0)
-            rows = draws.self_given_rest(noise.reshape(-1, width), conditioning, index)
-            U = draws.to_unit(rows)
+            if lines is not None:
+                u_self = draws.unit_self_given_rest(noise, outer[start:stop], index)
+                Y = lines.along_input(draws.to_unit(outer[start:stop]), index, u_self)
+                inner_var[start:stop] = Y.var(axis=1, ddof=1)
+            else:
+                conditioning = np.repeat(outer[start:stop], n_inner, axis=0)
+                rows = draws.self_given_rest(noise.reshape(-1, width), conditioning, index)
+                U = draws.to_unit(rows)
+                u_self = U[:, index].reshape(-1, n_inner)
 
-            def _store(Y: np.ndarray, start: int = start, stop: int = stop) -> None:
-                inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=1)
+                def _store(Y: np.ndarray, start: int = start, stop: int = stop) -> None:
+                    inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=1)
 
-            queue.submit(U, _store)
+                queue.submit(U, _store)
 
             # E(f_i | X_-i), averaged over the same inner draws of X_i. Its
             # variance over the outer sample is the correlation-explained part
             # of f_i that Equation (25) removes.
             if component is None:
                 continue
-            u_self = U[:, index].reshape(-1, n_inner)
             value = _component_value(u_self, probit(u_self), basis_kind)
             f_hat[start:stop] = _evaluate_component(value, component, basis_kind, degree).mean(
                 axis=1
