@@ -87,12 +87,10 @@ Time of VKOGA for one output on the same computer. The intervals have 1,000 resa
 
 | Engine | Work | 400 rows, 6 inputs | 400 rows, 15 inputs | 2,000 rows, 6 inputs | 2,000 rows, 15 inputs |
 | --- | --- | ---: | ---: | ---: | ---: |
-| JAX | fit | 4.3 s | 4.8 s | 13 s | 13 s |
-| JAX | intervals | 1.5 min | about 4 min* | 3.5 min | about 6 min* |
-| Rust | fit | 2.8 s | 3.3 s | 5.9 s | 5.8 s |
-| Rust | intervals | 1.2 min | about 3 min* | 2 min | about 4 min* |
-
-\* The estimate that the page shows, not measured.
+| JAX | fit | 4.3 s | 4.3 s | 13 s | 13 s |
+| JAX | intervals | 43 s | 44 s | 2.6 min | 2.7 min |
+| Rust | fit | 2.8 s | 2.8 s | 5.9 s | 5.9 s |
+| Rust | intervals | 25 s | 26 s | 1.1 min | 1.1 min |
 
 Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo and PAWN. These times are from before optimal transport was added. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
 
