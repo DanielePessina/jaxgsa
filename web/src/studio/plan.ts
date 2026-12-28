@@ -5,6 +5,7 @@
  */
 
 import { discreteValues } from "@/jaxgsa/borgonovo/analyze";
+import { leastRows } from "@/jaxgsa/hdmr/analyze";
 import { findDependentInput } from "@/jaxgsa/pce/dependence";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { KucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
@@ -119,7 +120,9 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
   const N = sample.ids.length;
   const D = problem.names.length;
 
-  if (method === "pce" || method === "shapley") {
+  const polynomial = method === "pce" || method === "shapley";
+
+  if (polynomial) {
     if (problem.marginals.some((m) => m.kind === "gaussian" && (m.low !== undefined || m.high !== undefined))) {
       return "a normal distribution with limits is not supported here";
     }
@@ -127,7 +130,9 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
     const [link] = strongLinks(linked, N);
 
     if (link) return `independent inputs are required, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
+  }
 
+  if (polynomial || method === "hdmr") {
     const dependent = findDependentInput(sample.x, problem.names);
 
     if (dependent) {
@@ -136,10 +141,10 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
         : `${dependent.name} follows from ${listText(dependent.from)}, so their effects cannot be told apart`;
     }
 
-    return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
+    if (polynomial) return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
   }
 
-  const least = method === "rank" ? 3 : method === "hsic" ? 4 : null;
+  const least = method === "hdmr" ? leastRows(D) : method === "rank" ? 3 : method === "hsic" ? 4 : null;
 
   if (least !== null) return N < least ? `at least ${least} rows are required. There are ${N}` : null;
 
@@ -157,7 +162,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 }
 
 /** Methods for any rows whose index is a share of the variance. */
-const SHARES_VARIANCE: ReadonlySet<MethodKey> = new Set(["pce", "shapley", "rank"]);
+const SHARES_VARIANCE: ReadonlySet<MethodKey> = new Set(["pce", "shapley", "hdmr", "rank"]);
 
 /** Why a method is left out for one output, or null. */
 export function whyNotOutput(method: MethodKey, { values }: YColumn): string | null {
@@ -183,6 +188,7 @@ export function pawnFloor(rows: number): number {
 export const TASKS: readonly (readonly MethodKey[])[] = [
   ...DESIGN_METHODS.map((m: DesignMethod) => [m]),
   ["pce", "shapley"] satisfies GivenDataMethod[],
+  ["hdmr"],
   ["rank"],
   ["borgonovo"],
   ["pawn"],

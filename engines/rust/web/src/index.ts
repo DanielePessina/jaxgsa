@@ -1050,7 +1050,7 @@ function reference(problem: ProblemSpec, x: Float64Array) {
  * Refuse an input that is constant, or that equals a linear combination of the inputs before it to within
  * rounding. A fit cannot tell such inputs apart.
  */
-function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
+function requireIndependent(method: string, problem: ProblemSpec, x: Float64Array): void {
   const { names } = problem;
   const n = x.length / names.length;
   const basis: Float64Array[] = [];
@@ -1059,7 +1059,7 @@ function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
     const own = column(x, names.length, k);
     const [low, high] = extremes(own);
 
-    if (low === high) throw new Error(`pce: input "${name}" has the same value in every row`);
+    if (low === high) throw new Error(`${method}: input "${name}" has the same value in every row`);
     const mean = own.reduce((sum, v) => sum + v, 0) / n;
     const rest = own.map((v) => v - mean);
     const size = length(rest);
@@ -1075,7 +1075,7 @@ function requireIndependent(problem: ProblemSpec, x: Float64Array): void {
     const left = length(rest);
 
     if (left < size * Math.min((100 * 2 ** -52 * length(own)) / size, 1e-3)) {
-      throw new Error(`pce: input "${name}" is a linear combination of the inputs before it`);
+      throw new Error(`${method}: input "${name}" is a linear combination of the inputs before it`);
     }
 
     basis.push(rest.map((v) => v / left));
@@ -1145,7 +1145,7 @@ export function analyzePceOutputs(
   while (order > 1 && termCount(d, order) > most) order -= 1;
 
   if (!xs.every(Number.isFinite)) throw new Error("pce: x holds a value that is not finite");
-  requireIndependent(problem, xs);
+  requireIndependent("pce", problem, xs);
   const width = 3 * d + 5;
   const terms = termCount(d, order);
   const boot = options.bootstrap;
@@ -1205,6 +1205,128 @@ export function analyzePce(
   const droppedDraws = (dropped * 2) / 3;
 
   return { S1, ST, order, diagnostics, conf: { S1: conf.S1, ST: conf.ST }, droppedDraws, weakDraws };
+}
+
+// ---------------------------------------------------------------------------
+// HDMR
+// ---------------------------------------------------------------------------
+
+/** Cubic B-splines on two intervals: 5 for each input, and their 25 products for each pair of inputs. */
+const [INTERVALS, SPLINES] = [2, 5];
+/** The ridge of the fit, over the mean square of a column. */
+const HDMR_RIDGE = 1e-6;
+/** Most passes over the inputs in the fit of the first order. */
+const SWEEPS = 100;
+
+/** How well the sum of all terms matches the output, on the rows of the fit. */
+export interface HdmrDiagnostics {
+  explainedVariance: number;
+  /** The sum of S over all terms. */
+  total: number;
+  rmse: number;
+  stdY: number;
+}
+
+export interface HdmrResult {
+  S1: Float64Array;
+  ST: Float64Array;
+  diagnostics: HdmrDiagnostics;
+  conf?: Intervals<"S1" | "ST">["conf"];
+  droppedDraws?: number;
+}
+
+/** The coefficients of all pairs of `d` inputs. The Rust kernel needs as many rows. */
+const pairColumns = (d: number) => SPLINES ** 2 * ((d * (d - 1)) / 2);
+
+/**
+ * Fit a sum of one curve per input and one surface per pair of inputs, and read the variance shares off
+ * it. `ys` holds one array per output. All outputs share the costly part of the fit.
+ */
+export function analyzeHdmrOutputs(problem: ProblemSpec, x: Values, ys: Values[], options: { bootstrap?: BootstrapOptions } = {}): HdmrResult[] {
+  const [xs, d, m] = [floats(x), problem.names.length, ys.length];
+
+  if (m === 0) return [];
+  const n = countRows("hdmr", d, xs, floats(ys[0]));
+  const [pairs, least] = [(d * (d - 1)) / 2, SPLINES ** Math.min(2, d) + 1];
+
+  if (n < least) throw new Error(`hdmr: at least ${least} rows are required, got ${n}`);
+
+  if (n < pairColumns(d)) throw new Error(`hdmr: the Rust engine needs at least ${pairColumns(d)} rows for ${d} inputs, got ${n}`);
+
+  if (!xs.every(Number.isFinite)) throw new Error("hdmr: x holds a value that is not finite");
+  requireIndependent("hdmr", problem, xs);
+  const outputs = new Float64Array(n * m);
+
+  for (const [o, y] of ys.entries()) {
+    if (y.length !== n) throw new Error(`hdmr: x has ${n} rows but output ${o} of ys has ${y.length} values`);
+
+    for (let i = 0; i < n; i++) outputs[i * m + o] = y[i];
+  }
+
+  const unit = new Float64Array(n * d);
+
+  for (const [k, spec] of problem.marginals.entries()) {
+    const own = unitColumn(spec, xs, d, k);
+
+    for (let i = 0; i < n; i++) unit[i * d + k] = own[i];
+  }
+
+  const [columns, terms] = [SPLINES * d + pairColumns(d), d + pairs];
+  const bases = new Float64Array(n * columns);
+  check("hdmr", call("gsa_hdmr_basis", [unit, ...[n, d, INTERVALS].map(BigInt)], bases));
+  const sizes = [n, m, d, SPLINES, SWEEPS].map(BigInt);
+  const [coefficients, out] = [new Float64Array(columns * m), new Float64Array(4 * m * terms + 5 * m)];
+  const code = call("gsa_hdmr_fit", [outputs, bases, ...sizes, HDMR_RIDGE, 0], coefficients, out);
+
+  if (code === 2) throw new Error("hdmr: the rows do not determine the terms. Add rows.");
+  check("hdmr", code);
+
+  /** S1 and ST of every output, from the shares of its terms: `own` alone, and `all` with what the terms share. */
+  const indices = (found: Float64Array, to: Float64Array) => {
+    for (let o = 0; o < m; o++) {
+      const [own, all] = [found.subarray(o * terms), found.subarray((m + o) * terms)];
+      const [S1, ST] = [to.subarray(2 * o * d), to.subarray((2 * o + 1) * d)];
+
+      for (let j = 0; j < d; j++) [S1[j], ST[j]] = [own[j], all[j]];
+
+      for (let j = 0, t = d; j < d; j++) {
+        for (let l = j + 1; l < d; l++, t++) {
+          ST[j] += all[t];
+          ST[l] += all[t];
+        }
+      }
+    }
+  };
+
+  const estimate = new Float64Array(2 * m * d);
+  indices(out, estimate);
+  const boot = options.bootstrap;
+
+  const draws = boot && resample(boot, n, 2 * m * d, columns ** 2 / 4, (rows, count) => {
+    const width = 2 * m * terms + 1;
+    const found = new Float64Array(count * width);
+    check("hdmr", call("gsa_hdmr", [outputs, bases, rows, ...sizes, HDMR_RIDGE], found));
+    const own = new Float64Array(count * 2 * m * d);
+
+    for (let r = 0; r < count; r++) indices(found.subarray(r * width, (r + 1) * width), own.subarray(r * 2 * m * d, (r + 1) * 2 * m * d));
+
+    return own;
+  });
+
+  if (draws) centreDraws(draws, 2 * m * d, estimate);
+  const last = out.subarray(4 * m * terms);
+
+  return ys.map((_, o) => {
+    const [squares, left, scale] = [last[m + o], last[3 * m + o], last[4 * m + o]];
+    const total = out.subarray((m + o) * terms, (m + o + 1) * terms).reduce((sum, v) => sum + v, 0);
+
+    return {
+      S1: estimate.slice(2 * o * d, (2 * o + 1) * d),
+      ST: estimate.slice((2 * o + 1) * d, (2 * o + 2) * d),
+      diagnostics: { explainedVariance: Number.isNaN(total) ? NaN : 1 - left / squares, total, rmse: Math.sqrt(left / n) / scale, stdY: Math.sqrt(squares / n) / scale },
+      ...(boot && draws && intervals(boot, draws, ["S1", "ST"], d, 2 * o * d)),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

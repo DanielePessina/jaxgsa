@@ -194,7 +194,7 @@ export function EffectGrid({ methods, output, inputs, selected, order, onSort, c
   const height = tall ? "h-[61px]" : "h-[29px]";
   const narrow = columns.length > 4;
   // Five columns fit beside the table on a small screen. More of them scroll, so then each gets more room.
-  const room = columns.length === 5 ? 104 : 128;
+  const room = columns.length === 5 ? 104 : 144;
   // In one line, the p-value stands between the bar and the rank. The column is wide before the numbers are there.
   const hasP = (c: GridColumn) => !tall && c.first && c.state.method === "hsic";
   const line = `${narrow ? "px-1.5" : "px-3"} align-top`;

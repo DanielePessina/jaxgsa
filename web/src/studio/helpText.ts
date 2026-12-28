@@ -70,6 +70,17 @@ export const METHOD_HELP = {
       { text: "SHAP values: Lundberg & Lee (2017)", url: "https://proceedings.neurips.cc/paper/2017/hash/8a20a8621978632d76c43dfd28b67767-Abstract.html" },
     ],
   },
+  hdmr: {
+    question: "How much of the output variance comes from each input, read from rows that you already have?",
+    how: "HDMR stands for high-dimensional model representation. It writes the output as its mean, plus one curve for each input, plus one surface for each pair of inputs. The curves are fitted to your rows first. The surfaces then fit what the curves leave. Each curve and each surface has a share of the variance. S1 is the share of the curve of an input. ST adds the surfaces that the input takes part in.",
+    read: "From 0 to 1, like Sobol indices. The numbers describe the curves and surfaces, not your model. An interaction of three or more inputs does not show, and a curve with many waves does not fit, because each curve has only 5 coefficients. The page shows how well the curves and surfaces match the rows that they were fitted to. This says nothing about other rows. When inputs move together, S1 holds only what the input does by itself, and ST also counts what it shares with the others. ST is then not a Sobol total and can fall below 0.",
+    data: "A random sample with at least 26 rows, and the ranges of the inputs. Below 300 rows the numbers may be unstable, and the page says so. Inputs may move together, but none may follow exactly from the others. The Rust engine needs 25 rows for each pair of inputs, for example 375 rows for 6 inputs.",
+    sobol: "With independent inputs, S1 and ST estimate the Sobol indices, without the interactions of three or more inputs.",
+    references: [
+      { text: "Li, Wang & Rabitz (2002)", doi: "10.1021/jp014567t" },
+      { text: "Li et al. (2010)", doi: "10.1021/jp9096919" },
+    ],
+  },
   rank: {
     question: "How much of the output variance comes from each input alone, read from rows that you already have?",
     how: "The rows are sorted by one input. Then each output is compared with the output of the next row in that order. When the input matters, neighbours have similar outputs. The index is the mean product of these pairs, after the mean of the output is taken off, divided by the variance. The last row pairs with the first. Rows with equal values of the input keep their order in the table.",
@@ -130,7 +141,7 @@ export const SHAP_HELP =
 
 export const INTERVAL_HELP = [
   "± gives the distance from the value to the ends of its 95% interval. The interval comes from a bootstrap: the studio draws rows from your table at random, with repeats, until it has a table of the same size, and computes the index again. It does this many times. The interval holds the middle 95% of the results. For a sampling design, it draws whole groups of runs that belong together. For the rank method, it draws 80% of the rows without repeats and widens the result to match, because a repeated row would pair with itself.",
-  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a polynomial that fits badly, and the upward push of noise on delta, PAWN and ot.",
+  "The interval shows how much a number depends on the runs that you happen to have. It does not show an error that all runs share. Examples are a bad fit in PCE or HDMR, and the upward push of noise on delta, PAWN and ot.",
   "When two inputs have intervals that overlap widely, the order of these inputs is not certain.",
   "When the interval reaches further to one side, the two distances stand above and below each other. The tooltip gives the two ends. You set the number of repeats in Settings. eFAST has no interval. HSIC has a p-value in its place.",
 ];
@@ -138,7 +149,7 @@ export const INTERVAL_HELP = [
 export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
   "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta, PAWN, ot and R2 each have their own scale.",
-  "PCE, Shapley, rank, Borgonovo, PAWN, optimal transport and HSIC work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
+  "PCE, Shapley, HDMR, rank, Borgonovo, PAWN, optimal transport and HSIC work on a random sample. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design, made in the studio.",
   "The line Methods above the results opens the list of methods. A click turns a method on or off. Some methods start off. Turning it off stops its work. Finished results stay until the table or its settings change. Methods that cannot use the table are grey, with the reason below.",
   "Above the table stands how the studio takes the rows. A random sample can come from Monte Carlo, a Latin hypercube, a Sobol sequence or past runs. 'Generate a sampling design' also makes one, and starts on it. In a Sobol (Saltelli), Morris, Kucherenko or eFAST design, the rows belong together. When such a table was made elsewhere, no method can use it. The studio recognises most Sobol and Morris tables. For the others, you set it with a click on the line.",
   "For results over time, end the column name with _t and the time, for example level_t10 and level_t20. The studio then shows one output, level, and you choose the time.",

@@ -73,7 +73,7 @@ function Settings({ study }: { study: Study }) {
             <Field>
               <FieldLabel>Input ranges</FieldLabel>
               <Button variant="outline" onClick={study.roundRanges}>Round the ranges outward</Button>
-              <FieldDescription>Each range is in the header of its column. PCE, Shapley and PAWN use them.</FieldDescription>
+              <FieldDescription>Each range is in the header of its column. PCE, Shapley, HDMR and PAWN use them.</FieldDescription>
             </Field>
           )}
         </FieldGroup>
@@ -94,9 +94,15 @@ function settingsText(result: AnalysisResult): string {
 
 function fitText({ fit }: ResultSlice): string {
   if (!fit) return "";
-  const ratio = fit.cvRmse / fit.stdY;
   // Rounded down, so 99.96% never reads as a perfect fit.
-  const explained = `The fitted polynomial explains ${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
+  const share = `${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
+
+  if (!("cvRmse" in fit)) {
+    return Number.isFinite(fit.rmse) ? `The fitted curves and surfaces explain ${share} Their error is ${shortText(fit.rmse / fit.stdY)} times the spread of the output. Both numbers come from the rows of the fit. They say nothing about other rows.` : "";
+  }
+
+  const ratio = fit.cvRmse / fit.stdY;
+  const explained = `The fitted polynomial explains ${share}`;
 
   return Number.isFinite(ratio) ? `${explained} For rows it has not seen, its error is ${shortText(ratio)} times the spread of the output (leave-one-out).` : explained;
 }
@@ -563,9 +569,9 @@ function Results({ study, onEdit, onEngine }: { study: Study; onEdit: () => void
             <div ref={picture} className="flex shrink-0 grow flex-col gap-3 data-whole:min-w-min">
               {open ? (
                 <Tabs value={open.method} onValueChange={(v) => setDetail(String(v))} className="gap-4">
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 *:shrink-0">
                     <Button variant="outline" size="sm" onClick={() => setDetail(null)}><ArrowLeft aria-hidden /> All methods</Button>
-                    {methods.length > 1 && <TabsList>{methods.map((m) => <TabsTrigger key={m.method} value={m.method}>{m.title}</TabsTrigger>)}</TabsList>}
+                    {methods.length > 1 && <TabsList className="h-auto! shrink! flex-wrap justify-start">{methods.map((m) => <TabsTrigger key={m.method} value={m.method} className="h-6.5 flex-none">{m.title}</TabsTrigger>)}</TabsList>}
                     <MethodHelpButton method={open.method} />
                   </div>
                   {methods.map((m) => <TabsContent key={m.method} value={m.method}><MethodResult study={study} state={m} output={output.label} /></TabsContent>)}

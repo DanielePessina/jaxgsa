@@ -1000,7 +1000,6 @@ pce_fit_export!(gsa_pce_fit, f64);
 pce_fit_export!(gsa32_pce_fit, f32);
 
 /// Fits an HDMR expansion of order 1 or 2 on row resamples.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr(
@@ -1036,7 +1035,6 @@ pub unsafe extern "C" fn gsa_hdmr(
 }
 
 /// The B-spline bases of every row.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_basis(
@@ -1060,7 +1058,6 @@ pub unsafe extern "C" fn gsa_hdmr_basis(
 }
 
 /// Fits an HDMR expansion on the full sample.
-#[cfg(not(target_arch = "wasm32"))]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn gsa_hdmr_fit(

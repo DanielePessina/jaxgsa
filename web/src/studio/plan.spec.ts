@@ -105,6 +105,17 @@ describe("which methods fit a table", () => {
     expect(whyNot("borgonovo", input({ linked }))).toBeNull();
   });
 
+  it("takes HDMR for linked inputs and limits, but not for an input that follows from others or for few rows", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
+    expect(whyNot("hdmr", input({ linked, problem: { ...problem, marginals } }))).toBeNull();
+    expect(whyNot("hdmr", input({ sample: sampleOf(26) }))).toBeNull();
+    expect(whyNot("hdmr", input({ sample: sampleOf(25) }))).toBe("at least 26 rows are required. There are 25");
+    const sample = sampleOf(100);
+    const same = { ...sample, x: sample.x.map((v, i) => (i % problem.names.length === 1 ? 0.5 : v)) };
+    expect(whyNot("hdmr", input({ sample: same }))).toBe("b has the same value in every row");
+  });
+
   it("takes rank and HSIC for linked inputs and few rows", () => {
     const linked = [{ a: "a", b: "b", correlation: -0.6 }];
     expect(whyNot("rank", input({ linked }))).toBeNull();
@@ -137,7 +148,7 @@ describe("which methods fit a table", () => {
   it("leaves an output with one value out of the methods that share out the variance", () => {
     const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
 
-    for (const method of ["pce", "shapley", "rank"] as const) {
+    for (const method of ["pce", "shapley", "hdmr", "rank"] as const) {
       expect(whyNotOutput(method, same)).toContain("the same value in every row");
       expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
     }

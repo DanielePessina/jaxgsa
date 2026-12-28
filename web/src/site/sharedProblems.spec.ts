@@ -101,6 +101,8 @@ interface Case {
   input: string;
   ys: string[];
   order?: number;
+  /** An engine that has no answer for this case and must say so. */
+  refusedBy?: string;
   expected: Expected[];
 }
 
@@ -257,6 +259,10 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
     return fits.map((fit) => ({ S1: fit.S1, ST: fit.ST }));
   }
 
+  if (method === "hdmr") {
+    return kernels.hdmr(data.problem, data.x!, ys).map(({ S1, ST, diagnostics: { explainedVariance, rmse } }) => ({ S1, ST, explained_variance: Float64Array.of(explainedVariance), rmse: Float64Array.of(rmse) }));
+  }
+
   if (method === "optimal_transport_multivariate" || method === "optimal_transport_trajectory") {
     const { ot, advective, diffusive, S1, unsolved } = kernels.jointTransport(data.problem, data.x!, ys);
     expect(unsolved).toBe(0);
@@ -364,10 +370,12 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
 
   if (spec.method === "pce" || spec.method === "shapley") return { ...kernels.intervals.surrogate(data.problem, data.x!, ys, spec.order ?? 3, options)[0].conf };
 
+  if (spec.method === "hdmr") return { ...kernels.intervals.hdmr(data.problem, data.x!, ys, options)[0].conf };
+
   throw new Error(`unknown interval method ${spec.method}`);
 }
 
-describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngine) => {
+describe.each(ENGINES)("%s against the shared Python problems", (name, loadEngine) => {
   let kernels: Kernels;
 
   beforeAll(async () => {
@@ -380,7 +388,7 @@ describe.each(ENGINES)("%s against the shared Python problems", (_name, loadEngi
         const input = fixture.inputs[testCase.input];
         const data = prepared(testCase.input);
         const ys = valuesOf(input, testCase.ys);
-        const wantedError = testCase.expected.every((entry) => entry.status === "error");
+        const wantedError = testCase.refusedBy === name || testCase.expected.every((entry) => entry.status === "error");
 
         if (wantedError) {
           let failed = false;

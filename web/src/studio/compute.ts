@@ -85,7 +85,7 @@ type Found = Intervals<string> & { weakDraws?: number };
 
 export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamples: number, onShare: (share: number) => void): TimedIntervals {
   const { problem, x, y: { columns }, order, design, methods: [method] } = job;
-  const shared = method === "pce" || method === "shapley";
+  const shared = method === "pce" || method === "shapley" || method === "hdmr";
   const failed: FailedOutput[] = [];
   const began = performance.now();
 
@@ -120,7 +120,7 @@ export function drawIntervals(kernels: IntervalKernels, job: AnalysisJob, resamp
   };
 
   const found: [YColumn, Found][] = shared
-    ? together(columns, failed, (ys) => kernels.surrogate(problem, x, ys, order, options(0)))
+    ? together(columns, failed, (ys): Found[] => (method === "hdmr" ? kernels.hdmr(problem, x, ys, options(0)) : kernels.surrogate(problem, x, ys, order, options(0))))
     : columns.flatMap((c, k) => together([c], failed, ([values]) => [one(values, k)]));
 
   throwIfAllFailed(columns, failed);

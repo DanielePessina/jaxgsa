@@ -114,14 +114,43 @@ export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigato
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
   m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
+const fitsPolynomial = (method: MethodKey) => method === "pce" || method === "shapley";
+
+/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. It solves for the coefficients or for the rows, whichever are fewer. */
+function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
+  const columns = 5 * inputs + 8 * inputs * (inputs - 1);
+  const size = Math.min(rows, columns);
+
+  return 5e-4 + (rows * columns * size + size ** 3) / ENGINES[engine].hdmr.speed;
+}
+
+/** Why an engine cannot take a method for a table of this size, or null. */
+function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
+  const { title, methods, hdmr }: (typeof ENGINES)[EngineKey] = ENGINES[engine];
+  const offered: readonly MethodKey[] = methods;
+
+  if (!offered.includes(method)) return `the ${title} engine does not have it`;
+  const least = (hdmr.pairRows * inputs * (inputs - 1)) / 2;
+
+  if (method === "hdmr" && rows < least) return `the ${title} engine needs at least ${least.toLocaleString("en")} rows for ${inputs} inputs. There are ${rows.toLocaleString("en")}`;
+
+  if (method === "hdmr" && seconds > MAX_SECONDS) return `it fits a surface for each pair of inputs, and that would take about ${timeText(seconds)} for ${inputs} inputs`;
+
+  if (method === "hsic" && seconds > MAX_SECONDS) return `it compares all pairs of rows, and that would take about ${timeText(seconds)} for ${rows.toLocaleString("en")} rows`;
+
+  return null;
+}
+
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
 function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
-  if (method === "pce" || method === "shapley") {
+  if (fitsPolynomial(method)) {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
 
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
+
+  if (method === "hdmr") return 0.02 + hdmrSeconds(rows, inputs, engine);
 
   if (method === "hsic") {
     const { row, pair } = ENGINES[engine].hsic;
@@ -136,12 +165,14 @@ function expectedSeconds(method: MethodKey, rows: number, inputs: number, order:
 function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey, resamples: number): number {
   const { refitSpeed, drawCost } = ENGINES[engine];
 
-  if (method === "pce" || method === "shapley") {
+  if (fitsPolynomial(method)) {
     const terms = polynomialTerms(rows, inputs, order);
 
     // Every resample adds up the products of the terms over the rows. Then it factors them and adds the ridge.
     return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
+
+  if (method === "hdmr") return 0.02 + resamples * hdmrSeconds(rows, inputs, engine);
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);
 }
@@ -290,15 +321,12 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const left = new Map<MethodKey, string>();
 
     if (!job) return { tasks: [], left };
-    const available: readonly MethodKey[] = ENGINES[engine].methods;
 
     const tasks = TASKS.flatMap((group) => {
       const methods = group.filter((m) => {
         const seconds = expectedSeconds(m, job.sample.ids.length, job.problem.names.length, job.order, engine);
 
-        const reason = whyNot(m, job)
-          ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`)
-          ?? (m === "hsic" && seconds > MAX_SECONDS ? `it compares all pairs of rows, and that would take about ${timeText(seconds)} for ${job.sample.ids.length.toLocaleString("en")} rows` : null);
+        const reason = whyNot(m, job) ?? engineLimit(m, job.sample.ids.length, job.problem.names.length, seconds, engine);
 
         if (reason) left.set(m, reason);
 
@@ -319,7 +347,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
       const columns = sample.columns.filter((c) => !skipped.has(yColumnLabel(c.output, c.time)));
       const seconds = expectedSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine);
-      const together = ENGINES[engine].sharesFit && (methods[0] === "pce" || methods[0] === "shapley");
+      const together = methods[0] === "hdmr" || (ENGINES[engine].sharesFit && fitsPolynomial(methods[0]));
 
       const drawSeconds = expectedIntervalSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine, job.resamples);
 
@@ -380,7 +408,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const drawParts = tasks.flatMap((task, t) =>
     NO_INTERVALS.has(task.methods[0])
       ? []
-      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, engine, job?.resamples]),
+      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "hdmr" || fitsPolynomial(task.methods[0]), ["intervals", job?.key, engine, job?.resamples]),
   );
 
   const draws = useQueries({

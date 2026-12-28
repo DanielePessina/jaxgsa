@@ -17,7 +17,7 @@ import { splitmix32 } from "@/jaxgsa/sobol/sampler";
 import { transformSamples, type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels, Shares } from "./kernels";
 import { failedOutput, throwIfAllFailed, together } from "./perOutput";
-import { efastLowNWarning, pceFitWarnings, type SliceFit } from "./analysisGuards";
+import { efastLowNWarning, hdmrFitWarnings, pceFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   DesignConfig,
@@ -329,7 +329,7 @@ export function analyzeCloud(
         );
       }
 
-      if (usesOrder) {
+      if (usesOrder || method === "hdmr") {
         sound.push(col);
         const state = varianceState(col.values);
 
@@ -373,6 +373,24 @@ export function analyzeCloud(
     } catch (err) {
       failed.push(failedOutput(col, messageOf(err)));
     }
+  }
+
+  if (method === "hdmr") {
+    const found = together(sound, failed, (ys) => kernels.hdmr(problem, xf, ys)).map(([{ output, time }, fit]) => ({ output, time, fit, label: yColumnLabel(output, time) }));
+    throwIfAllFailed(y.columns, failed);
+
+    return {
+      method,
+      parameters: problem.names,
+      slices: found.map(({ output, time, fit }) => ({ output, time, columns: shares(fit), fit: fit.diagnostics })),
+      notes: [],
+      settings: { order: Math.min(2, D), n_intervals: 2 },
+      warnings: [
+        ...found.flatMap(({ label }) => (states.has(label) ? [varianceWarning(label, states.get(label)!, "every index is NaN.")] : [])),
+        ...hdmrFitWarnings(found.map(({ label, fit }) => ({ ...fit.diagnostics, label })), N, D),
+      ],
+      failed,
+    };
   }
 
   if (!usesOrder) {

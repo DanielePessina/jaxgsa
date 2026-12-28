@@ -11,6 +11,7 @@ import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
 import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
+import { analyzeHdmr, bootstrapHdmr } from "@/jaxgsa/hdmr/analyze";
 import { analyzeHsic } from "@/jaxgsa/hsic/analyze";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { bootstrapKucherenko } from "@/jaxgsa/kucherenko/bootstrap";
@@ -88,6 +89,7 @@ export const jaxKernels: Kernels = {
 
       return { ...fit, diagnostics: fit.diagnostics && { ...fit.diagnostics, cvRmse: fit.diagnostics.cvRmse / scale, stdY: fit.diagnostics.stdY / scale } };
     }),
+  hdmr: analyzeHdmr,
   borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
@@ -99,6 +101,7 @@ export const jaxKernels: Kernels = {
     morris: (design, y, options) => bootstrapMorris(design, y, options),
     kucherenko: (y, nParams, options) => bootstrapKucherenko(small(y), nParams, options),
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
+    hdmr: bootstrapHdmr,
     borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
     optimalTransport: bootstrapOptimalTransport,

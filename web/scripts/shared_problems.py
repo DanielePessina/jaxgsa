@@ -36,6 +36,7 @@ from jaxgsa import (  # noqa: E402
     Problem,
     borgonovo,
     efast,
+    hdmr,
     hsic,
     kucherenko,
     morris,
@@ -61,6 +62,7 @@ METHODS = (
     "hsic",
     "pce",
     "shapley",
+    "hdmr",
 )
 KEYS = {
     "sobol": ("S1", "ST"),
@@ -74,6 +76,7 @@ KEYS = {
     "hsic": ("R2", "T"),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
+    "hdmr": ("S1", "ST", "explained_variance", "rmse"),
 }
 
 # The modes of optimal transport that take several outputs as one point per row. Each case has one
@@ -103,6 +106,10 @@ TOLERANCES = {
     "mean-1e9": (
         1e-6,
         "the output is 1e9 plus a spread of 1, so centring loses about nine digits",
+    ),
+    "hdmr": (
+        1e-7,
+        "each solve has other rounding, and the small fit error and ridge make it visible",
     ),
     "hsic/one-huge-row": (
         1e-3,
@@ -134,6 +141,8 @@ def _default_problem_specs() -> dict[str, dict[str, Any]]:
     gaussian_b = {"kind": "gaussian", "mean": 2.0, "variance": 0.25}
     return {
         "uniform3": {"names": ["a", "b", "c"], "marginals": [uniform, uniform, uniform]},
+        "uniform1": {"names": ["a"], "marginals": [uniform]},
+        "uniform4": {"names": ["a", "b", "c", "d"], "marginals": [uniform] * 4},
         "uniform2": {"names": ["a", "b"], "marginals": [uniform, uniform]},
         "mixed3": {"names": ["a", "b", "c"], "marginals": [gaussian, gaussian_b, uniform]},
         "edges": {
@@ -224,12 +233,20 @@ def _plain_values(values: np.ndarray) -> list[float | str]:
     return out
 
 
+def _field(method: str, result: Any, key: str, suffix: str = "") -> np.ndarray:
+    """Read one index of a result. For HDMR the studio calls the share of an input alone S1."""
+    if method == "hdmr" and key == "S1":
+        terms = np.asarray(getattr(result, f"Sa{suffix}"), dtype=float)
+        return terms[..., : result.ST.shape[-1]]
+    return np.asarray(getattr(result, f"{key}{suffix}"), dtype=float)
+
+
 def _encode_result(method: str, result: Any, output: int | None = None) -> dict[str, Any]:
     """Turn one Python result into a value, no-value or error record."""
     arrays: dict[str, np.ndarray] = {}
     for key in KEYS[method]:
-        array = np.asarray(getattr(result, key), dtype=float)
-        if output is not None and array.ndim > 1:
+        array = _field(method, result, key)
+        if output is not None:
             array = array[output]
         arrays[key] = array.ravel()
     if all(np.isnan(array).all() for array in arrays.values()):
@@ -268,6 +285,8 @@ def _call_design_or_given(
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
     if method == "pce":
         return pce.analyze(problem, x, y, order=order or 3, verbose=False, engine="jax")
+    if method == "hdmr":
+        return hdmr.analyze(problem, x, y, verbose=False, engine="jax")
     return shapley.analyze(
         problem, x, y, backend="pce", order=order or 3, verbose=False, engine="jax"
     )
@@ -277,7 +296,7 @@ def _answers(
     method: str, runtime: dict[str, Any], ys: list[np.ndarray], order: int | None
 ) -> list[dict[str, Any]]:
     """Return one outcome per requested output."""
-    if method in ("pce", "shapley"):
+    if method in ("pce", "shapley", "hdmr"):
         try:
             result = _call_design_or_given(method, runtime, ys, order)
         except Exception:
@@ -535,6 +554,16 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
             verbose=False,
             engine="jax",
         )
+    elif method == "hdmr":
+        result = hdmr.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
     else:
         result = shapley.analyze(
             runtime["problem"],
@@ -550,7 +579,7 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
 
     values: dict[str, Any] = {}
     for name in spec["keys"]:
-        conf = np.asarray(getattr(result, f"{name}_conf"), dtype=float)
+        conf = _field(method, result, name, "_conf")
         if method in JOINT:
             conf = conf.reshape(2, -1)
         if conf.ndim != 2 or conf.shape[0] != 2:
@@ -640,6 +669,12 @@ def build() -> dict[str, Any]:
     a, b, c = range_x[:, 0], range_x[:, 1], range_x[:, 2]
     range_y = a + 2.0 * b**2 + 4.0 * a * c + 1.5 * c**3
     add_given("given_range", "uniform3", range_x, {"base": range_y})
+
+    one_input = _uniform_rows(40, 1, seed=17)
+    add_given("given_one", "uniform1", one_input, {"base": np.sin(4.0 * one_input[:, 0])})
+
+    wide_x = _uniform_rows(60, 4, seed=18)
+    add_given("given_wide", "uniform4", wide_x, {"base": _model(wide_x)["base"] + wide_x[:, 3]})
 
     # Design inputs for the design-based methods.
     def add_design(input_id: str, problem_key: str, built: dict[str, Any], kind: str) -> None:
@@ -883,8 +918,9 @@ def build() -> dict[str, Any]:
     ) -> None:
         ys = [runtime[input_id]["ys"][label] for label in labels]
         expected = _answers(method, runtime[input_id], ys, order)
-        if tolerance := TOLERANCES.get(case_id) or TOLERANCES.get(f"{method}/{case_id}"):
-            rtol, reason = tolerance
+        keys = (case_id, method, f"{method}/{case_id}")
+        if found := [TOLERANCES[key] for key in keys if key in TOLERANCES]:
+            rtol, reason = max(found)
             for outcome in expected:
                 if outcome["status"] == "value":
                     outcome["rtol"] = rtol
@@ -911,6 +947,7 @@ def build() -> dict[str, Any]:
         "hsic": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
+        "hdmr": ("given_ordinary", "given_gaussian", "given_small"),
     }
 
     for method in METHODS:
@@ -941,10 +978,17 @@ def build() -> dict[str, Any]:
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "optimal_transport", "rank", "hsic", "pce", "shapley"):
+    for method in METHODS[METHODS.index("borgonovo") :]:
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])
+    add_case("hdmr", "truncated-normal", "given_truncated", ["base"])
+    add_case("hdmr", "outside-range", "given_outside", ["base"])
+    add_case("hdmr", "part-of-the-range", "given_range", ["base"])
+    add_case("hdmr", "noisy", "given_ordinary", ["noisy", "base"])
+    add_case("hdmr", "one-input", "given_one", ["base"])
+    add_case("hdmr", "more-terms-than-rows", "given_wide", ["base"])
+    cases["hdmr"][-1]["refusedBy"] = "Rust"
     for method in ("pce", "shapley"):
         for order in (3, 5):
             add_case(method, f"range-order-{order}", "given_range", ["base"], order=order)
@@ -1204,6 +1248,17 @@ def build() -> dict[str, Any]:
             "seed": 0,
             "share": 0.12,
             "reason": "1000 refits of the PCE expansion on a noisy output",
+        },
+        {
+            "id": "hdmr-interval",
+            "method": "hdmr",
+            "input": "given_ordinary",
+            "ys": ["noisy"],
+            "keys": ["S1", "ST"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "1000 refits of the curves and surfaces on a noisy output",
         },
     ]
 

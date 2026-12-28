@@ -129,7 +129,7 @@ function theModule() {
   const imports = WebAssembly.Module.imports(module);
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
-  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "hsic", "surrogate", "surrogate_draws"];
+  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "hsic", "surrogate", "surrogate_draws", "hdmr", "hdmr_basis", "hdmr_fit"];
   const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
@@ -220,6 +220,7 @@ function behaviour() {
     rank: (y, options) => rust.analyzeRank(p, x, y, options),
     pce: (y, options) => rust.analyzePce(p, x, y, options),
     shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
+    hdmr: (y, options) => rust.analyzeHdmrOutputs(p, x, [y], options)[0],
     morris: (_, options) => rust.analyzeMorris(paths, runs, options),
     kucherenko: (_, options) => rust.analyzeKucherenko(blocks, 3, options),
   };
@@ -253,6 +254,9 @@ function behaviour() {
   const still = y.map(() => 0.1);
   check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
   check("a constant output has no rank indices", allNaN(methods.rank(still).S1));
+  check("a constant output has no hdmr indices", allNaN(methods.hdmr(still).ST));
+  throws("hdmr, 25 rows", () => rust.analyzeHdmrOutputs(p, x.slice(0, 75), [y.slice(0, 25)]), "at least 26 rows");
+  throws("hdmr, fewer rows than terms", () => rust.analyzeHdmrOutputs(p, x.slice(0, 180), [y.slice(0, 60)]), "at least 75 rows");
   const own = rust.analyzeHsic(p, x, y);
   check("hsic: the same seed gives the same p-values", gap(rust.analyzeHsic(p, x, y), own) === 0);
   check("hsic: the seed changes the p-values only", gap(rust.analyzeHsic(p, x, y, { seed: 1 }), { R2: own.R2, T: own.T }) === 0);
@@ -266,12 +270,13 @@ function behaviour() {
   check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
   const huge = y.map((v) => v * 2 ** 660);
 
-  for (const name of ["sobol", "borgonovo", "optimal transport", "rank", "pce"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
+  for (const name of ["sobol", "borgonovo", "optimal transport", "rank", "pce", "hdmr"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
 
   const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
   const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
   throws("pce, a constant input", pce(column(1, () => 0.5)), "same value");
   throws("pce, two equal inputs", pce(column(2, (i) => x[i - 2])), "linear combination");
+  throws("hdmr, two equal inputs", () => rust.analyzeHdmrOutputs(p, column(2, (i) => x[i - 2]), [y]), "linear combination");
   throws("pce, a negative ridge", pce(x, { ridge: -1 }), "ridge");
   throws("pce, y of another length", () => rust.analyzePce(p, x, y.slice(1)), "399 values");
   throws("borgonovo, a grid below 2", () => methods.borgonovo(y, { gridSize: -1 }), "gridSize");
@@ -433,6 +438,13 @@ function asBefore() {
   compare("pce, fewer rows than terms, intervals", () => rust.analyzePce(uniform(3), part.x.slice(0, 72), part.y.slice(0, 24), scarce), 1e-3);
   const given = { ridge: 1e-3, diagnostics: true, bootstrap: lasting };
   compare("pce, a given ridge, intervals", () => rust.analyzePce(uniform(3), part.x, part.y, given), 1e-7);
+
+  const surfaces = () => {
+    const [a, b] = rust.analyzeHdmrOutputs(uniform(3), part.x, [part.y.map((v) => v * v), part.y], { bootstrap: lasting });
+
+    return { a: [...a.S1, ...a.ST, a.diagnostics.rmse, ...ends(a)], b: [...b.S1, ...b.ST, b.diagnostics.rmse, ...ends(b)] };
+  };
+  compare("hdmr, two outputs, intervals", surfaces, 1e-7, true);
 
   const mixed = uniform(3);
   mixed.marginals[1] = { kind: "gaussian", mean: 0.5, variance: 0.1 };

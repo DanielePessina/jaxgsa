@@ -155,10 +155,31 @@ function Pairs() {
   ))));
 }
 
+/** The curve of one input through the rows, and the surface of two inputs. */
+function CurveAndSurface() {
+  const curve = (t: number) => 50 - 30 * Math.sin(4.6 * t + 0.4);
+  const line = STEPS.map((t): [number, number] => [6 + 168 * t, curve(t)]);
+
+  return (
+    <>
+      {Array.from({ length: 26 }, (_, i) => (
+        <circle key={i} cx={6 + 168 * (i / 25)} cy={curve(i / 25) + 13 * Math.sin(i * 7.3)} r="2.5" className="fill-muted-foreground" />
+      ))}
+      <path d={path(line)} className={INPUT} />
+      {Array.from({ length: 81 }, (_, k) => {
+        const [i, j] = [k % 9, Math.floor(k / 9)];
+
+        return <rect key={k} x={230 + i * 9} y={7 + j * 9} width="8.2" height="8.2" opacity={0.1 + 0.9 * (i / 8) * (1 - j / 8)} className="fill-primary" />;
+      })}
+    </>
+  );
+}
+
 const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text: string }>> = {
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
   morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
+  hdmr: { picture: CurveAndSurface, text: "Left: the rows, sorted by one input, and the curve fitted to them. Right: the surface of two inputs seen from above, darker where both together raise the output more." },
   rank: { picture: Neighbours, text: "The same outputs, sorted by an input that matters (left) and by one that does not (right). On the left, neighbours have similar outputs." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
   optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },

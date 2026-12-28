@@ -11,12 +11,12 @@ export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as cons
 /** Everything the studio can plan. A random sample is not for one method. */
 export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "hdmr", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
 
 export const isGiven = (method: MethodKey): method is GivenDataMethod => GIVEN_METHODS.some((m) => m === method);
 
 /** Off until the user turns them on. */
-export const START_OFF: ReadonlySet<MethodKey> = new Set(["rank", "hsic"]);
+export const START_OFF: ReadonlySet<MethodKey> = new Set(["hdmr", "rank", "hsic"]);
 
 /** eFAST has nothing to resample. HSIC has a permutation test in place of an interval. */
 export const NO_INTERVALS: ReadonlySet<MethodKey> = new Set(["efast", "hsic"]);
@@ -105,6 +105,17 @@ export const METHOD_FACTS = {
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}shapley`,
   },
+  hdmr: {
+    title: "HDMR",
+    ownRuns: false,
+    main: "ST",
+    symbol: "ST",
+    measures: "Shares of output variation (S1, ST) from a curve for each input and a surface for each pair of inputs, fitted to your rows.",
+    needs: "A random sample. Uses your ranges.",
+    reading: `${SHARES} HDMR sees interactions of two inputs, not of three or more. The numbers describe the fitted curves and surfaces, so read them together with the fit. When inputs move together, ST also counts what they share. It is then not a Sobol total and can fall below 0.`,
+    interval: "The interval shows how much the numbers depend on your rows. It does not show how well the curves and surfaces fit.",
+    docs: `${DOCS}hdmr`,
+  },
   rank: {
     title: "Rank",
     ownRuns: false,
@@ -172,7 +183,7 @@ export function factsOf(method: string): MethodFacts | null {
 
 /** The methods as the page groups them: by what they answer. */
 export const METHOD_GROUPS = [
-  ["Share of variation", ["pce", "shapley", "rank", "sobol", "kucherenko", "efast"]],
+  ["Share of variation", ["pce", "shapley", "hdmr", "rank", "sobol", "kucherenko", "efast"]],
   ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
   ["Size of change", ["morris"]],
   ["Dependence", ["hsic"]],

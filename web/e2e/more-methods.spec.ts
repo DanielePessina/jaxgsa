@@ -1,4 +1,4 @@
-/** The methods that start off: rank and HSIC. */
+/** The methods that start off: HDMR, rank and HSIC. */
 
 import { readXlsx } from "hucre/xlsx";
 import { expect, file, labTable, test, toText } from "./helpers";
@@ -7,6 +7,7 @@ const PRESENT = ["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"];
 
 /** The name, the key in the files, the indices, and the columns of the grid with the method on. */
 const MORE = [
+  { name: "HDMR", key: "hdmr", indices: ["S1", "ST"], grid: ["PCE", "Shapley", "HDMR", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
   { name: "Rank", key: "rank", indices: ["S1"], grid: ["PCE", "Shapley", "Rank", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
   { name: "HSIC", key: "hsic", indices: ["R2", "T", "p-value"], grid: [...PRESENT, "HSIC"], intervals: false },
 ];
@@ -68,3 +69,17 @@ for (const { name, key, indices, intervals } of MORE) {
     studio.expectClean();
   });
 }
+
+test("more methods: HDMR needs more rows with Rust, and comes back with JAX", async ({ studio, page }) => {
+  await studio.open(file("few.csv", toText(labTable(120))));
+  await studio.openBox();
+  await studio.chip("HDMR").click();
+  await expect(studio.box).toContainText(`${PRESENT.length + 1} on`);
+  await page.getByRole("radio", { name: "Rust" }).click();
+  await expect(studio.box).toContainText("the Rust engine needs at least 150 rows for 4 inputs. There are 120");
+  await page.getByRole("radio", { name: "JAX" }).click();
+  await studio.method("HDMR");
+  await expect(page.getByText(/^The fitted curves and surfaces explain \d/)).toBeVisible();
+  await expect(page.getByText("Below 300 rows, the numbers of HDMR may be unstable. There are 120.")).toBeVisible();
+  studio.expectClean();
+});
