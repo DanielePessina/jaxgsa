@@ -12,6 +12,9 @@ export interface VkogaDiagnostics {
   /** The error on rows that the fit has not seen, in the units of the output. */
   cvRmse: number;
   stdY: number;
+  /** How narrow the bumps are: a bump is `exp(-gamma |u - centre|^2)`, with the inputs from 0 to 1. */
+  gamma: number;
+  ridge: number;
 }
 
 function prepare(problem: ProblemSpec, x: Float64Array, y: Float64Array) {
@@ -33,18 +36,17 @@ function prepare(problem: ProblemSpec, x: Float64Array, y: Float64Array) {
 }
 
 export function analyzeVkoga(problem: ProblemSpec, x: Float64Array, y: Float64Array): KernelIndices & { diagnostics: VkogaDiagnostics } {
-  const { indices, cvRmse, stdY } = prepare(problem, x, y);
+  const { indices, ...diagnostics } = prepare(problem, x, y);
 
-  return { ...indices(Int32Array.from(y.keys()), 0), diagnostics: { cvRmse, stdY } };
+  return { ...indices(Int32Array.from(y.keys())), diagnostics };
 }
 
 /** Every resample is a new fit, with the kernel width and the ridge of the estimate. */
 export function bootstrapVkoga(problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions): Intervals<"S1" | "ST"> {
   const { indices } = prepare(problem, x, y);
-  let block = 0;
 
   return bootstrap(["S1", "ST"], y.length, problem.names.length, options, (rows) => {
-    const { S1, ST } = indices(rows, ++block);
+    const { S1, ST } = indices(rows);
 
     return { S1, ST };
   });

@@ -13,7 +13,7 @@ import type { ProblemSpec } from "@/jaxgsa/sampling";
 import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
-import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
+import { ENGINES, MAX_BYTES, MAX_SECONDS, type EngineKey } from "./engines";
 import { INTERVALS_ON_CLICK, isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
@@ -116,12 +116,24 @@ export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice
 
 const fitsPolynomial = (method: MethodKey) => method === "pce" || method === "shapley";
 
-/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. It solves for the coefficients or for the rows, whichever are fewer. */
-function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
-  const columns = 5 * inputs + 8 * inputs * (inputs - 1);
-  const size = Math.min(rows, columns);
+/** The coefficients of HDMR: of the curves, and of the surfaces. It solves for them, or for the rows when there are fewer. */
+const hdmrSizes = (inputs: number) => [5 * inputs, 8 * inputs * (inputs - 1)];
 
-  return 5e-4 + (rows * columns * size + size ** 3) / ENGINES[engine].hdmr.speed;
+/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. */
+function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const all = curves + surfaces;
+  const work = rows < surfaces ? 2.4 * surfaces * (rows ** 2 + 3 * rows * curves + 4 * curves ** 2) : (rows + all) * all ** 2;
+
+  return 5e-4 + work / ENGINES[engine].hdmr.speed;
+}
+
+/** Memory of one fit of HDMR, in bytes: mostly the matrix that it solves. */
+function hdmrBytes(rows: number, inputs: number): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const matrix = rows < surfaces ? rows * (2 * surfaces + rows) : surfaces * (surfaces + 512);
+
+  return 8 * (matrix + 4 * surfaces * curves + 5 * rows * curves);
 }
 
 /** Rough time of the search of VKOGA over 10 widths and 14 ridges, on 10 parts of the rows, in seconds. */
@@ -133,7 +145,7 @@ function vkogaSeconds(rows: number, engine: EngineKey): number {
 }
 
 /** Why an engine cannot take a method for a table of this size, or null. */
-function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
+export function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
   const { title, methods, hdmr }: (typeof ENGINES)[EngineKey] = ENGINES[engine];
   const offered: readonly MethodKey[] = methods;
 
@@ -141,6 +153,8 @@ function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: n
   const least = (hdmr.pairRows * inputs * (inputs - 1)) / 2;
 
   if (method === "hdmr" && rows < least) return `the ${title} engine needs at least ${least.toLocaleString("en")} rows for ${inputs} inputs. There are ${rows.toLocaleString("en")}`;
+
+  if (method === "hdmr" && hdmrBytes(rows, inputs) > MAX_BYTES) return `it fits a surface for each pair of inputs, and that would take about ${(hdmrBytes(rows, inputs) / 1e9).toFixed(1)} GB of memory for ${inputs} inputs and ${rows.toLocaleString("en")} rows`;
 
   if (method === "hdmr" && seconds > MAX_SECONDS) return `it fits a surface for each pair of inputs, and that would take about ${timeText(seconds)} for ${inputs} inputs`;
 
@@ -152,7 +166,7 @@ function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: n
 }
 
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
+export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
   if (fitsPolynomial(method)) {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
@@ -189,8 +203,8 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
   if (method === "vkoga") {
     const search = vkogaSeconds(rows, engine);
 
-    // The search runs once. A resample is one fit, and the interactions at 2,048 points.
-    return search + resamples * (search / 100 + 4e-5 * inputs * Math.min(300, rows));
+    // The search runs once. A resample is one fit, and its indices.
+    return search + resamples * (search / 100 + 0.005 + 0.001 * inputs);
   }
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);

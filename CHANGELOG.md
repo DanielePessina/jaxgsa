@@ -11,8 +11,10 @@
 - jaxgsa studio also reads an eFAST design that was made elsewhere, in the same way. Only eFAST can use such a table, because its rows are not a random sample. When an input has a normal distribution, set it first in the header of its column.
 - jaxgsa studio has the rank method: `S1` from the order of the rows, on any table with at least 3 rows, also when inputs depend on each other. The numbers and the rules of the intervals are those of `rank.analyze`. It works with both engines. Rank starts off: a click in the box "Methods" turns it on.
 - jaxgsa studio has HSIC: `R2`, `T` and the p-value of a permutation test, on any table with at least 4 rows, also when inputs depend on each other. The rules are those of `hsic.analyze`. It works with both engines. The grid shows the p-value beside the number, and the studio gives no interval. HSIC compares all pairs of rows, so the studio gives the expected time first when it is long, and leaves the method out above 10 minutes. HSIC starts off.
-- jaxgsa studio has HDMR: `S1` and `ST` from a curve for each input and a surface for each pair of inputs, with their 95% intervals and the fit error. `S1` is the first part of `Sa` in `hdmr.analyze`. It takes any random sample with at least 26 rows, also when inputs move together. It works with both engines, and the Rust engine needs 25 rows for each pair of inputs, as in Python. HDMR starts off.
+- jaxgsa studio has HDMR: `S1` and `ST` from a curve for each input and a surface for each pair of inputs, with their 95% intervals and the fit error. `S1` is the first part of `Sa` in `hdmr.analyze`. It takes any random sample with at least 26 rows, also when inputs move together. It works with both engines, and the Rust engine needs 25 rows for each pair of inputs, as in Python. HDMR starts off. It is left out when one fit is expected to take more than 10 minutes or 2 GB of memory.
 - jaxgsa studio has VKOGA: `S1` and `ST` from a smooth surface fitted to the rows, with the error on held-out rows and, after a click, 95% intervals. They are `S_TC` and `S_TU` of `vkoga.analyze`. It takes a random sample with at least 10 rows and 2 independent inputs. It works with both engines. VKOGA starts off.
+- jaxgsa studio has a link to the GitHub repository in the header, in windows of at least 960 px.
+- The help of jaxgsa studio explains column names with a time, such as `level_t10`. For a table without a sampling design, a line under the results says that Sobol, Morris, Kucherenko and eFAST need runs from their own design.
 
 ### Changed
 
@@ -21,6 +23,7 @@
 
 ### Fixed
 
+- jaxgsa studio: the number of a negative index no longer touches its bar or its interval.
 - `vkoga.analyze`: `S_TU` is no longer too large by `1 / (n_inner - 1)`, which is 0.8% with the default `n_inner=128`. The inner variance used the correction for independent draws, but the inner points are scrambled Sobol' points, whose mean has almost no error. For an additive model with independent inputs, the `S_TU` values now add up to 1.00 and not to 1.01. `S_IU` gets smaller by the same amount, and `S_U` can change where it is clipped to `S_TU`. `S_TC` does not change.
 
 ## 1.4.0 (December 2026)

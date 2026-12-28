@@ -76,6 +76,8 @@ for (const { name, key, indices, intervals, onClick } of MORE) {
     const about = sheets.find((s) => s.name === "About")?.rows.map((r) => r.join(" ")).join("\n") ?? "";
     expect(about).toContain("engine rust");
 
+    if (key === "vkoga") expect(about).toMatch(/^fit .*: CV RMSE [\d.e-]+, gamma \(width\) [\d.e-]+, ridge \(smoothing\) [\d.e-]+/m);
+
     if (intervals) expect(about).toContain(`95% bootstrap intervals from ${onClick ? 100 : 1000} resamples`);
     studio.expectClean();
   });

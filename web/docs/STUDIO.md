@@ -55,7 +55,7 @@ There is no Run button. The studio runs every method that fits the table and tha
 - PCE, Shapley, HDMR, VKOGA, rank, Borgonovo, PAWN, optimal transport and HSIC accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo, PAWN and optimal transport need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
-- HDMR needs at least 26 rows (6 with one input), and inputs that are not constant and do not follow exactly from others. It accepts inputs that move together, and normal inputs with limits. The Rust engine also needs 25 rows for each pair of inputs, as `engine="rust"` in Python: 375 rows for 6 inputs, 2,625 for 15 (`pairRows` in `engines.ts`). JAX then still takes the table. HDMR is left out when one fit is expected to take more than 10 minutes.
+- HDMR needs at least 26 rows (6 with one input), and inputs that are not constant and do not follow exactly from others. It accepts inputs that move together, and normal inputs with limits. The Rust engine also needs 25 rows for each pair of inputs, as `engine="rust"` in Python: 375 rows for 6 inputs, 2,625 for 15 (`pairRows` in `engines.ts`). JAX then still takes the table. HDMR is left out when one fit is expected to take more than 10 minutes, or more than 2 GB of memory (`MAX_BYTES`).
 - VKOGA needs at least 10 rows and 2 independent inputs, and inputs that are not constant and do not follow exactly from others. It accepts normal inputs with limits. The Python package also handles dependent inputs. VKOGA is left out when it is expected to take more than 10 minutes.
 - Rank needs at least 3 rows. It accepts inputs that depend on each other, and outputs with few different values.
 - HSIC needs at least 4 rows. It accepts inputs that depend on each other, and outputs with few different values. It compares all pairs of rows, and is left out when that is expected to take more than 10 minutes (`MAX_SECONDS` in `engines.ts`). With 6 inputs, this is about 65,000 rows with JAX and 115,000 rows with Rust.
@@ -87,12 +87,10 @@ Time of VKOGA for one output on the same computer. The intervals have 1,000 resa
 
 | Engine | Work | 400 rows, 6 inputs | 400 rows, 15 inputs | 2,000 rows, 6 inputs | 2,000 rows, 15 inputs |
 | --- | --- | ---: | ---: | ---: | ---: |
-| JAX | fit | 4.3 s | 4.8 s | 13 s | 13 s |
-| JAX | intervals | 1.5 min | about 4 min* | 3.5 min | about 6 min* |
-| Rust | fit | 2.8 s | 3.3 s | 5.9 s | 5.8 s |
-| Rust | intervals | 1.2 min | about 3 min* | 2 min | about 4 min* |
-
-\* The estimate that the page shows, not measured.
+| JAX | fit | 4.3 s | 4.3 s | 13 s | 13 s |
+| JAX | intervals | 43 s | 44 s | 2.6 min | 2.7 min |
+| Rust | fit | 2.8 s | 2.8 s | 5.9 s | 5.9 s |
+| Rust | intervals | 25 s | 26 s | 1.1 min | 1.1 min |
 
 Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo and PAWN. These times are from before optimal transport was added. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
 
@@ -191,7 +189,7 @@ Each engine has its own search and fit: `engines/rust/src/vkoga.rs`, and `src/ja
 
 Three things differ from Python:
 
-- **S1 and ST.** Python samples both. The studio takes only independent inputs, so the mean over an input is an integral over that input alone. S1 has no sampling error. ST and the variance are sampled at 2,048 points, but only the part that comes from interactions. So ST is never below S1. The closed form for the variance is not used: with 2,000 rows of the Ishigami function, the heights of the bumps reached 2e8, and rounding gave a variance of -84.
+- **S1 and ST.** Python samples both. The studio takes only independent inputs, so every integral of a bump is a product of integrals over one input, and S1, ST and the variance have no sampling error. There are two ways to add up the bumps. The first adds up all pairs of bumps. It loses digits when the bumps are much higher than the surface: with 2,000 rows of the Ishigami function, their heights reached 2e8, and rounding gave a variance of -84. Then the second way writes the surface in Legendre polynomials and adds up squares. Such bumps are wide, so 20,000 products of polynomials are enough. On 33 surfaces with 2 to 30 inputs, S1 and ST were within 1e-6 of a dense integration.
 - **Folds.** The rows go to the folds by the golden ratio, not by a random order. The shared problems use the same folds in Python. The error on held-out rows then agrees to 1e-6, and to 0.5% in the hardest case.
 - **Outputs.** Every output has its own fit. Python fits all outputs of one call with the same bumps, width and ridge.
 
@@ -225,7 +223,7 @@ The intervals never hold up the results. They start when the results that start 
 
 Every PCE resample chooses its ridge from its own rows, as in Python. The page and the About sheet count the resamples with a near singular design, and those whose indices depend on the ridge. These resamples stay in the interval.
 
-In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
+In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there. For VKOGA it also gives the width of the bumps (`gamma`) and the smoothing (`ridge`) of each output.
 
 ## Several outputs together in optimal transport
 

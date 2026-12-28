@@ -399,6 +399,8 @@ export function useStudy(engine: EngineKey) {
   };
 
   const used = samples?.all ?? samples?.random ?? null;
+  /** Rows of a design made elsewhere that no method uses. */
+  const extraRows = samples?.all && rows.reading?.method === "sobol" ? rows.reading.extraRows : 0;
   const missing = match?.missing ?? [];
 
   return {
@@ -474,7 +476,8 @@ export function useStudy(engine: EngineKey) {
     /** The input that the table, the grid and the plot mark. */
     input, pickInput: setPicked, points, rowOrder: kept, sortBy,
     colourOf: (name: string) => inputColour(inputs.length, inputs.indexOf(name), name === input),
-    rowsUsed: used?.ids.length ?? 0,
+    rowsUsed: (used?.ids.length ?? 0) - extraRows,
+    extraRows,
     /** Rows that the methods for any table use. */
     independentRows: samples?.random.ids.length ?? 0,
     rowsLeftOut: recipe ? missing.length : rowProblems.length,
@@ -508,7 +511,7 @@ export function useStudy(engine: EngineKey) {
 
         downloadBlob(
           "results.xlsx",
-          await toWorkbook(resultsWorkbook(results, { source, problem, rowsUsed: used.ids.length, leftOut, version: __JAXGSA_VERSION__, data: rows })),
+          await toWorkbook(resultsWorkbook(results, { source, problem, rowsUsed: used.ids.length - extraRows, extraRows, leftOut, version: __JAXGSA_VERSION__, data: rows })),
         );
       }),
   };

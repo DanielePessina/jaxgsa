@@ -366,7 +366,7 @@ describe("VKOGA through analyzeCloud", () => {
     // The variances are 1/12, 1/12 and 1/9 for the interaction.
     expect(s1.values[0]).toBeCloseTo(0.3, 2);
     expect(st.values[0]).toBeCloseTo(0.7, 2);
-    expect(fit).toEqual({ cvRmse: expect.closeTo(0, 2), stdY: expect.closeTo(0.45, 2) });
+    expect(fit).toMatchObject({ cvRmse: expect.closeTo(0, 2), stdY: expect.closeTo(0.45, 2), gamma: expect.any(Number), ridge: expect.any(Number) });
     expect(warnings).toEqual([]);
   });
 

@@ -1273,7 +1273,8 @@ export function analyzeHdmrOutputs(problem: ProblemSpec, x: Values, ys: Values[]
   }
 
   const [columns, terms] = [SPLINES * d + pairColumns(d), d + pairs];
-  const bases = new Float64Array(n * columns);
+  // The kernels make the products for the pairs themselves.
+  const bases = new Float64Array(n * SPLINES * d);
   check("hdmr", call("gsa_hdmr_basis", [unit, ...[n, d, INTERVALS].map(BigInt)], bases));
   const sizes = [n, m, d, SPLINES, SWEEPS].map(BigInt);
   const [coefficients, out] = [new Float64Array(columns * m), new Float64Array(4 * m * terms + 5 * m)];
@@ -1378,13 +1379,12 @@ export function analyzeVkoga(problem: ProblemSpec, x: Values, y: Values, options
 
   for (const [k, spec] of problem.marginals.entries()) unit.set(unitColumn(spec, xs, d, k), k * n);
   const { indices, cvRmse, stdY, gamma, ridge } = kernelSurrogate(kernelFitter, unit, ys, spreadScale(...extremes(ys)));
-  const estimate = indices(rowNumbers(n), 0);
+  const estimate = indices(rowNumbers(n));
   const boot = options.bootstrap;
-  let block = 0;
 
   // One resample at a time: each is a new fit.
   const draws = boot && resample(boot, n, 2 * d, BATCH, (rows) => {
-    const { S1, ST } = indices(rows, ++block);
+    const { S1, ST } = indices(rows);
 
     return Float64Array.of(...S1, ...ST);
   });

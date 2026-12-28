@@ -41972,8 +41972,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42005,8 +42005,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      },
      {
       "status": "value",
@@ -42028,8 +42028,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42108,8 +42108,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42140,8 +42140,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42172,8 +42172,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42216,7 +42216,7 @@
       "near": {
        "cv_rmse": 0.005
       },
-      "atol": 0.005,
+      "atol": 0.0005,
       "reason": "the squares in Python are so small that they lose digits"
      }
     ]
@@ -42248,8 +42248,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42280,8 +42280,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42312,8 +42312,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42344,8 +42344,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42376,7 +42376,7 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
+      "atol": 0.0005,
       "reason": "the output is 1e6 plus a spread of 1, so centring loses about six digits",
       "rtol": 1e-08
      }
@@ -42409,7 +42409,7 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
+      "atol": 0.0005,
       "reason": "the output is 1e9 plus a spread of 1, so centring loses about nine digits",
       "rtol": 1e-06
      }
@@ -42442,7 +42442,7 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.1,
+      "atol": 0.01,
       "reason": "one narrow peak, which few of the points hit"
      }
     ]
@@ -42474,7 +42474,7 @@
       "near": {
        "cv_rmse": 0.0001
       },
-      "atol": 0.005,
+      "atol": 0.0005,
       "reason": "the smallest ridge, where rounding picks the last centres"
      }
     ]
@@ -42504,8 +42504,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42534,8 +42534,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42566,8 +42566,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42608,8 +42608,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42640,8 +42640,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42672,8 +42672,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42704,8 +42704,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    },
@@ -42750,8 +42750,8 @@
       "near": {
        "cv_rmse": 1e-06
       },
-      "atol": 0.005,
-      "reason": "ST has a sampling error in both, about 0.001 each"
+      "atol": 0.0005,
+      "reason": "S1 and ST of Python have a sampling error"
      }
     ]
    }
