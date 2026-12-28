@@ -215,3 +215,23 @@ test("the groups of columns fold, and a folded group still shows its problems", 
   await page.keyboard.press("Enter");
   await expect(studio.button("Settings of Yield (%)")).toBeVisible();
 });
+
+test("optimal transport: the two parts of the bar, the noise floor and the view of the plot", async ({ studio, page }) => {
+  await studio.done();
+  const bar = studio.grid.getByRole("meter", { name: "Temperature (°C), Optimal transport ot" });
+  await expect(bar).toHaveAttribute("aria-valuetext", /shift of the mean 0\.\d+, change of the spread or the shape 0\.\d+, noise floor 0\.\d+/);
+  await expect(page.getByText("noise floor: an input without any effect")).toBeVisible();
+  const plot = page.getByRole("figure", { name: "Yield (%) against Temperature (°C)" });
+  await expect(plot).toContainText("Line: median output in 8 slices");
+  await page.getByRole("radio", { name: "Median" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(plot).toContainText("middle 80% of all rows");
+  await expect(plot).toContainText("in 10 slices with equal numbers of rows");
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+  await studio.method("Optimal transport");
+  await expect(page.getByRole("columnheader", { name: "noise floor" })).toBeVisible();
+  await expect(page.getByText("noise floor: an input without any effect")).toBeVisible();
+  expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+  studio.expectClean();
+});

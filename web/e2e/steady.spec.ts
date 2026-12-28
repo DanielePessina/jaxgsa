@@ -55,7 +55,7 @@ const withIntervals = (studio: Studio) => studio.grid.locator('[role="meter"][ar
 
 async function everythingIsThere(studio: Studio): Promise<void> {
   await studio.done();
-  await expect(withIntervals(studio)).toHaveCount(16, { timeout: 40_000 });
+  await expect(withIntervals(studio)).toHaveCount(20, { timeout: 40_000 });
 }
 
 for (const width of [1440, 1024]) {

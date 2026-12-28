@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inputColour } from "./inputLook";
-import { roundTicks, sliceMedians, thinned } from "./scatter";
+import { roundTicks, sliceMedians, sliceSpreads, thinned } from "./scatter";
 
 describe("thinned", () => {
   const rows = Float64Array.from({ length: 10_000 }, (_, i) => i);
@@ -33,6 +33,30 @@ describe("sliceMedians", () => {
     const { points, levels } = sliceMedians(Float64Array.of(1, 2, 1, 2, 1), Float64Array.of(5, 1, 7, 3, 9));
     expect(levels).toBe(true);
     expect(points).toEqual([{ x: 1, y: 7 }, { x: 2, y: 2 }]);
+  });
+});
+
+describe("sliceSpreads", () => {
+  it("gives the mean and the middle 80% in each slice and for all rows", () => {
+    const x = Float64Array.from({ length: 88 }, (_, i) => i);
+    // The mean goes up with x, and the spread stays.
+    const { slices, all, levels } = sliceSpreads(x, x);
+    expect(levels).toBe(false);
+    expect(slices).toHaveLength(8);
+    expect(slices[1].x).toBe(16);
+    expect(slices[1].mean).toBeCloseTo(16, 10);
+    expect(slices[1].band[0]).toBeCloseTo(12, 10);
+    expect(slices[1].band[1]).toBeCloseTo(20, 10);
+    expect(all.mean).toBeCloseTo(43.5, 10);
+    expect(all.band[1]).toBeCloseTo(78.3, 10);
+  });
+
+  it("uses more slices for more rows, up to 25, and one per level", () => {
+    const x = Float64Array.from({ length: 4000 }, (_, i) => i);
+    expect(sliceSpreads(x.subarray(0, 400), x.subarray(0, 400)).slices).toHaveLength(10);
+    expect(sliceSpreads(x, x).slices).toHaveLength(25);
+    const { slices, levels } = sliceSpreads(x.map((v) => v % 3), x);
+    expect([slices.length, levels]).toEqual([3, true]);
   });
 });
 

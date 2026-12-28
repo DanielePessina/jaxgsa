@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- jaxgsa studio has a ninth method: optimal transport, for one output or one time of an output. It works on any table with at least 100 rows, with the JAX engine and with the Rust engine. The numbers are those of `optimal_transport.analyze(..., mode="univariate")`. The bar of an input has two parts: the shift of the mean, and the change of the spread or the shape. A dotted line shows the noise floor, which is `ot_dummy` in Python. The plot of the rows has a new view, "Shift and spread", with the mean and the middle 80% of the output along the input. The random draws differ from those of Python, so the intervals and the noise floor differ a little.
+
 ## 1.4.0 (December 2026)
 
 ### Added

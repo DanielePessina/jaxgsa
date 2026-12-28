@@ -15,11 +15,13 @@ The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as colu
 The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 
 - A bar compares the inputs within one column. Each column has its own scale.
+- The bar of optimal transport has two parts: solid for the shift of the mean (`advective`), hatched for the change of the spread or the shape (`diffusive`). Its interval is that of the whole bar. A dotted line marks the noise floor: the index of one extra input with random values. `TransportKey.tsx` holds these marks, and the line under the grid and the page of the method explain them.
 - With more than 6 inputs, a row is one line high and the grid scrolls by itself, so the plot stays on the screen. The exported image holds all rows.
 - The rows and the plot stay in place while results and intervals arrive. Every row has a fixed height, and every changing line has its place from the start.
 - The first complete results sort the rows once (`keepOrder` in `ranking.ts`). An order that the user chose stays, also for another engine or output.
 - With up to 6 inputs, each input has its own colour. Otherwise only the chosen input has one (`inputLook.ts`).
-- The plot draws at most 5,000 points and says so. The median line uses every row (`scatter.ts`).
+- The plot draws at most 5,000 points and says so. The lines use every row (`scatter.ts`).
+- With optimal transport, a switch above the plot chooses what lies over the dots. "Median" is the median in 8 slices. "Shift and spread" is the mean and the middle 80% in each slice, against those of all rows. It has 8 to 25 slices, with at least 40 rows in each when there are more than 8.
 
 ## Where the code is
 
@@ -56,7 +58,7 @@ There is no Run button. The studio runs every method that fits the table. `plan.
 
 A method that is expected to need more than 5 s for one output waits for a click. If all outputs together need more than 60 s, only the output on screen starts by itself.
 
-Time from opening a CSV file to all automatic results of the four methods that need no sampling design. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
+Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo and PAWN. These times are from before optimal transport was added. The computer is an Apple M1 Pro with headless Chromium 153 and the production build. Each time is the median of three runs, each in a new browser context. Two other programs used one processor core each during the runs.
 
 | Engine | Rows | 4 inputs, 1 output | 4 inputs, 20 outputs | 15 inputs, 1 output | 15 inputs, 20 outputs |
 | --- | ---: | ---: | ---: | ---: | ---: |
