@@ -243,7 +243,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
           ...(r.warnings ?? []).map((w): OutCell[] => ["warning", w]),
           ...r.slices.flatMap((s): OutCell[][] =>
             s.fit
-              ? [["fit", `${yColumnLabel(s.output, s.time)}: ${"explainedVariance" in s.fit ? `explained variance ${s.fit.explainedVariance}, ` : ""}${"cvRmse" in s.fit ? `CV RMSE ${s.fit.cvRmse}` : `RMSE ${s.fit.rmse}`}`]]
+              ? [["fit", `${yColumnLabel(s.output, s.time)}: ${"explainedVariance" in s.fit ? `explained variance ${s.fit.explainedVariance}, ` : ""}${"cvRmse" in s.fit ? `CV RMSE ${s.fit.cvRmse}` : `RMSE ${s.fit.rmse}`}${"gamma" in s.fit ? `, gamma (width) ${s.fit.gamma}, ridge (smoothing) ${s.fit.ridge}` : ""}`]]
               : [],
           ),
         ]),

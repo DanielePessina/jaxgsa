@@ -364,7 +364,7 @@ export function analyzeCloud(
         const { diagnostics, ...found } = kernels.vkoga(problem, xf, col.values);
         const label = yColumnLabel(col.output, col.time);
         const state = varianceState(col.values);
-        slices.push({ output: col.output, time: col.time, columns: shares(found), fit: { cvRmse: diagnostics.cvRmse, stdY: diagnostics.stdY } });
+        slices.push({ output: col.output, time: col.time, columns: shares(found), fit: diagnostics });
         warnings.push(...(state ? [varianceWarning(label, state, "every index is NaN.")] : vkogaFitWarnings(diagnostics, label)));
       } else if (method === "hsic") {
         const found = kernels.hsic(problem, xf, col.values);

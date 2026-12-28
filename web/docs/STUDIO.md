@@ -225,7 +225,7 @@ The intervals never hold up the results. They start when the results that start 
 
 Every PCE resample chooses its ridge from its own rows, as in Python. The page and the About sheet count the resamples with a near singular design, and those whose indices depend on the ridge. These resamples stay in the interval.
 
-In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there.
+In the files, `low` and `high` stay empty for an interval that is not computed. The About sheet says for how many outputs they are there. For VKOGA it also gives the width of the bumps (`gamma`) and the smoothing (`ridge`) of each output.
 
 ## Several outputs together in optimal transport
 

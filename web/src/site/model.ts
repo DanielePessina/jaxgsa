@@ -136,6 +136,10 @@ export interface HeldOutFit {
   /** In the units of Y. */
   cvRmse: number;
   stdY: number;
+  /** How narrow the bumps of the surface are, with the inputs from 0 to 1. */
+  gamma: number;
+  /** How much the surface is smoothed. */
+  ridge: number;
 }
 
 export interface ResultColumn {
