@@ -129,7 +129,7 @@ function theModule() {
   const imports = WebAssembly.Module.imports(module);
   check("the module imports nothing", imports.length === 0, JSON.stringify(imports));
   const { exports } = new WebAssembly.Instance(module, {});
-  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "hsic", "surrogate", "surrogate_draws", "hdmr", "hdmr_basis", "hdmr_fit"];
+  const kernels = ["point", "draws", "borgonovo", "pawn", "morris", "kucherenko", "efast", "ot", "ot1d", "rank", "hsic", "surrogate", "surrogate_draws", "hdmr", "hdmr_basis", "hdmr_fit", "vkoga_cv", "vkoga_fit"];
   const wanted = ["memory", "jaxgsa_alloc", "jaxgsa_free", ...kernels.map((name) => `gsa_${name}`)];
 
   for (const name of wanted) check(`the module exports ${name}`, name in exports, "missing");
@@ -221,6 +221,8 @@ function behaviour() {
     pce: (y, options) => rust.analyzePce(p, x, y, options),
     shapley: (y, options) => rust.analyzeShapleyPce(p, x, y, options),
     hdmr: (y, options) => rust.analyzeHdmrOutputs(p, x, [y], options)[0],
+    // A search on 100 rows takes a tenth of the time.
+    vkoga: (y, options) => rust.analyzeVkoga(p, x.slice(0, 300), y.slice(0, 100), options),
     morris: (_, options) => rust.analyzeMorris(paths, runs, options),
     kucherenko: (_, options) => rust.analyzeKucherenko(blocks, 3, options),
   };
@@ -255,6 +257,9 @@ function behaviour() {
   check("a constant output has no pce indices", allNaN(methods.pce(still).S1));
   check("a constant output has no rank indices", allNaN(methods.rank(still).S1));
   check("a constant output has no hdmr indices", allNaN(methods.hdmr(still).ST));
+  check("a constant output has no vkoga indices", allNaN(methods.vkoga(still).S1));
+  throws("vkoga, nine rows", () => rust.analyzeVkoga(p, x.slice(0, 27), y.slice(0, 9)), "at least 10 rows");
+  throws("vkoga, one input", () => rust.analyzeVkoga(uniform(1), x.slice(0, 400), y), "at least 2 inputs");
   throws("hdmr, 25 rows", () => rust.analyzeHdmrOutputs(p, x.slice(0, 75), [y.slice(0, 25)]), "at least 26 rows");
   throws("hdmr, fewer rows than terms", () => rust.analyzeHdmrOutputs(p, x.slice(0, 180), [y.slice(0, 60)]), "at least 75 rows");
   const own = rust.analyzeHsic(p, x, y);
@@ -270,7 +275,7 @@ function behaviour() {
   check("no usable draw gives NaN and drops nothing", allNaN(ends(none)) && none.droppedDraws === 0);
   const huge = y.map((v) => v * 2 ** 660);
 
-  for (const name of ["sobol", "borgonovo", "optimal transport", "rank", "pce", "hdmr"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
+  for (const name of ["sobol", "borgonovo", "optimal transport", "rank", "pce", "hdmr", "vkoga"]) agree(`${name}, outputs near 1e199`, methods[name](huge), methods[name](y), 1e-10);
 
   const column = (k, value) => x.map((v, i) => (i % 3 === k ? value(i) : v));
   const pce = (x, options) => () => rust.analyzePce(p, x, y, options);
@@ -325,8 +330,9 @@ function flat({ conf = {}, diagnostics, droppedDraws, weakDraws, order, ...value
 
   if (diagnostics) {
     const { explainedVariance, cvRmse, stdY, pivotShare, ridgeSensitivity } = diagnostics;
+    // VKOGA has only two of these.
     // A share can be as small as 1e-30, so its size counts and not its digits.
-    own.quality = [explainedVariance, cvRmse, stdY, ridgeSensitivity, Math.log10(pivotShare + 1e-18) / 1e3];
+    own.quality = [explainedVariance, cvRmse, stdY, ridgeSensitivity, Math.log10(pivotShare + 1e-18) / 1e3].map(Number);
   }
 
   return own;
@@ -445,6 +451,9 @@ function asBefore() {
     return { a: [...a.S1, ...a.ST, a.diagnostics.rmse, ...ends(a)], b: [...b.S1, ...b.ST, b.diagnostics.rmse, ...ends(b)] };
   };
   compare("hdmr, two outputs, intervals", surfaces, 1e-7, true);
+
+  // The best fit has coefficients that are large against the outputs.
+  compare("vkoga, intervals", () => rust.analyzeVkoga(uniform(3), part.x.slice(0, 450), part.y.slice(0, 150), { bootstrap: lasting }), 1e-4);
 
   const mixed = uniform(3);
   mixed.marginals[1] = { kind: "gaussian", mean: 0.5, variance: 0.1 };

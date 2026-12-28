@@ -55,7 +55,7 @@ export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 /** What a sampling design can be: the runs of one method, or independent draws for every method that takes any rows. */
 export type DesignKind = "random" | DesignMethod;
 
-export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport" | "rank" | "hsic" | "hdmr";
+export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport" | "rank" | "hsic" | "hdmr" | "vkoga";
 
 export interface RandomConfig {
   nSamples: number;
@@ -131,6 +131,13 @@ export interface RowFit {
   stdY: number;
 }
 
+/** How well VKOGA predicts one output slice on rows that it has not seen, in 10 parts. */
+export interface HeldOutFit {
+  /** In the units of Y. */
+  cvRmse: number;
+  stdY: number;
+}
+
 export interface ResultColumn {
   key: string;
   label: string;
@@ -145,8 +152,8 @@ export interface ResultSlice {
   output: string;
   time: number;
   columns: ResultColumn[];
-  /** The fit for this slice (PCE, Shapley and HDMR results only). */
-  fit?: FitQuality | RowFit;
+  /** The fit for this slice (PCE, Shapley, HDMR and VKOGA results only). */
+  fit?: FitQuality | RowFit | HeldOutFit;
 }
 
 export interface FailedOutput {

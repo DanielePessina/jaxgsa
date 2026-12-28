@@ -11,15 +11,18 @@ export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as cons
 /** Everything the studio can plan. A random sample is not for one method. */
 export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
-export const GIVEN_METHODS = ["pce", "shapley", "hdmr", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
+export const GIVEN_METHODS = ["pce", "shapley", "hdmr", "vkoga", "rank", "borgonovo", "pawn", "optimal_transport", "hsic"] as const satisfies readonly GivenDataMethod[];
 
 export const isGiven = (method: MethodKey): method is GivenDataMethod => GIVEN_METHODS.some((m) => m === method);
 
 /** Off until the user turns them on. */
-export const START_OFF: ReadonlySet<MethodKey> = new Set(["hdmr", "rank", "hsic"]);
+export const START_OFF: ReadonlySet<MethodKey> = new Set(["hdmr", "vkoga", "rank", "hsic"]);
 
 /** eFAST has nothing to resample. HSIC has a permutation test in place of an interval. */
 export const NO_INTERVALS: ReadonlySet<MethodKey> = new Set(["efast", "hsic"]);
+
+/** Every resample is a new fit, so the intervals always wait for a click. */
+export const INTERVALS_ON_CLICK: ReadonlySet<MethodKey> = new Set(["vkoga"]);
 
 interface MethodFacts {
   title: string;
@@ -116,6 +119,17 @@ export const METHOD_FACTS = {
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the curves and surfaces fit.",
     docs: `${DOCS}hdmr`,
   },
+  vkoga: {
+    title: "VKOGA",
+    ownRuns: false,
+    main: "ST",
+    symbol: "ST",
+    measures: "Shares of output variation (S1, ST) from a smooth surface made of many bumps, fitted to your rows.",
+    needs: "A random sample. Uses your ranges. Assumes independent inputs in the studio.",
+    reading: `${SHARES} The numbers describe the fitted surface, so read them together with the fit.`,
+    interval: "The interval shows how much the numbers depend on your rows. It does not show how well the surface fits.",
+    docs: `${DOCS}vkoga`,
+  },
   rank: {
     title: "Rank",
     ownRuns: false,
@@ -183,7 +197,7 @@ export function factsOf(method: string): MethodFacts | null {
 
 /** The methods as the page groups them: by what they answer. */
 export const METHOD_GROUPS = [
-  ["Share of variation", ["pce", "shapley", "hdmr", "rank", "sobol", "kucherenko", "efast"]],
+  ["Share of variation", ["pce", "shapley", "hdmr", "vkoga", "rank", "sobol", "kucherenko", "efast"]],
   ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
   ["Size of change", ["morris"]],
   ["Dependence", ["hsic"]],

@@ -73,7 +73,7 @@ function Settings({ study }: { study: Study }) {
             <Field>
               <FieldLabel>Input ranges</FieldLabel>
               <Button variant="outline" onClick={study.roundRanges}>Round the ranges outward</Button>
-              <FieldDescription>Each range is in the header of its column. PCE, Shapley, HDMR and PAWN use them.</FieldDescription>
+              <FieldDescription>Each range is in the header of its column. PCE, Shapley, HDMR, VKOGA and PAWN use them.</FieldDescription>
             </Field>
           )}
         </FieldGroup>
@@ -94,6 +94,11 @@ function settingsText(result: AnalysisResult): string {
 
 function fitText({ fit }: ResultSlice): string {
   if (!fit) return "";
+
+  if (!("explainedVariance" in fit)) {
+    return Number.isFinite(fit.cvRmse) ? `For rows it has not seen, the error of the fit is ${shortText(fit.cvRmse / fit.stdY)} times the spread of the output (10 parts of the rows, each held out once).` : "";
+  }
+
   // Rounded down, so 99.96% never reads as a perfect fit.
   const share = `${(Math.floor(1000 * fit.explainedVariance) / 10).toFixed(1)}% of the variation in this output.`;
 

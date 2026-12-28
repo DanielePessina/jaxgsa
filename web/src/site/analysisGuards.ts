@@ -5,7 +5,7 @@
 
 import { NEAR_SINGULAR, RIDGE_SENSITIVITY } from "@/jaxgsa/pce/leastSquares";
 import type { HdmrDiagnostics } from "@/jaxgsa/hdmr/fit";
-import type { FitQuality } from "./model";
+import type { FitQuality, HeldOutFit } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
 const POORFIT_THRESHOLD = 0.5;
@@ -164,6 +164,13 @@ export function hdmrFitWarnings(fits: (HdmrDiagnostics & { label: string })[], r
     ...(lowest && lowest.total < POORFIT_THRESHOLD ? [`The shares of all curves and surfaces add up to ${fixed(lowest.total)} on ${lowest.label}. They leave more than half of the output variance unexplained, so the indices describe the fit and not your model.`] : []),
     ...(highest && highest.total > OVERFIT_THRESHOLD ? [`The shares of all curves and surfaces add up to ${fixed(highest.total)} on ${highest.label}, more than the variance of the output. They overlap, so the indices are not reliable.`] : []),
   ];
+}
+
+/** The warning of `jaxgsa.vkoga.analyze` about a poor fit, with the same threshold. */
+export function vkogaFitWarnings({ cvRmse, stdY }: HeldOutFit, label: string): string[] {
+  const ratio = cvRmse / stdY;
+
+  return ratio > 0.5 ? [`For rows that it has not seen, the error of the VKOGA fit is ${fixed(ratio)} times the spread of ${label}. The fit misses a large part of the variation. The indices describe the fit and not your model, and their order can be wrong too.`] : [];
 }
 
 /**

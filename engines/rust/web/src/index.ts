@@ -9,6 +9,7 @@
  * The indices themselves are the same with and without it.
  */
 
+import { CENTRES, FOLDS, kernelSurrogate, TOL_POWER, TOL_RESIDUAL, type KernelFitter } from "./kernelSurrogate.ts";
 import { classEdges } from "./pawnEdges.ts";
 import { shareOf, unitColumn } from "./unit.ts";
 
@@ -112,7 +113,7 @@ function gather(values: Float64Array, map: Int32Array): Float64Array {
 const floats = (values: Values) => (values instanceof Float64Array ? values : Float64Array.from(values));
 
 /** Run a kernel on copies of the arrays. `outs`, the last arguments, are copied back. */
-function call(name: `gsa_${string}`, args: (Block | number | bigint)[], ...outs: Float64Array[]): number {
+function call(name: `gsa_${string}`, args: (Block | number | bigint)[], ...outs: (Float64Array | Int32Array)[]): number {
   if (!kernels || !compiled) throw new Error("rust: call and await initRust first");
   const k = kernels;
   const blocks: [number, Block][] = [];
@@ -134,7 +135,7 @@ function call(name: `gsa_${string}`, args: (Block | number | bigint)[], ...outs:
     }
 
     const code = k[name](...flat);
-    outs.forEach((out, i) => out.set(new Float64Array(k.memory.buffer, blocks[blocks.length - outs.length + i][0], out.length)));
+    outs.forEach((out, i) => out.set(new (out instanceof Int32Array ? Int32Array : Float64Array)(k.memory.buffer, blocks[blocks.length - outs.length + i][0], out.length)));
 
     return code;
   } catch (error) {
@@ -1327,6 +1328,68 @@ export function analyzeHdmrOutputs(problem: ProblemSpec, x: Values, ys: Values[]
       ...(boot && draws && intervals(boot, draws, ["S1", "ST"], d, 2 * o * d)),
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// VKOGA
+
+const kernelFitter: KernelFitter = {
+  crossValidate: (x, y, fold, gammas, ridges) => {
+    const errors = new Float64Array(gammas.length * FOLDS * ridges.length);
+    check("vkoga", call("gsa_vkoga_cv", [x, y, fold, gammas, ridges, BigInt(FOLDS), BigInt(Math.min(CENTRES, y.length)), 1n, TOL_POWER, TOL_RESIDUAL], errors));
+
+    return errors;
+  },
+  fit: (x, y, gamma, ridge) => {
+    const most = Math.min(CENTRES, y.length);
+    const [picks, coefficients] = [new Int32Array(most), new Float64Array(most)];
+    check("vkoga", call("gsa_vkoga_fit", [x, y, BigInt(y.length), gamma, ridge, TOL_POWER, TOL_RESIDUAL], picks, coefficients));
+    const count = picks.filter((row) => row >= 0).length;
+
+    return { picks: picks.subarray(0, count), coefficients: coefficients.subarray(0, count) };
+  },
+};
+
+/** What VKOGA found out about its fit. The errors have the units of the output. */
+export interface VkogaDiagnostics {
+  /** The error on rows that the fit has not seen, in 10 parts. */
+  cvRmse: number;
+  stdY: number;
+  /** How narrow the bumps are: a bump is `exp(-gamma |u - centre|^2)`, with the inputs from 0 to 1. */
+  gamma: number;
+  ridge: number;
+}
+
+/**
+ * S1 and ST from a smooth function made of Gaussian bumps (VKOGA), for independent inputs. jaxgsa
+ * calls them `S_TC` and `S_TU`. The search over the widths of the bumps takes most of the time.
+ */
+export function analyzeVkoga(problem: ProblemSpec, x: Values, y: Values, options: { bootstrap?: BootstrapOptions } = {}): Result<Floats<"S1" | "ST">, "S1" | "ST"> & { diagnostics: VkogaDiagnostics } {
+  const [xs, ys, d] = [floats(x), floats(y), problem.names.length];
+  const n = countRows("vkoga", d, xs, ys);
+
+  if (d < 2) throw new Error("vkoga: at least 2 inputs are required");
+
+  if (n < FOLDS) throw new Error(`vkoga: at least ${FOLDS} rows are required, got ${n}`);
+
+  if (!xs.every(Number.isFinite)) throw new Error("vkoga: x holds a value that is not finite");
+  requireIndependent("vkoga", problem, xs);
+  const unit = new Float64Array(n * d);
+
+  for (const [k, spec] of problem.marginals.entries()) unit.set(unitColumn(spec, xs, d, k), k * n);
+  const { indices, cvRmse, stdY, gamma, ridge } = kernelSurrogate(kernelFitter, unit, ys, spreadScale(...extremes(ys)));
+  const estimate = indices(rowNumbers(n), 0);
+  const boot = options.bootstrap;
+  let block = 0;
+
+  // One resample at a time: each is a new fit.
+  const draws = boot && resample(boot, n, 2 * d, BATCH, (rows) => {
+    const { S1, ST } = indices(rows, ++block);
+
+    return Float64Array.of(...S1, ...ST);
+  });
+
+  return { ...estimate, diagnostics: { cvRmse, stdY, gamma, ridge }, ...(boot && draws && intervals(boot, draws, ["S1", "ST"], d)) };
 }
 
 // ---------------------------------------------------------------------------

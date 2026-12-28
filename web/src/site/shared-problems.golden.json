@@ -41944,6 +41944,818 @@
     "refusedBy": "Rust"
    }
   ],
+  "vkoga": [
+   {
+    "id": "ordinary",
+    "input": "given_ordinary",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838886277763892,
+        0.22938899552719505,
+        0.21504926581789155
+       ],
+       "ST": [
+        0.5561046318757364,
+        0.2296136595482231,
+        0.2870023891122874
+       ],
+       "cv_rmse": [
+        0.000471932656187203
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "several-outputs",
+    "input": "given_ordinary",
+    "ys": [
+     "base",
+     "second"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838886277763892,
+        0.22938899552719505,
+        0.21504926581789155
+       ],
+       "ST": [
+        0.5561046318757364,
+        0.2296136595482231,
+        0.2870023891122874
+       ],
+       "cv_rmse": [
+        0.000471932656187203
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     },
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.631685240310999,
+        0.1577068647693972,
+        0.15789136525086248
+       ],
+       "ST": [
+        0.6323054580751851,
+        0.21062802626839122,
+        0.21081328221452736
+       ],
+       "cv_rmse": [
+        0.7687505677747407
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "constant-0",
+    "input": "given_ordinary",
+    "ys": [
+     "const_0"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-0.1",
+    "input": "given_ordinary",
+    "ys": [
+     "const_0.1"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-3.3",
+    "input": "given_ordinary",
+    "ys": [
+     "const_3.3"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "constant-1e300",
+    "input": "given_ordinary",
+    "ys": [
+     "const_1e300"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "few-rows-1",
+    "input": "given_ordinary",
+    "ys": [
+     "few_1"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.31018394180562614,
+        0.42794636768530125,
+        0.2611618328721768
+       ],
+       "ST": [
+        0.31105724684510233,
+        0.4287042832388131,
+        0.26192473689460943
+       ],
+       "cv_rmse": [
+        0.09240209581200341
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "few-rows-2",
+    "input": "given_ordinary",
+    "ys": [
+     "few_2"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.9897154205368749,
+        0.0014324911242469215,
+        0.008165872826544053
+       ],
+       "ST": [
+        0.9908020031033127,
+        0.0020817778255980152,
+        0.008780716849142639
+       ],
+       "cv_rmse": [
+        0.13068181503844845
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "few-rows-3",
+    "input": "given_ordinary",
+    "ys": [
+     "few_3"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.810407959242264,
+        0.042247415006487564,
+        0.14687745554213205
+       ],
+       "ST": [
+        0.8116466469199909,
+        0.04247977221146567,
+        0.14731878903377835
+       ],
+       "cv_rmse": [
+        0.1588532410271017
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-200",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-200"
+    ],
+    "expected": [
+     {
+      "status": "no-value"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-150",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-150"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.48388862777615904,
+        0.2293889955275787,
+        0.21504926581801193
+       ],
+       "ST": [
+        0.5561046318750652,
+        0.22961365954845742,
+        0.28700238911255105
+       ],
+       "cv_rmse": [
+        4.709733092154847e-154
+       ]
+      },
+      "near": {
+       "cv_rmse": 0.005
+      },
+      "atol": 0.005,
+      "reason": "the squares in Python are so small that they lose digits"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e-30",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e-30"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838886277762861,
+        0.22938899552764985,
+        0.21504926581811548
+       ],
+       "ST": [
+        0.5561046318753452,
+        0.22961365954844265,
+        0.287002389112451
+       ],
+       "cv_rmse": [
+        4.719326557618819e-34
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e10",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e10"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838886277759443,
+        0.22938899552765432,
+        0.21504926581831066
+       ],
+       "ST": [
+        0.5561046318752341,
+        0.22961365954861765,
+        0.2870023891125372
+       ],
+       "cv_rmse": [
+        4719326.57192622
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e150",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e150"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.48388862777593905,
+        0.22938899552785683,
+        0.2150492658181792
+       ],
+       "ST": [
+        0.5561046318754228,
+        0.22961365954861843,
+        0.2870023891124732
+       ],
+       "cv_rmse": [
+        4.7193265514170915e+146
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "scale-1e200",
+    "input": "given_ordinary",
+    "ys": [
+     "scale_1e200"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.483888627776472,
+        0.22938899552775502,
+        0.21504926581813463
+       ],
+       "ST": [
+        0.5561046318752794,
+        0.22961365954846258,
+        0.28700238911259907
+       ],
+       "cv_rmse": [
+        4.7193265759477335e+196
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "mean-1e6",
+    "input": "given_ordinary",
+    "ys": [
+     "mean_1e6"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.48388862777857944,
+        0.22938899552392267,
+        0.21504926582366626
+       ],
+       "ST": [
+        0.5561046318731867,
+        0.22961365954500831,
+        0.28700238911440407
+       ],
+       "cv_rmse": [
+        0.0003767828454855905
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "the output is 1e6 plus a spread of 1, so centring loses about six digits",
+      "rtol": 1e-08
+     }
+    ]
+   },
+   {
+    "id": "mean-1e9",
+    "input": "given_ordinary",
+    "ys": [
+     "mean_1e9"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838886234766074,
+        0.22938899537744215,
+        0.21504926909488786
+       ],
+       "ST": [
+        0.5561046279684468,
+        0.22961366083290122,
+        0.28700239372916975
+       ],
+       "cv_rmse": [
+        0.0003767965708822425
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "the output is 1e9 plus a spread of 1, so centring loses about nine digits",
+      "rtol": 1e-06
+     }
+    ]
+   },
+   {
+    "id": "one-huge-row",
+    "input": "given_ordinary",
+    "ys": [
+     "huge_row"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.028825725274585084,
+        0.05178834224559097,
+        0.03726446213457191
+       ],
+       "ST": [
+        0.7562782361938429,
+        0.8259666781352597,
+        0.7812395390191182
+       ],
+       "cv_rmse": [
+        9.060294709486717e+148
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.1,
+      "reason": "one narrow peak, which few of the points hit"
+     }
+    ]
+   },
+   {
+    "id": "non-uniform",
+    "input": "given_gaussian",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.3333874789898539,
+        0.6112065576939749,
+        0.0008676068026205018
+       ],
+       "ST": [
+        0.3867785093243074,
+        0.6149190606295358,
+        0.05443768595824282
+       ],
+       "cv_rmse": [
+        1.0374658394604628
+       ]
+      },
+      "near": {
+       "cv_rmse": 0.0001
+      },
+      "atol": 0.005,
+      "reason": "the smallest ridge, where rounding picks the last centres"
+     }
+    ]
+   },
+   {
+    "id": "small-n",
+    "input": "given_small",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.1911380087112958,
+        0.8088594949541841
+       ],
+       "ST": [
+        0.19132762667396958,
+        0.809653246142659
+       ],
+       "cv_rmse": [
+        0.0017562330038247706
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "class-edges",
+    "input": "given_edges",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.19864008525979093,
+        0.8010054989768063
+       ],
+       "ST": [
+        0.1991893075524959,
+        0.8021438163615393
+       ],
+       "cv_rmse": [
+        0.6083505716634029
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "repeated-rows",
+    "input": "given_repeated",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4837844206294343,
+        0.229338006336265,
+        0.21535884727898139
+       ],
+       "ST": [
+        0.5558458927970024,
+        0.2295634981385347,
+        0.28715719255346617
+       ],
+       "cv_rmse": [
+        0.0011169255220499694
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "constant-input-column",
+    "input": "given_constant_col",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "error"
+     }
+    ]
+   },
+   {
+    "id": "truncated-normal",
+    "input": "given_truncated",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4497141264723354,
+        0.5502850161227224
+       ],
+       "ST": [
+        0.4501551749578358,
+        0.5508241791803419
+       ],
+       "cv_rmse": [
+        0.003136931685602568
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "outside-range",
+    "input": "given_outside",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4838874763857018,
+        0.22940967963565445,
+        0.21504156842949307
+       ],
+       "ST": [
+        0.5560918206555032,
+        0.2296344876266122,
+        0.2869827924760345
+       ],
+       "cv_rmse": [
+        0.0025182449202725134
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "part-of-the-range",
+    "input": "given_range",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.41244553380884824,
+        0.05118473437302636,
+        0.239502188463335
+       ],
+       "ST": [
+        0.5868687573710812,
+        0.30727374200633145,
+        0.41523767401533795
+       ],
+       "cv_rmse": [
+        3.3185227161717715e-05
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "noisy",
+    "input": "given_ordinary",
+    "ys": [
+     "noisy"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.4729644221872751,
+        0.22278674874341037,
+        0.23172071995717267
+       ],
+       "ST": [
+        0.5457218028579258,
+        0.22412368602401475,
+        0.3037316938827366
+       ],
+       "cv_rmse": [
+        0.5496880500100152
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   },
+   {
+    "id": "one-input",
+    "input": "given_one",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "error"
+     }
+    ]
+   },
+   {
+    "id": "four-inputs",
+    "input": "given_wide",
+    "ys": [
+     "base"
+    ],
+    "expected": [
+     {
+      "status": "value",
+      "values": {
+       "S1": [
+        0.45935320251094314,
+        0.2178324269709251,
+        0.2040454277889184,
+        0.05094128009252104
+       ],
+       "ST": [
+        0.5276961659846472,
+        0.21804547686172743,
+        0.27213862914406023,
+        0.05099142390906881
+       ],
+       "cv_rmse": [
+        0.0011809410761243898
+       ]
+      },
+      "near": {
+       "cv_rmse": 1e-06
+      },
+      "atol": 0.005,
+      "reason": "ST has a sampling error in both, about 0.001 each"
+     }
+    ]
+   }
+  ],
   "optimal_transport_multivariate": [
    {
     "id": "ordinary",
@@ -43269,6 +44081,52 @@
        0.7213948413555459,
        0.33717755207975947,
        0.363667750397174
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "vkoga-interval",
+   "method": "vkoga",
+   "input": "given_ordinary",
+   "ys": [
+    "noisy"
+   ],
+   "keys": [
+    "S1",
+    "ST"
+   ],
+   "resamples": 300,
+   "seed": 0,
+   "share": 0.2,
+   "atol": 0.01,
+   "reason": "300 refits of the kernel, and Python adds the noise of its random points",
+   "expected": {
+    "status": "value",
+    "values": {
+     "S1": {
+      "low": [
+       0.38629984052602184,
+       0.16587460578135632,
+       0.160854035485721
+      ],
+      "high": [
+       0.5460326856481863,
+       0.28812199912327935,
+       0.3059228101343826
+      ]
+     },
+     "ST": {
+      "low": [
+       0.46899649905814544,
+       0.16997475612987253,
+       0.2167564639870077
+      ],
+      "high": [
+       0.6151830141477442,
+       0.29504878967839676,
+       0.394257191174483
       ]
      }
     }

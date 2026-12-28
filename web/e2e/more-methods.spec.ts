@@ -1,4 +1,4 @@
-/** The methods that start off: HDMR, rank and HSIC. */
+/** The methods that start off: HDMR, VKOGA, rank and HSIC. */
 
 import { readXlsx } from "hucre/xlsx";
 import { expect, file, labTable, test, toText } from "./helpers";
@@ -8,6 +8,7 @@ const PRESENT = ["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"];
 /** The name, the key in the files, the indices, and the columns of the grid with the method on. */
 const MORE = [
   { name: "HDMR", key: "hdmr", indices: ["S1", "ST"], grid: ["PCE", "Shapley", "HDMR", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
+  { name: "VKOGA", key: "vkoga", indices: ["S1", "ST"], grid: ["PCE", "Shapley", "VKOGA", "Borgonovo", "PAWN", "Optimal transport"], intervals: true, onClick: true },
   { name: "Rank", key: "rank", indices: ["S1"], grid: ["PCE", "Shapley", "Rank", "Borgonovo", "PAWN", "Optimal transport"], intervals: true },
   { name: "HSIC", key: "hsic", indices: ["R2", "T", "p-value"], grid: [...PRESENT, "HSIC"], intervals: false },
 ];
@@ -33,7 +34,7 @@ test("more methods: they start off, and a click brings each of them until the ne
   studio.expectClean();
 });
 
-for (const { name, key, indices, intervals } of MORE) {
+for (const { name, key, indices, intervals, onClick } of MORE) {
   test(`more methods: ${name} gives the same numbers with both engines, on its page and in the files`, async ({ studio, page }) => {
     await studio.open(file("lab.csv", toText(labTable())));
     await studio.openBox();
@@ -44,7 +45,8 @@ for (const { name, key, indices, intervals } of MORE) {
     await expect(page.getByText(/JAX computed this in/)).toBeVisible();
     const line = page.getByText(/^The thin lines are 95% intervals/);
 
-    if (intervals) await expect(line).toBeVisible();
+    if (onClick) await expect(page.getByText(/^The 95% intervals take about/)).toBeVisible();
+    else if (intervals) await expect(line).toBeVisible();
     else await expect(line).toBeHidden();
     const jax = await studio.results();
     expect(new Set(jax.map((r) => r.method))).toEqual(new Set([key]));
@@ -53,7 +55,9 @@ for (const { name, key, indices, intervals } of MORE) {
     await page.getByRole("radio", { name: "Rust" }).click();
     await expect(page.getByText(/Rust computed this in/)).toBeVisible();
 
-    if (intervals) await expect(line).toBeVisible();
+    if (onClick) await page.getByRole("button", { name: "Compute the intervals" }).click();
+
+    if (intervals) await expect(line).toBeVisible({ timeout: onClick ? 50_000 : undefined });
     const rust = await studio.results();
     // The engines draw other random orders for a p-value.
     jax.filter((r) => r.index !== "p-value").forEach((r) => expect(Math.abs((rust.find((o) => o.input === r.input && o.index === r.index)?.value ?? NaN) - r.value), `${r.input} ${r.index}`).toBeLessThanOrEqual(1e-8 + 1e-6 * Math.abs(r.value)));

@@ -333,7 +333,7 @@ describe("HDMR through analyzeCloud", () => {
     const { slices: [{ columns: [s1, st], fit }], settings, warnings } = run(400, (a, b) => a + b + 4 * (a - 0.5) * (b - 0.5));
     expect(s1.values[0]).toBeCloseTo(0.3, 1);
     expect(st.values[0]).toBeCloseTo(0.7, 1);
-    expect(fit?.explainedVariance).toBeGreaterThan(0.99);
+    expect(fit).toMatchObject({ explainedVariance: expect.closeTo(1, 2) });
     expect(settings).toEqual({ order: 2, n_intervals: 2 });
     expect(warnings).toEqual([]);
   });
@@ -346,5 +346,33 @@ describe("HDMR through analyzeCloud", () => {
     const poor = run(600, (a) => Math.sin(80 * a)).warnings;
     expect(poor).toHaveLength(1);
     expect(poor?.[0]).toMatch(/^The shares of all curves and surfaces add up to 0\.\d\d on y\. They leave more than half/);
+  });
+});
+
+describe("VKOGA through analyzeCloud", () => {
+  const side = { kind: "uniform" as const, low: 0, high: 1 };
+  const problem = { names: ["a", "b"], marginals: [side, side] };
+
+  const run = (model: (a: number, b: number) => number) => {
+    const next = splitmix32(3);
+    const x = Float64Array.from({ length: 200 }, () => next() / 2 ** 32);
+    const values = Float64Array.from({ length: 100 }, (_, i) => model(x[2 * i], x[2 * i + 1]));
+
+    return analyzeCloud(jaxKernels, "vkoga", problem, x, { columns: [{ output: "y", time: 0, values }], rowCount: 100, label: "" }, 3);
+  };
+
+  it("gives S1 and ST, and the error on rows that the fit has not seen", () => {
+    const { slices: [{ columns: [s1, st], fit }], warnings } = run((a, b) => a + b + 4 * (a - 0.5) * (b - 0.5));
+    // The variances are 1/12, 1/12 and 1/9 for the interaction.
+    expect(s1.values[0]).toBeCloseTo(0.3, 2);
+    expect(st.values[0]).toBeCloseTo(0.7, 2);
+    expect(fit).toEqual({ cvRmse: expect.closeTo(0, 2), stdY: expect.closeTo(0.45, 2) });
+    expect(warnings).toEqual([]);
+  });
+
+  it("warns about a fit that misses most of the output", () => {
+    const { warnings } = run((a) => Math.sin(80 * a));
+    expect(warnings).toHaveLength(1);
+    expect(warnings?.[0]).toMatch(/^For rows that it has not seen, the error of the VKOGA fit is \d\.\d\d times the spread of y\./);
   });
 });

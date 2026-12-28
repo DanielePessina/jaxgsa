@@ -217,7 +217,7 @@ test("methods: the choice stays after a reload, and the page and the files follo
   for (const name of ["PCE", "PAWN", "Optimal transport"]) await studio.chip(name).click();
   await studio.restart();
   await expect(studio.chip("PCE")).toHaveAttribute("aria-pressed", "false");
-  await expect(studio.box).toContainText("2 on, 6 off, 4 cannot use these rows");
+  await expect(studio.box).toContainText("2 on, 7 off, 4 cannot use these rows");
   const rows = await studio.results();
   await expect(studio.ready).toHaveText("Results are ready for 2 methods.");
   expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["shapley", "borgonovo"]));

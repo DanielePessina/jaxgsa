@@ -29,6 +29,9 @@ const MIN_ROWS_FOR_DISTRIBUTIONS = 100;
 /** PAWN cuts each input into ten slices, as in Python. */
 const PAWN_SLICES = 10;
 
+/** VKOGA holds out a tenth of the rows at a time, as in Python. */
+const VKOGA_ROWS = 10;
+
 /**
  * Runs of a design that are independent draws of the inputs. The rest of a
  * Sobol or Kucherenko design repeats values from these runs, so its rows are
@@ -127,12 +130,17 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
       return "a normal distribution with limits is not supported here";
     }
 
+  }
+
+  if (polynomial || method === "vkoga") {
     const [link] = strongLinks(linked, N);
 
     if (link) return `independent inputs are required, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
   }
 
-  if (polynomial || method === "hdmr") {
+  if (method === "vkoga" && D < 2) return "at least 2 inputs are required";
+
+  if (polynomial || method === "hdmr" || method === "vkoga") {
     const dependent = findDependentInput(sample.x, problem.names);
 
     if (dependent) {
@@ -144,7 +152,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
     if (polynomial) return N < 2 * (D + 1) ? `at least ${2 * (D + 1)} rows are required for ${D} inputs. There are ${N}` : null;
   }
 
-  const least = method === "hdmr" ? leastRows(D) : method === "rank" ? 3 : method === "hsic" ? 4 : null;
+  const least = method === "hdmr" ? leastRows(D) : method === "vkoga" ? VKOGA_ROWS : method === "rank" ? 3 : method === "hsic" ? 4 : null;
 
   if (least !== null) return N < least ? `at least ${least} rows are required. There are ${N}` : null;
 
@@ -162,7 +170,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 }
 
 /** Methods for any rows whose index is a share of the variance. */
-const SHARES_VARIANCE: ReadonlySet<MethodKey> = new Set(["pce", "shapley", "hdmr", "rank"]);
+const SHARES_VARIANCE: ReadonlySet<MethodKey> = new Set(["pce", "shapley", "hdmr", "vkoga", "rank"]);
 
 /** Why a method is left out for one output, or null. */
 export function whyNotOutput(method: MethodKey, { values }: YColumn): string | null {
@@ -189,6 +197,7 @@ export const TASKS: readonly (readonly MethodKey[])[] = [
   ...DESIGN_METHODS.map((m: DesignMethod) => [m]),
   ["pce", "shapley"] satisfies GivenDataMethod[],
   ["hdmr"],
+  ["vkoga"],
   ["rank"],
   ["borgonovo"],
   ["pawn"],

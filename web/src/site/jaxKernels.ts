@@ -28,6 +28,7 @@ import { bootstrapRank } from "@/jaxgsa/rank/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
 import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
+import { analyzeVkoga, bootstrapVkoga } from "@/jaxgsa/vkoga/analyze";
 import type { Kernels } from "./kernels";
 
 let started: Promise<void> | null = null;
@@ -94,6 +95,7 @@ export const jaxKernels: Kernels = {
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
   rank: (problem, x, y) => analyzeRank(problem, x, small(y)),
+  vkoga: analyzeVkoga,
   hsic: (problem, x, y) => analyzeHsic(problem, x, y),
   jointTransport: analyzeJointTransport,
   intervals: {
@@ -106,6 +108,7 @@ export const jaxKernels: Kernels = {
     pawn: bootstrapPawn,
     optimalTransport: bootstrapOptimalTransport,
     rank: (problem, x, y, options) => bootstrapRank(problem, x, small(y), options),
+    vkoga: bootstrapVkoga,
     jointTransport: bootstrapJointTransport,
   },
 };
