@@ -87,7 +87,7 @@ time points.
 | HDMR, order 1 | 650 ms | 5.98 ms | 4.45 ms | 2.78 ms | 25.2 ms |
 | HDMR, order 2 | 1.19 s | 28.1 ms | 9.19 ms | 6.7 ms | 73.2 ms |
 | HSIC | 2.09 s | 354 ms | 62.1 ms | 62.9 ms | - |
-| VKOGA | 3.7 s | 1.31 s | 678 ms | 667 ms | - |
+| VKOGA | 2.36 s | 820 ms | 304 ms | 303 ms | - |
 
 These calls give the indices only. HSIC also runs 50 permutations.
 
@@ -152,8 +152,8 @@ compilation. With Rust it takes about as long as a repeat call.
 | HDMR, order 2 | SALib | 76.9 ms | 276 ms | 2.52 s | - | - |
 | HSIC | JAX | 139 ms | 458 ms | - | - | - |
 | HSIC | Rust | 30.5 ms | 75.7 ms | - | - | - |
-| VKOGA | JAX | 1.5 s | 1.66 s | - | - | - |
-| VKOGA | Rust | 988 ms | 1.02 s | - | - | - |
+| VKOGA | JAX | 797 ms | 928 ms | - | - | - |
+| VKOGA | Rust | 318 ms | 388 ms | - | - | - |
 
 ## Memory
 
@@ -177,7 +177,7 @@ and up to 1.1 GB with many outputs.
 | HDMR, order 1 | 428 MB | 292 MB | 1.5 GB | 441 MB | 2.2 GB | 911 MB |
 | HDMR, order 2 | 733 MB | 339 MB | 2.5 GB | 649 MB | - | - |
 | HSIC | 595 MB | 307 MB | - | - | - | - |
-| VKOGA | 1.2 GB | 433 MB | - | - | - | - |
+| VKOGA | 665 MB | 416 MB | - | - | - | - |
 | Optimal transport, each output | 386 MB | 307 MB | 1.3 GB | 632 MB | 1.7 GB | 1.3 GB |
 | Optimal transport, joint | - | - | 726 MB | 343 MB | 976 MB | 541 MB |
 
@@ -194,7 +194,7 @@ or 3 GB. The values are the higher of two rounds.
 
 | Component | Value |
 | --- | --- |
-| Date | 26 and 27 December 2026 |
+| Date | 26 and 27 December 2026. VKOGA: 28 December, after it was made faster |
 | Computer | MacBook Pro, Apple M1 Pro, 8 CPU cores, 16 GB memory, on mains power |
 | Operating system | macOS 15.6.1, arm64 |
 | Python | 3.12.13 |
@@ -310,7 +310,7 @@ by at most 8%. We did not time SALib here.
 - The times do not rank the methods. The methods measure different things.
 - The tables do not vary the number of rows or inputs one at a time. The time of
   `hsic` and `vkoga` grows quickly with the rows, and that of `hdmr` with `order=2`
-  and of `vkoga` with the inputs.
+  grows quickly with the inputs.
 - A fast fit is not a good fit. Check the fit of PCE, HDMR, Shapley and VKOGA.
 - All runs used a CPU. There are no GPU or TPU timings.
 
