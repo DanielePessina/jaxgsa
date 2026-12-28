@@ -359,7 +359,7 @@ function OutputPick({ study }: { study: Study }) {
       )}
       {times.length > 1 && (
         <>
-          <span className="text-base">at</span>
+          <span className="shrink-0 text-base">at time</span>
           <Pick label="Time" value={output.label} options={times.map((t) => [t.label, String(t.time)])} onChange={study.showOutput} />
         </>
       )}
