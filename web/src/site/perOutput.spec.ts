@@ -26,15 +26,17 @@ const check = (ys: Float64Array[]) => {
 const broken: Kernels = {
   ...jaxKernels,
   pawn: (p, xs, v) => (check([v]), jaxKernels.pawn(p, xs, v)),
+  hdmr: (p, xs, ys) => (check(ys), jaxKernels.hdmr(p, xs, ys)),
   surrogate: (p, xs, ys, order) => (check(ys), jaxKernels.surrogate(p, xs, ys, order)),
   intervals: {
     ...jaxKernels.intervals,
     pawn: (p, xs, v, o) => (check([v]), jaxKernels.intervals.pawn(p, xs, v, o)),
+    hdmr: (p, xs, ys, o) => (check(ys), jaxKernels.intervals.hdmr(p, xs, ys, o)),
     surrogate: (p, xs, ys, order, o) => (check(ys), jaxKernels.intervals.surrogate(p, xs, ys, order, o)),
   },
 };
 
-for (const method of ["pawn", "pce"] as const) {
+for (const method of ["pawn", "pce", "hdmr"] as const) {
   it(`${method}: an output that fails is named, and the others keep their results and intervals`, async () => {
     await initJax();
     const failed = [{ output: "bad", reason: "no answer" }];

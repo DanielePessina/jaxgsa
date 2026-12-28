@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ishigami } from "@/jaxgsa/benchmarks";
 import { sampleKucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
+import { splitmix32 } from "@/jaxgsa/sobol/sampler";
 import { analyzeCloud, analyzeGenerated, generateDesign } from "./engine";
 import { initJax, jaxKernels } from "./jaxKernels";
 import { classifyYColumn, type YData } from "./model";
@@ -289,5 +290,61 @@ describe("zero-variance warnings", () => {
     const res = analyzeGenerated(jaxKernels, gen, y);
 
     expect(res.warnings?.some((w) => /zero variance/.test(w))).toBe(true);
+  });
+});
+
+describe("HSIC through analyzeCloud", () => {
+  const problem = { names: ["a", "b"], marginals: [{ kind: "uniform" as const, low: 0, high: 1 }, { kind: "uniform" as const, low: 0, high: 1 }] };
+  const a = Array.from({ length: 60 }, (_, i) => ((i * 37) % 60) / 60);
+  const b = Array.from({ length: 60 }, (_, i) => ((i * 23 + 7) % 60) / 60);
+
+  const run = (b: number[], y: number[]) =>
+    analyzeCloud(jaxKernels, "hsic", problem, a.flatMap((v, i) => [v, b[i]]), { columns: [{ output: "y", time: 0, values: Float64Array.from(y) }], rowCount: 60, label: "" }, 3);
+
+  it("gives R2, T and a p-value, and says nothing about ordinary rows", () => {
+    const { slices: [{ columns }], settings, warnings } = run(b, a.map((v) => v * v));
+    expect(columns.map((c) => c.label)).toEqual(["R2", "T", "p-value"]);
+    expect(columns[0].values[0]).toBeGreaterThan(0.5);
+    expect(columns[2].values[0]).toBeCloseTo(1 / 201, 6);
+    expect(settings).toEqual({ permutations: 200 });
+    expect(warnings).toEqual([]);
+  });
+
+  it("names an input with one value, and a variable whose values are almost equal", () => {
+    const { warnings } = run(b.map(() => 0.5), a.map((v, i) => (i < 3 ? 1 : 1e-6 * v)));
+    expect(warnings?.[0]).toBe("b: the same value in every row, so R2 is 0.");
+    expect(warnings?.[1]).toMatch(/^y: most values are almost equal, but not exactly/);
+    expect(warnings).toHaveLength(2);
+  });
+});
+
+describe("HDMR through analyzeCloud", () => {
+  const problem = { names: ["a", "b"], marginals: [{ kind: "uniform" as const, low: 0, high: 1 }, { kind: "uniform" as const, low: 0, high: 1 }] };
+
+  const run = (rows: number, model: (a: number, b: number) => number) => {
+    const next = splitmix32(3);
+    const x = Float64Array.from({ length: 2 * rows }, () => next() / 2 ** 32);
+    const values = Float64Array.from({ length: rows }, (_, i) => model(x[2 * i], x[2 * i + 1]));
+
+    return analyzeCloud(jaxKernels, "hdmr", problem, x, { columns: [{ output: "y", time: 0, values }], rowCount: rows, label: "" }, 3);
+  };
+
+  it("gives S1, ST and the fit, and says nothing about ordinary rows", () => {
+    const { slices: [{ columns: [s1, st], fit }], settings, warnings } = run(400, (a, b) => a + b + 4 * (a - 0.5) * (b - 0.5));
+    expect(s1.values[0]).toBeCloseTo(0.3, 1);
+    expect(st.values[0]).toBeCloseTo(0.7, 1);
+    expect(fit?.explainedVariance).toBeGreaterThan(0.99);
+    expect(settings).toEqual({ order: 2, n_intervals: 2 });
+    expect(warnings).toEqual([]);
+  });
+
+  it("names few rows, a fit that can follow the noise, and a fit that explains little", () => {
+    const { warnings } = run(28, (a, b) => a + b);
+    expect(warnings).toHaveLength(2);
+    expect(warnings?.[0]).toBe("Below 300 rows, the numbers of HDMR may be unstable. There are 28.");
+    expect(warnings?.[1]).toMatch(/^The curves and surfaces have 24 coefficients for 28 rows/);
+    const poor = run(600, (a) => Math.sin(80 * a)).warnings;
+    expect(poor).toHaveLength(1);
+    expect(poor?.[0]).toMatch(/^The shares of all curves and surfaces add up to 0\.\d\d on y\. They leave more than half/);
   });
 });

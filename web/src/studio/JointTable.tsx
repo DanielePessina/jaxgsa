@@ -7,7 +7,8 @@ import { barsOf, Cell } from "./EffectGrid";
 import { rankOrder } from "./ranking";
 import { durationText, listText, plural, timeText } from "./text";
 import { transportParts } from "./TransportKey";
-import { JOINT_RESAMPLES, MAX_JOINT_SECONDS, type JointColumn, type JointWork } from "./useJoint";
+import { MAX_SECONDS } from "./engines";
+import { JOINT_RESAMPLES, type JointColumn, type JointWork } from "./useJoint";
 import type { Study } from "./useStudy";
 
 /** The link at the top of the page goes here. */
@@ -32,7 +33,7 @@ function Work({ work, name, what, took }: { work: JointWork; name: string; what:
     case "failed":
       return <><span role="alert" className="text-destructive-text">{work.error}</span>{button("Try again", work.start)}</>;
     case "long":
-      return `${name}: not offered, because they take more than ${timeText(MAX_JOINT_SECONDS)} with this many rows and inputs.`;
+      return `${name}: not offered, because they take more than ${timeText(MAX_SECONDS)} with this many rows and inputs.`;
     case "offered":
       return <>{button(`Compute ${name.replace("95% ", "")}`, work.start)}<span>{work.seconds < 1 ? "less than 1 second" : `about ${timeText(work.seconds)}`}</span></>;
   }
