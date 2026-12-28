@@ -492,6 +492,8 @@ for (const scheme of ["light", "dark"] as const) {
   for (const width of [390, 768, 1280, 1440]) {
     test(`methods: the new parts pass the accessibility checks in ${scheme} mode at ${width} px`, async ({ studio, page }) => {
       const check = async (state: string) => {
+        // Something that fades in has a lower contrast for a moment. A turning symbol never ends.
+        await page.evaluate(() => Promise.all(document.getAnimations().flatMap((a) => (a.effect?.getComputedTiming().endTime === Infinity ? [] : [a.finished]))));
         const { violations } = await new AxeBuilder({ page }).analyze();
         expect.soft(violations.map((v) => `${v.id}: ${v.nodes[0].html.slice(0, 200)} ${v.nodes[0].failureSummary}`), state).toEqual([]);
       };
