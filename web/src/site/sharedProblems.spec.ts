@@ -255,6 +255,13 @@ function measure(kernels: Kernels, method: string, data: Prepared, ys: Float64Ar
     return fits.map((fit) => ({ S1: fit.S1, ST: fit.ST }));
   }
 
+  if (method === "optimal_transport_multivariate" || method === "optimal_transport_trajectory") {
+    const { ot, advective, diffusive, S1, unsolved } = kernels.jointTransport(data.problem, data.x!, ys);
+    expect(unsolved).toBe(0);
+
+    return [{ ot, advective, diffusive, S1 }];
+  }
+
   const out: Record<string, Float64Array>[] = [];
 
   for (const y of ys) {
@@ -338,6 +345,8 @@ function runInterval(kernels: Kernels, spec: IntervalCase, data: Prepared, ys: F
   if (spec.method === "pawn") return { ...kernels.intervals.pawn(data.problem, data.x!, ys[0], options).conf };
 
   if (spec.method === "optimal_transport") return { ...kernels.intervals.optimalTransport(data.problem, data.x!, ys[0], options).conf };
+
+  if (spec.method === "optimal_transport_multivariate") return { ...kernels.intervals.jointTransport(data.problem, data.x!, ys, options).conf };
 
   if (spec.method === "pce" || spec.method === "shapley") return { ...kernels.intervals.surrogate(data.problem, data.x!, ys, spec.order ?? 3, options)[0].conf };
 

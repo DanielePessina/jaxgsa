@@ -11,7 +11,7 @@
 use crate::blas::{cholesky, gram, multiply, solve, times_vector, LOWER, NO_TRANS, TRANS};
 use crate::kde::{Density, EXP_LIMIT};
 use crate::par;
-use crate::real::unit_of;
+use crate::real::{unit_of, Real};
 use crate::rows::{sum_of, sum_squares};
 
 /// Iterations between two tests of the stopping rule: jaxgsa's `_CHECK_EVERY`.
@@ -128,8 +128,8 @@ fn onto_cloud(plan: &[f64], v: &[f64], y: &mut [f64]) {
         let (ab, cd) = rows.split_at(2 * n);
         let ((a, b), (c, d)) = (ab.split_at(n), cd.split_at(n));
         for ((((y, a), b), c), d) in y.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-            let s = v[1].mul_add(*b, v[0].mul_add(*a, *y));
-            *y = v[3].mul_add(*d, v[2].mul_add(*c, s));
+            let s = Real::mul_add(v[1], *b, Real::mul_add(v[0], *a, *y));
+            *y = Real::mul_add(v[3], *d, Real::mul_add(v[2], *c, s));
         }
     }
     for (row, &v) in few.chunks_exact(n).zip(rest) {

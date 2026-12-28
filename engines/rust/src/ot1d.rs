@@ -12,6 +12,7 @@
 
 use crate::order::sorted_places;
 use crate::par;
+use crate::real::Real;
 use crate::rows::{sum_of, sum_squares};
 use crate::series::make_room;
 
@@ -170,7 +171,7 @@ fn sum_gaps(x: &[f64], y: &[f64]) -> f64 {
     for (u, v) in a.iter().zip(b) {
         for k in 0..4 {
             let e = u[k] - v[k];
-            lane[k] = e.mul_add(e, lane[k]);
+            lane[k] = Real::mul_add(e, e, lane[k]);
         }
     }
     let mut total = (lane[0] + lane[1]) + (lane[2] + lane[3]);

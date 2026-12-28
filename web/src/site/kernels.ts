@@ -10,6 +10,7 @@ import type { MorrisDesign } from "@/jaxgsa/morris/sample";
 import type { SurrogateIntervals } from "@/jaxgsa/pce/bootstrap";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
 import type { OptimalTransportIndices } from "@/jaxgsa/optimalTransport/analyze";
+import type { SolveCount } from "@/jaxgsa/optimalTransport/joint";
 import type { SobolDesign } from "@/jaxgsa/sobol/sample";
 import type { FitQuality } from "./model";
 
@@ -35,6 +36,8 @@ export interface Kernels {
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { delta: Float64Array; S1: Float64Array };
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => { pawn: Float64Array };
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array) => OptimalTransportIndices;
+  /** All `ys` together: one index per input. */
+  jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[]) => OptimalTransportIndices & SolveCount;
   intervals: IntervalKernels;
 }
 
@@ -48,4 +51,5 @@ export interface IntervalKernels {
   borgonovo: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"delta" | "S1">;
   pawn: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"pawn">;
   optimalTransport: (problem: ProblemSpec, x: Float64Array, y: Float64Array, options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1">;
+  jointTransport: (problem: ProblemSpec, x: Float64Array, ys: Float64Array[], options: BootstrapOptions) => Intervals<"ot" | "advective" | "diffusive" | "S1"> & SolveCount;
 }
