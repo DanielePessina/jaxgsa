@@ -144,7 +144,7 @@ function Neighbours() {
   });
 }
 
-/** Every pair of rows, darker when the two are alike: in an input, in an output that follows it, and in one that does not. */
+/** Every pair of rows, stronger when the two are alike: in an input, in an output that follows it, and in one that does not. */
 function Pairs() {
   const n = 9;
   const input = Array.from({ length: n }, (_, i) => i / (n - 1));
@@ -179,12 +179,12 @@ const DRAWINGS: Partial<Record<MethodKey, { picture: () => React.ReactNode; text
   sobol: { picture: () => <Shares split={false} />, text: "The variance of an output with two inputs, A and B. ST counts the part that both make together, S1 does not." },
   shapley: { picture: () => <Shares split />, text: "The variance of an output with two inputs, A and B. Each gets half of the part that both make together." },
   morris: { picture: Morris, text: "Three starting points in the space of two inputs. From each, one input moves, then the other." },
-  hdmr: { picture: CurveAndSurface, text: "Left: the rows, sorted by one input, and the curve fitted to them. Right: the surface of two inputs seen from above, darker where both together raise the output more." },
+  hdmr: { picture: CurveAndSurface, text: "Left: the rows, sorted by one input, and the curve fitted to them. Right: the surface of two inputs seen from above, in a stronger colour where both together raise the output more." },
   rank: { picture: Neighbours, text: "The same outputs, sorted by an input that matters (left) and by one that does not (right). On the left, neighbours have similar outputs." },
   borgonovo: { picture: Borgonovo, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). delta is half of the shaded area, averaged over the slices." },
   optimal_transport: { picture: Transport, text: "The spread of the output for all rows (grey) and for one slice of the input (coloured). The arrow is the shift of the mean, which gives the advective part. The slice is also narrower, which gives the diffusive part." },
-  hsic: { picture: Pairs, text: "Each square is a pair of rows, darker when the two are alike. Left: alike in the input. Middle: alike in an output that follows the input, so the patterns match. Right: alike in an output that does not." },
-  pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The black line is the largest gap." },
+  hsic: { picture: Pairs, text: "Each square is a pair of rows, in a stronger colour when the two are alike. Left: alike in the input. Middle: alike in an output that follows the input, so the patterns match. Right: alike in an output that does not." },
+  pawn: { picture: Pawn, text: "The share of rows below each output value, for all rows (grey) and for one slice of the input (coloured). The upright line is the largest gap." },
 };
 
 export function HelpDrawing({ method }: { method: MethodKey }) {
