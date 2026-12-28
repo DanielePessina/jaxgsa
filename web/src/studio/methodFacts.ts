@@ -15,7 +15,7 @@ export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn", "optimal_tr
 
 interface MethodFacts {
   title: string;
-  /** Works only on runs that the studio planned for it. */
+  /** Works only on the runs of its own sampling design. */
   ownRuns: boolean;
   /** Key of the index that ranks the inputs. */
   main: string;
@@ -41,7 +41,7 @@ export const METHOD_FACTS = {
     main: "ST",
     symbol: "ST",
     measures: "Share of output variation from each input, alone (S1) and with interactions (ST).",
-    needs: "Runs from a Sobol sampling design (Saltelli column-swap scheme).",
+    needs: "Runs from a Sobol sampling design (Saltelli column-swap scheme), made here or elsewhere. Uses the outputs only, not your ranges. Assumes independent inputs.",
     reading: `${SHARES} With few runs, S1 can land above ST or below 0. More runs make both steadier.`,
     docs: `${DOCS}sobol`,
   },

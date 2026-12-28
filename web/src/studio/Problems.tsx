@@ -119,6 +119,7 @@ export function Problems({ study, onShowRow }: { study: Study; onShowRow: (row: 
         }
       >
         {rowProblems[0].problems[0]} Leave {one ? "this row" : "these rows"} out, or correct your file and open it again.
+        {study.rows.reading && study.rows.sampling === "sobol" && ` Sobol needs every row. Without ${one ? "this row" : "these rows"}, only methods that accept any random sample can be used.`}
       </Stop>
     );
   }

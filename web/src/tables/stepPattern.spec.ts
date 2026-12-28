@@ -1,57 +1,12 @@
 /** Which tables look like a design for one method. Ordinary data must not. */
 
 import { describe, expect, it } from "vitest";
-import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { splitmix32 } from "@/jaxgsa/sobol/sampler";
-import { generateDesign } from "@/site/engine";
-import type { DesignConfig, DesignKind } from "@/site/model";
 import { findStepPattern } from "./study";
+import { design, draws, generator, grid, hypercube, shuffled, toRows } from "./testTables";
 
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
-const generator = (seed: number) => {
-  const next = splitmix32(seed);
-
-  return () => next() / 4294967296;
-};
-
-function shuffled<T>(list: T[], random: () => number): T[] {
-  const out = [...list];
-
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-
-  return out;
-}
-
-const flagged = (table: number[][]) =>
-  findStepPattern({ inputNames: table[0].map((_, j) => `x${j}`), x: Float64Array.from(table.flat()), rows: table.map((_, i) => i) }) !== null;
-
-const draws = (rows: number, inputs: number, random: () => number, levels = 0) =>
-  Array.from({ length: rows }, () => Array.from({ length: inputs }, () => (levels > 0 ? Math.floor(random() * levels) : random())));
-
-function hypercube(rows: number, inputs: number, random: () => number): number[][] {
-  const columns = Array.from({ length: inputs }, () => shuffled(Array.from({ length: rows }, (_, i) => (i + random()) / rows), random));
-
-  return Array.from({ length: rows }, (_, i) => columns.map((c) => c[i]));
-}
-
-/** Every combination of the levels. The last input changes fastest. */
-const grid = (levels: number[]): number[][] =>
-  levels.reduce<number[][]>((rows, n) => rows.flatMap((r) => Array.from({ length: n }, (_, v) => [...r, v])), [[]]);
-
-function design(kind: DesignKind, inputs: number, config: DesignConfig, digits = 6): number[][] {
-  const problem: ProblemSpec = {
-    names: Array.from({ length: inputs }, (_, j) => `x${j}`),
-    marginals: Array.from({ length: inputs }, () => ({ kind: "uniform" as const, low: 0, high: 10 })),
-  };
-
-  const { samples, nRuns } = generateDesign(kind, problem, config);
-
-  return Array.from({ length: nRuns }, (_, i) => Array.from(samples.subarray(i * inputs, (i + 1) * inputs), (v) => Number(v.toPrecision(digits))));
-}
+const flagged = (table: number[][]) => findStepPattern(toRows(table)) !== null;
 
 /** `SALib.sample.sobol` with `calc_second_order=True`: A, the rows with one input of B, the rows with one input of A, B. */
 const secondOrder = (base: number, inputs: number, random: () => number) =>

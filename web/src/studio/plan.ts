@@ -25,6 +25,9 @@ export interface Sample {
 /** Below this, the distribution of an output inside one slice of an input is mostly noise. */
 const MIN_ROWS_FOR_DISTRIBUTIONS = 100;
 
+/** A Sobol sequence links inputs by chance when it is short. From this many independent rows on, a strong link is in the data. */
+const MIN_ROWS_FOR_LINKS = 256;
+
 /** PAWN cuts each input into ten slices, as in Python. */
 const PAWN_SLICES = 10;
 
@@ -66,6 +69,8 @@ export function strongLinks(linked: LinkedPair[], rows: number): LinkedPair[] {
   return linked.filter((l) => Math.abs(l.correlation) >= Math.max(0.3, 3 / Math.sqrt(rows)));
 }
 
+const linkText = ({ a, b, correlation }: LinkedPair) => `independent inputs are required, but ${a} and ${b} move together (correlation ${correlation.toFixed(2)})`;
+
 /** The input with too few filled PAWN slices, when the ranges are much wider than the data. */
 function emptySlices({ names, marginals }: ProblemSpec, { x }: Sample): string | null {
   const D = names.length;
@@ -94,7 +99,7 @@ export interface PlanInput {
   /** Every run of the design has a result. */
   complete: boolean;
   linked: LinkedPair[];
-  /** The rows are a design that was made for one method, outside the studio. */
+  /** The rows are a design that was made for one method, outside the studio, and the studio cannot use it. */
   elsewhere: boolean;
 }
 
@@ -105,9 +110,13 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
   if (own) {
     if (elsewhere) return "the studio does not know the order of a design made elsewhere";
 
-    if (design?.method !== own) return "only for runs of a sampling design made here for that method";
+    if (design?.method !== own) return "only for runs of a sampling design for that method";
 
-    return complete ? null : "a result for every run is required";
+    if (!complete) return "a result for every run is required";
+    // The links of a design made here are not checked: its inputs are independent.
+    const [link] = sample.ids.length >= MIN_ROWS_FOR_LINKS ? strongLinks(linked, sample.ids.length) : [];
+
+    return link ? linkText(link) : null;
   }
 
   if (elsewhere) return "the rows of a design for one method are not a random sample";
@@ -126,7 +135,7 @@ export function whyNot(method: MethodKey, { problem, sample, design, complete, l
 
     const [link] = strongLinks(linked, N);
 
-    if (link) return `independent inputs are required, but ${link.a} and ${link.b} move together (correlation ${link.correlation.toFixed(2)})`;
+    if (link) return linkText(link);
 
     const dependent = findDependentInput(sample.x, problem.names);
 

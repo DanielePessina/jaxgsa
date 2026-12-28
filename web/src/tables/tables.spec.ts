@@ -332,7 +332,7 @@ describe("text tables", () => {
     const ragged = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,4\n4,5,6\n", "x.csv"));
     expect(findColumnProblems(ragged.table, ragged.roles)).toEqual([]);
     expect(findRowProblems(ragged.sheet, ragged.table, ragged.roles)).toEqual([
-      { row: 2, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
+      { row: 2, inputsFit: false, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
     ]);
   });
 
@@ -349,7 +349,7 @@ describe("text tables", () => {
     const r = rolesOf(t);
     expect(r.table.headerRow).toBe(3);
     expect(findRowProblems(r.sheet, r.table, r.roles)).toEqual([
-      { row: 5, problems: ['D6 (Temperature (°C)) holds "n/a", not a number.'] },
+      { row: 5, inputsFit: false, problems: ['D6 (Temperature (°C)) holds "n/a", not a number.'] },
     ]);
   });
 

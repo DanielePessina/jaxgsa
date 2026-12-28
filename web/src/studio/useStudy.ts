@@ -24,7 +24,7 @@ import {
 import { openFile, openText } from "@/tables/openFile";
 import { readText } from "@/tables/readText";
 import {
-  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, findStepPattern, findConstantColumns, inputExtents, looksLikeDesignCsv, matchRuns, readData, readRunOutputs,
+  countOutside, findColumnProblems, findLinkedInputs, findMissingColumns, findRowProblems, findConstantColumns, inputExtents, looksLikeDesignCsv, matchRuns, readData, readRunOutputs, type TableData,
 } from "@/tables/study";
 import { ENGINES, type EngineKey } from "./engines";
 import { EXAMPLES, exampleRecipe, exampleTable, filledDesign, findExample, type Example } from "./examples";
@@ -34,13 +34,11 @@ import { independentRuns, type Sample } from "./plan";
 import { gridColumnKey, keepOrder, rankOrder, type RowOrder } from "./ranking";
 import { sliceOf, useAnalyses, useCleanup, type Job } from "./useAnalyses";
 import { useJoint } from "./useJoint";
+import { useSampling, type Sampling } from "./useSampling";
 import { createWorkerEngine } from "./workerEngine";
 
 /** The distribution fields of a row, without its name. */
 export type InputRange = Omit<ProblemRow, "name">;
-
-/** How the rows of a table without a study were sampled: at random, or as a design for one method that was made elsewhere. */
-export type Sampling = "random" | "elsewhere";
 
 interface View {
   /** Counts the opened tables, so results never move from one to the next. */
@@ -168,11 +166,9 @@ export function useStudy(engine: EngineKey) {
     },
   });
 
-  const design: GeneratedDesign | null = (recipe && making.data) ?? null;
+  const made: GeneratedDesign | null = (recipe && making.data) ?? null;
 
-  const match = useMemo(() => (sheet && table && design ? matchRuns(sheet, table, roles, design) : null), [sheet, table, roles, design]);
-
-  const complete = design !== null && match !== null && match.missing.length === 0;
+  const match = useMemo(() => (sheet && table && made ? matchRuns(sheet, table, roles, made) : null), [sheet, table, roles, made]);
 
   // ---------------------------------------------------------- rows and ranges
 
@@ -214,12 +210,12 @@ export function useStudy(engine: EngineKey) {
     return data && marginals.length === data.inputNames.length ? { names: data.inputNames, marginals } : null;
   }, [recipe, columnProblems, data, inputRanges]);
 
-  const linked = useMemo(() => (data ? findLinkedInputs(data) : []), [data]);
-
-  /** The rows follow the pattern of a design for one method. */
-  const pattern = useMemo(() => (data ? findStepPattern(data) : null), [data]);
-  const sampling: Sampling = view.sampling ?? (pattern ? "elsewhere" : "random");
-  const elsewhere = !recipe && sampling === "elsewhere";
+  const rows = useSampling({ sheet, table, roles, readable: !recipe && table !== null && chosenProblems.length === 0, rowProblems, data, problem, chosen: view.sampling });
+  const { sampling, elsewhere, found, random } = rows;
+  /** The design made here, or the one that the rows of the table are. */
+  const design = made ?? found;
+  const complete = made ? match !== null && match.missing.length === 0 : found !== null && rows.complete;
+  const linked = useMemo(() => (random ? findLinkedInputs(random) : []), [random]);
 
   /** Everything worth knowing that stops nothing. */
   const notes = useMemo(() => {
@@ -233,42 +229,44 @@ export function useStudy(engine: EngineKey) {
 
         return rows > 0 ? [`${count(rows)} a value of ${problem?.names[j]} outside the range you gave.`] : [];
       }),
-      ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). PCE and Shapley assume independent inputs.`),
+      ...linked.map((l) => `${l.a} and ${l.b} move together in your table (correlation ${l.correlation.toFixed(2)}). ${found ? "Sobol, PCE" : "PCE"} and Shapley assume independent inputs.`),
       ...(table?.decimalUnclear && raw?.format === "text" ? ["Some numbers can be read with either decimal mark. Check the decimals under Reading options."] : []),
-      ...(view.designCsv && !view.recipe && !elsewhere
+      ...(view.designCsv && !view.recipe && sampling === "random"
         ? ["This file has a run_id column. If it is a sampling design from the studio, open its runs.xlsx instead. The rows of a design for one method are not a random sample, so these results can be wrong. How the studio takes the rows stands above the table, and you can change it there."]
         : []),
       ...(match?.notes ?? []),
     ];
-  }, [table, raw, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe, elsewhere]);
+  }, [table, raw, guesses, view.roles, recipe, match, data, problem, linked, view.designCsv, view.recipe, sampling, found]);
 
   // ------------------------------------------------------------- calculation
 
   const samples = useMemo((): { all: Sample | null; random: Sample } | null => {
-    if (data) return { all: null, random: { x: data.x, columns: data.outputs, ids: data.rows.map((r) => r + 1) } };
+    const fromRows = ({ x, outputs: columns, rows: used }: TableData): Sample => ({ x, columns, ids: used.map((r) => r + 1) });
+
+    if (data && random) return { all: found && complete ? fromRows(data) : null, random: fromRows(random) };
 
     const trusted =
       match !== null && match.errors.length === 0 && columnProblems.length === 0 &&
       (match.how !== "order" || view.orderAccepted) && (match.missing.length === 0 || view.leaveOut);
 
-    if (!sheet || !table || !design || !match || !trusted) return null;
+    if (!sheet || !table || !made || !match || !trusted) return null;
     const gone = new Set(match.missing);
 
     const sample = (ids: number[]): Sample => ({
       ids,
-      x: ids.length === design.nRuns ? design.samples : pick(design.samples, design.nParams, ids),
+      x: ids.length === made.nRuns ? made.samples : pick(made.samples, made.nParams, ids),
       columns: readRunOutputs(sheet, table, roles, match, ids),
     });
 
     return {
-      all: gone.size === 0 ? sample(Array.from({ length: design.nRuns }, (_, i) => i)) : null,
-      random: sample(independentRuns(design).filter((i) => !gone.has(i))),
+      all: gone.size === 0 ? sample(Array.from({ length: made.nRuns }, (_, i) => i)) : null,
+      random: sample(independentRuns(made).filter((i) => !gone.has(i))),
     };
-  }, [data, match, columnProblems, view.orderAccepted, view.leaveOut, sheet, table, design, roles]);
+  }, [data, random, found, complete, match, columnProblems, view.orderAccepted, view.leaveOut, sheet, table, made, roles]);
 
   const parsedOrder = parseOrder(order);
   const usedOrder = parsedOrder.ok ? parsedOrder.value : null;
-  const changes = [view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem];
+  const changes = [view.opened, view.sheet, view.headerRow, view.decimalMark, [...roles], view.leaveOut, usedOrder, problem, found !== null];
   const jobKey = hashKey(changes);
   const parsedResamples = parseResamples(resamples.text);
 
@@ -455,8 +453,8 @@ export function useStudy(engine: EngineKey) {
           }),
         ]),
       }),
-    /** The way the rows were sampled, and the pattern behind the first guess. */
-    elsewhere, pattern,
+    /** The way the rows were sampled, with what the rows show about it. */
+    rows,
     setSampling: (next: Sampling) => patch({ sampling: next }),
     setLeaveOut: (leaveOut: boolean) => patch({ leaveOut }),
     setOrderAccepted: (orderAccepted: boolean) => patch({ orderAccepted }),

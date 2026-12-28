@@ -206,6 +206,10 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
       await expect(other.grid).toBeVisible();
       await other.page.getByRole("button", { name: /note/ }).click();
       await expect(other.page.getByText(/not a random sample, so these results can be wrong/)).toBeVisible();
+    } else if (method === "Sobol") {
+      await other.done();
+      await expect(other.sampling).toHaveText(/^Rows: Sobol design, \d+ base points\s*$/);
+      expect(await other.methods()).toContain("Sobol");
     } else {
       await expect(other.page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
       await expect(other.page.getByText(/^Only one input changes in \d+ of \d+ rows/)).toBeVisible();
