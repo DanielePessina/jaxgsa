@@ -89,35 +89,35 @@
     --radius: 0.5rem;
 }
 
-/* The same in the dark: green on almost black. */
+/* The same in the dark: neutral greys on almost black. Only the accents have a colour. */
 .dark {
     color-scheme: dark;
-    --background: #101411;
-    --foreground: #ecefe5;
-    --card: #171c18;
-    --card-foreground: #ecefe5;
-    --popover: #1d231e;
-    --popover-foreground: #ecefe5;
+    --background: #0a0a0a;
+    --foreground: #ededed;
+    --card: #141414;
+    --card-foreground: #ededed;
+    --popover: #1c1c1c;
+    --popover-foreground: #ededed;
     --primary: #7bd3a8;
     --primary-foreground: #0c1d15;
-    --secondary: #283029;
-    --secondary-foreground: #ecefe5;
-    --muted: #1f2620;
-    --muted-foreground: #a8b0a6;
-    --accent: #24332b;
-    --accent-foreground: #b7ecd0;
+    --secondary: #2b2b2b;
+    --secondary-foreground: #ededed;
+    --muted: #222222;
+    --muted-foreground: #a6a6a6;
+    --accent: #303030;
+    --accent-foreground: #ededed;
     --destructive: #e8705c;
     --destructive-text: #ffb4a6;
     --output: #e4a45a;
     --output-text: #f0c46f;
-    --border: rgb(236 239 229 / 16%);
-    --input: rgb(236 239 229 / 24%);
+    --border: rgb(255 255 255 / 16%);
+    --input: rgb(255 255 255 / 34%);
     --ring: #96e2bc;
     --chart-1: #6fc9a2;
     --chart-2: #e4a45a;
     --chart-3: #82abf4;
     --chart-4: #d89ae4;
-    --chart-5: #a8b0a6;
+    --chart-5: #a6a6a6;
     --hue-1: #6fc9a2;
     --hue-2: #e4a45a;
     --hue-3: #82abf4;
@@ -125,11 +125,11 @@
     --hue-5: #f0899b;
     --hue-6: #8fc3cf;
     --selected: #7bd3a8;
-    --unselected: #6f7a70;
+    --unselected: #868686;
 }
 
 /* The Rust engine changes only the accents, from green to bronze. The colours of the data stay the same. */
-:root[data-engine="rust"] {
+:root:not(.dark)[data-engine="rust"] {
     --primary: #873d0b;
     --accent: #f1e3d4;
     --accent-foreground: #6b3209;
@@ -138,8 +138,6 @@
 .dark[data-engine="rust"] {
     --primary: #e58f58;
     --primary-foreground: #24130a;
-    --accent: #3a2a20;
-    --accent-foreground: #f5cfb3;
     --ring: #eda677;
 }
 
@@ -156,6 +154,11 @@
     ::selection {
         background: color-mix(in oklch, var(--primary) 28%, transparent);
     }
+}
+
+/* The chart library writes its axis numbers in #666, which is too dark on black. */
+.dark .recharts-text[fill="#666"] {
+    fill: var(--muted-foreground);
 }
 
 /* The table grid takes its colours from the theme. */
