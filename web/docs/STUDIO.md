@@ -191,7 +191,7 @@ Each engine has its own search and fit: `engines/rust/src/vkoga.rs`, and `src/ja
 
 Three things differ from Python:
 
-- **S1 and ST.** Python samples both. The studio takes only independent inputs, so the mean over an input is an integral over that input alone. S1 has no sampling error. ST and the variance are sampled at 2,048 points, but only the part that comes from interactions. So ST is never below S1. The closed form for the variance is not used: with 2,000 rows of the Ishigami function, the heights of the bumps reached 2e8, and rounding gave a variance of -84.
+- **S1 and ST.** Python samples both. The studio takes only independent inputs, so every integral of a bump is a product of integrals over one input, and S1, ST and the variance have no sampling error. There are two ways to add up the bumps. The first adds up all pairs of bumps. It loses digits when the bumps are much higher than the surface: with 2,000 rows of the Ishigami function, their heights reached 2e8, and rounding gave a variance of -84. Then the second way writes the surface in Legendre polynomials and adds up squares. Such bumps are wide, so 20,000 products of polynomials are enough. On 33 surfaces with 2 to 30 inputs, S1 and ST were within 1e-6 of a dense integration.
 - **Folds.** The rows go to the folds by the golden ratio, not by a random order. The shared problems use the same folds in Python. The error on held-out rows then agrees to 1e-6, and to 0.5% in the hardest case.
 - **Outputs.** Every output has its own fit. Python fits all outputs of one call with the same bumps, width and ridge.
 

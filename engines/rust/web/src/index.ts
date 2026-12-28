@@ -1378,13 +1378,12 @@ export function analyzeVkoga(problem: ProblemSpec, x: Values, y: Values, options
 
   for (const [k, spec] of problem.marginals.entries()) unit.set(unitColumn(spec, xs, d, k), k * n);
   const { indices, cvRmse, stdY, gamma, ridge } = kernelSurrogate(kernelFitter, unit, ys, spreadScale(...extremes(ys)));
-  const estimate = indices(rowNumbers(n), 0);
+  const estimate = indices(rowNumbers(n));
   const boot = options.bootstrap;
-  let block = 0;
 
   // One resample at a time: each is a new fit.
   const draws = boot && resample(boot, n, 2 * d, BATCH, (rows) => {
-    const { S1, ST } = indices(rows, ++block);
+    const { S1, ST } = indices(rows);
 
     return Float64Array.of(...S1, ...ST);
   });

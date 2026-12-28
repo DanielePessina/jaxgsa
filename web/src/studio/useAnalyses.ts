@@ -189,8 +189,8 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
   if (method === "vkoga") {
     const search = vkogaSeconds(rows, engine);
 
-    // The search runs once. A resample is one fit, and the interactions at 2,048 points.
-    return search + resamples * (search / 100 + 4e-5 * inputs * Math.min(300, rows));
+    // The search runs once. A resample is one fit, and its indices.
+    return search + resamples * (search / 100 + 0.01);
   }
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);

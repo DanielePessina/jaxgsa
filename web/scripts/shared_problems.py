@@ -124,14 +124,14 @@ TOLERANCES = {
 # The p-values are shares of random orders. Python takes many, so that its shares are almost exact.
 N_PERMS = 5000
 
-# Python takes S1 and ST of VKOGA from random points. The studio has other points, and none for S1.
-# So Python takes many here, and the error on held-out rows compares the fits.
+# Python takes S1 and ST of VKOGA from random points, so it takes many here. The studio has exact
+# integrals. The error on held-out rows compares the fits.
 VKOGA_POINTS = {"n_outer": 2048, "n_inner": 1024, "n_variance": 65536}
-VKOGA_ATOL = 0.005
+VKOGA_ATOL = 5e-4
 VKOGA_FIT_RTOL = 1e-6
-VKOGA_REASON = "ST has a sampling error in both, about 0.001 each"
+VKOGA_REASON = "S1 and ST of Python have a sampling error"
 VKOGA_CASES = {
-    "one-huge-row": {"atol": 0.1, "reason": "one narrow peak, which few of the points hit"},
+    "one-huge-row": {"atol": 0.01, "reason": "one narrow peak, which few of the points hit"},
     "scale-1e-150": {
         "near": {"cv_rmse": 0.005},
         "reason": "the squares in Python are so small that they lose digits",

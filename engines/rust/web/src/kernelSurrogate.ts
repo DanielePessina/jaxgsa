@@ -3,9 +3,8 @@
  * smooth function made of Gaussian bumps, and its S1 and ST. An engine gives the cross-validation
  * and the fit. The rest is here, for the Rust engine and for the JAX engine of the studio.
  *
- * jaxgsa takes S1 and ST from random points. Here the independent inputs help. The mean of a bump
- * over an input is an integral over that input alone, so S1 has no sampling error. For ST and the
- * variance, only the part that comes from interactions is left to sample.
+ * jaxgsa takes S1 and ST from random points. With independent inputs, the integral of a bump is a
+ * product of integrals over one input. So here S1 and ST have no sampling error.
  */
 
 /** What an engine computes. `x` holds the inputs on the unit interval, one input after the other. */
@@ -28,8 +27,8 @@ export interface KernelSurrogate {
   /** The error on held-out rows, and the standard deviation of the output, in the units of the output. */
   cvRmse: number;
   stdY: number;
-  /** The indices from the rows `rows`, which can hold a row more than once. Every `block` has its own points. */
-  indices: (rows: Int32Array, block: number) => KernelIndices;
+  /** The indices from the rows `rows`, which can hold a row more than once. */
+  indices: (rows: Int32Array) => KernelIndices;
 }
 
 export const FOLDS = 10;
@@ -39,9 +38,6 @@ export const CENTRES = 300;
 
 /** The fit stops when the bumps describe every row this well, or the output: `_DEFAULT_TOL_POWER` and `_DEFAULT_TOL_RESIDUAL`. */
 export const [TOL_POWER, TOL_RESIDUAL] = [5e-8, 1e-4];
-
-/** Points for the interactions. */
-const POINTS = 2048;
 
 const spaced = (from: number, to: number, count: number) => Float64Array.from({ length: count }, (_, i) => 10 ** (from + ((to - from) * i) / (count - 1)));
 
@@ -61,10 +57,11 @@ function foldsOf(n: number): Int32Array {
   return fold;
 }
 
-/** Gauss-Legendre points and weights on 0 to 1. A narrow bump needs more of them. */
-function integral(gamma: number) {
-  const count = 8 + Math.ceil(2 * Math.sqrt(gamma));
+/** Points that integrate the product of two bumps to about 13 digits. */
+const nodesFor = (gamma: number) => 6 + Math.ceil(3.4 * Math.sqrt(gamma));
 
+/** Gauss-Legendre points and weights on 0 to 1. */
+function integral(count: number) {
   return Array.from({ length: count }, (_, i) => {
     let x = Math.cos((Math.PI * (i + 0.75)) / (count + 0.5));
     let slope = 1;
@@ -79,15 +76,6 @@ function integral(gamma: number) {
 
     return { at: (1 + x) / 2, weight: 1 / ((1 - x * x) * slope * slope) };
   });
-}
-
-/** The first `count` prime numbers. */
-function primes(count: number): number[] {
-  const found: number[] = [];
-
-  for (let p = 2; found.length < count; p++) if (found.every((q) => p % q !== 0)) found.push(p);
-
-  return found;
 }
 
 /** The product of each of the first rows of a matrix with `v`, one for each number of `out`. A row starts every `stride` numbers. */
@@ -120,99 +108,147 @@ export function rowProducts(rows: Float64Array, stride: number, v: Float64Array,
   }
 }
 
+/** The variance over the unit cube, and its parts: from the curve of each input alone, and from all that an input takes part in. */
+interface Parts {
+  variance: number;
+  own: Float64Array;
+  all: Float64Array;
+}
+
 /**
- * S1 and ST of `sum_c coefficients[c] exp(-gamma |u - centre c|^2)`, for `u` uniform on the unit cube.
- * `centres` holds one input after the other. Every `block` has its own points.
- *
- * With `f_j` the mean over all inputs but `j`, S1 is the variance of `f_j`. The sum of the `f_j`
- * has nothing in common with the rest, so the rest is sampled on its own and added.
+ * The parts from the integrals of all pairs of bumps. A sum over pairs loses digits when the bumps
+ * are much higher than the surface and nearly cancel. Then the answer is null.
  */
-export function kernelIndices(centres: Float64Array, coefficients: Float64Array, gamma: number, block: number): KernelIndices {
+function partsOfPairs(centres: Float64Array, coefficients: Float64Array, gamma: number): Parts | null {
   const m = coefficients.length;
   const d = centres.length / m;
-  const rule = integral(gamma);
+  const rule = integral(nodesFor(gamma));
   const nodes = rule.length;
-  /** For each input, a row per node: the factor of every bump, times its height. */
-  const lines = Array.from({ length: d }, () => new Float64Array(nodes * m));
-  /** The factors of every bump but that of input `j`, at their means. */
-  const others = new Float64Array(d * m).fill(1);
-  let mean = 0;
+  /** For each input, a row per bump: its factor at the nodes, times the root of the weight. */
+  const lines = Array.from({ length: d }, (_, j) => Float64Array.from({ length: m * nodes }, (_, i) => {
+    const { at, weight } = rule[i % nodes];
+
+    return Math.sqrt(weight) * Math.exp(-gamma * (at - centres[j * m + Math.floor(i / nodes)]) ** 2);
+  }));
+  /** For each input, the mean of the factor of every bump. */
+  const means = lines.map((line) => Float64Array.from({ length: m }, (_, c) => rule.reduce((sum, { weight }, q) => sum + Math.sqrt(weight) * line[c * nodes + q], 0)));
+  const products = Array.from({ length: d }, () => new Float64Array(m));
+  const [own, all] = [new Float64Array(d), new Float64Array(d)];
+  let [square, squareOfMean, size] = [0, 0, 0];
 
   for (let c = 0; c < m; c++) {
-    let all = coefficients[c];
+    for (let j = 0; j < d; j++) rowProducts(lines[j], nodes, lines[j].subarray(c * nodes, (c + 1) * nodes), products[j]);
 
-    for (let j = 0; j < d; j++) {
-      let middle = 0;
+    for (let e = 0; e < m; e++) {
+      let both = coefficients[c] * coefficients[e];
+      let apart = both;
 
-      for (const [q, { at, weight }] of rule.entries()) {
-        const factor = Math.exp(-gamma * (at - centres[j * m + c]) ** 2);
-        lines[j][q * m + c] = factor * coefficients[c];
-        middle += weight * factor;
+      for (let j = 0; j < d; j++) {
+        both *= products[j][e];
+        apart *= means[j][c] * means[j][e];
       }
 
-      for (let k = 0; k < d; k++) if (k !== j) others[k * m + c] *= middle;
-      all *= middle;
-    }
+      square += both;
+      size += Math.abs(both);
+      squareOfMean += apart;
 
-    mean += all;
+      for (let j = 0; j < d; j++) {
+        const ratio = (means[j][c] * means[j][e]) / products[j][e];
+        all[j] += both * (1 - ratio);
+        own[j] += apart * (1 / ratio - 1);
+      }
+    }
   }
 
-  /** `f_j` at the nodes, less the mean. */
-  const curves = Array.from({ length: d }, (_, j) => {
-    const curve = new Float64Array(nodes);
-    rowProducts(lines[j], m, others.subarray(j * m, (j + 1) * m), curve);
+  const variance = square - squareOfMean;
 
-    return curve.map((v) => v - mean);
+  return variance > 1e-11 * size ? { variance, own, all } : null;
+}
+
+/** Most products of polynomials. */
+const TERMS = 20_000;
+
+/**
+ * The parts from the surface written in Legendre polynomials. The variance is then a sum of squares,
+ * so no digits are lost. Wide bumps need only polynomials of a low degree.
+ */
+function partsOfPolynomials(centres: Float64Array, coefficients: Float64Array, gamma: number): Parts {
+  const m = coefficients.length;
+  const d = centres.length / m;
+  let degree = 0;
+
+  for (let terms = 1; degree < 40; degree++) {
+    terms *= (d + degree + 1) / (degree + 1);
+
+    if (terms > TERMS) break;
+  }
+
+  const rule = integral(nodesFor(gamma) + degree);
+
+  /** For each input and degree, the integral of the polynomial times the factor of every bump. */
+  const factors = Array.from({ length: d }, (_, j) => {
+    const found = Array.from({ length: degree + 1 }, () => new Float64Array(m));
+
+    for (const { at, weight } of rule) {
+      const values = [1, 2 * at - 1];
+
+      for (let k = 2; k <= degree; k++) values.push(((2 * k - 1) * values[1] * values[k - 1] - (k - 1) * values[k - 2]) / k);
+
+      for (let c = 0; c < m; c++) {
+        const factor = weight * Math.exp(-gamma * (at - centres[j * m + c]) ** 2);
+
+        for (let k = 0; k <= degree; k++) found[k][c] += factor * values[k] * Math.sqrt(2 * k + 1);
+      }
+    }
+
+    return found;
   });
 
-  const own = Float64Array.from(curves, (curve) => curve.reduce((sum, v, q) => sum + rule[q].weight * v * v, 0));
-  const inner = new Float64Array(d);
-  // The fractional parts of the multiples of the roots of prime numbers fill the cube evenly.
-  const steps = primes(d).map(Math.sqrt);
-  const factors = new Float64Array(d * m);
-  /** The factors of the inputs before `j`, of those after it, and of both. */
-  const [before, after, rest] = [new Float64Array(d * m), new Float64Array(m), new Float64Array(m)];
-  const line = new Float64Array(nodes);
-  let left = 0;
+  const [own, all] = [new Float64Array(d), new Float64Array(d)];
+  const products = [coefficients, ...Array.from({ length: d - 1 }, () => new Float64Array(m))];
+  const used: number[] = [];
+  let variance = 0;
 
-  for (let i = 1 + block * POINTS; i <= (block + 1) * POINTS; i++) {
-    let value = -mean;
+  /** Go through the degrees of input `j` and of the inputs after it, with at most `rest` in all. */
+  const visit = (j: number, rest: number) => {
+    const before = products[j];
 
-    for (let j = 0; j < d; j++) {
-      const u = (i * steps[j]) % 1;
+    for (let k = 0; k <= rest; k++) {
+      const factor = factors[j][k];
 
-      for (let c = 0; c < m; c++) {
-        const factor = Math.exp(-gamma * (u - centres[j * m + c]) ** 2);
-        factors[j * m + c] = factor;
-        before[j * m + c] = j === 0 ? 1 : before[(j - 1) * m + c] * factors[(j - 1) * m + c];
-        value -= factor * others[j * m + c] * coefficients[c];
+      if (k === 1) used.push(j);
+
+      if (j < d - 1) {
+        const next = products[j + 1];
+
+        for (let c = 0; c < m; c++) next[c] = before[c] * factor[c];
+        visit(j + 1, rest - k);
+      } else if (used.length > 0) {
+        let sum = 0;
+
+        for (let c = 0; c < m; c++) sum += before[c] * factor[c];
+        variance += sum * sum;
+
+        for (const input of used) all[input] += sum * sum;
+
+        if (used.length === 1) own[used[0]] += sum * sum;
       }
-
-      value += mean;
     }
 
-    after.fill(1);
+    if (rest > 0) used.pop();
+  };
 
-    for (let j = d - 1; j >= 0; j--) {
-      for (let c = 0; c < m; c++) {
-        rest[c] = before[j * m + c] * after[c];
-        after[c] *= factors[j * m + c];
-      }
+  visit(0, degree);
 
-      rowProducts(lines[j], m, rest, line);
-      const middle = line.reduce((sum, v, q) => sum + rule[q].weight * v, 0);
+  return { variance, own, all };
+}
 
-      for (let q = 0; q < nodes; q++) inner[j] += (rule[q].weight * (line[q] - middle - curves[j][q]) ** 2) / POINTS;
-    }
-
-    for (let c = 0; c < m; c++) value += after[c] * coefficients[c];
-    left += (value * value) / POINTS;
-  }
-
-  const variance = own.reduce((sum, v) => sum + v, left);
+/** S1 and ST of `sum_c coefficients[c] exp(-gamma |u - centre c|^2)`, for `u` uniform on the unit cube. `centres` holds one input after the other. */
+export function kernelIndices(centres: Float64Array, coefficients: Float64Array, gamma: number): KernelIndices {
+  const { variance, own, all } = partsOfPairs(centres, coefficients, gamma) ?? partsOfPolynomials(centres, coefficients, gamma);
   const share = (v: number) => (variance > 0 ? v / variance : NaN);
 
-  return { S1: own.map(share), ST: own.map((v, j) => share(v + inner[j])) };
+  return { S1: own.map(share), ST: all.map(share) };
 }
 
 /** Search the width and the ridge of the kernel for one output. `x` holds one input after the other, on the unit interval. `scale` is a power of 2 that brings the spread of `y` near 1. */
@@ -256,7 +292,7 @@ export function kernelSurrogate({ crossValidate, fit }: KernelFitter, x: Float64
     gamma, ridge,
     cvRmse: Math.sqrt(error / n) / scale,
     stdY: Math.sqrt(variance(own)) / scale,
-    indices: (rows, block) => {
+    indices: (rows) => {
       const values = centred(Float64Array.from(rows, (i) => y[i]));
 
       if (!values) return none;
@@ -269,7 +305,7 @@ export function kernelSurrogate({ crossValidate, fit }: KernelFitter, x: Float64
 
       for (let j = 0; j < d; j++) for (let c = 0; c < m; c++) centres[j * m + c] = points[j * n + picks[c]];
 
-      return kernelIndices(centres, coefficients, gamma, block);
+      return kernelIndices(centres, coefficients, gamma);
     },
   };
 }
