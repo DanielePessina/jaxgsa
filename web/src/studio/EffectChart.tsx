@@ -86,7 +86,7 @@ export default function EffectChart({ result, slice }: { result: AnalysisResult;
           {main.low && <ErrorBar dataKey="mainRange" {...line} />}
         </Bar>
         <Bar dataKey="room" stackId="main" fill="none" isAnimationActive={false} legendType="none" tooltipType="none">
-          <LabelList dataKey="main" position="right" className="fill-foreground tabular-nums" formatter={(v) => numberText(Number(v))} />
+          <LabelList dataKey="main" position="right" className="fill-foreground stroke-background stroke-4 tabular-nums [paint-order:stroke]" formatter={(v) => numberText(Number(v))} />
         </Bar>
         {other && (
           <Bar dataKey="other" fill="var(--color-other)" radius={[0, 4, 4, 0]} isAnimationActive={false}>
