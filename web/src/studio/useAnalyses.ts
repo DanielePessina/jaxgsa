@@ -116,12 +116,16 @@ export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice
 
 const fitsPolynomial = (method: MethodKey) => method === "pce" || method === "shapley";
 
-/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. It solves for the coefficients or for the rows, whichever are fewer. */
-function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
-  const columns = 5 * inputs + 8 * inputs * (inputs - 1);
-  const size = Math.min(rows, columns);
+/** The coefficients of HDMR: of the curves, and of the surfaces. It solves for them, or for the rows when there are fewer. */
+const hdmrSizes = (inputs: number) => [5 * inputs, 8 * inputs * (inputs - 1)];
 
-  return 5e-4 + (rows * columns * size + size ** 3) / ENGINES[engine].hdmr.speed;
+/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. */
+function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const all = curves + surfaces;
+  const work = rows < surfaces ? 2.4 * surfaces * (rows ** 2 + 3 * rows * curves + 4 * curves ** 2) : (rows + all) * all ** 2;
+
+  return 5e-4 + work / ENGINES[engine].hdmr.speed;
 }
 
 /** Rough time of the search of VKOGA over 10 widths and 14 ridges, on 10 parts of the rows, in seconds. */
@@ -152,7 +156,7 @@ function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: n
 }
 
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
+export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
   if (fitsPolynomial(method)) {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
