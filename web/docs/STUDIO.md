@@ -4,13 +4,13 @@ jaxgsa studio is one page: the user's table on the left, the results on the righ
 
 - **Open your file.** One table holds the inputs and the results. The user can also drop a file on the page or paste a table.
 - **Load an example.** The table comes with its outputs, so the results appear at once. The reactor is an ordinary table. The others fill a Sobol design. For the benchmark functions, the page also shows the exact indices.
-- **Generate a sampling design.** For a model that runs elsewhere. The user downloads the runs, fills in the results and brings the table back.
+- **Generate a sampling design.** For a model that runs elsewhere. It is a random sample, or the design of Sobol, Kucherenko, eFAST or Morris. The user downloads the runs, fills in the results and brings the table back.
 
 The table on the left groups its columns into inputs, outputs and ignored columns. A click on the name of a group folds it into one narrow column. A folded group still marks the rows with a value that cannot be used.
 
 The results open with a grid (`EffectGrid.tsx`): inputs as rows, methods as columns, and in each cell the bar, the 95% interval, the value and the rank. Under it, `DataPlot.tsx` draws the rows of the table: the chosen input against the output. A number is the estimate with its 95% interval: 0.532 ± 0.003. When the two distances differ, both stand beside the estimate, one above the other. When the estimate lies outside its interval, the two ends stand in brackets, or one above the other when the line would be too long. Very small and very large numbers are powers of ten (`numberText.ts`). A tooltip gives the two ends of the interval. The exported files hold plain numbers, with the ends in their own columns.
 
-"About these results" under the plot holds the notes: how to read the columns, which rows are used, and which methods are left out and why. Its line always counts the rows and methods that are left out.
+"About these results" under the plot holds the notes: how to read the columns, and which rows are used. Its line always counts the rows that are left out.
 
 The table header, the grid and the plot share one chosen input. A click on a method name opens the page of that method, with all its indices, the fit and the notes.
 
@@ -47,10 +47,10 @@ The table header, the grid and the plot share one chosen input. A click on a met
 
 ## What runs by itself
 
-There is no Run button. The studio runs every method that fits the table. `plan.ts` decides, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
+There is no Run button. The studio runs every method that fits the table and that the user did not turn off. `whyNot` in `plan.ts` decides what fits, and gives one short reason for each method it leaves out. A method must be correct for the table, not only possible:
 
 - The method of a sampling design (Sobol, Kucherenko, eFAST, Morris) needs every run.
-- PCE, Shapley, Borgonovo, PAWN and optimal transport accept any independent random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
+- PCE, Shapley, Borgonovo, PAWN and optimal transport accept any random sample. In a Sobol table they use the A and B rows only. In a Kucherenko table they use the first block only. They never use Morris or eFAST rows, because those rows follow paths.
 - PCE and Shapley need independent inputs, and no normal input with limits.
 - Borgonovo, PAWN and optimal transport need at least 100 rows. PAWN also needs enough rows in enough slices of each input. Borgonovo needs a continuous output.
 
@@ -70,6 +70,32 @@ Time from opening a CSV file to all automatic results of PCE, Shapley, Borgonovo
 | Rust | 10,000 | 0.5 s | 1.3 s | 2.2 s | 2.8 s |
 
 \* PCE and Shapley wait for a click. The estimate is 15 s per output.
+
+## Which methods are on
+
+`MethodBox.tsx` stands above the grid. It is one line that counts the methods. Opened, it shows the methods in three groups: share of variation, change of distribution, size of change. A click turns a method on or off. Methods that cannot use the table are grey, and one line per reason stands below them. The reasons come from `whyNot`.
+
+The browser keeps the names of the methods and "on" or "off" (`methods` in `session.ts`). A method that is not in the list starts on. The grid, the order of the rows, "Results are ready" and the exported files hold only the methods that are on.
+
+- Turning a method off ends its worker, or takes it out of the queue. The same holds for its intervals. On again, unfinished work starts from the beginning.
+- Finished results and intervals stay, also those of single outputs. On again shows them without a new calculation. `useCleanup` in `useAnalyses.ts` removes them when the table, the ranges or the settings change.
+- PCE and Shapley share one task. It runs while at least one of them is on.
+
+This rests on TanStack Query: a query that no component uses any more is cancelled, and its late answer is dropped. `e2e/methods.spec.ts` counts the workers.
+
+## How the rows were sampled
+
+The line "Rows:" in the table header always says how the studio takes the rows (`RowSampling.tsx`).
+
+- **A design made here.** `runs.xlsx` holds its settings, and a CSV with `run_id` is matched to the last design of this browser.
+- **Random sample.** Every other table counts as one: Monte Carlo, Latin hypercube, Sobol sequence, past runs.
+- **A design for one method, made elsewhere.** Sobol (Saltelli), Morris, Kucherenko or eFAST. No method runs, because the rows are not a random sample and the studio does not know their order.
+
+The user can change between the last two. `findStepPattern` in `tables/study.ts` chooses the third one at the start when many rows differ in only one input from the row above, or from the first row of their group. It must count more such rows than chance gives. Saltelli and Morris designs look like this. Random samples, Latin hypercubes, whole-number tables and factorial grids are not flagged (`stepPattern.spec.ts`).
+
+The check does not find Kucherenko and eFAST designs, a Saltelli design in blocks (all A rows, then all B rows), or a table that was sorted again. A Morris design with 2 inputs looks like a small grid, so it is not flagged either. For these the user sets the line. A table with `run_id` and without a known design gives a note.
+
+A random sample made here may have missing runs, because the rest is still a random sample.
 
 ## The PCE fit
 
@@ -143,6 +169,6 @@ The accents follow the engine through `data-engine` on the root element (`src/in
 
 ## Names in a table
 
-- `run_id` matches the rows of a returned sampling design. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.
+- `run_id` matches the rows of a returned sampling design, or of a random sample made here. Names compare without case and extra spaces. A name that lost its punctuation in R or MATLAB still matches when only one fits.
 - `level_t10` is the output `level` at time 10. Any finite number can follow `_t`.
 - `runs.xlsx` holds the study settings on its second sheet, so the file reopens the study in any browser.

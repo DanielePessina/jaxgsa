@@ -52,7 +52,15 @@ export function yColumnLabel(output: string, time: number): string {
 
 export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 
+/** What a sampling design can be: the runs of one method, or independent draws for every method that takes any rows. */
+export type DesignKind = "random" | DesignMethod;
+
 export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport";
+
+export interface RandomConfig {
+  nSamples: number;
+  seed: number;
+}
 
 export interface SobolConfig {
   baseN: number;
@@ -77,12 +85,17 @@ export interface EfastConfig {
   seed: number;
 }
 
-export type DesignConfig = SobolConfig | MorrisConfig | KucherenkoConfig | EfastConfig;
+export type DesignConfig = RandomConfig | SobolConfig | MorrisConfig | KucherenkoConfig | EfastConfig;
 
-export type PortDesign = SobolDesign | MorrisDesign | KucherenkoDesign | EfastDesign;
+/** Independent draws need nothing but their rows. */
+export interface RandomDesign {
+  samples: Float64Array;
+}
+
+export type PortDesign = RandomDesign | SobolDesign | MorrisDesign | KucherenkoDesign | EfastDesign;
 
 export interface GeneratedDesign {
-  method: DesignMethod;
+  method: DesignKind;
   problem: ProblemSpec;
   /** Rows in physical units, (nRuns, D) row-major; row index == run_id. */
   samples: Float64Array;

@@ -1,10 +1,15 @@
 /** What each method measures and needs. Facts only: the studio gives no advice. */
 
-import type { DesignMethod, GivenDataMethod, ResultSlice } from "@/site/model";
+import type { DesignKind, DesignMethod, GivenDataMethod, ResultSlice } from "@/site/model";
+
+import { listText } from "./text";
 
 export type MethodKey = DesignMethod | GivenDataMethod;
 
 export const DESIGN_METHODS = ["sobol", "morris", "kucherenko", "efast"] as const satisfies readonly DesignMethod[];
+
+/** Everything the studio can plan. A random sample is not for one method. */
+export const DESIGNS = ["random", ...DESIGN_METHODS] as const satisfies readonly DesignKind[];
 
 export const GIVEN_METHODS = ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const satisfies readonly GivenDataMethod[];
 
@@ -76,7 +81,7 @@ export const METHOD_FACTS = {
     main: "ST",
     symbol: "ST",
     measures: "Shares of output variation (S1, ST) from a polynomial fitted to your rows.",
-    needs: "Any set of rows. Uses your ranges. Assumes independent inputs.",
+    needs: "A random sample. Uses your ranges. Assumes independent inputs.",
     reading: `${SHARES} The numbers describe the fitted polynomial, so read them together with the fit.`,
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}pce`,
@@ -87,7 +92,7 @@ export const METHOD_FACTS = {
     main: "Sh",
     symbol: "Sh",
     measures: "Output variation split between the inputs, so that the shares add up to 1.",
-    needs: "Any set of rows. Uses your ranges and the same fit as PCE. Assumes independent inputs.",
+    needs: "A random sample. Uses your ranges and the same fit as PCE. Assumes independent inputs.",
     reading: "Sh is the share of each input. Interactions are split evenly between the inputs that take part. The numbers describe the fitted polynomial.",
     interval: "The interval shows how much the numbers depend on your rows. It does not show how well the polynomial fits.",
     docs: `${DOCS}shapley`,
@@ -98,7 +103,7 @@ export const METHOD_FACTS = {
     main: "delta",
     symbol: "delta",
     measures: "How much the whole output distribution moves when an input is fixed (delta).",
-    needs: "Any set of rows. Does not use your ranges.",
+    needs: "A random sample. Does not use your ranges.",
     reading: "delta is 0 when fixing the input changes nothing, and grows as the output distribution moves further. S1 is the share of output variation from the input alone.",
     interval: "Repeated rows push delta up in the resamples, so an interval can lie above its value.",
     docs: `${DOCS}borgonovo`,
@@ -109,7 +114,7 @@ export const METHOD_FACTS = {
     main: "pawn",
     symbol: "PAWN",
     measures: "Largest gap between the output distributions with an input fixed and not fixed.",
-    needs: "Any set of rows. Uses your ranges.",
+    needs: "A random sample. Uses your ranges.",
     reading: "PAWN is between 0 and 1. 0 means that fixing the input changes nothing.",
     interval: "The interval covers the noise only. It does not correct PAWN, which is too high when there are few rows.",
     docs: `${DOCS}pawn`,
@@ -120,7 +125,7 @@ export const METHOD_FACTS = {
     main: "ot",
     symbol: "ot",
     measures: "How far the output distribution moves when an input is fixed (ot), split into a shift of the mean (advective) and a change of the spread or the shape (diffusive).",
-    needs: "Any set of rows. Does not use your ranges.",
+    needs: "A random sample. Does not use your ranges.",
     reading: "ot is between 0 and 1. 0 means that fixing the input changes nothing, and 1 that the input alone sets the output. ot is the sum of advective and diffusive. S1 is the share of output variation from the input alone, and advective is half of it. The noise floor is the ot of an input without any effect at this number of rows.",
     interval: "The interval covers the noise only. It does not correct ot, which is too high when there are few rows.",
     docs: `${DOCS}optimal-transport`,
@@ -134,6 +139,30 @@ export function isMethodKey(method: string): method is MethodKey {
 export function factsOf(method: string): MethodFacts | null {
   return isMethodKey(method) ? METHOD_FACTS[method] : null;
 }
+
+/** The methods as the page groups them: by what they answer. */
+export const METHOD_GROUPS = [
+  ["Share of variation", ["pce", "shapley", "sobol", "kucherenko", "efast"]],
+  ["Change of distribution", ["borgonovo", "pawn", "optimal_transport"]],
+  ["Size of change", ["morris"]],
+] as const satisfies readonly (readonly [string, readonly MethodKey[]])[];
+
+/** "random sample" or "Sobol design". */
+export const designName = (kind: DesignKind) => (kind === "random" ? "random sample" : `${METHOD_FACTS[kind].title} design`);
+
+/** The name of a table that the studio planned. */
+export const designTitle = (kind: DesignKind) => (kind === "random" ? "Random sample" : `${METHOD_FACTS[kind].title} sampling design`);
+
+const GIVEN_TITLES = GIVEN_METHODS.map((m) => METHOD_FACTS[m].title);
+
+/** What each design is for, and which methods can use its runs. */
+export const DESIGN_USE = {
+  random: `Independent draws, for ${listText(GIVEN_TITLES)}.`,
+  sobol: "Share of variation. The methods for a random sample use its A and B rows.",
+  morris: "Size of change. For Morris only.",
+  kucherenko: "Share of variation. The methods for a random sample use its first block.",
+  efast: "Share of variation. For eFAST only.",
+} satisfies Record<DesignKind, string>;
 
 /** The index of a result that ranks the inputs. */
 export const mainColumn = (method: string, { columns }: ResultSlice) => columns.find((c) => c.key === factsOf(method)?.main) ?? columns[0];

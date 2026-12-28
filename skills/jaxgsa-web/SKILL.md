@@ -25,17 +25,22 @@ The app is one page: the table on the left, the results on the right
    `web/src/studio/useStudy.ts`, with `exampleRecipe` in
    `web/src/studio/examples.ts`). Exact Sobol indices appear beside the
    computed ones for benchmarks; "About this example" opens the example info.
-3. **Generate a sampling design** — plans Sobol, Morris, Kucherenko or eFAST
-   runs. The user downloads the runs (`runWorkbook` / `runTable` in
+3. **Generate a sampling design** — draws a random sample, or plans Sobol, Morris,
+   Kucherenko or eFAST runs. The user downloads the runs (`runWorkbook` / `runTable` in
    `web/src/tables/exportTable.ts`), runs the model once per row, fills the
    output column(s), and opens or drops the file back. `run_id` links rows to
    the design.
 
 There is no Run button and no separate Analysis stage. Loading a table starts
-every method that fits automatically (`web/src/studio/useStudy.ts`,
+every method that fits and is on automatically (`web/src/studio/useStudy.ts`,
 `web/src/studio/useAnalyses.ts`, `web/src/studio/plan.ts`), sorting the rows
-once. Methods that do not fit are listed under "About these results" with one
-short reason each. The grid shows every input in every method; a method name
+once. The Methods box above the grid (`web/src/studio/MethodBox.tsx`) turns
+methods on and off. Methods that do not fit are grey there, with one short
+reason each. Turning a method off stops its work; finished results stay until
+the table or its settings change. The line "Rows:" in the table header
+(`web/src/studio/RowSampling.tsx`) says how the rows were sampled. For a table
+that looks like a design made elsewhere, no method runs until the user says
+that it is a random sample. The grid shows every input in every method; a method name
 opens its detail page, and the plot follows the chosen input/output. Help and
 the walkthrough stay in the header. The engine radio group
 (`web/src/studio/EngineSwitch.tsx`) switches between JAX and Rust; the choice
@@ -84,7 +89,8 @@ reading and exports in `web/src/tables/`, and engine adapters in
   with consent; changed inputs in a `run_id` table are refused.
 - **Saved study** (`web/src/studio/useStudy.ts`, `web/src/studio/recipe.ts`,
   `web/src/site/session.ts`): localStorage keys are prefixed
-  `jaxgsa-studio:v2:` (`engine`, `order`, `resamples`, `form`, `study`). The
+  `jaxgsa-studio:v2:` (`engine`, `order`, `resamples`, `form`, `study`, `methods`,
+  `methods-open`). The
   design form is validated with Zod (`studyForm` / `recipeOf`) and saved; a
   returned workbook carries the study recipe in its "Study settings (do not
   edit)" `About` cell, so the same file reopens the study. Uploaded data,

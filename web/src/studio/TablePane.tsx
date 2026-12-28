@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import type { DecimalMark, Role } from "@/tables/interpret";
-import { METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { Problems } from "./Problems";
+import { RowSampling } from "./RowSampling";
 import { RunsGrid, StudyGrid, type RowTarget } from "./StudyGrid";
 import { plural } from "./text";
 import type { Study } from "./useStudy";
@@ -72,16 +72,22 @@ function Notes({ notes }: { notes: string[] }) {
 export function TablePane({ study }: { study: Study }) {
   const [target, setTarget] = useState<RowTarget | null>(null);
   const { raw, recipe, design, table } = study;
+  const sizeText = (inputs: number, outputs: number) => `${plural(inputs, "input")}, ${plural(outputs, "output")}`;
   const count = (r: Role) => [...study.roles.values()].filter((x) => x === r).length;
 
   return (
     <section aria-label="Table" data-tour="table" className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b bg-card px-4 text-sm whitespace-nowrap">
-        <h2 className="font-medium">{raw ? "Your table" : "Sampling design"}</h2>
-        <span className="min-w-0 truncate text-muted-foreground">
-          {raw && table && !recipe && `${plural(table.dataRows.length, "row")}, ${plural(count("input"), "input")}, ${plural(count("output"), "output")}`}
-          {recipe && `${METHOD_FACTS[recipe.method].title} study, ${plural(recipe.problem.names.length, "input")}${design ? `, ${plural(design.nRuns, "run")}` : ""}`}
-        </span>
+        <div className="flex min-w-0 flex-col items-start">
+          <div className="flex max-w-full items-baseline gap-2">
+            <h2 className="font-medium">{raw ? "Your table" : "Sampling design"}</h2>
+            <span className="min-w-0 truncate text-muted-foreground">
+              {raw && table && !recipe && `${plural(table.dataRows.length, "row")}, ${sizeText(count("input"), count("output"))}`}
+              {recipe && sizeText(recipe.problem.names.length, recipe.outputs.length)}
+            </span>
+          </div>
+          <RowSampling study={study} />
+        </div>
         <span className="ml-auto flex items-center gap-1">
           <Notes notes={study.notes} />
           <ReadingOptions study={study} />

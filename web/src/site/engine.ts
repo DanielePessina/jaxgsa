@@ -12,14 +12,15 @@ import { varianceState } from "@/jaxgsa/moments";
 import { sampleKucherenkoDesign } from "@/jaxgsa/kucherenko/sample";
 import { sampleMorris, type MorrisDesign } from "@/jaxgsa/morris/sample";
 import { sample, type SobolDesign } from "@/jaxgsa/sobol/sample";
-import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { splitmix32 } from "@/jaxgsa/sobol/sampler";
+import { transformSamples, type ProblemSpec } from "@/jaxgsa/sampling";
 import type { Kernels, Shares } from "./kernels";
 import { failedOutput, throwIfAllFailed, together } from "./perOutput";
 import { efastLowNWarning, pceFitWarnings, type SliceFit } from "./analysisGuards";
 import type {
   AnalysisResult,
   DesignConfig,
-  DesignMethod,
+  DesignKind,
   FailedOutput,
   EfastConfig,
   GeneratedDesign,
@@ -27,6 +28,7 @@ import type {
   KucherenkoConfig,
   MorrisConfig,
   PortDesign,
+  RandomConfig,
   ResultColumn,
   ResultSlice,
   SobolConfig,
@@ -35,13 +37,20 @@ import type {
 } from "./model";
 import { yColumnLabel } from "./model";
 
+/** Independent uniform draws, moved to the distribution of each input. The intervals use another generator, so their draws have nothing to do with these. */
+function sampleRandom(problem: ProblemSpec, { nSamples, seed }: RandomConfig) {
+  const next = splitmix32(seed);
+
+  return { samples: transformSamples(problem, Float64Array.from({ length: nSamples * problem.names.length }, () => next() / 4294967296)) };
+}
+
 /**
  * Generate a design for the given method. The Sobol' port cannot estimate
  * second-order indices yet, so a `calcSecondOrder` request degrades to the
  * first/total-order layout with a note (the S2 estimator is not ported).
  */
 export function generateDesign(
-  method: DesignMethod,
+  method: DesignKind,
   problem: ProblemSpec,
   config: DesignConfig,
 ): GeneratedDesign {
@@ -57,6 +66,13 @@ export function generateDesign(
     summary,
     notes,
   });
+
+  if (method === "random") {
+    // SAFETY: this branch is selected by the method discriminator; callers pass RandomConfig here.
+    const port = sampleRandom(problem, config as RandomConfig);
+
+    return design(port, [["n_runs", String(runs(port))]]);
+  }
 
   if (method === "sobol") {
     // SAFETY: this branch is selected by the method discriminator; callers pass SobolConfig here.

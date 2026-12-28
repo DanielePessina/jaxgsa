@@ -23,7 +23,7 @@ function sampleOf(rows: number, effect: (row: Float64Array) => number = (r) => r
   return { x, columns: [{ output: "y", time: 0, values }], ids: Array.from({ length: rows }, (_, i) => i) };
 }
 
-const input = (patch: Partial<PlanInput> = {}): PlanInput => ({ problem, sample: sampleOf(400), design: null, complete: false, linked: [], ...patch });
+const input = (patch: Partial<PlanInput> = {}): PlanInput => ({ problem, sample: sampleOf(400), design: null, complete: false, linked: [], elsewhere: false, ...patch });
 
 const CONFIGS: Record<DesignMethod, DesignConfig> = {
   sobol: { baseN: 128, calcSecondOrder: false, seed: 1 },
@@ -66,6 +66,21 @@ describe("which rows of a design are independent", () => {
 });
 
 describe("which methods fit a table", () => {
+  it("takes a random sample made here as a random sample, also with missing runs", () => {
+    const d = generateDesign("random", problem, { nSamples: 200, seed: 1 });
+    expect(independentRuns(d)).toHaveLength(200);
+
+    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input({ design: d }))).toBeNull();
+
+    for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ design: d, complete: true }))).toContain("only for runs of a sampling design");
+  });
+
+  it("takes nothing for a design made elsewhere", () => {
+    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("not a random sample");
+
+    for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("does not know the order");
+  });
+
   it("takes every method for any table when the rows are enough and independent", () => {
     for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input())).toBeNull();
     expect(whyNot("sobol", input())).toContain("sampling design");
