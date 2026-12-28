@@ -204,7 +204,7 @@ function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number
     const search = vkogaSeconds(rows, engine);
 
     // The search runs once. A resample is one fit, and its indices.
-    return search + resamples * (search / 100 + 0.01);
+    return search + resamples * (search / 100 + 0.005 + 0.001 * inputs);
   }
 
   return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);

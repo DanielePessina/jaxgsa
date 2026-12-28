@@ -246,7 +246,8 @@ function partsOfPolynomials(centres: Float64Array, coefficients: Float64Array, g
 /** S1 and ST of `sum_c coefficients[c] exp(-gamma |u - centre c|^2)`, for `u` uniform on the unit cube. `centres` holds one input after the other. */
 export function kernelIndices(centres: Float64Array, coefficients: Float64Array, gamma: number): KernelIndices {
   const { variance, own, all } = partsOfPairs(centres, coefficients, gamma) ?? partsOfPolynomials(centres, coefficients, gamma);
-  const share = (v: number) => (variance > 0 ? v / variance : NaN);
+  // Rounding can put the share of an input without effect a little below 0.
+  const share = (v: number) => (variance > 0 ? Math.min(1, Math.max(0, v / variance)) : NaN);
 
   return { S1: own.map(share), ST: all.map(share) };
 }
