@@ -183,11 +183,12 @@ def analyze(
         max_centers: Maximum kernel centres the greedy may select, at least 1.
             Defaults to 300, capped at ``N``.
         greedy_update: How the greedy updates the power function after each
-            centre. ``"exact"`` (default) recomputes it from the whole Newton
-            basis. ``"incremental"`` subtracts the new basis column only,
-            which makes the greedy loop faster. Its rounding differs, so it
-            often selects different centres, and the indices move by about
-            their Monte-Carlo error. They are not less accurate.
+            centre. ``"exact"`` (default) adds up the squares of the Newton
+            basis and subtracts the sum from 1. ``"incremental"`` subtracts
+            each new square from the last value. Both cost the same. The
+            rounding differs, so ``"incremental"`` often selects different
+            centres, and the indices move by about their Monte-Carlo error.
+            They are not less accurate.
         n_folds: Folds for hyperparameter cross-validation, at least 2.
         n_outer: Outer (conditioning) sample size per parameter, at least 2.
             Rounded up to the next power of two (Sobol' balance).

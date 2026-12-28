@@ -66,12 +66,12 @@ macro_rules! impl_density {
             #[inline(always)]
             fn exp_normal(self) -> Self {
                 // Adding `round` leaves the nearest whole number in the low bits.
-                let t = self * std::f64::consts::LOG2_E as $t + $round;
+                let t = Real::mul_add(self, std::f64::consts::LOG2_E as $t, $round);
                 let k = t - $round;
-                let r = self - k * $ln2_high - k * $ln2_low;
+                let r = Real::mul_add(-k, $ln2_low, Real::mul_add(-k, $ln2_high, self));
                 let mut p = TERMS[0] as $t;
                 for &term in &TERMS[1..] {
-                    p = p * r + term as $t;
+                    p = Real::mul_add(p, r, term as $t);
                 }
                 p * <$t>::from_bits(t.to_bits().wrapping_add($bias) << $shift)
             }

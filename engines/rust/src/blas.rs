@@ -63,6 +63,21 @@ extern "C" {
     );
     #[cfg_attr(
         any(target_os = "linux", target_os = "windows"),
+        link_name = "scipy_cblas_dtrsv"
+    )]
+    pub fn cblas_dtrsv(
+        order: i32,
+        uplo: i32,
+        trans: i32,
+        diag: i32,
+        n: i32,
+        a: *const f64,
+        lda: i32,
+        x: *mut f64,
+        incx: i32,
+    );
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "windows"),
         link_name = "scipy_cblas_dsyrk"
     )]
     pub fn cblas_dsyrk(
@@ -488,6 +503,26 @@ pub fn solve<T: Real>(uplo: i32, trans: i32, a: &[T], p: usize, b: &mut [T], m: 
             int(p),
             b.as_mut_ptr(),
             int(m),
+        );
+    }
+}
+
+/// `x = op(a)^-1 x` for a triangular `(p, p)` matrix `a`.
+pub fn solve_vector(uplo: i32, trans: i32, a: &[f64], p: usize, x: &mut [f64]) {
+    need(a, p, p, p);
+    need(x, p, 1, 1);
+    // SAFETY: need() checked that a and x fit their slices.
+    unsafe {
+        cblas_dtrsv(
+            ROW_MAJOR,
+            uplo,
+            trans,
+            NON_UNIT,
+            int(p),
+            a.as_ptr(),
+            int(p),
+            x.as_mut_ptr(),
+            1,
         );
     }
 }
