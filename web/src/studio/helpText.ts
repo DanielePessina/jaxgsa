@@ -109,4 +109,5 @@ export const START_HELP = [
   "Sensitivity analysis asks how much each input matters for an output. Each method measures this in its own way, so the numbers of two methods can differ and both be right.",
   "S1, ST and Sh are shares of the output variance, so they can be compared between methods. mu*, delta and PAWN each have their own scale.",
   "PCE, Shapley, Borgonovo and PAWN work on any table of runs. Sobol, Morris, Kucherenko and eFAST need the runs of their own sampling design.",
+  "For results over time, end the column name with _t and the time, for example level_t10 and level_t20. The studio then shows one output, level, and you choose the time.",
 ];

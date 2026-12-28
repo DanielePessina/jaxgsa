@@ -17,7 +17,7 @@ import type { AnalysisResult, ResultSlice, TimedResult } from "@/site/model";
 import { EffectGrid } from "./EffectGrid";
 import type { EngineKey } from "./engines";
 import { MethodHelpButton } from "./Help";
-import { factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
+import { DESIGN_METHODS, factsOf, mainColumn, METHOD_FACTS } from "./methodFacts";
 import { Pick } from "./Pick";
 import { pawnFloor } from "./plan";
 import { CHART_ROWS, rankOrder } from "./ranking";
@@ -359,7 +359,7 @@ function OutputPick({ study }: { study: Study }) {
       )}
       {times.length > 1 && (
         <>
-          <span className="text-base">at</span>
+          <span className="shrink-0 text-base">at time</span>
           <Pick label="Time" value={output.label} options={times.map((t) => [t.label, String(t.time)])} onChange={study.showOutput} />
         </>
       )}
@@ -515,6 +515,7 @@ function Results({ study, onEngine }: { study: Study; onEngine: (engine: EngineK
               ) : (
                 <>
                   {methods.length > 0 && <EffectGrid methods={methods} output={output.label} inputs={problem.names} selected={input} order={study.rowOrder} onSort={study.sortBy} colourOf={study.colourOf} onSelect={study.pickInput} onOpen={setDetail} />}
+                  {methods.length > 0 && !study.recipe && <p className={QUIET}>{listText(DESIGN_METHODS.map((m) => METHOD_FACTS[m].title))} need runs from their own sampling design.</p>}
                   {input !== null && points && (
                     <div data-tour="plot" className="flex flex-1 flex-col gap-3">
                       <h3 className="flex min-w-0 items-center gap-2 pt-1 text-sm font-medium">
