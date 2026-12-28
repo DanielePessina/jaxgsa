@@ -22,7 +22,10 @@ _MARGINALS: dict[str, Any] = {
 
 def _surrogate(d: int, gamma: float, slices: int = 2) -> KernelSum:
     rng = np.random.default_rng(d)
-    return KernelSum(rng.random((40, d)), rng.normal(size=(40, slices)), gamma, np.arange(slices))
+    # Narrow kernels at random centres are almost 0 everywhere. Beside a mean of
+    # 1 their variance would be below the resolution of float64.
+    mean = np.arange(slices) if gamma <= 3 else np.zeros(slices)
+    return KernelSum(rng.random((40, d)), rng.normal(size=(40, slices)), gamma, mean)
 
 
 def _predict(kernel: KernelSum, U: np.ndarray) -> np.ndarray:
@@ -53,18 +56,29 @@ def test_same_indices(d, marginal, linked, rho, gamma):
         correlation=_correlation(d, linked, rho) if linked else None,
     )
     kernel = _surrogate(d, gamma)
+    evaluated: list[int] = []
+
+    def predict(U: np.ndarray) -> np.ndarray:
+        evaluated.append(U.shape[0])
+        return _predict(kernel, U)
+
     kwargs: dict[str, Any] = dict(
         problem=problem,
         draws=draws_for(problem),
-        predict=lambda U: _predict(kernel, U),
-        n_outer=32,
+        predict=predict,
+        n_outer=256,
         n_inner=64,
         n_variance=512,
         entropy=0,
         batch_size=700,
     )
     want = estimate_correlated_indices(**kwargs)
+    full = sum(evaluated)
+    evaluated.clear()
     got = estimate_correlated_indices(**kwargs, kernel=kernel)
+    if gamma <= 3:
+        # S_TU needs no row here, and S_TC at most half of the outer points.
+        assert sum(evaluated) - 512 <= (full - 512) / 4
     for name in ("S_TC", "S_TU", "S_U"):
         a, b = getattr(want, name), getattr(got, name)
         np.testing.assert_allclose(b, a, rtol=1e-9, atol=1e-12, err_msg=name)

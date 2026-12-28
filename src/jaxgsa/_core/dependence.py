@@ -413,10 +413,10 @@ class Draws(Protocol):
         """
         ...
 
-    def is_separate(self, index: int) -> bool:
-        """Return whether ``x_i`` is known to be independent of all other inputs.
+    def rest_slopes(self, index: int) -> np.ndarray | None:
+        """Return the slopes ``b`` if ``x_-i = F(b z_i + noise)`` with normal scores, or ``None``.
 
-        :meth:`rest_given_self` then draws the same rest for every ``x_i``.
+        All zero means that :meth:`rest_given_self` draws the same rest for every ``x_i``.
         """
         ...
 
@@ -528,9 +528,9 @@ class GaussianDraws:
         z_rest = rows[:, None, self.plan.others[index]]
         return ndtr(draw_self_given_rest(self.plan, index, z_rest, probit(u[..., 0])))
 
-    def is_separate(self, index: int) -> bool:
-        """Return whether ``Z_i`` has no correlation with any other input."""
-        return not self.plan.beta_rest(index).any()
+    def rest_slopes(self, index: int) -> np.ndarray:
+        """Return the regression of ``Z_-i`` on ``Z_i``, the correlations of input ``i``."""
+        return self.plan.beta_rest(index)
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``D - len(fixed)``, one noise column per free parameter."""
@@ -643,10 +643,9 @@ class CustomDraws:
         drawn = self.self_given_rest(u.reshape(-1, width), np.repeat(rows, r, axis=0), index)
         return self.to_unit(drawn)[:, index].reshape(n, r)
 
-    def is_separate(self, index: int) -> bool:
-        """Return ``False``; a custom sampler does not declare its dependence."""
+    def rest_slopes(self, index: int) -> None:
+        """Return ``None``; a custom sampler does not declare its dependence."""
         del index
-        return False
 
     def free_dimension(self, fixed: tuple[int, ...]) -> int:
         """Return ``dimension``; a custom sampler always reads every column."""

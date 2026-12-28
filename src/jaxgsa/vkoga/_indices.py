@@ -56,7 +56,7 @@ References:
     Hilhorst, Quicken, van de Vosse & Huberts (2024). Int. J. Numer. Meth.
         Biomed. Engng. 40(2):e3797.
     Trefethen (2013). Approximation Theory and Approximation Practice. SIAM.
-        The error bound of the interpolation behind ``S_TU``.
+        The error bound of the interpolation behind ``S_TC`` and ``S_TU``.
 """
 
 from __future__ import annotations
@@ -109,7 +109,9 @@ _QUEUE_BUDGET_SHARE = 4
 _S_U_CLIP_TOLERANCE = 0.01
 
 
-# Error of one kernel value along a line, against its largest value of 1.
+# Error of one kernel value along a line, against its largest value of 1. A
+# small gamma gives coefficients of 1e7 and more that nearly cancel, and they
+# multiply this rounding: at gamma = 0.01 the indices keep about 9 digits.
 _LINE_ERROR = 1e-16
 
 # Output slices that KernelSum.along_input takes together, to bound its memory.
@@ -207,18 +209,43 @@ class CorrelatedIndices(NamedTuple):
     variance: np.ndarray
 
 
-def _line_points(gamma: float) -> int:
-    """Return how many points fix the surrogate as a function of one input.
+def _chebyshev_points(size: Callable[[np.ndarray], np.ndarray]) -> int:
+    """Return how many Chebyshev points reproduce an analytic function on ``[-1, 1]``.
 
-    ``exp(-gamma (u - c)^2)`` is analytic. On the ellipse of parameter ``rho``
-    around ``[0, 1]`` it stays below ``M = exp(gamma (rho - 1/rho)^2 / 16)``,
-    and ``n + 1`` Chebyshev points have an error below
+    If the function stays below ``M`` on the ellipse of parameter ``rho``
+    around the interval, ``n + 1`` points have an error below
     ``4 M rho^-n / (rho - 1)`` (Trefethen 2013, Theorem 8.2). This is the
     smallest ``n + 1`` for which some ``rho`` brings it to rounding level.
+
+    Args:
+        size: Maps ``(rho - 1/rho) / 2``, the half height of the ellipse, to ``log(M)``.
     """
     rho = 1 + np.logspace(-3, 4, 400)
-    size = gamma * (rho - 1 / rho) ** 2 / 16 + np.log(4 / (rho - 1))
-    return int(np.ceil(np.min((size - np.log(_LINE_ERROR)) / np.log(rho)))) + 1
+    with np.errstate(over="ignore"):
+        bound = size((rho - 1 / rho) / 2) + np.log(4 / (rho - 1))
+    return int(np.ceil(np.min((bound - np.log(_LINE_ERROR)) / np.log(rho)))) + 1
+
+
+def _chebyshev_nodes(p: int) -> np.ndarray:
+    """Return the ``p`` Chebyshev points of ``[-1, 1]``."""
+    return np.cos(np.pi * (np.arange(p) + 0.5) / p)
+
+
+def _chebyshev_terms(p: int) -> np.ndarray:
+    """Return the ``(p, p)`` matrix from values at the nodes to Chebyshev coefficients."""
+    terms = np.cos(np.pi * np.outer(np.arange(p), np.arange(p) + 0.5) / p) * (2 / p)
+    terms[0] /= 2
+    return terms
+
+
+def _chebyshev_basis(x: np.ndarray, p: int) -> np.ndarray:
+    """Return ``T_0 .. T_(p-1)`` at ``x`` of shape ``(n, r)``, as ``(n, p, r)``."""
+    basis = np.empty((x.shape[0], p, x.shape[1]))
+    basis[:, 0], basis[:, 1] = 1, x
+    x = 2 * x
+    for k in range(2, p):
+        basis[:, k] = x * basis[:, k - 1] - basis[:, k - 2]
+    return basis
 
 
 class KernelSum:
@@ -248,7 +275,27 @@ class KernelSum:
         self.coefficients = np.asarray(coefficients, dtype=np.float64)
         self.gamma = float(np.asarray(gamma))
         self.mean = np.asarray(mean, dtype=np.float64)
-        self.line_points = _line_points(self.gamma)
+        # |exp(-gamma (u - c)^2)| <= exp(gamma Im(u)^2), and u covers [0, 1].
+        self.line_points = _chebyshev_points(lambda height: self.gamma * (height / 2) ** 2)
+
+    def mean_points(self, slopes: np.ndarray, half_range: float) -> int:
+        """Return how many normal scores ``z`` of one input fix the mean over the others.
+
+        The other inputs are ``Phi(b z + noise)``, and
+        ``|Im Phi(x + iy)| <= y exp(y^2 / 2) / sqrt(2 pi)``. Each kernel is thus
+        below ``exp(gamma s)``, with ``s`` the sum of the squares over all inputs.
+
+        Args:
+            slopes: The slopes ``b``, shape ``(D - 1,)``.
+            half_range: Half the length of the interval that ``z`` covers.
+        """
+        b = np.append(slopes, 1.0)[:, None]
+
+        def _size(height: np.ndarray) -> np.ndarray:
+            y = b * half_range * height
+            return self.gamma * (y**2 * np.exp(y**2)).sum(axis=0) / (2 * np.pi)
+
+        return _chebyshev_points(_size)
 
     def _factor(self, U: np.ndarray, columns: np.ndarray) -> np.ndarray:
         """Return the kernel over some inputs, ``(n, m)``, for rows of only those inputs."""
@@ -281,7 +328,7 @@ class KernelSum:
         """Return the surrogate where one input moves and the others stay.
 
         Along that line the surrogate is a polynomial to rounding, so it is
-        evaluated at the Chebyshev points of :func:`_line_points` only.
+        evaluated at ``line_points`` Chebyshev points only.
 
         Args:
             U: Unit-cube rows, shape ``(n, D)``. Column ``index`` is not read.
@@ -292,20 +339,12 @@ class KernelSum:
             Surrogate values, shape ``(n, r, S)``.
         """
         p = self.line_points
-        angles = np.pi * (np.arange(p) + 0.5) / p
-        points = self._factor((np.cos(angles)[:, None] + 1) / 2, np.array([index]))
+        points = self._factor((_chebyshev_nodes(p)[:, None] + 1) / 2, np.array([index]))
         # The Chebyshev coefficients, (p, m), of each centre's factor.
-        terms = np.cos(np.outer(np.arange(p), angles)) @ points * (2 / p)
-        terms[0] /= 2
+        terms = _chebyshev_terms(p) @ points
         others = np.delete(np.arange(self.centers.shape[1]), index)
         rest = self._factor(U[:, others], others)
-        # The polynomials T_0 .. T_(p-1) at every value.
-        x = 2 * u - 1
-        basis = np.empty((u.shape[0], p, u.shape[1]))
-        basis[:, 0], basis[:, 1] = 1, x
-        x = 2 * x
-        for k in range(2, p):
-            basis[:, k] = x * basis[:, k - 1] - basis[:, k - 2]
+        basis = _chebyshev_basis(2 * u - 1, p)
         out = np.empty((*u.shape, self.mean.shape[0]))
         for start in range(0, out.shape[2], _LINE_SLICES):
             part = slice(start, start + _LINE_SLICES)
@@ -984,7 +1023,8 @@ def _total_correlated(
     # cancels much of its error out of the outer variance.
     inner = sobol_uniforms(n_inner, draws.rest_dimension, seed=_qmc_seed(inner_stream))
 
-    if kernel is not None and draws.is_separate(index):
+    slopes = None if kernel is None else draws.rest_slopes(index)
+    if kernel is not None and slopes is not None and not slopes.any():
         # The redrawn rest is then the same for every outer point.
         U_rest = draws.to_unit(
             draws.rest_given_self(inner, np.repeat(outer[:1], n_inner, 0), index)
@@ -994,10 +1034,23 @@ def _total_correlated(
         )
         return lambda: means.var(axis=0)
 
-    inner_mean = np.empty((n_outer, n_slices), dtype=np.float64)
+    spread = None
+    if kernel is not None and slopes is not None:
+        # The inner mean is a smooth function of the normal score z_i alone, so
+        # a few scores give its value at every outer point.
+        z = outer[:, index]
+        low, high = z.min(), z.max()
+        p = kernel.mean_points(slopes, (high - low) / 2)
+        if p < n_outer:
+            x = (2 * z - low - high) / (high - low)
+            spread = _chebyshev_basis(x[None], p)[0].T @ _chebyshev_terms(p)
+            outer = np.zeros((p, outer.shape[1]))
+            outer[:, index] = (low + high + (high - low) * _chebyshev_nodes(p)) / 2
+
+    inner_mean = np.empty((outer.shape[0], n_slices), dtype=np.float64)
     n_columns = draws.rest_dimension + 3 * outer.shape[1] + n_slices
-    chunk = _outer_chunk(n_outer, n_inner, n_columns, batch_size)
-    for start in range(0, n_outer, chunk):
+    chunk = _outer_chunk(outer.shape[0], n_inner, n_columns, batch_size)
+    for start in range(0, outer.shape[0], chunk):
         conditioning = np.repeat(outer[start : start + chunk], n_inner, axis=0)
         noise = np.tile(inner, (conditioning.shape[0] // n_inner, 1))
         rows = draws.rest_given_self(noise, conditioning, index)
@@ -1013,7 +1066,7 @@ def _total_correlated(
     # the outer variance. Chosen empirically against the linear-Gaussian
     # closed form: the correction clamps small true S_TC to near zero, while
     # the uncorrected estimator is unbiased at equal spread.
-    return lambda: inner_mean.var(axis=0)
+    return lambda: (inner_mean if spread is None else spread @ inner_mean).var(axis=0)
 
 
 def _inner_noise(
