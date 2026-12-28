@@ -31,7 +31,7 @@ function Work({ work, name, what, took }: { work: JointWork; name: string; what:
     case "long":
       return `${name}: not offered, because they take more than ${timeText(MAX_JOINT_SECONDS)} with this many rows and inputs.`;
     case "offered":
-      return <>{button(`Compute the ${name}`, work.start)}<span>{work.seconds < 1 ? "less than 1 second" : `about ${timeText(work.seconds)}`}</span></>;
+      return <>{button(`Compute ${name.replace("95% ", "")}`, work.start)}<span>{work.seconds < 1 ? "less than 1 second" : `about ${timeText(work.seconds)}`}</span></>;
   }
 }
 
@@ -58,20 +58,20 @@ export function JointTable({ study, slice }: { study: Study; slice: ResultSlice 
   const drawn = joint.map(({ title, result, drawn: found }) =>
     result ? barsFrom(title, result.columns.map((c) => ({ ...c, ...found?.conf[c.key] }))) : null);
 
-  const cell = "px-3 py-2 align-middle";
+  const cell = "px-2.5 py-2 align-middle";
 
   return (
     <section aria-label="Several outputs together" className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">Several outputs together</h3>
       <p className="text-sm text-muted-foreground">Each row of the table is one point, with one coordinate per time or output. ot is then how far the whole cloud of points moves when an input is known. Every coordinate counts the same.</p>
       <div className="overflow-x-auto rounded-lg border bg-card" tabIndex={0} role="region" aria-label="Table of several outputs together">
-        <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: 128 + 160 * (1 + joint.length) }}>
+        <table className="w-full table-fixed border-separate border-spacing-0 text-left text-sm" style={{ minWidth: 96 + 140 * (1 + joint.length) }}>
           <thead>
             <tr className="align-top">
-              <th className="w-32 border-b px-3 py-2 text-xs font-normal text-muted-foreground">Input</th>
-              <th className="border-b px-3 py-2 font-semibold">{output.output}{severalTimes && ` at time ${output.time}`}</th>
+              <th className="sticky left-0 z-[1] w-24 border-b bg-card px-3 py-2 text-xs font-normal text-muted-foreground">Input</th>
+              <th className="border-b px-2.5 py-2 font-semibold">{output.output}{severalTimes && ` at time ${output.time}`}</th>
               {joint.map((c) => (
-                <th key={c.title} className="border-b px-3 py-2 font-semibold">
+                <th key={c.title} className="border-b px-2.5 py-2 font-semibold">
                   {c.title}
                   {c.result && <span className="mt-1 flex flex-col items-start gap-1 text-xs font-normal text-muted-foreground"><Work work={c.intervals} name="95% intervals" what={c.title} took={c.drawn?.milliseconds ?? 0} /></span>}
                 </th>
@@ -85,7 +85,7 @@ export function JointTable({ study, slice }: { study: Study; slice: ResultSlice 
 
               return (
                 <tr key={input}>
-                  <th scope="row" className={`${cell} text-[0.8125rem] font-medium`}>
+                  <th scope="row" className="sticky left-0 z-[1] bg-card px-3 py-2 align-middle text-[0.8125rem] font-medium">
                     <span className="flex items-center gap-2"><span aria-hidden className="size-2 shrink-0 rounded-xs" style={{ background: bar.colour }} /><span className="line-clamp-2" title={input}>{input}</span></span>
                   </th>
                   <td className={cell}><Cell column={one} {...bar} /></td>
@@ -95,7 +95,7 @@ export function JointTable({ study, slice }: { study: Study; slice: ResultSlice 
                     if (bars) return <td key={c.title} className={cell}><Cell column={bars} {...bar} /></td>;
 
                     return at === 0 ? (
-                      <td key={c.title} rowSpan={problem.names.length} className="bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))] px-3 py-2 align-top text-xs text-muted-foreground">
+                      <td key={c.title} rowSpan={problem.names.length} className="bg-[color-mix(in_oklab,var(--muted)_40%,var(--card))] px-2.5 py-2 align-top text-xs text-muted-foreground">
                         <span className="flex flex-col items-start gap-2"><Work work={c.indices} name="indices" what={c.title} took={0} /></span>
                       </td>
                     ) : null;

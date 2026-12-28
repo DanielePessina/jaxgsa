@@ -38,11 +38,11 @@ export interface JointColumn {
   intervals: JointWork;
 }
 
-/** Rough time of the indices of `inputs` inputs, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-function expectedSeconds(engine: EngineKey, rows: number, inputs: number): number {
+/** Rough time of the indices of `inputs` inputs, in seconds, `times` times over. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
+function expectedSeconds(engine: EngineKey, rows: number, inputs: number, times: number): number {
   const { cost, doubles } = ENGINES[engine].joint;
 
-  return 0.02 + inputs * cost * rows ** 2 * (1 + rows / doubles);
+  return 0.02 + times * inputs * cost * rows ** 2 * (1 + rows / doubles);
 }
 
 /** The groups of outputs that mean something for this table. */
@@ -66,14 +66,14 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
   const groups = job && shown ? groupsOf(job.sample.columns, shown) : [];
 
   const parts = groups.flatMap(({ title, columns }) => {
-    const seconds = (inputs: number) => expectedSeconds(engine, job?.sample.ids.length ?? 0, inputs);
+    const seconds = (inputs: number, times: number) => expectedSeconds(engine, job?.sample.ids.length ?? 0, inputs, times);
     const key = ["joint", job?.key, title];
     const D = job?.problem.names.length ?? 0;
 
     return [
       // The noise floor is one more input.
-      { queryKey: [...key, "indices"], columns, resamples: 0, seconds: seconds(D + 1) },
-      { queryKey: [...key, "intervals"], columns, resamples: JOINT_RESAMPLES, seconds: JOINT_RESAMPLES * seconds(D) },
+      { queryKey: [...key, "indices"], columns, resamples: 0, seconds: seconds(D + 1, 1) },
+      { queryKey: [...key, "intervals"], columns, resamples: JOINT_RESAMPLES, seconds: seconds(D, JOINT_RESAMPLES) },
     ];
   });
 

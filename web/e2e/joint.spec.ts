@@ -24,20 +24,27 @@ test("joint: nothing starts by itself, and both engines agree", async ({ studio,
   await studio.method("Optimal transport");
   await expect(joint(studio).getByRole("columnheader")).toContainText(["Input", "a at time 1", "a, all 2 times", "Both outputs, all times"]);
   await expect(joint(studio).getByRole("meter")).toHaveCount(3);
+  await page.setViewportSize({ width: 1024, height: 900 });
   const values: number[] = [];
 
   for (const engine of ["JAX", "Rust"]) {
     await page.getByRole("radio", { name: engine }).click();
     await studio.done();
-    await studio.button("Compute the indices: a, all 2 times").click();
+    await studio.button("Compute indices: a, all 2 times").click();
     const first = bar(studio, "x1, a, all 2 times ot");
     await expect(first).toHaveAttribute("aria-valuetext", /noise floor 0\.\d+/);
     values.push(Number(await first.getAttribute("aria-valuenow")));
-    await studio.button("Compute the 95% intervals: a, all 2 times").click();
+
+    const outside = await joint(studio).evaluate((region) =>
+      [...region.querySelectorAll("th, td")].flatMap((cell) =>
+        [...cell.querySelectorAll("button")].flatMap((b) => (b.getBoundingClientRect().right > cell.getBoundingClientRect().right ? [b.textContent] : []))));
+
+    expect(outside, "no button runs into the next column").toEqual([]);
+    await studio.button("Compute intervals: a, all 2 times").click();
     await expect(joint(studio)).toContainText("95% intervals (200 resamples", { timeout: 60_000 });
     await expect(first).toHaveAttribute("aria-valuetext", /95% interval/);
     // The other column still waits.
-    await expect(studio.button("Compute the indices: Both outputs, all times")).toBeVisible();
+    await expect(studio.button("Compute indices: Both outputs, all times")).toBeVisible();
   }
 
   expect(values[0]).toBeGreaterThan(0.1);
@@ -50,9 +57,9 @@ test("joint: the intervals can be stopped and started again, and long ones are n
   await studio.open(file("wide.csv", toText(table(1000, 10, ["a_t1", "a_t2"]))));
   await studio.method("Optimal transport");
   await expect(joint(studio).getByRole("columnheader")).toContainText(["Input", "a at time 1", "a, all 2 times"]);
-  await studio.button("Compute the indices: a, all 2 times").click();
+  await studio.button("Compute indices: a, all 2 times").click();
   await studio.button("Stop: a, all 2 times").click();
-  await studio.button("Compute the indices: a, all 2 times").click();
+  await studio.button("Compute indices: a, all 2 times").click();
   await expect(joint(studio)).toContainText("95% intervals: not offered, because they take more than 10 minutes with this many rows and inputs.", { timeout: 90_000 });
   studio.expectClean();
 });
