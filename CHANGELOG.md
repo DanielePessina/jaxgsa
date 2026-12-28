@@ -19,6 +19,10 @@
 - The dark mode of jaxgsa studio is now near black, without a green tint. Green (JAX) and orange (Rust) stay for buttons, focus and selection.
 - `vkoga.analyze` is faster in both engines and needs less memory. On an Apple M1 Pro, with 400 to 2,000 rows and 6 or 15 inputs, `engine="rust"` on one thread takes 0.5 to 1.6 s, against 1.7 to 6.0 s before. A repeated call with `engine="jax"` takes 0.3 to 1.0 s, against 0.8 to 2.7 s. The intervals gain most: with the Rust engine, 400 rows and 6 inputs, one resample takes 0.06 s, or 0.13 s with correlated inputs, against about 1 s. With 15 inputs the peak memory of the Rust engine falls from about 1 to 0.3 GB. The samples and the estimators are the same as before. Rounding can still move an index by about 1e-4, because it decides where the fit stops adding centres. In 70 random problems with the automatic `gamma`, half of the cases moved by less than 2e-9, and the largest move was 9e-5 with the same `gamma`. A near tie in the search can also make it choose another `gamma`: this happened once, with JAX, and moved an index by 2.5e-3. With a small `gamma` that you set yourself, an index moved by up to 1e-3 (Ishigami, `gamma=0.05`). `greedy_update="incremental"` no longer saves time.
 
+### Fixed
+
+- `vkoga.analyze`: `S_TU` is no longer too large by `1 / (n_inner - 1)`, which is 0.8% with the default `n_inner=128`. The inner variance used the correction for independent draws, but the inner points are scrambled Sobol' points, whose mean has almost no error. For an additive model with independent inputs, the `S_TU` values now add up to 1.00 and not to 1.01. `S_IU` gets smaller by the same amount, and `S_U` can change where it is clipped to `S_TU`. `S_TC` does not change.
+
 ## 1.4.0 (December 2026)
 
 ### Added

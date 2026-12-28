@@ -125,8 +125,7 @@ TOLERANCES = {
 N_PERMS = 5000
 
 # Python takes S1 and ST of VKOGA from random points. The studio has other points, and none for S1.
-# So Python takes many here, and the error on held-out rows compares the fits. The ST of Python is
-# too large by 1 / (n_inner - 1), because it divides the variance over even points by one less.
+# So Python takes many here, and the error on held-out rows compares the fits.
 VKOGA_POINTS = {"n_outer": 2048, "n_inner": 1024, "n_variance": 65536}
 VKOGA_ATOL = 0.005
 VKOGA_FIT_RTOL = 1e-6

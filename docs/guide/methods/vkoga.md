@@ -145,10 +145,10 @@ jaxgsa.vkoga.analyze
     2. x2  S_TC=0.6317
     3. x3  S_TC=0.03261
 S_TC: [0.883 0.632 0.033]
-S_TU: [0.339 0.084 0.034]
+S_TU: [0.336 0.084 0.033]
 S_U:  [0.336 0.083 0.033]
 S_C:  [ 0.547  0.549 -0.   ]
-S_IU: [0.003 0.001 0.001]
+S_IU: [0.    0.    0.001]
 ```
 
 Almost all of that time is the hyperparameter search. The default run
@@ -169,7 +169,7 @@ the next call and the search disappears.
   correlation-borne part. It is symmetric here because the correlation is what
   carries it. `x3` is uncorrelated, so it has none. A negative `S_C` is a valid
   reading, not a bug: it is a correlation working against a direct effect.
-- `S_IU` is at most 0.003, near zero for every parameter, as it must be. The
+- `S_IU` is at most 0.001, near zero for every parameter, as it must be. The
   model is additive, so there are no independent interactions to find. `S_IU`
   is never negative, because it is `S_TU - S_U` and `S_U` is clipped to `S_TU`
   (see below).
@@ -192,7 +192,7 @@ S_TC closed: [0.884 0.633 0.033]
 S_TU closed: [0.335 0.084 0.033]
 ```
 
-Every estimate sits within 0.008 of its closed form and the parameter ordering
+Every estimate sits within 0.002 of its closed form and the parameter ordering
 matches. The residual gap is surrogate error plus Monte-Carlo noise. Raise
 `n_outer`, `n_inner` or `n_variance`, which only touch the cheap surrogate, or
 raise the training sample size, to shrink it.
@@ -325,14 +325,14 @@ print("S_TU:", np.round(emp.S_TU, 3))
  [0.609 1.    0.003]
  [0.041 0.003 1.   ]]
 S_TC: [0.889 0.635 0.043]
-S_TU: [0.326 0.083 0.032]
+S_TU: [0.323 0.082 0.032]
 ```
 
 The fit recovers `rho_12 = 0.6` as 0.609, and the two entries that should be
 zero come out at 0.041 and 0.003. That is sampling scatter at N=2048.
 
 The training rows follow the same correlated distribution used for
-integration. Both `S_TC` and `S_TU` agree with the closed form to within 0.011
+integration. Both `S_TC` and `S_TU` agree with the closed form to within 0.012
 here. As with any surrogate estimate, check predictive accuracy over the
 analysis support and integration convergence. Correlation in the training data
 alone does not invalidate these indices.
@@ -355,14 +355,14 @@ print("dependence:", indep.dependence)
 
 ```
 S_TC: [0.763 0.189 0.047]
-S_TU: [0.77  0.191 0.048]
+S_TU: [0.764 0.19  0.048]
 S_C:  [0. 0. 0.]
 analytical S1 = ST: [0.762 0.19  0.048]
 dependence: independent
 ```
 
 `S_TC` and `S_TU` now agree with each other and with the analytic answer to
-about 0.008, and `S_C` is zero to four decimals. The gap between the
+about 0.002, and `S_C` is zero to four decimals. The gap between the
 prioritisation and fixing measures has closed, because the correlation that
 opened it is gone.
 
@@ -420,10 +420,10 @@ Coordinates:
   * param               (param) <U2 24B 'x1' 'x2' 'x3'
 Data variables:
     S_TC                (param) float64 24B 0.883 0.6317 0.03261
-    S_TU                (param) float64 24B 0.3389 0.08426 0.03363
+    S_TU                (param) float64 24B 0.3362 0.0836 0.03337
     S_U                 (param) float64 24B 0.3358 0.08311 0.03284
     S_C                 (param) float64 24B 0.5472 0.5486 -0.0002233
-    S_IU                (param) float64 24B 0.00309 0.001152 0.0007968
+    S_IU                (param) float64 24B 0.0004428 0.0004933 0.000534
     variance            float64 8B 7.584
     rmse                float64 8B 0.1398
     cv_rmse             float64 8B 0.1797

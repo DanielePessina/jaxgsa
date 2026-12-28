@@ -1175,6 +1175,11 @@ def _total_uncorrelated_and_conditional(
     # per-run bias that a mean over outer points cannot average away, because
     # S_TU is a mean of inner variances, not a variance of inner means
     # (contrast :func:`_total_correlated`, where the shared block is correct).
+    #
+    # The inner variance divides by n_inner, not by n_inner - 1. The inner draws
+    # are scrambled Sobol' points, so their mean has almost no error, and the
+    # correction for independent draws would make S_TU too large by
+    # 1 / (n_inner - 1).
     width = draws.self_dimension
     for block_start, block in _inner_noise(n_inner, n_outer, width, inner_stream):
         for offset in range(0, block.shape[0], chunk):
@@ -1184,7 +1189,7 @@ def _total_uncorrelated_and_conditional(
             if lines is not None:
                 u_self = draws.unit_self_given_rest(noise, outer[start:stop], index)
                 Y = lines.along_input(draws.to_unit(outer[start:stop]), index, u_self)
-                inner_var[start:stop] = Y.var(axis=1, ddof=1)
+                inner_var[start:stop] = Y.var(axis=1, ddof=0)
             else:
                 conditioning = np.repeat(outer[start:stop], n_inner, axis=0)
                 rows = draws.self_given_rest(noise.reshape(-1, width), conditioning, index)
@@ -1192,7 +1197,7 @@ def _total_uncorrelated_and_conditional(
                 u_self = U[:, index].reshape(-1, n_inner)
 
                 def _store(Y: np.ndarray, start: int = start, stop: int = stop) -> None:
-                    inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=1)
+                    inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=0)
 
                 queue.submit(U, _store)
 
