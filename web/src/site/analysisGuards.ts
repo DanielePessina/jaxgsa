@@ -4,7 +4,8 @@
  */
 
 import { NEAR_SINGULAR, RIDGE_SENSITIVITY } from "@/jaxgsa/pce/leastSquares";
-import type { FitQuality } from "./model";
+import type { HdmrDiagnostics } from "@/jaxgsa/hdmr/fit";
+import type { FitQuality, HeldOutFit } from "./model";
 
 /** `POORFIT_THRESHOLD` in `src/jaxgsa/_core/fit_quality.py`. */
 const POORFIT_THRESHOLD = 0.5;
@@ -145,6 +146,33 @@ export function pceFitWarnings(
   return out;
 }
 
+/** `_RELIABLE_ROWS` in `src/jaxgsa/hdmr/_analyze.py`. */
+const HDMR_ROWS = 300;
+
+/** `OVERFIT_THRESHOLD` in `fit_quality.py`. */
+const OVERFIT_THRESHOLD = 1.3;
+
+/** The warnings of `jaxgsa.hdmr.analyze` about the fit, with the same thresholds. */
+export function hdmrFitWarnings(fits: (HdmrDiagnostics & { label: string })[], rows: number, inputs: number): string[] {
+  const coefficients = 4 * inputs + 8 * inputs * (inputs - 1);
+  const known = fits.filter((f) => Number.isFinite(f.total)).sort((a, b) => a.total - b.total);
+  const [lowest, highest] = [known.at(0), known.at(-1)];
+
+  return [
+    ...(rows < HDMR_ROWS ? [`Below ${HDMR_ROWS} rows, the numbers of HDMR may be unstable. There are ${rows}.`] : []),
+    ...(coefficients > 0.8 * rows ? [`The curves and surfaces have ${coefficients.toLocaleString("en")} coefficients for ${rows.toLocaleString("en")} rows, so they can follow the noise. ST may be too small or too large, and the fit looks better than it is.`] : []),
+    ...(lowest && lowest.total < POORFIT_THRESHOLD ? [`The shares of all curves and surfaces add up to ${fixed(lowest.total)} on ${lowest.label}. They leave more than half of the output variance unexplained, so the indices describe the fit and not your model.`] : []),
+    ...(highest && highest.total > OVERFIT_THRESHOLD ? [`The shares of all curves and surfaces add up to ${fixed(highest.total)} on ${highest.label}, more than the variance of the output. They overlap, so the indices are not reliable.`] : []),
+  ];
+}
+
+/** The warning of `jaxgsa.vkoga.analyze` about a poor fit, with the same threshold. */
+export function vkogaFitWarnings({ cvRmse, stdY }: HeldOutFit, label: string): string[] {
+  const ratio = cvRmse / stdY;
+
+  return ratio > 0.5 ? [`For rows that it has not seen, the error of the VKOGA fit is ${fixed(ratio)} times the spread of ${label}. The fit misses a large part of the variation. The indices describe the fit and not your model, and their order can be wrong too.`] : [];
+}
+
 /**
  * eFAST accuracy hint. Python only rejects a curve shorter than the minimum;
  * it does not warn about a short one. The studio adds this hint on its own.
@@ -153,6 +181,9 @@ export function pceFitWarnings(
  * within 0.002. The error at short curves depends on the seed.
  */
 export const EFAST_LOW_N = 257;
+
+/** Goes with every eFAST design. */
+export const EFAST_NO_INTERVAL = "eFAST has no interval, because each input has one search curve and there is nothing to resample.";
 
 export function efastLowNWarning(nPerCurve: number): string | null {
   if (!Number.isFinite(nPerCurve) || nPerCurve >= EFAST_LOW_N) return null;

@@ -1,23 +1,27 @@
 /**
  * Runs every method that fits, each in its own worker. The key of a task holds
  * everything its numbers depend on. When a setting changes, the old tasks lose
- * their place on the page, and TanStack Query stops them.
+ * their place on the page, and TanStack Query stops them. A method that the user
+ * turns off loses its place in the same way. What it finished stays until the
+ * table changes.
  */
 
 import { useEffect, useMemo, useState } from "react";
 import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import PQueue from "p-queue";
 import type { ProblemSpec } from "@/jaxgsa/sampling";
+import { load, save } from "@/site/session";
 import { yColumnLabel, type GeneratedDesign, type ResultSlice, type TimedIntervals, type TimedResult } from "@/site/model";
 import { EngineStartError } from "@/site/engineStart";
-import { ENGINES, type EngineKey } from "./engines";
-import { METHOD_FACTS, type MethodKey } from "./methodFacts";
+import { ENGINES, MAX_BYTES, MAX_SECONDS, type EngineKey } from "./engines";
+import { INTERVALS_ON_CLICK, isMethodKey, METHOD_FACTS, NO_INTERVALS, START_OFF, type MethodKey } from "./methodFacts";
 import type { AnalysisJob, Engine } from "./engineApi";
 import { createWorkerEngine } from "./workerEngine";
+import { timeText } from "./text";
 import { TASKS, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 export interface Job extends PlanInput {
-  /** Everything the numbers depend on, except the method. */
+  /** Everything the numbers depend on, except the method and the engine. */
   key: string;
   problem: ProblemSpec;
   design: GeneratedDesign | null;
@@ -92,6 +96,17 @@ const STOP_AFTER_MS = 2000;
 /** Work is late after five times its expected time, and never within 20 s. It goes on: the computer may be slow. */
 const lateAfter = (seconds: number) => 1000 * Math.max(20, 5 * seconds);
 
+/** The methods that the user turned on or off, kept between visits. */
+function loadChoice(): ReadonlyMap<MethodKey, boolean> {
+  return new Map((load("methods") ?? "").split(" ").flatMap((text): [MethodKey, boolean][] => {
+    const [method, on] = text.split(":");
+
+    return isMethodKey(method) ? [[method, on === "on"]] : [];
+  }));
+}
+
+const onIn = (picked: ReadonlyMap<MethodKey, boolean>, method: MethodKey) => picked.get(method) ?? !START_OFF.has(method);
+
 /** Leave a core for the page. Every worker also holds its own copy of the table. */
 export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 4) - 1)) });
 
@@ -99,30 +114,100 @@ export const queue = new PQueue({ concurrency: Math.min(3, Math.max(1, (navigato
 export const sliceOf = (m: MethodState, output: string | undefined): ResultSlice | undefined =>
   m.result?.slices.find((s) => yColumnLabel(s.output, s.time) === output);
 
+const fitsPolynomial = (method: MethodKey) => method === "pce" || method === "shapley";
+
+/** The coefficients of HDMR: of the curves, and of the surfaces. It solves for them, or for the rows when there are fewer. */
+const hdmrSizes = (inputs: number) => [5 * inputs, 8 * inputs * (inputs - 1)];
+
+/** Rough time of one fit of the curves and surfaces of HDMR, in seconds. */
+function hdmrSeconds(rows: number, inputs: number, engine: EngineKey): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const all = curves + surfaces;
+  const work = rows < surfaces ? 2.4 * surfaces * (rows ** 2 + 3 * rows * curves + 4 * curves ** 2) : (rows + all) * all ** 2;
+
+  return 5e-4 + work / ENGINES[engine].hdmr.speed;
+}
+
+/** Memory of one fit of HDMR, in bytes: mostly the matrix that it solves. */
+function hdmrBytes(rows: number, inputs: number): number {
+  const [curves, surfaces] = hdmrSizes(inputs);
+  const matrix = rows < surfaces ? rows * (2 * surfaces + rows) : surfaces * (surfaces + 512);
+
+  return 8 * (matrix + 4 * surfaces * curves + 5 * rows * curves);
+}
+
+/** Rough time of the search of VKOGA over 10 widths and 14 ridges, on 10 parts of the rows, in seconds. */
+function vkogaSeconds(rows: number, engine: EngineKey): number {
+  const { speed, solve } = ENGINES[engine].vkoga;
+  const bumps = Math.min(300, rows);
+
+  return (bumps ** 2 * (rows + solve * bumps)) / speed;
+}
+
+/** Why an engine cannot take a method for a table of this size, or null. */
+export function engineLimit(method: MethodKey, rows: number, inputs: number, seconds: number, engine: EngineKey): string | null {
+  const { title, methods, hdmr }: (typeof ENGINES)[EngineKey] = ENGINES[engine];
+  const offered: readonly MethodKey[] = methods;
+
+  if (!offered.includes(method)) return `the ${title} engine does not have it`;
+  const least = (hdmr.pairRows * inputs * (inputs - 1)) / 2;
+
+  if (method === "hdmr" && rows < least) return `the ${title} engine needs at least ${least.toLocaleString("en")} rows for ${inputs} inputs. There are ${rows.toLocaleString("en")}`;
+
+  if (method === "hdmr" && hdmrBytes(rows, inputs) > MAX_BYTES) return `it fits a surface for each pair of inputs, and that would take about ${(hdmrBytes(rows, inputs) / 1e9).toFixed(1)} GB of memory for ${inputs} inputs and ${rows.toLocaleString("en")} rows`;
+
+  if (method === "hdmr" && seconds > MAX_SECONDS) return `it fits a surface for each pair of inputs, and that would take about ${timeText(seconds)} for ${inputs} inputs`;
+
+  if (method === "vkoga" && seconds > MAX_SECONDS) return `it tries 140 fits on 10 parts of the rows, and that would take about ${timeText(seconds)} for ${rows.toLocaleString("en")} rows`;
+
+  if (method === "hsic" && seconds > MAX_SECONDS) return `it compares all pairs of rows, and that would take about ${timeText(seconds)} for ${rows.toLocaleString("en")} rows`;
+
+  return null;
+}
+
 /** Rough time of one method on one output, in seconds. Measured on an Apple M1 Pro (see docs/STUDIO.md). */
-function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
-  if (method === "pce" || method === "shapley") {
+export function expectedSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey): number {
+  if (fitsPolynomial(method)) {
     // The fit solves a least-squares problem with one unknown per term of the polynomial.
     const terms = polynomialTerms(rows, inputs, order);
 
     return 0.1 + (rows * terms ** 2 + terms ** 3) / ENGINES[engine].fitSpeed;
   }
 
-  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" ? 5e-7 : 2e-7) * rows * inputs;
+  if (method === "hdmr") return 0.02 + hdmrSeconds(rows, inputs, engine);
+
+  if (method === "vkoga") return 0.1 + vkogaSeconds(rows, engine);
+
+  if (method === "hsic") {
+    const { row, pair } = ENGINES[engine].hsic;
+
+    return 0.02 + inputs * rows * (row + pair * rows);
+  }
+
+  return 0.02 + (method === "borgonovo" ? 1.3e-6 : method === "optimal_transport" || method === "rank" ? 5e-7 : 2e-7) * rows * inputs;
 }
 
 /** Rough time of the intervals of one method on one output, in seconds. */
 function expectedIntervalSeconds(method: MethodKey, rows: number, inputs: number, order: number, engine: EngineKey, resamples: number): number {
   const { refitSpeed, drawCost } = ENGINES[engine];
 
-  if (method === "pce" || method === "shapley") {
+  if (fitsPolynomial(method)) {
     const terms = polynomialTerms(rows, inputs, order);
 
     // Every resample adds up the products of the terms over the rows. Then it factors them and adds the ridge.
     return 0.1 + resamples * (2e-4 + ((rows * terms ** 2) / 2 + 1.5 * terms ** 3) / refitSpeed);
   }
 
-  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" ? drawCost[method] : drawCost.design);
+  if (method === "hdmr") return 0.02 + resamples * hdmrSeconds(rows, inputs, engine);
+
+  if (method === "vkoga") {
+    const search = vkogaSeconds(rows, engine);
+
+    // The search runs once. A resample is one fit, and its indices.
+    return search + resamples * (search / 100 + 0.005 + 0.001 * inputs);
+  }
+
+  return 0.02 + resamples * rows * inputs * (method === "borgonovo" || method === "pawn" || method === "optimal_transport" || method === "rank" ? drawCost[method] : drawCost.design);
 }
 
 /** Terms of the polynomial that is really fitted: at most one per two rows, as in the fit itself. */
@@ -153,6 +238,9 @@ const chunks = <T,>(list: T[]): T[][] => {
 
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 };
+
+/** The same map when the key is not there, so that nothing draws again. */
+export const without = <T,>(map: ReadonlyMap<string, T>, key: string): ReadonlyMap<string, T> => (map.has(key) ? new Map([...map].filter(([other]) => other !== key)) : map);
 
 const unique = (list: string[]) => [...new Set(list)];
 
@@ -199,6 +287,24 @@ function startFailure(queries: readonly { error: Error | null; isFetching: boole
 /** The reason kept on a method or its intervals. The engine message stands once, above the results. */
 export const queryReason = (error: Error) => (error instanceof EngineStartError ? "the engine did not start" : error.message);
 
+/**
+ * Finished work stays as long as its table and its settings, also while its method is off. Then it goes.
+ * Call it after the hooks that show the work: they let go of the old work first.
+ */
+export function useCleanup(job: Job | null): void {
+  const client = useQueryClient();
+
+  useEffect(() => {
+    if (!job) return;
+
+    client.removeQueries({
+      type: "inactive",
+      predicate: ({ queryKey: [kind, key, , resamples] }) =>
+        (kind === "analysis" || kind === "intervals" || kind === "joint") && (key !== job.key || (kind === "intervals" && resamples !== job.resamples)),
+    });
+  }, [client, job]);
+}
+
 /** `shown` is the label of the output on screen. Its results come first. */
 export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | null) {
   const client = useQueryClient();
@@ -208,10 +314,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   const [shares, setShares] = useState<ReadonlyMap<string, number>>(new Map());
   /** Running work that takes a while, by the key of its task. */
   const [marks, setMarks] = useState<ReadonlyMap<string, "long" | "late">>(new Map());
-  const choice = (work: string) => (choices.key === job?.key ? choices.work.get(work) : undefined);
+  /** The methods that the user turned on or off. */
+  const [picked, setPicked] = useState(loadChoice);
+  const isOn = (method: MethodKey) => onIn(picked, method);
+  const runKey = `${engine} ${job?.key}`;
+  const choice = (work: string) => (choices.key === runKey ? choices.work.get(work) : undefined);
 
   const choose = (work: string, what: "started" | "stopped") =>
-    setChoices((c) => ({ key: job?.key ?? "", work: new Map(c.key === job?.key ? c.work : []).set(work, what) }));
+    setChoices((c) => ({ key: runKey, work: new Map(c.key === runKey ? c.work : []).set(work, what) }));
+
+  useEffect(() => save("methods", [...picked].map(([method, on]) => `${method}:${on ? "on" : "off"}`).join(" ")), [picked]);
 
   /** Wait for a place, run one worker, and mark the work while it takes a while. */
   const inWorker = async <T,>(queryKey: readonly unknown[], signal: AbortSignal, priority: number, seconds: number, run: (worker: Engine) => Promise<T>): Promise<T> => {
@@ -230,7 +342,8 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
         } finally {
           for (const t of timers) clearTimeout(t);
 
-          setMarks((m) => (m.has(id) ? new Map([...m].filter(([other]) => other !== id)) : m));
+          setMarks((m) => without(m, id));
+          setShares((s) => without(s, id));
         }
       },
       { signal, id, priority },
@@ -238,16 +351,17 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   };
 
   const plan = useMemo(() => {
-    if (!job) return { tasks: [], left: [] };
-    const left: { method: MethodKey; reason: string }[] = [];
-    const available: readonly MethodKey[] = ENGINES[engine].methods;
+    const left = new Map<MethodKey, string>();
+
+    if (!job) return { tasks: [], left };
 
     const tasks = TASKS.flatMap((group) => {
       const methods = group.filter((m) => {
-        const reason = whyNot(m, job) ?? (available.includes(m) ? null : `the ${ENGINES[engine].title} engine does not have it`);
+        const seconds = expectedSeconds(m, job.sample.ids.length, job.problem.names.length, job.order, engine);
 
-        // Methods that need another design are no surprise. They are not listed one by one.
-        if (reason && (!METHOD_FACTS[m].ownRuns || job.design?.method === m)) left.push({ method: m, reason });
+        const reason = whyNot(m, job) ?? engineLimit(m, job.sample.ids.length, job.problem.names.length, seconds, engine);
+
+        if (reason) left.set(m, reason);
 
         return reason === null;
       });
@@ -266,7 +380,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
       const columns = sample.columns.filter((c) => !skipped.has(yColumnLabel(c.output, c.time)));
       const seconds = expectedSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine);
-      const together = ENGINES[engine].sharesFit && (methods[0] === "pce" || methods[0] === "shapley");
+      const together = methods[0] === "hdmr" || (ENGINES[engine].sharesFit && fitsPolynomial(methods[0]));
 
       const drawSeconds = expectedIntervalSeconds(methods[0], sample.ids.length, job.problem.names.length, job.order, engine, job.resamples);
 
@@ -275,6 +389,9 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
 
     return { tasks, left };
   }, [job, engine]);
+
+  // PCE and Shapley share one task. It stays the same task when only one of them is on, so the other loses nothing.
+  const tasks = plan.tasks.filter((task) => task.methods.some(isOn));
 
   const jobOf = (work: Job, task: (typeof plan.tasks)[number], columns: Sample["columns"]): AnalysisJob => ({
     problem: work.problem,
@@ -286,10 +403,10 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   });
 
   /** The parts of a task that must run now. A stopped task keeps the parts that are ready. */
-  const cut = (task: (typeof plan.tasks)[number], t: number, work: string, seconds: number, together: boolean, key: readonly unknown[]) => {
+  const cut = (task: (typeof plan.tasks)[number], t: number, work: string, seconds: number, together: boolean, key: readonly unknown[], onClick = false) => {
     const chosen = choice(work);
 
-    if (!job || (seconds > MAX_AUTO_SECONDS && chosen === undefined)) return [];
+    if (!job || ((onClick || seconds > MAX_AUTO_SECONDS) && chosen === undefined)) return [];
     const auto = seconds * (together ? 1 : task.columns.length) <= MAX_AUTO_TOTAL_SECONDS;
 
     return (together ? [task.columns] : chunks(task.columns)).flatMap((columns, i) => {
@@ -301,11 +418,12 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     });
   };
 
-  const parts = plan.tasks.flatMap((task, t) => cut(task, t, task.methods[0], task.seconds, task.together, ["analysis", job?.key]));
+  const parts = tasks.flatMap((task, t) => cut(task, t, task.methods[0], task.seconds, task.together, ["analysis", job?.key, engine]));
 
   const queries = useQueries({
     queries: parts.map(({ queryKey, columns, task, job: work, onScreen, seconds }) => ({
       queryKey,
+      gcTime: Infinity,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         inWorker(queryKey, signal, onScreen ? 3 : 2, seconds, async (worker) => {
           const results: TimedResult[] = [];
@@ -320,15 +438,16 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
   // The intervals start when the results that start by themselves are there. A late one does not hold them up.
   const resultsWait = parts.some((p, i) => !p.asked && queries[i].isPending && marks.get(hashKey(p.queryKey)) !== "late");
 
-  const drawParts = plan.tasks.flatMap((task, t) =>
-    task.methods[0] === "efast"
+  const drawParts = tasks.flatMap((task, t) =>
+    NO_INTERVALS.has(task.methods[0])
       ? []
-      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "pce" || task.methods[0] === "shapley", ["intervals", job?.key, job?.resamples]),
+      : cut(task, t, `${task.methods[0]} intervals`, task.drawSeconds, task.methods[0] === "hdmr" || fitsPolynomial(task.methods[0]), ["intervals", job?.key, engine, job?.resamples], INTERVALS_ON_CLICK.has(task.methods[0])),
   );
 
   const draws = useQueries({
     queries: drawParts.map(({ t, queryKey, columns, task, job: work, onScreen, seconds }) => ({
       queryKey,
+      gcTime: Infinity,
       enabled: !resultsWait && queries.some((q, i) => parts[i].t === t && q.data !== undefined),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         inWorker(queryKey, signal, onScreen ? 1 : 0, seconds, async (worker) => {
@@ -370,7 +489,7 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     const running = marksOf(drawParts, t);
 
     return {
-      status: method === "efast" ? "none" : query?.isFetching ? "computing" : error !== null ? "failed" : query?.data ? "done" : query ? "computing" : choice(work) === "stopped" ? "stopped" : "offered",
+      status: NO_INTERVALS.has(method) ? "none" : query?.isFetching ? "computing" : error !== null ? "failed" : query?.data ? "done" : query ? "computing" : choice(work) === "stopped" ? "stopped" : "offered",
       seconds: task.drawSeconds,
       share: at < 0 ? null : (shares.get(hashKey(drawParts[at].queryKey)) ?? null),
       error,
@@ -384,14 +503,14 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     };
   };
 
-  const methods = plan.tasks.flatMap((task, t) => {
+  const methods = tasks.flatMap((task, t) => {
     const drawn = draws.flatMap((q, i) => (drawParts[i].t === t && q.data ? [q.data] : []));
     const intervals = intervalState(task, t);
     const own = parts.flatMap((p, i) => (p.t === t ? [{ ...p, query: queries[i] }] : []));
     const pending = own.some((p) => p.query.isPending || p.query.isFetching);
     const running = marksOf(parts, t);
 
-    return task.methods.map((method): MethodState => {
+    return task.methods.filter(isOn).map((method): MethodState => {
       const ready = own.flatMap((p) => p.query.data?.find((r) => r.method === method) ?? []);
       const done = ready.reduce((n, r) => n + r.slices.length, 0);
 
@@ -430,5 +549,15 @@ export function useAnalyses(engine: EngineKey, job: Job | null, shown: string | 
     for (const query of [...queries, ...draws]) if (query.error instanceof EngineStartError) void query.refetch();
   };
 
-  return { methods, left: plan.left, startError: startFailure(queries, draws), retryStart };
+  /** Turn a method on or off. One that was stopped starts again when it comes back. */
+  const toggle = (method: MethodKey) => {
+    const task = plan.tasks.find((t) => t.methods.includes(method));
+    setPicked((p) => new Map(p).set(method, !onIn(p, method)));
+
+    if (task && isOn(method) && !task.methods.some((m) => m !== method && isOn(m))) {
+      setChoices((c) => ({ ...c, work: new Map([...c.work].filter(([work, what]) => what === "started" || work.split(" ")[0] !== task.methods[0])) }));
+    }
+  };
+
+  return { methods, isOn, toggle, left: plan.left, startError: startFailure(queries, draws), retryStart };
 }

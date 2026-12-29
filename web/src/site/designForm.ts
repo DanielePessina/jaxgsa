@@ -8,13 +8,14 @@ import { kucherenkoRuns } from "@/jaxgsa/kucherenko/sample";
 import { isPowerOfTwo } from "@/jaxgsa/sampling";
 import { saltelliStep } from "@/jaxgsa/sobol/sample";
 import { EFAST_LOW_N } from "./analysisGuards";
-import type { DesignConfig, DesignMethod } from "./model";
+import type { DesignConfig, DesignKind } from "./model";
 
 /** Every design field, kept as text so a cleared input stays cleared. */
 export interface DesignForm {
   baseN: string;
   nTrajectories: string;
   nLevels: string;
+  /** The runs of a random sample, and the runs to aim for with Kucherenko. */
   nSamples: string;
   /** Empty means "use the studio default" (see `efastDefaultPoints`). */
   nPerCurve: string;
@@ -55,7 +56,7 @@ function isInt(text: string): boolean {
 
 /** Field name to message, for every field of `method` that is not valid. */
 export function designFormErrors(
-  method: DesignMethod,
+  method: DesignKind,
   form: DesignForm,
   D: number,
 ): Partial<Record<keyof DesignForm, string>> {
@@ -77,7 +78,7 @@ export function designFormErrors(
     if (!isInt(form.nLevels) || Number(form.nLevels) < 2) {
       errors.nLevels = "Use a whole number, at least 2.";
     }
-  } else if (method === "kucherenko") {
+  } else if (method === "random" || method === "kucherenko") {
     if (!isInt(form.nSamples) || Number(form.nSamples) < 2) {
       errors.nSamples = "Use a whole number, at least 2.";
     }
@@ -112,7 +113,7 @@ export function morrisLevelsWarning(text: string): string | null {
 }
 
 /** The `generateDesign` config for `method`. Call only when the form has no errors. */
-export function designConfig(method: DesignMethod, form: DesignForm, D: number): DesignConfig {
+export function designConfig(method: DesignKind, form: DesignForm, D: number): DesignConfig {
   const seed = Number(form.seed);
 
   if (method === "sobol") return { baseN: Number(form.baseN), calcSecondOrder: false, seed };
@@ -125,13 +126,15 @@ export function designConfig(method: DesignMethod, form: DesignForm, D: number):
     };
   }
 
-  if (method === "kucherenko") return { nSamples: Number(form.nSamples), seed };
+  if (method === "random" || method === "kucherenko") return { nSamples: Number(form.nSamples), seed };
 
   return { nPerCurve: Number(form.nPerCurve || efastDefaultPoints(D)), M: EFAST_M, seed };
 }
 
 /** Upper bound on model runs for valid settings. */
-export function runsOf(method: DesignMethod, size: number, D: number): number {
+export function runsOf(method: DesignKind, size: number, D: number): number {
+  if (method === "random") return size;
+
   if (method === "sobol") return size * saltelliStep(D, false);
 
   if (method === "morris") return size * (D + 1);
@@ -142,14 +145,15 @@ export function runsOf(method: DesignMethod, size: number, D: number): number {
 
 /** The setting that decides how many runs a method makes. */
 export const SIZE_KEY = {
+  random: "nSamples",
   sobol: "baseN",
   morris: "nTrajectories",
   kucherenko: "nSamples",
   efast: "nPerCurve",
-} as const satisfies Record<DesignMethod, keyof DesignForm>;
+} as const satisfies Record<DesignKind, keyof DesignForm>;
 
 /** Upper bound on model runs for the form, or null when the form is not valid. */
-export function plannedRuns(method: DesignMethod, form: DesignForm, D: number): number | null {
+export function plannedRuns(method: DesignKind, form: DesignForm, D: number): number | null {
   if (Object.keys(designFormErrors(method, form, D)).length > 0) return null;
 
   return runsOf(method, Number(form[SIZE_KEY[method]] || efastDefaultPoints(D)), D);

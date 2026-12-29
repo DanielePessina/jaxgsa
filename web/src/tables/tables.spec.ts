@@ -332,7 +332,7 @@ describe("text tables", () => {
     const ragged = rolesOf(readText("a,b,y\n1,2,3\n1,2,3,4\n4,5,6\n", "x.csv"));
     expect(findColumnProblems(ragged.table, ragged.roles)).toEqual([]);
     expect(findRowProblems(ragged.sheet, ragged.table, ragged.roles)).toEqual([
-      { row: 2, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
+      { row: 2, inputsFit: false, problems: ["Row 3 has a different number of cells from the other rows, so values may be in the wrong column."] },
     ]);
   });
 
@@ -349,7 +349,7 @@ describe("text tables", () => {
     const r = rolesOf(t);
     expect(r.table.headerRow).toBe(3);
     expect(findRowProblems(r.sheet, r.table, r.roles)).toEqual([
-      { row: 5, problems: ['D6 (Temperature (°C)) holds "n/a", not a number.'] },
+      { row: 5, inputsFit: false, problems: ['D6 (Temperature (°C)) holds "n/a", not a number.'] },
     ]);
   });
 
@@ -600,6 +600,35 @@ describe("the sampling design comes back", () => {
     const only = match(readText(`y\n${Array.from({ length: design.nRuns }, (_, i) => model(i)).join("\n")}`, "y.csv"));
     expect(only.match).toMatchObject({ how: "order", errors: [], missing: [] });
     expect(match(readText("y\n1.5\n2\n3\n", "y.csv")).match.errors[0]).toContain("no run_id column");
+  });
+
+  it("draws a random sample from the ranges, reopens it from the workbook and matches its rows", async () => {
+    const config = { nSamples: 4000, seed: 5 };
+    const random = generateDesign("random", problem, config);
+    const column = (j: number) => Array.from({ length: random.nRuns }, (_, i) => random.samples[i * 2 + j]);
+    const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
+    const [flow, normal] = [column(0), column(1)];
+    const centre = [mean(flow), mean(normal)];
+    const spread = [flow, normal].map((v, j) => Math.sqrt(mean(v.map((x) => (x - centre[j]) ** 2))));
+    expect(random.nRuns).toBe(4000);
+    expect(flow.every((v) => v >= 0 && v <= 10)).toBe(true);
+    // Five standard errors: 10 / sqrt(12 n), 2 / sqrt(n) and 2 / sqrt(2 n).
+    expect(Math.abs(centre[0] - 5)).toBeLessThan(0.23);
+    expect(Math.abs(centre[1] - 5)).toBeLessThan(0.16);
+    expect(Math.abs(spread[1] - 2)).toBeLessThan(0.12);
+    const product = flow.map((v, i) => (v - centre[0]) * (normal[i] - centre[1]));
+    expect(Math.abs(mean(product) / spread[0] / spread[1])).toBeLessThan(0.08);
+    expect(generateDesign("random", problem, { ...config, seed: 6 }).samples.slice(0, 4)).not.toEqual(random.samples.slice(0, 4));
+
+    const t = await openTable(await (await toWorkbook(runWorkbook(random, { method: "random", config, problem, outputs: ["y"] }))).arrayBuffer(), "runs.xlsx");
+    const back = findRecipe(t);
+    expect(back).toMatchObject({ method: "random", config, outputs: ["y"] });
+    expect([...generateDesign(back!.method, back!.problem, back!.config).samples]).toEqual([...random.samples]);
+
+    const [head, ...rows] = runTable(random, ["y"]);
+    const table = readText(toCsv([head, ...rows.slice(10).reverse().map((r) => [...r.slice(0, 3), 1])]), "back.csv");
+    const r = rolesOf(table, { inputs: problem.names });
+    expect(matchRuns(r.sheet, r.table, r.roles, random)).toMatchObject({ how: "run_id", errors: [], missing: Array.from({ length: 10 }, (_, i) => i) });
   });
 
   it("reopens a study from the workbook, and refuses a tampered one", async () => {

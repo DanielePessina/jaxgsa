@@ -52,7 +52,15 @@ export function yColumnLabel(output: string, time: number): string {
 
 export type DesignMethod = "sobol" | "morris" | "kucherenko" | "efast";
 
-export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport";
+/** What a sampling design can be: the runs of one method, or independent draws for every method that takes any rows. */
+export type DesignKind = "random" | DesignMethod;
+
+export type GivenDataMethod = "pce" | "shapley" | "borgonovo" | "pawn" | "optimal_transport" | "rank" | "hsic" | "hdmr" | "vkoga";
+
+export interface RandomConfig {
+  nSamples: number;
+  seed: number;
+}
 
 export interface SobolConfig {
   baseN: number;
@@ -77,12 +85,17 @@ export interface EfastConfig {
   seed: number;
 }
 
-export type DesignConfig = SobolConfig | MorrisConfig | KucherenkoConfig | EfastConfig;
+export type DesignConfig = RandomConfig | SobolConfig | MorrisConfig | KucherenkoConfig | EfastConfig;
 
-export type PortDesign = SobolDesign | MorrisDesign | KucherenkoDesign | EfastDesign;
+/** Independent draws need nothing but their rows. */
+export interface RandomDesign {
+  samples: Float64Array;
+}
+
+export type PortDesign = RandomDesign | SobolDesign | MorrisDesign | KucherenkoDesign | EfastDesign;
 
 export interface GeneratedDesign {
-  method: DesignMethod;
+  method: DesignKind;
   problem: ProblemSpec;
   /** Rows in physical units, (nRuns, D) row-major; row index == run_id. */
   samples: Float64Array;
@@ -109,6 +122,26 @@ export interface FitQuality {
   ridgeSensitivity: number;
 }
 
+/** How well the curves and surfaces of HDMR match one output slice, on the rows that they were fitted to. */
+export interface RowFit {
+  /** 1 minus the mean squared error over the variance of Y. */
+  explainedVariance: number;
+  /** The error, in the units of Y. */
+  rmse: number;
+  stdY: number;
+}
+
+/** How well VKOGA predicts one output slice on rows that it has not seen, in 10 parts. */
+export interface HeldOutFit {
+  /** In the units of Y. */
+  cvRmse: number;
+  stdY: number;
+  /** How narrow the bumps of the surface are, with the inputs from 0 to 1. */
+  gamma: number;
+  /** How much the surface is smoothed. */
+  ridge: number;
+}
+
 export interface ResultColumn {
   key: string;
   label: string;
@@ -123,8 +156,8 @@ export interface ResultSlice {
   output: string;
   time: number;
   columns: ResultColumn[];
-  /** PCE fit quality for this slice (PCE and Shapley results only). */
-  fit?: FitQuality;
+  /** The fit for this slice (PCE, Shapley, HDMR and VKOGA results only). */
+  fit?: FitQuality | RowFit | HeldOutFit;
 }
 
 export interface FailedOutput {

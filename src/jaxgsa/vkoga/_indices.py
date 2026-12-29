@@ -55,6 +55,8 @@ References:
     Mara & Tarantola (2012). Reliab. Eng. Syst. Saf. 107:115-121.
     Hilhorst, Quicken, van de Vosse & Huberts (2024). Int. J. Numer. Meth.
         Biomed. Engng. 40(2):e3797.
+    Trefethen (2013). Approximation Theory and Approximation Practice. SIAM.
+        The error bound of the interpolation behind ``S_TC`` and ``S_TU``.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ from math import factorial
 from typing import Callable, NamedTuple
 
 import numpy as np
+import numpy.typing as npt
 
 from jaxgsa._core.batching import resolve_batch_size
 from jaxgsa._core.dependence import Draws, probit, sobol_uniforms
@@ -104,6 +107,15 @@ _QUEUE_BUDGET_SHARE = 4
 # of V(Y), so this is one percent of the output variance: below it the excess
 # is estimator noise, above it the additive projection is genuinely inadequate.
 _S_U_CLIP_TOLERANCE = 0.01
+
+
+# Error of one kernel value along a line, against its largest value of 1. A
+# small gamma gives coefficients of 1e7 and more that nearly cancel, and they
+# multiply this rounding: at gamma = 0.01 the indices keep about 9 digits.
+_LINE_ERROR = 1e-16
+
+# Output slices that KernelSum.along_input takes together, to bound its memory.
+_LINE_SLICES = 64
 
 
 class _Streams(NamedTuple):
@@ -197,6 +209,151 @@ class CorrelatedIndices(NamedTuple):
     variance: np.ndarray
 
 
+def _chebyshev_points(size: Callable[[np.ndarray], np.ndarray]) -> int:
+    """Return how many Chebyshev points reproduce an analytic function on ``[-1, 1]``.
+
+    If the function stays below ``M`` on the ellipse of parameter ``rho``
+    around the interval, ``n + 1`` points have an error below
+    ``4 M rho^-n / (rho - 1)`` (Trefethen 2013, Theorem 8.2). This is the
+    smallest ``n + 1`` for which some ``rho`` brings it to rounding level.
+
+    Args:
+        size: Maps ``(rho - 1/rho) / 2``, the half height of the ellipse, to ``log(M)``.
+    """
+    rho = 1 + np.logspace(-3, 4, 400)
+    with np.errstate(over="ignore"):
+        bound = size((rho - 1 / rho) / 2) + np.log(4 / (rho - 1))
+    return int(np.ceil(np.min((bound - np.log(_LINE_ERROR)) / np.log(rho)))) + 1
+
+
+def _chebyshev_nodes(p: int) -> np.ndarray:
+    """Return the ``p`` Chebyshev points of ``[-1, 1]``."""
+    return np.cos(np.pi * (np.arange(p) + 0.5) / p)
+
+
+def _chebyshev_terms(p: int) -> np.ndarray:
+    """Return the ``(p, p)`` matrix from values at the nodes to Chebyshev coefficients."""
+    terms = np.cos(np.pi * np.outer(np.arange(p), np.arange(p) + 0.5) / p) * (2 / p)
+    terms[0] /= 2
+    return terms
+
+
+def _chebyshev_basis(x: np.ndarray, p: int) -> np.ndarray:
+    """Return ``T_0 .. T_(p-1)`` at ``x`` of shape ``(n, r)``, as ``(n, p, r)``."""
+    basis = np.empty((x.shape[0], p, x.shape[1]))
+    basis[:, 0], basis[:, 1] = 1, x
+    x = 2 * x
+    for k in range(2, p):
+        basis[:, k] = x * basis[:, k - 1] - basis[:, k - 2]
+    return basis
+
+
+class KernelSum:
+    """The surrogate as arrays, for samples on which its kernel splits into factors.
+
+    ``exp(-gamma |u - c|^2)`` is a product over the inputs. Where a sample
+    changes some inputs and keeps the others, the kept factor is computed
+    once. Everything is float64 on the host, for both engines.
+
+    Attributes:
+        centers: Kernel centres, shape ``(m, D)``.
+        coefficients: Expansion coefficients, shape ``(m, S)``.
+        gamma: Gaussian shape parameter.
+        mean: Training output mean, shape ``(S,)``.
+        line_points: Points that :meth:`along_input` needs per line.
+    """
+
+    def __init__(
+        self,
+        centers: npt.ArrayLike,
+        coefficients: npt.ArrayLike,
+        gamma: npt.ArrayLike,
+        mean: npt.ArrayLike,
+    ) -> None:
+        """Copy a fitted surrogate to float64 host arrays."""
+        self.centers = np.asarray(centers, dtype=np.float64)
+        self.coefficients = np.asarray(coefficients, dtype=np.float64)
+        self.gamma = float(np.asarray(gamma))
+        self.mean = np.asarray(mean, dtype=np.float64)
+        # |exp(-gamma (u - c)^2)| <= exp(gamma Im(u)^2), and u covers [0, 1].
+        self.line_points = _chebyshev_points(lambda height: self.gamma * (height / 2) ** 2)
+
+    def mean_points(self, slopes: np.ndarray, half_range: float) -> int:
+        """Return how many normal scores ``z`` of one input fix the mean over the others.
+
+        The other inputs are ``Phi(b z + noise)``, and
+        ``|Im Phi(x + iy)| <= y exp(y^2 / 2) / sqrt(2 pi)``. Each kernel is thus
+        below ``exp(gamma s)``, with ``s`` the sum of the squares over all inputs.
+
+        Args:
+            slopes: The slopes ``b``, shape ``(D - 1,)``.
+            half_range: Half the length of the interval that ``z`` covers.
+        """
+        b = np.append(slopes, 1.0)[:, None]
+
+        def _size(height: np.ndarray) -> np.ndarray:
+            y = b * half_range * height
+            return self.gamma * (y**2 * np.exp(y**2)).sum(axis=0) / (2 * np.pi)
+
+        return _chebyshev_points(_size)
+
+    def _factor(self, U: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """Return the kernel over some inputs, ``(n, m)``, for rows of only those inputs."""
+        distance = np.zeros((U.shape[0], self.centers.shape[0]))
+        for u, c in zip(U.T, self.centers[:, columns].T, strict=True):
+            distance += np.subtract.outer(u, c) ** 2
+        return np.exp(-self.gamma * distance)
+
+    def mean_over_rest(self, u: np.ndarray, U_rest: np.ndarray, index: int) -> np.ndarray:
+        """Return the mean surrogate over ``U_rest`` at each value of one input.
+
+        Args:
+            u: Values of input ``index``, shape ``(n,)``.
+            U_rest: Rows of the other inputs, shape ``(r, D - 1)``, the same for every value.
+            index: Position of the input.
+
+        Returns:
+            Means, shape ``(n, S)``.
+        """
+        others = np.delete(np.arange(self.centers.shape[1]), index)
+        weights = self._factor(U_rest, others).mean(axis=0)[:, None] * self.coefficients
+        out = np.empty((u.shape[0], self.mean.shape[0]))
+        chunk = resolve_batch_size(3 * 8 * self.centers.shape[0], u.shape[0], None)
+        for start in range(0, u.shape[0], chunk):
+            part = u[start : start + chunk, None]
+            out[start : start + chunk] = self._factor(part, np.array([index])) @ weights
+        return out + self.mean
+
+    def along_input(self, U: np.ndarray, index: int, u: np.ndarray) -> np.ndarray:
+        """Return the surrogate where one input moves and the others stay.
+
+        Along that line the surrogate is a polynomial to rounding, so it is
+        evaluated at ``line_points`` Chebyshev points only.
+
+        Args:
+            U: Unit-cube rows, shape ``(n, D)``. Column ``index`` is not read.
+            index: Position of the input that moves.
+            u: Its values for each row, shape ``(n, r)``.
+
+        Returns:
+            Surrogate values, shape ``(n, r, S)``.
+        """
+        p = self.line_points
+        points = self._factor((_chebyshev_nodes(p)[:, None] + 1) / 2, np.array([index]))
+        # The Chebyshev coefficients, (p, m), of each centre's factor.
+        terms = _chebyshev_terms(p) @ points
+        others = np.delete(np.arange(self.centers.shape[1]), index)
+        rest = self._factor(U[:, others], others)
+        basis = _chebyshev_basis(2 * u - 1, p)
+        out = np.empty((*u.shape, self.mean.shape[0]))
+        for start in range(0, out.shape[2], _LINE_SLICES):
+            part = slice(start, start + _LINE_SLICES)
+            weights = terms[:, None, :] * self.coefficients[:, part].T  # (p, slices, m)
+            line = rest @ weights.reshape(-1, weights.shape[2]).T
+            out[..., part] = basis.transpose(0, 2, 1) @ line.reshape(U.shape[0], p, -1)
+        return out + self.mean
+
+
 def queue_rows(n_params: int, n_slices: int, batch_size: int | None) -> int:
     """Resolve the sample rows the prediction queue holds before a flush.
 
@@ -231,6 +388,7 @@ def estimate_correlated_indices(
     batch_size: int | None,
     param_names: Sequence[str] | None = None,
     predict_group_mean: Callable[[np.ndarray, int], np.ndarray] | None = None,
+    kernel: KernelSum | None = None,
     zero_variance: np.ndarray | None = None,
 ) -> CorrelatedIndices:
     """Estimate the five correlated variance-based indices by quasi-Monte-Carlo.
@@ -274,6 +432,11 @@ def estimate_correlated_indices(
             blocks of ``g`` consecutive rows, ``(U, g) -> (n / g, S)``. When
             given, ``S_TC`` takes its inner means from it instead of from
             ``predict``. ``None`` (default) averages ``predict``'s outputs.
+        kernel: Optional arrays of the surrogate behind ``predict``. When
+            given, ``S_TU`` uses the product form of the kernel. So does
+            ``S_TC`` of an input that is independent of the others. Under a
+            Gaussian copula, ``S_TC`` of the other inputs evaluates the
+            surrogate at fewer values of the input and interpolates.
         zero_variance: Optional boolean mask over the output slices, ``(S,)``,
             ``True`` where the training outputs have zero variance. Those
             slices get NaN indices and stay out of the ``S_U`` clip check.
@@ -343,6 +506,7 @@ def estimate_correlated_indices(
                 draws=draws,
                 index=i,
                 queue=queue,
+                kernel=kernel,
                 n_outer=n_outer,
                 n_inner=n_inner,
                 n_slices=n_slices,
@@ -355,6 +519,7 @@ def estimate_correlated_indices(
                 draws=draws,
                 index=i,
                 queue=queue,
+                kernel=kernel,
                 component=None if coefficients is None else coefficients[:, i, :],
                 basis_kind=basis_kinds[i],
                 degree=0 if independent else degrees[i],
@@ -806,6 +971,7 @@ def _total_correlated(
     draws: Draws,
     index: int,
     queue: _PredictQueue,
+    kernel: KernelSum | None = None,
     n_outer: int,
     n_inner: int,
     n_slices: int,
@@ -837,6 +1003,7 @@ def _total_correlated(
         draws: Joint and conditional draws of the inputs.
         index: Position of the parameter ``X_i`` being conditioned on.
         queue: Prediction queue for the fitted surrogate.
+        kernel: Arrays of that surrogate, or ``None`` to send every row to ``queue``.
         n_outer: Outer (conditioning) sample size.
         n_inner: Inner (conditional) sample size per outer point.
         n_slices: Number of output slices ``S``.
@@ -858,10 +1025,34 @@ def _total_correlated(
     # cancels much of its error out of the outer variance.
     inner = sobol_uniforms(n_inner, draws.rest_dimension, seed=_qmc_seed(inner_stream))
 
-    inner_mean = np.empty((n_outer, n_slices), dtype=np.float64)
+    slopes = None if kernel is None else draws.rest_slopes(index)
+    if kernel is not None and slopes is not None and not slopes.any():
+        # The redrawn rest is then the same for every outer point.
+        U_rest = draws.to_unit(
+            draws.rest_given_self(inner, np.repeat(outer[:1], n_inner, 0), index)
+        )
+        means = kernel.mean_over_rest(
+            draws.to_unit(outer)[:, index], np.delete(U_rest, index, axis=1), index
+        )
+        return lambda: means.var(axis=0)
+
+    spread = None
+    if kernel is not None and slopes is not None:
+        # The inner mean is a smooth function of the normal score z_i alone, so
+        # a few scores give its value at every outer point.
+        z = outer[:, index]
+        low, high = z.min(), z.max()
+        p = kernel.mean_points(slopes, (high - low) / 2)
+        if p < n_outer:
+            x = (2 * z - low - high) / (high - low)
+            spread = _chebyshev_basis(x[None], p)[0].T @ _chebyshev_terms(p)
+            outer = np.zeros((p, outer.shape[1]))
+            outer[:, index] = (low + high + (high - low) * _chebyshev_nodes(p)) / 2
+
+    inner_mean = np.empty((outer.shape[0], n_slices), dtype=np.float64)
     n_columns = draws.rest_dimension + 3 * outer.shape[1] + n_slices
-    chunk = _outer_chunk(n_outer, n_inner, n_columns, batch_size)
-    for start in range(0, n_outer, chunk):
+    chunk = _outer_chunk(outer.shape[0], n_inner, n_columns, batch_size)
+    for start in range(0, outer.shape[0], chunk):
         conditioning = np.repeat(outer[start : start + chunk], n_inner, axis=0)
         noise = np.tile(inner, (conditioning.shape[0] // n_inner, 1))
         rows = draws.rest_given_self(noise, conditioning, index)
@@ -877,7 +1068,7 @@ def _total_correlated(
     # the outer variance. Chosen empirically against the linear-Gaussian
     # closed form: the correction clamps small true S_TC to near zero, while
     # the uncorrected estimator is unbiased at equal spread.
-    return lambda: inner_mean.var(axis=0)
+    return lambda: (inner_mean if spread is None else spread @ inner_mean).var(axis=0)
 
 
 def _inner_noise(
@@ -924,6 +1115,7 @@ def _total_uncorrelated_and_conditional(
     draws: Draws,
     index: int,
     queue: _PredictQueue,
+    kernel: KernelSum | None = None,
     component: np.ndarray | None,
     basis_kind: str,
     degree: int,
@@ -949,6 +1141,7 @@ def _total_uncorrelated_and_conditional(
         draws: Joint and conditional draws of the inputs.
         index: Position of the parameter ``X_i`` being resampled.
         queue: Prediction queue for the fitted surrogate.
+        kernel: Arrays of that surrogate, or ``None`` to send every row to ``queue``.
         component: Basis coefficients of ``f_i``, shape ``(max_degree, S)``,
             or ``None`` to skip the component accumulation (independent inputs).
         basis_kind: ``"hermite"`` or ``"legendre"``, the basis ``component``
@@ -969,37 +1162,50 @@ def _total_uncorrelated_and_conditional(
     """
     outer_stream, inner_stream = stream.spawn(2)
     outer = draws.joint(sobol_uniforms(n_outer, draws.dimension, seed=_qmc_seed(outer_stream)))
+    lines = kernel if kernel is not None and kernel.line_points < n_inner else None
 
     inner_var = np.empty((n_outer, n_slices), dtype=np.float64)
     f_hat = np.zeros((n_outer, n_slices), dtype=np.float64)
     n_columns = draws.self_dimension + 3 * outer.shape[1] + n_slices
+    if lines is not None:
+        n_columns += lines.line_points
     chunk = _outer_chunk(n_outer, n_inner, n_columns, batch_size)
     # A fresh inner block per outer point (see _inner_noise). A single shared
     # block would freeze the inner sampling error into a
     # per-run bias that a mean over outer points cannot average away, because
     # S_TU is a mean of inner variances, not a variance of inner means
     # (contrast :func:`_total_correlated`, where the shared block is correct).
+    #
+    # The inner variance divides by n_inner, not by n_inner - 1. The inner draws
+    # are scrambled Sobol' points, so their mean has almost no error, and the
+    # correction for independent draws would make S_TU too large by
+    # 1 / (n_inner - 1).
     width = draws.self_dimension
     for block_start, block in _inner_noise(n_inner, n_outer, width, inner_stream):
         for offset in range(0, block.shape[0], chunk):
             start = block_start + offset
             noise = block[offset : offset + chunk]
             stop = start + noise.shape[0]
-            conditioning = np.repeat(outer[start:stop], n_inner, axis=0)
-            rows = draws.self_given_rest(noise.reshape(-1, width), conditioning, index)
-            U = draws.to_unit(rows)
+            if lines is not None:
+                u_self = draws.unit_self_given_rest(noise, outer[start:stop], index)
+                Y = lines.along_input(draws.to_unit(outer[start:stop]), index, u_self)
+                inner_var[start:stop] = Y.var(axis=1, ddof=0)
+            else:
+                conditioning = np.repeat(outer[start:stop], n_inner, axis=0)
+                rows = draws.self_given_rest(noise.reshape(-1, width), conditioning, index)
+                U = draws.to_unit(rows)
+                u_self = U[:, index].reshape(-1, n_inner)
 
-            def _store(Y: np.ndarray, start: int = start, stop: int = stop) -> None:
-                inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=1)
+                def _store(Y: np.ndarray, start: int = start, stop: int = stop) -> None:
+                    inner_var[start:stop] = Y.reshape(-1, n_inner, n_slices).var(axis=1, ddof=0)
 
-            queue.submit(U, _store)
+                queue.submit(U, _store)
 
             # E(f_i | X_-i), averaged over the same inner draws of X_i. Its
             # variance over the outer sample is the correlation-explained part
             # of f_i that Equation (25) removes.
             if component is None:
                 continue
-            u_self = U[:, index].reshape(-1, n_inner)
             value = _component_value(u_self, probit(u_self), basis_kind)
             f_hat[start:stop] = _evaluate_component(value, component, basis_kind, degree).mean(
                 axis=1

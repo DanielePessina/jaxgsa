@@ -1,5 +1,8 @@
 /** Numbers as the page writes them: plain decimals, and powers of ten for very small and very large values. */
 
+/** A p-value: two decimals, and three below 0.1. */
+export const pText = (p: number) => (Number.isFinite(p) ? p.toFixed(p < 0.1 ? 3 : 2) : "–");
+
 /** Below this a decimal shows mostly zeros. */
 const SMALL = 1e-3;
 

@@ -5,6 +5,7 @@ import { analyzeCloud, generateDesign } from "@/site/engine";
 import { initJax, jaxKernels } from "@/site/jaxKernels";
 import type { AnalysisResult, DesignConfig, DesignMethod } from "@/site/model";
 import { computeJob } from "./compute";
+import { GIVEN_METHODS } from "./methodFacts";
 import { independentRuns, pawnFloor, strongLinks, whyNot, whyNotOutput, type PlanInput, type Sample } from "./plan";
 
 const problem: ProblemSpec = {
@@ -23,7 +24,7 @@ function sampleOf(rows: number, effect: (row: Float64Array) => number = (r) => r
   return { x, columns: [{ output: "y", time: 0, values }], ids: Array.from({ length: rows }, (_, i) => i) };
 }
 
-const input = (patch: Partial<PlanInput> = {}): PlanInput => ({ problem, sample: sampleOf(400), design: null, complete: false, linked: [], ...patch });
+const input = (patch: Partial<PlanInput> = {}): PlanInput => ({ problem, sample: sampleOf(400), design: null, complete: false, linked: [], elsewhere: false, ...patch });
 
 const CONFIGS: Record<DesignMethod, DesignConfig> = {
   sobol: { baseN: 128, calcSecondOrder: false, seed: 1 },
@@ -56,7 +57,7 @@ describe("which rows of a design are independent", () => {
     const d = design(method);
     expect(independentRuns(d)).toEqual([]);
 
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) {
+    for (const m of GIVEN_METHODS) {
       expect(whyNot(m, input({ design: d, complete: true }))).toContain("follow paths");
     }
 
@@ -66,8 +67,33 @@ describe("which rows of a design are independent", () => {
 });
 
 describe("which methods fit a table", () => {
+  it("takes a random sample made here as a random sample, also with missing runs", () => {
+    const d = generateDesign("random", problem, { nSamples: 200, seed: 1 });
+    expect(independentRuns(d)).toHaveLength(200);
+
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input({ design: d }))).toBeNull();
+
+    for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ design: d, complete: true }))).toContain("only for runs of a sampling design");
+  });
+
+  it("takes nothing for a design made elsewhere", () => {
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input({ elsewhere: true }))).toContain("not a random sample");
+
+    for (const m of ["sobol", "kucherenko", "efast", "morris"] as const) expect(whyNot(m, input({ elsewhere: true }))).toContain("does not know the order");
+  });
+
+  it("runs Sobol on a design from elsewhere, but not when many independent rows show linked inputs", () => {
+    const d = design("sobol");
+    const linked = [{ a: "a", b: "b", correlation: 0.6 }];
+    expect(whyNot("sobol", input({ design: d, complete: true }))).toBeNull();
+    expect(whyNot("sobol", input({ design: d, complete: true, linked }))).toContain("a and b move together");
+    // A short Sobol sequence can link inputs by chance.
+    expect(whyNot("sobol", input({ design: d, complete: true, linked, sample: sampleOf(128) }))).toBeNull();
+    expect(whyNot("sobol", input({ design: d, linked }))).toContain("every run");
+  });
+
   it("takes every method for any table when the rows are enough and independent", () => {
-    for (const m of ["pce", "shapley", "borgonovo", "pawn", "optimal_transport"] as const) expect(whyNot(m, input())).toBeNull();
+    for (const m of GIVEN_METHODS) expect(whyNot(m, input())).toBeNull();
     expect(whyNot("sobol", input())).toContain("sampling design");
   });
 
@@ -89,6 +115,38 @@ describe("which methods fit a table", () => {
     expect(whyNot("borgonovo", input({ linked }))).toBeNull();
   });
 
+  it("takes HDMR for linked inputs and limits, but not for an input that follows from others or for few rows", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
+    expect(whyNot("hdmr", input({ linked, problem: { ...problem, marginals } }))).toBeNull();
+    expect(whyNot("hdmr", input({ sample: sampleOf(26) }))).toBeNull();
+    expect(whyNot("hdmr", input({ sample: sampleOf(25) }))).toBe("at least 26 rows are required. There are 25");
+    const sample = sampleOf(100);
+    const same = { ...sample, x: sample.x.map((v, i) => (i % problem.names.length === 1 ? 0.5 : v)) };
+    expect(whyNot("hdmr", input({ sample: same }))).toBe("b has the same value in every row");
+  });
+
+  it("leaves VKOGA out for linked inputs, few rows and one input, but not for limits", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    const marginals: ProblemSpec["marginals"] = [{ kind: "gaussian", mean: 0, variance: 1, low: -1 }, ...problem.marginals.slice(1)];
+    expect(whyNot("vkoga", input({ linked }))).toBe("independent inputs are required, but a and b move together (correlation -0.60)");
+    expect(whyNot("vkoga", input({ problem: { ...problem, marginals }, sample: sampleOf(10) }))).toBeNull();
+    expect(whyNot("vkoga", input({ sample: sampleOf(9) }))).toBe("at least 10 rows are required. There are 9");
+    const sample = sampleOf(100);
+    const one = { ...sample, x: sample.x.filter((_, i) => i % problem.names.length === 0) };
+    expect(whyNot("vkoga", input({ problem: { names: ["a"], marginals: marginals.slice(1, 2) }, sample: one }))).toBe("at least 2 inputs are required");
+  });
+
+  it("takes rank and HSIC for linked inputs and few rows", () => {
+    const linked = [{ a: "a", b: "b", correlation: -0.6 }];
+    expect(whyNot("rank", input({ linked }))).toBeNull();
+    expect(whyNot("rank", input({ sample: sampleOf(3) }))).toBeNull();
+    expect(whyNot("rank", input({ sample: sampleOf(2) }))).toBe("at least 3 rows are required. There are 2");
+    expect(whyNot("hsic", input({ linked }))).toBeNull();
+    expect(whyNot("hsic", input({ sample: sampleOf(4) }))).toBeNull();
+    expect(whyNot("hsic", input({ sample: sampleOf(3) }))).toBe("at least 4 rows are required. There are 3");
+  });
+
   it("does not take a chance link in a small table for a real one", () => {
     const link = { a: "a", b: "b", correlation: 0.4 };
     expect(strongLinks([link], 20)).toEqual([]);
@@ -108,10 +166,10 @@ describe("which methods fit a table", () => {
     expect(discreteValues(Float64Array.from({ length: 300 }, (_, i) => i % 21))).toBe(0);
   });
 
-  it("leaves an output with one value out of PCE and Shapley", () => {
+  it("leaves an output with one value out of the methods that share out the variance", () => {
     const same = { output: "y", time: 0, values: new Float64Array(100).fill(0.3) };
 
-    for (const method of ["pce", "shapley"] as const) {
+    for (const method of ["pce", "shapley", "hdmr", "vkoga", "rank"] as const) {
       expect(whyNotOutput(method, same)).toContain("the same value in every row");
       expect(whyNotOutput(method, { ...same, values: same.values.map((v, i) => (i === 4 ? 1 : v)) })).toBeNull();
     }

@@ -8,15 +8,12 @@ import { useState } from "react";
 import { hashKey, useQueries, useQueryClient } from "@tanstack/react-query";
 import type { JointIntervals, JointResult, YColumn } from "@/site/model";
 import type { JointJob } from "./engineApi";
-import { ENGINES, type EngineKey } from "./engines";
-import { queryReason, queue, type Job } from "./useAnalyses";
+import { ENGINES, MAX_SECONDS, type EngineKey } from "./engines";
+import { queryReason, queue, without, type Job } from "./useAnalyses";
 import { createWorkerEngine } from "./workerEngine";
 
 /** Every resample costs as much as the indices. So there are fewer than for one output, and the page says so. */
 export const JOINT_RESAMPLES = 200;
-
-/** Work that is expected to take longer is not offered. */
-export const MAX_JOINT_SECONDS = 600;
 
 /** One click of work: the indices or the intervals. */
 export interface JointWork {
@@ -67,7 +64,7 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
 
   const parts = groups.flatMap(({ title, columns }) => {
     const seconds = (inputs: number, times: number) => expectedSeconds(engine, job?.sample.ids.length ?? 0, inputs, times);
-    const key = ["joint", job?.key, title];
+    const key = ["joint", job?.key, engine, title];
     const D = job?.problem.names.length ?? 0;
 
     return [
@@ -80,6 +77,7 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
   const queries = useQueries({
     queries: parts.map(({ queryKey, columns, resamples }) => ({
       queryKey,
+      gcTime: Infinity,
       enabled: job !== null && asked.has(hashKey(queryKey)),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         queue.add(async (): Promise<{ result?: JointResult; drawn?: JointIntervals }> => {
@@ -87,6 +85,7 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
           const worker = createWorkerEngine(engine);
           signal.addEventListener("abort", worker.cancel);
           const id = hashKey(queryKey);
+          setShares((s) => without(s, id));
           const work: JointJob = { problem: job.problem, x: job.sample.x, ys: columns.map((c) => c.values) };
 
           const found = resamples > 0
@@ -107,13 +106,11 @@ export function useJoint(engine: EngineKey, job: Job | null, shown: YColumn | nu
     const on = asked.has(id);
 
     return {
-      status: query.data ? "done" : on && query.isFetching ? "computing" : on && query.isError ? "failed" : on ? "computing" : seconds > MAX_JOINT_SECONDS ? "long" : "offered",
+      status: query.data ? "done" : on && query.isFetching ? "computing" : on && query.isError ? "failed" : on ? "computing" : seconds > MAX_SECONDS ? "long" : "offered",
       seconds,
       share: shares.get(id) ?? null,
       error: query.error ? queryReason(query.error) : null,
       start: () => {
-        setShares((s) => new Map([...s].filter(([other]) => other !== id)));
-
         if (on && query.isError) void query.refetch();
         else setAsked((a) => new Set(a).add(id));
       },

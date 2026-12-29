@@ -946,7 +946,8 @@ Keep in mind:
 - If you can still run the model, run `kucherenko` instead and get the same two
   quantities with no surrogate error in between. VKOGA is the given-data
   fallback, not the better estimator.
-- Cost is dominated by a 10 by 10 grid of k-fold refits. Pass `gamma` and
+- Cost is dominated by a grid of k-fold refits: 10 `gamma` by 14 `ridge` values
+  in float64, 10 by 10 in float32. Pass `gamma` and
   `ridge` explicitly once you know good values to skip the search.
   `n_outer`, `n_inner`, and `n_variance` only touch the surrogate, so they are
   cheap to raise.

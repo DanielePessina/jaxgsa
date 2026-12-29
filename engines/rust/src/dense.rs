@@ -251,6 +251,11 @@ pub fn times_vector(m: usize, n: usize, a: &[f64], x: &[f64], y: &mut [f64]) {
     }
 }
 
+/// `x = op(a)^-1 x` for a triangular `(p, p)` matrix `a`.
+pub fn solve_vector(uplo: i32, trans: i32, a: &[f64], p: usize, x: &mut [f64]) {
+    solve(uplo, trans, a, p, x, 1);
+}
+
 /// `c = alpha op(a) op(a)' + beta c` on and below the diagonal of `c`.
 #[allow(clippy::too_many_arguments)]
 pub fn gram<T: Real>(
@@ -898,6 +903,13 @@ mod tests {
             times_vector(p, p, &a, &b, &mut own);
             blas::times_vector(p, p, &a, &b, &mut platform);
             agree(&own, &platform, "times_vector");
+            let l = triangle::<f64>(p);
+            for trans in [NO_TRANS, TRANS] {
+                let (mut own, mut platform) = (b[..p].to_vec(), b[..p].to_vec());
+                solve_vector(LOWER, trans, &l, p, &mut own);
+                blas::solve_vector(LOWER, trans, &l, p, &mut platform);
+                agree(&own, &platform, "solve_vector");
+            }
         }
     }
 
