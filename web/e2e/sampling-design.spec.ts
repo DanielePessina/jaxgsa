@@ -3,7 +3,7 @@
 import { readXlsx, writeXlsx } from "hucre/xlsx";
 import { expect, expectClose, file, fromText, inputsOf, ISHIGAMI, ishigami, seededRandom, shuffled, Studio, test, toText, values, type Grid } from "./helpers";
 
-type Method = "Sobol" | "Morris" | "Kucherenko" | "eFAST";
+type Method = "Random sample" | "Sobol" | "Morris" | "Kucherenko" | "eFAST";
 
 /** Describe the Ishigami problem by hand and make a sampling design. */
 async function makeStudy(studio: Studio, method: Method, size?: [string, string]): Promise<void> {
@@ -22,7 +22,7 @@ async function makeStudy(studio: Studio, method: Method, size?: [string, string]
 
   if (size) await page.getByLabel(size[0]).fill(size[1]);
   await studio.button("Generate the design").click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${method} sampling design`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(method === "Random sample" ? method : `${method} sampling design`);
 }
 
 const takeCsv = async (studio: Studio): Promise<Grid> =>
@@ -77,7 +77,7 @@ test("sampling design: the Excel file reopens the study in a new browser", async
   const rows = runs.rows.map((r, i) => (i === 0 ? r : [...r.slice(0, 4), ishigami(r.slice(1, 4).map(Number))]));
   const back = await writeXlsx({ sheets: [{ name: runs.name, rows }, { name: about.name, rows: about.rows }] });
   await other.open({ name: "runs-done.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from(back) });
-  await expect(other.counts).toContainText("Sobol study, 3 inputs");
+  await expect(other.sampling).toHaveText(/^Rows: Sobol design, \d+ runs$/);
   expect(values(await other.results(), "sobol", "ST")[0]).toBeGreaterThan(0.3);
   other.expectClean();
   await context.close();
@@ -88,7 +88,7 @@ test("sampling design: a plain CSV returns to the study this browser remembers",
   const filled = fill(await takeCsv(studio));
   await studio.restart();
   await studio.open(file("back.csv", toText(filled)));
-  await expect(studio.counts).toContainText("Morris study, 3 inputs");
+  await expect(studio.sampling).toHaveText(/^Rows: Morris design, \d+ runs$/);
   expect(values(await studio.results(), "morris", "mu*")).toHaveLength(3);
 
   // Another table without run numbers is an ordinary one.
@@ -105,6 +105,9 @@ test("sampling design: changed input values are reported, and the table can be r
   await expect(studio.page.getByRole("tab")).toHaveCount(0);
   await studio.button("Read it as an ordinary table").click();
   await expect(studio.counts).toContainText("3 inputs, 1 output");
+  // The studio cannot tell which run is wrong, but it still sees the pattern of the design.
+  await expect(studio.sampling).toContainText("design made elsewhere");
+  await studio.button("Take the rows as a random sample").click();
   await studio.done();
 });
 
@@ -118,8 +121,8 @@ test("sampling design: missing runs leave only the methods that accept any rando
   await studio.button("Leave them out").click();
   const rows = await studio.results();
   expect(new Set(rows.map((r) => r.method))).toEqual(new Set(["pce", "shapley", "borgonovo", "pawn", "optimal_transport"]));
-  await studio.about();
-  await expect(studio.page.getByRole("list", { name: "Methods left out" })).toContainText("Sobol is left out: it needs a result for every run.");
+  await studio.openBox();
+  await expect(studio.reasons).toContainText("Sobol: a result for every run is required.");
 });
 
 for (const method of ["Morris", "eFAST"] as const) {
@@ -157,6 +160,7 @@ test("sampling design: the form explains what is missing and takes inputs pasted
   await expect(page.getByLabel("Name of input 2")).toHaveValue("Pressure");
 
   await page.getByLabel("Name of result 1").fill("pressure");
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await page.getByLabel("Base samples").fill("100");
   await studio.button("Generate the design").click();
   await expect(page.getByText('"pressure" is used twice.')).toBeVisible();
@@ -170,6 +174,7 @@ test("sampling design: the form explains what is missing and takes inputs pasted
 test("sampling design: normal inputs with limits, and the methods that cannot use them", async ({ studio, page }) => {
   await studio.button("Generate a sampling design").click();
   await studio.choose("Fill in an example", "Linear");
+  await page.getByRole("radio", { name: /^Sobol/ }).check();
   await studio.choose("Distribution of x1", "Normal");
   await page.getByLabel("Mean of x1").fill("0.5");
   await page.getByLabel("Variance of x1").fill("0.04");
@@ -180,12 +185,12 @@ test("sampling design: normal inputs with limits, and the methods that cannot us
   await studio.open(file("back.csv", toText([table[0], ...table.slice(1).map((r) => [...r.slice(0, 4), Number(r[1]) + 2 * Number(r[2]) + 3 * Number(r[3])])])));
   await studio.done();
   expect(await studio.methods()).toEqual(["Sobol", "Borgonovo", "PAWN", "Optimal transport"]);
-  await studio.about();
-  await expect(page.getByRole("list", { name: "Methods left out" })).toContainText("a normal distribution with limits is not supported here");
+  await studio.openBox();
+  await expect(studio.reasons).toContainText("PCE and Shapley: a normal distribution with limits is not supported here");
 });
 
 for (const method of ["Sobol", "eFAST", "Morris"] as const) {
-  test(`sampling design: a plain ${method} CSV in a new browser asks before it runs as a sample`, async ({ studio, browser }) => {
+  test(`sampling design: a plain ${method} CSV in a new browser is not taken as a random sample without a word`, async ({ studio, browser }) => {
     await makeStudy(studio, method);
     const filled = fill(await takeCsv(studio));
 
@@ -193,11 +198,19 @@ for (const method of ["Sobol", "eFAST", "Morris"] as const) {
     const other = new Studio(await context.newPage());
     await other.page.goto("/");
     await other.open(file("back.csv", toText(filled)));
-    await expect(other.grid).toBeVisible();
     await expect(other.alerts).toHaveCount(0);
     await expect(other.counts).toContainText("3 inputs, 1 output");
-    await other.page.getByRole("button", { name: /note/ }).click();
-    await expect(other.page.getByText(/the rows of a design are not a random sample, so these results can be wrong/)).toBeVisible();
+
+    if (method !== "Morris") {
+      await other.done();
+      await expect(other.sampling).toHaveText(method === "Sobol" ? /^Rows: Sobol design, \d+ base points\s*$/ : /^Rows: eFAST design, \d+ points per curve\s*$/);
+      expect(await other.methods()).toContain(method);
+    } else {
+      await expect(other.page.getByRole("heading", { name: "These rows look like a design for one method" })).toBeVisible();
+      await expect(other.page.getByText(/^Only one input changes in \d+ of \d+ rows/)).toBeVisible();
+      await expect(other.grid).toHaveCount(0);
+    }
+
     other.expectClean();
     await context.close();
   });
@@ -210,4 +223,35 @@ test("sampling design: the form warns for an odd number of Morris levels", async
   await expect(page.getByText(/Levels per input is odd \(3\)/)).toBeVisible();
   await page.getByLabel("Levels per input").fill("4");
   await expect(page.getByText(/Levels per input is odd/)).toHaveCount(0);
+});
+
+test("sampling design: a random sample has the runs and the seed of the form, and serves every method for any table", async ({ studio, page }) => {
+  await makeStudy(studio, "Random sample", ["Random seed", "3"]);
+  await studio.button("Generate a sampling design").click();
+  await page.getByLabel("Runs", { exact: true }).fill("2000");
+  await studio.button("Generate the design").click();
+  await expect(studio.sampling).toHaveText("Rows: random sample, 2,000 runs");
+  const [head, ...rows] = fill(await takeCsv(studio));
+  expect(rows).toHaveLength(2000);
+
+  for (const j of [1, 2, 3]) {
+    const mean = rows.reduce((sum, r) => sum + Number(r[j]), 0) / rows.length;
+    expect(Math.abs(mean), "the middle of the range").toBeLessThan(0.15);
+    expect(rows.every((r) => Math.abs(Number(r[j])) <= Math.PI)).toBe(true);
+  }
+
+  // Runs without a result: the rest is still a random sample.
+  rows[7][4] = "failed";
+  const back = file("back.csv", toText([head, ...shuffled(rows.slice(0, 1990), seededRandom(2))]));
+  await studio.restart();
+  await studio.open(back);
+  await expect(studio.alerts).toContainText("11 runs of 2,000 have no usable result: 7, 1990");
+  await expect(studio.alerts).toContainText("The other runs are still a random sample.");
+  await studio.button("Leave them out").click();
+  const results = await studio.results();
+  expect(await studio.methods()).toEqual(["PCE", "Shapley", "Borgonovo", "PAWN", "Optimal transport"]);
+  // The polynomial of order 3 misses a part of this function, but not the order of the inputs.
+  expectClose(values(results, "borgonovo", "S1"), ISHIGAMI.S1, 0.08, "S1");
+  await expect(page.getByText("About these results: 11 runs left out")).toBeVisible();
+  studio.expectClean();
 });

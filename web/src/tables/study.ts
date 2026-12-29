@@ -20,6 +20,8 @@ export interface TableData {
 export interface RowProblem {
   row: number;
   problems: string[];
+  /** The inputs can be used. Only a result is missing or not a number. */
+  inputsFit: boolean;
 }
 
 /** True when a table may be the CSV of a sampling design: it has a `run_id` column. */
@@ -34,13 +36,11 @@ export function findRowProblems(
   table: Interpretation,
   roles: Map<number, Role>,
 ): RowProblem[] {
-  const byRow = new Map<number, string[]>();
+  const byRow = new Map<number, RowProblem>();
 
-  const add = (row: number, text: string) => {
-    const list = byRow.get(row);
-
-    if (list) list.push(text);
-    else byRow.set(row, [text]);
+  const add = (row: number, text: string, inputsFit = false) => {
+    const found = byRow.get(row);
+    byRow.set(row, { row, problems: [...(found?.problems ?? []), text], inputsFit: inputsFit && (found?.inputsFit ?? true) });
   };
 
   const inData = new Set(table.dataRows);
@@ -58,10 +58,10 @@ export function findRowProblems(
 
     if (role !== "input" && role !== "output") continue;
 
-    for (const b of c.bad) add(b.row, describeBadCell(b, c.name));
+    for (const b of c.bad) add(b.row, describeBadCell(b, c.name), role === "output");
   }
 
-  return [...byRow].sort((a, b) => a[0] - b[0]).map(([row, problems]) => ({ row, problems }));
+  return [...byRow.values()].sort((a, b) => a.row - b.row);
 }
 
 const SUMMARY_RE =
@@ -162,6 +162,30 @@ export function findConstantColumns({ inputNames, x, outputs, rows }: TableData)
   ].map((name) => `"${name}" has the same value in every row, so it cannot show an effect. Ignore it to continue.`);
 }
 
+function readCell(sheet: RawSheet, table: Interpretation, row: number, column: number): number {
+  const value = readNumber(sheet.rows[row][column], table.decimalMark);
+
+  if (!isNumber(value)) throw new Error(`Row ${row + 1} ${value}.`);
+
+  return value;
+}
+
+/** Read the input columns, leaving out `skip`. Throws on any unusable cell. */
+export function readInputs(
+  sheet: RawSheet,
+  table: Interpretation,
+  roles: Map<number, Role>,
+  skip: ReadonlySet<number> = new Set(),
+): Pick<TableData, "inputNames" | "x" | "rows"> {
+  const inputs = columnsWith(roles, table, "input");
+  const rows = table.dataRows.filter((r) => !skip.has(r));
+  const x = new Float64Array(rows.length * inputs.length);
+
+  rows.forEach((r, i) => inputs.forEach((c, j) => (x[i * inputs.length + j] = readCell(sheet, table, r, c.index))));
+
+  return { inputNames: inputs.map((c) => c.name), x, rows };
+}
+
 /** Read the chosen columns, leaving out `skip`. Throws on any unusable cell. */
 export function readData(
   sheet: RawSheet,
@@ -169,32 +193,18 @@ export function readData(
   roles: Map<number, Role>,
   skip: ReadonlySet<number> = new Set(),
 ): TableData {
-  const inputs = columnsWith(roles, table, "input");
-  const outputs = columnsWith(roles, table, "output");
-  const rows = table.dataRows.filter((r) => !skip.has(r));
+  const inputs = readInputs(sheet, table, roles, skip);
 
-  const read = (row: number, column: number): number => {
-    const value = readNumber(sheet.rows[row][column], table.decimalMark);
-
-    if (!isNumber(value)) throw new Error(`Row ${row + 1} ${value}.`);
-
-    return value;
-  };
-
-  const x = new Float64Array(rows.length * inputs.length);
-
-  rows.forEach((r, i) => inputs.forEach((c, j) => (x[i * inputs.length + j] = read(r, c.index))));
-
-  const columns = outputs.map((c) => ({
+  const columns = columnsWith(roles, table, "output").map((c) => ({
     ...classifyYColumn(c.name),
-    values: Float64Array.from(rows, (r) => read(r, c.index)),
+    values: Float64Array.from(inputs.rows, (r) => readCell(sheet, table, r, c.index)),
   }));
 
   const order = [...new Set(columns.map((c) => c.output))];
 
   columns.sort((a, b) => order.indexOf(a.output) - order.indexOf(b.output) || a.time - b.time);
 
-  return { inputNames: inputs.map((c) => c.name), x, outputs: columns, rows };
+  return { ...inputs, outputs: columns };
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +274,71 @@ export function findLinkedInputs(data: TableData, threshold = 0.3): LinkedPair[]
   }
 
   return out.sort((p, q) => Math.abs(q.correlation) - Math.abs(p.correlation));
+}
+
+/** Rows that follow the pattern of a Saltelli or Morris design. */
+export interface StepPattern {
+  /** Rows in which exactly one input differs from the row above, or from the first row of their group. */
+  steps: number;
+  rows: number;
+}
+
+/**
+ * Look for the pattern of a design that was made for one method. In a Saltelli or Morris design, most rows change one
+ * input only, and each input takes its turn equally often. In a random sample or a Latin hypercube this happens by
+ * chance only, when the inputs have few different values. In a grid it happens too, but mostly for the input that
+ * changes fastest. The check reads the rows in the order of the table. It does not see a Kucherenko or eFAST design,
+ * or a table that was sorted again.
+ */
+export function findStepPattern({ inputNames, x, rows }: Pick<TableData, "inputNames" | "x" | "rows">): StepPattern | null {
+  const D = inputNames.length;
+  const N = rows.length;
+
+  if (D < 2 || N < 8) return null;
+
+  /** The only input that differs between two rows, -1 for equal rows, or null when several differ. */
+  const change = (a: number, b: number): number | null => {
+    let only = -1;
+
+    for (let j = 0; j < D; j++) {
+      if (x[a * D + j] === x[b * D + j]) continue;
+
+      if (only >= 0) return null;
+      only = j;
+    }
+
+    return only;
+  };
+
+  const steps = Array.from({ length: D }, () => 0);
+  let first = 0;
+
+  for (let i = 1; i < N; i++) {
+    const input = change(i - 1, i) ?? change(first, i);
+
+    if (input === null) first = i;
+    else if (input >= 0) steps[input]++;
+  }
+
+  const total = steps.reduce((sum, n) => sum + n, 0);
+  const share = total / (N - 1);
+
+  // Most tables end here.
+  if (share <= 0.3 || Math.min(...steps) < total / D / 2) return null;
+
+  // How often two rows in a random order differ in one input only.
+  const same = inputNames.map((_, j) => {
+    const counts = new Map<number, number>();
+
+    for (let i = j; i < x.length; i += D) counts.set(x[i], (counts.get(x[i]) ?? 0) + 1);
+
+    return [...counts.values()].reduce((sum, n) => sum + (n / N) ** 2, 0);
+  });
+
+  const chance = same.reduce((sum, p, j) => sum + same.reduce((q, other, k) => q * (k === j ? 1 - p : other), 1), 0);
+
+  // Every row is compared with two others, so chance counts twice.
+  return share > 0.3 + 2 * chance ? { steps: total, rows: N } : null;
 }
 
 // ---------------------------------------------------------------------------

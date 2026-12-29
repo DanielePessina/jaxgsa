@@ -54,6 +54,12 @@ describe("designConfig and plannedRuns", () => {
     expect(plannedRuns("kucherenko", form({ nSamples: "2" }), 3)).toBe(2 * 7);
   });
 
+  it("makes as many random runs as the form says", () => {
+    expect(designConfig("random", form({ nSamples: "150", seed: "4" }), 3)).toEqual({ nSamples: 150, seed: 4 });
+    expect(plannedRuns("random", form({ nSamples: "150" }), 3)).toBe(150);
+    expect(plannedRuns("random", form({ nSamples: "1" }), 3)).toBeNull();
+  });
+
   it("returns null for an invalid form", () => {
     expect(plannedRuns("sobol", form({ baseN: "100" }), 3)).toBeNull();
   });

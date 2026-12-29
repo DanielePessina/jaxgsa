@@ -7,7 +7,7 @@
  */
 
 import type { ProblemSpec } from "@/jaxgsa/sampling";
-import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignMethod, type GeneratedDesign, type TimedResult } from "@/site/model";
+import { yColumnLabel, type AnalysisResult, type DesignConfig, type DesignKind, type GeneratedDesign, type TimedResult } from "@/site/model";
 import { isText } from "./cells";
 import { RUN_ID } from "./interpret";
 
@@ -68,7 +68,7 @@ export async function toWorkbook(sheets: OutSheet[]): Promise<Blob> {
 
 /** Everything needed to make the same design again. */
 export interface DesignRecipe {
-  method: DesignMethod;
+  method: DesignKind;
   config: DesignConfig;
   problem: ProblemSpec;
   outputs: string[];
@@ -140,6 +140,8 @@ export interface ResultsContext {
   source: string;
   problem: ProblemSpec;
   rowsUsed: number;
+  /** Rows for second-order indices, which no method uses. */
+  extraRows?: number;
   /** One line per row that was left out, with the reason. */
   leftOut: string[];
   /** The jaxgsa version the studio mirrors. */
@@ -225,6 +227,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
         ["Data", context.source],
         ["Rows used", context.rowsUsed],
         ["Rows left out", context.leftOut.length],
+        ...(context.extraRows ? [["Rows for second-order indices, not used", context.extraRows]] : []),
         ...(withData ? [] : [["Rows used as numbers", "Not included, because the table is large."]]),
         ...context.leftOut.map((t): OutCell[] => [null, t]),
         [],
@@ -240,7 +243,7 @@ export function resultsWorkbook(results: TimedResult[], context: ResultsContext)
           ...(r.warnings ?? []).map((w): OutCell[] => ["warning", w]),
           ...r.slices.flatMap((s): OutCell[][] =>
             s.fit
-              ? [["fit", `${yColumnLabel(s.output, s.time)}: explained variance ${s.fit.explainedVariance}, CV RMSE ${s.fit.cvRmse}`]]
+              ? [["fit", `${yColumnLabel(s.output, s.time)}: ${"explainedVariance" in s.fit ? `explained variance ${s.fit.explainedVariance}, ` : ""}${"cvRmse" in s.fit ? `CV RMSE ${s.fit.cvRmse}` : `RMSE ${s.fit.rmse}`}${"gamma" in s.fit ? `, gamma (width) ${s.fit.gamma}, ridge (smoothing) ${s.fit.ridge}` : ""}`]]
               : [],
           ),
         ]),

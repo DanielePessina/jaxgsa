@@ -149,9 +149,8 @@ def test_custom_independent_sampler_matches_the_built_in_path(budget) -> None:
     Same estimator, same budget: the custom path must agree with the built-in
     independent path, and both with the closed form (``S_TC = S1``,
     ``S_TU = ST``, ``S_U = S1``). The default tier checks both against the
-    closed form on one seed (worst error 0.015 at this budget, 3x headroom in
-    the tolerance). The full budget also compares the two paths within their
-    seed-to-seed spread.
+    closed form on one seed (worst error 0.0013 at this budget). The full
+    budget also compares the two paths within their seed-to-seed spread.
     """
     custom = CustomDraws(ISHIGAMI.with_sampler(ishigami_independent_sampler))
     built_in = GaussianDraws(ISHIGAMI)
@@ -160,13 +159,10 @@ def test_custom_independent_sampler_matches_the_built_in_path(budget) -> None:
 
     S1 = np.array([0.3139, 0.4424, 0.0])
     ST = np.array([0.5576, 0.4424, 0.2437])
-    # The ddof=1 inner variance over a stratified QMC block reads S_TU about
-    # n_inner / (n_inner - 1) high, under 1 percent at n_inner=128.
-    atol = 0.01 if budget is _FULL else 0.05
     for mean in (custom_mean, built_in_mean):
-        np.testing.assert_allclose(mean[0], S1, atol=atol)
-        np.testing.assert_allclose(mean[1], ST, atol=atol)
-        np.testing.assert_allclose(mean[2], S1, atol=atol)
+        np.testing.assert_allclose(mean[0], S1, atol=0.01)
+        np.testing.assert_allclose(mean[1], ST, atol=0.01)
+        np.testing.assert_allclose(mean[2], S1, atol=0.01)
     if budget is _FULL:
         tolerance = 4 * np.hypot(custom_sd, built_in_sd) + 2e-3
         assert np.all(np.abs(custom_mean - built_in_mean) <= tolerance)

@@ -173,12 +173,12 @@ Y_train = model(X_train)
 
 result = jaxgsa.vkoga.analyze(problem, X_train, Y_train, key=jax.random.key(0))
 
-result.S_TC     # [0.6951, 0.6975, 0.2246]   total correlated, prioritisation
-result.S_TU     # [0.0787, 0.0803, 0.2272]   total uncorrelated, fixing
-result.S_U      # [0.0772, 0.0787, 0.2243]   uncorrelated first order
-result.S_C      # [0.6179, 0.6188, 0.0003]   correlated share
-result.S_IU     # [0.0015, 0.0015, 0.0029]   independent interaction
-result.n_centers, result.gamma, result.ridge, result.rmse   # 300, ..., 0.094
+result.S_TC     # [0.6993, 0.7013, 0.2212]   total correlated, prioritisation
+result.S_TU     # [0.0777, 0.0792, 0.2216]   total uncorrelated, fixing
+result.S_U      # [0.0777, 0.0788, 0.2212]   uncorrelated first order
+result.S_C      # [0.6216, 0.6226, 0.0001]   correlated share
+result.S_IU     # [0.0000, 0.0004, 0.0004]   independent interaction
+result.n_centers, result.gamma, result.ridge, result.rmse   # 300, ..., 0.080
 
 Y_pred = result.predict(X_new, batch_size=2048)
 ```
@@ -189,7 +189,7 @@ instead of 57,344. The difference is surrogate error, which is the price of not
 being able to run the model again.
 
 `S_C` is the reading the pair of methods is for: 0.62 of `x1`'s influence is
-carried by its coupling to `x2`, and only 0.077 is its own. Fixing `x1` alone
+carried by its coupling to `x2`, and only 0.078 is its own. Fixing `x1` alone
 buys you almost nothing.
 
 Signature:
@@ -227,7 +227,8 @@ Keep in mind:
 - If you can still run the model, run `kucherenko` instead and get the same two
   quantities with no surrogate error in between. VKOGA is the given-data
   fallback, not the better estimator.
-- Cost is dominated by a 10 by 10 grid of k-fold refits. Pass `gamma` and
+- Cost is dominated by a grid of k-fold refits: 10 `gamma` by 14 `ridge` values
+  in float64, 10 by 10 in float32. Pass `gamma` and
   `ridge` explicitly once you know good values. `n_outer`, `n_inner` and
   `n_variance` only touch the surrogate, so they are cheap to raise.
 - `VKOGAResult` has no `shapley()` method, and there is no `S2`.

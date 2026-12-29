@@ -11,6 +11,8 @@ import { defaultDevice, init, numpy as np } from "@jax-js/jax";
 import { analyzeBorgonovo } from "@/jaxgsa/borgonovo/analyze";
 import { bootstrapBorgonovo } from "@/jaxgsa/borgonovo/bootstrap";
 import { analyzeEfast } from "@/jaxgsa/efast/analyze";
+import { analyzeHdmr, bootstrapHdmr } from "@/jaxgsa/hdmr/analyze";
+import { analyzeHsic } from "@/jaxgsa/hsic/analyze";
 import { analyzeKucherenko } from "@/jaxgsa/kucherenko";
 import { bootstrapKucherenko } from "@/jaxgsa/kucherenko/bootstrap";
 import { analyzeMorris } from "@/jaxgsa/morris/analyze";
@@ -21,9 +23,12 @@ import { analyzeJointTransport, bootstrapJointTransport } from "@/jaxgsa/optimal
 import { analyzePawn } from "@/jaxgsa/pawn/analyze";
 import { bootstrapPawn } from "@/jaxgsa/pawn/bootstrap";
 import { bootstrapSurrogate } from "@/jaxgsa/pce/bootstrap";
+import { analyzeRank } from "@/jaxgsa/rank/analyze";
+import { bootstrapRank } from "@/jaxgsa/rank/bootstrap";
 import { analyzeShapleyPce } from "@/jaxgsa/shapley/analyze";
 import { analyzeSobol } from "@/jaxgsa/sobol/analyze";
 import { bootstrapSobol } from "@/jaxgsa/sobol/bootstrap";
+import { analyzeVkoga, bootstrapVkoga } from "@/jaxgsa/vkoga/analyze";
 import type { Kernels } from "./kernels";
 
 let started: Promise<void> | null = null;
@@ -85,18 +90,25 @@ export const jaxKernels: Kernels = {
 
       return { ...fit, diagnostics: fit.diagnostics && { ...fit.diagnostics, cvRmse: fit.diagnostics.cvRmse / scale, stdY: fit.diagnostics.stdY / scale } };
     }),
+  hdmr: analyzeHdmr,
   borgonovo: (problem, x, y) => analyzeBorgonovo(problem, x, y),
   pawn: analyzePawn,
   optimalTransport: analyzeOptimalTransport,
+  rank: (problem, x, y) => analyzeRank(problem, x, small(y)),
+  vkoga: analyzeVkoga,
+  hsic: (problem, x, y) => analyzeHsic(problem, x, y),
   jointTransport: analyzeJointTransport,
   intervals: {
     sobol: (design, y, options) => bootstrapSobol(small(y), design.nParams, design.expandedToUnique, options),
     morris: (design, y, options) => bootstrapMorris(design, y, options),
     kucherenko: (y, nParams, options) => bootstrapKucherenko(small(y), nParams, options),
     surrogate: (problem, x, ys, order, options) => bootstrapSurrogate(problem, x, ys.map(small), order, options),
+    hdmr: bootstrapHdmr,
     borgonovo: (problem, x, y, options) => bootstrapBorgonovo(problem, x, y, options),
     pawn: bootstrapPawn,
     optimalTransport: bootstrapOptimalTransport,
+    rank: (problem, x, y, options) => bootstrapRank(problem, x, small(y), options),
+    vkoga: bootstrapVkoga,
     jointTransport: bootstrapJointTransport,
   },
 };

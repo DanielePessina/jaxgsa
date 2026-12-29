@@ -56,7 +56,7 @@ struct Bases {
     whole: bool,
 }
 
-fn split_bases(b: &[f64], n: usize, d: usize, m1: usize) -> Bases {
+fn split_bases(b: &[f64], n: usize, d: usize, m1: usize, pairs: bool) -> Bases {
     let (p, r) = (d * m1, m1 - 1);
     let mut splines = crate::alloc::filled(n * p, 0.0);
     for (from, to) in b.chunks_exact(b.len() / n).zip(splines.chunks_exact_mut(p)) {
@@ -66,8 +66,7 @@ fn split_bases(b: &[f64], n: usize, d: usize, m1: usize) -> Bases {
             }
         }
     }
-    if b.len() == splines.len() {
-        // Order 1 has no pairs.
+    if !pairs {
         return Bases {
             splines,
             turned: Vec::new(),
@@ -801,10 +800,10 @@ fn write_ancova(g: &Hdmr, w: &mut Fitter, out: &mut [f64]) {
     }
 }
 
-/// The sizes of a fit whose bases have `len` values: without room for the pairs, it has order 1.
-/// [`split_first_order`] gives the functions of the pairs.
+/// The sizes of a fit, of order 1 without `pairs`. [`split_first_order`] gives the functions of the
+/// pairs.
 fn hdmr_sizes(
-    len: usize,
+    pairs: bool,
     n: usize,
     m: usize,
     d: usize,
@@ -813,7 +812,7 @@ fn hdmr_sizes(
     ridge: f64,
 ) -> Hdmr {
     let p = d * m1;
-    let pairs = if len == n * p { 0 } else { d * (d - 1) / 2 };
+    let pairs = if pairs { d * (d - 1) / 2 } else { 0 };
     Hdmr {
         n,
         d,
@@ -829,9 +828,15 @@ fn hdmr_sizes(
     }
 }
 
-/// Whether `b` has the columns of the inputs and of the pairs.
+/// Whether `b` has the columns of the inputs, with or without those of the pairs. The fit makes the
+/// pairs itself.
 fn fits(g: &Hdmr, b: &[f64]) -> bool {
-    b.len() == g.n * (g.p + g.pairs * g.m1 * g.m1)
+    b.len() == g.n * g.p || b.len() == g.n * columns(g)
+}
+
+/// The columns of the inputs and of the pairs.
+fn columns(g: &Hdmr) -> usize {
+    g.p + g.pairs * g.m1 * g.m1
 }
 
 /// Fits the expansion to one sample of `rows`. `out` gets `Sa` and `S`. Returns the sizes of the
@@ -897,12 +902,13 @@ pub fn hdmr(
     if n == 0 || m == 0 || d == 0 || m1 < 4 || rows.is_empty() || !rows.len().is_multiple_of(n) {
         return 1;
     }
-    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
+    let first = rows.len() / n * (2 * m * d + 1);
+    let g = hdmr_sizes(out.len() != first, n, m, d, m1, sweeps, ridge);
     let len = 2 * m * (d + g.pairs) + 1;
     if !fits(&g, b) || y.len() != n * m || out.len() != rows.len() / n * len {
         return 1;
     }
-    let x = split_bases(b, n, d, m1);
+    let x = split_bases(b, n, d, m1, g.pairs > 0);
     // A few resamples per task reuse one set of buffers.
     let per = (rows.len() / n / 64).clamp(1, 16);
     par::for_each_chunk(out, per * len, |t, part| {
@@ -1200,7 +1206,15 @@ fn by_spline(c: &[f64], x: &Bases, g: &Hdmr, to: &mut [f64]) {
 
 /// Fills `sums`, `(3, m)`, with the sums of squares of the scaled outputs about their means, of
 /// what the first-order terms leave and of what all terms leave.
-fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, sums: &mut [f64]) {
+fn sums_of_squares(
+    b: &[f64],
+    x: &Bases,
+    y: &[f64],
+    c: &[f64],
+    g: &Hdmr,
+    w: &mut Fitter,
+    sums: &mut [f64],
+) {
     let (n, m, p, q) = (g.n, g.m, g.p, b.len() / g.n);
     let mut c1 = crate::alloc::filled(p * m, 0.0f64);
     by_function(&w.c1, g, &mut c1);
@@ -1240,7 +1254,7 @@ fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, su
             NO_TRANS,
             rows,
             m,
-            q,
+            p,
             -1.0,
             &b[i * q..],
             q,
@@ -1250,6 +1264,32 @@ fn sums_of_squares(b: &[f64], y: &[f64], c: &[f64], g: &Hdmr, w: &mut Fitter, su
             &mut own[..rows * m],
             m,
         );
+        if g.pairs > 0 {
+            let per_row = g.d * g.r;
+            let bases = if g.r < g.m1 { &x.turned } else { &x.splines };
+            for (from, to) in bases[i * per_row..]
+                .chunks_exact(per_row)
+                .zip(w.pair.products.chunks_exact_mut(g.k))
+                .take(rows)
+            {
+                pair_products(from, 1.0, g.r, to);
+            }
+            multiply(
+                NO_TRANS,
+                NO_TRANS,
+                rows,
+                m,
+                g.k,
+                -1.0,
+                &w.pair.products,
+                g.k,
+                &w.pair.x,
+                m,
+                1.0,
+                &mut own[..rows * m],
+                m,
+            );
+        }
         for k in 0..rows * m {
             sums[2 * m + k % m] += own[k] * own[k];
         }
@@ -1275,16 +1315,17 @@ pub fn hdmr_fit(
     if n == 0 || m == 0 || d == 0 || m1 < 4 {
         return 1;
     }
-    let g = hdmr_sizes(b.len(), n, m, d, m1, sweeps, ridge);
+    let first = 4 * m * d + 5 * m;
+    let g = hdmr_sizes(out.len() != first, n, m, d, m1, sweeps, ridge);
     let (pm, terms) = (g.p * m, d + g.pairs);
     if !fits(&g, b)
         || y.len() != n * m
-        || c.len() != b.len() / n * m
+        || c.len() != columns(&g) * m
         || out.len() != 4 * m * terms + 5 * m
     {
         return 1;
     }
-    let x = split_bases(b, n, d, m1);
+    let x = split_bases(b, n, d, m1, g.pairs > 0);
     let rows = crate::alloc::i32_indexes(n);
     let mut w = fitter(&g);
     let Some(g) = fit_sample(&x, y, &rows, &g, &mut w, &mut out[..2 * m * terms]) else {
@@ -1300,7 +1341,7 @@ pub fn hdmr_fit(
         return 2;
     }
     let at = 4 * m * terms;
-    sums_of_squares(b, y, c, &g, &mut w, &mut out[at + m..at + 4 * m]);
+    sums_of_squares(b, &x, y, c, &g, &mut w, &mut out[at + m..at + 4 * m]);
     for o in 0..m {
         out[at + o] = w.mean[o] / w.scale[o];
         out[at + 4 * m + o] = w.scale[o];

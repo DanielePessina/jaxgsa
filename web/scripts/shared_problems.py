@@ -36,14 +36,19 @@ from jaxgsa import (  # noqa: E402
     Problem,
     borgonovo,
     efast,
+    hdmr,
+    hsic,
     kucherenko,
     morris,
     optimal_transport,
     pawn,
     pce,
+    rank,
     shapley,
     sobol,
+    vkoga,
 )
+from jaxgsa.vkoga import _engine as vkoga_engine  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "src" / "site" / "shared-problems.golden.json"
 
@@ -55,8 +60,12 @@ METHODS = (
     "borgonovo",
     "pawn",
     "optimal_transport",
+    "rank",
+    "hsic",
     "pce",
     "shapley",
+    "hdmr",
+    "vkoga",
 )
 KEYS = {
     "sobol": ("S1", "ST"),
@@ -66,8 +75,12 @@ KEYS = {
     "borgonovo": ("delta", "S1"),
     "pawn": ("pawn",),
     "optimal_transport": ("ot", "advective", "diffusive", "S1"),
+    "rank": ("S1",),
+    "hsic": ("R2", "T"),
     "pce": ("S1", "ST"),
     "shapley": ("Sh", "S1", "ST"),
+    "hdmr": ("S1", "ST", "explained_variance", "rmse"),
+    "vkoga": ("S1", "ST", "cv_rmse"),
 }
 
 # The modes of optimal transport that take several outputs as one point per row. Each case has one
@@ -98,10 +111,47 @@ TOLERANCES = {
         1e-6,
         "the output is 1e9 plus a spread of 1, so centring loses about nine digits",
     ),
+    "hdmr": (
+        1e-7,
+        "each solve has other rounding, and the small fit error and ridge make it visible",
+    ),
+    "hsic/one-huge-row": (
+        1e-3,
+        "JAX takes the smallest squared distances for 0, so its median misses the closest pairs",
+    ),
+}
+
+# The p-values are shares of random orders. Python takes many, so that its shares are almost exact.
+N_PERMS = 5000
+
+# Python takes S1 and ST of VKOGA from random points, so it takes many here. The studio has exact
+# integrals. The error on held-out rows compares the fits.
+VKOGA_POINTS = {"n_outer": 2048, "n_inner": 1024, "n_variance": 65536}
+VKOGA_ATOL = 5e-4
+VKOGA_FIT_RTOL = 1e-6
+VKOGA_REASON = "S1 and ST of Python have a sampling error"
+VKOGA_CASES = {
+    "one-huge-row": {"atol": 0.01, "reason": "one narrow peak, which few of the points hit"},
+    "scale-1e-150": {
+        "near": {"cv_rmse": 0.005},
+        "reason": "the squares in Python are so small that they lose digits",
+    },
+    "non-uniform": {
+        "near": {"cv_rmse": 1e-4},
+        "reason": "the smallest ridge, where rounding picks the last centres",
+    },
 }
 
 CHECK_RTOL = 1e-9
 CHECK_ATOL = 1e-12
+
+
+def _folds(n: int, n_folds: int, seed: int | None) -> np.ndarray:
+    """The folds of the studio. Python shuffles the rows with its own random numbers."""
+    return np.argsort(np.argsort(np.arange(n) * ((np.sqrt(5) - 1) / 2) % 1)) % n_folds
+
+
+vkoga_engine._fold_of = _folds
 
 
 def _uniform_rows(count: int, cols: int, seed: int, digits: int = 6) -> np.ndarray:
@@ -121,6 +171,8 @@ def _default_problem_specs() -> dict[str, dict[str, Any]]:
     gaussian_b = {"kind": "gaussian", "mean": 2.0, "variance": 0.25}
     return {
         "uniform3": {"names": ["a", "b", "c"], "marginals": [uniform, uniform, uniform]},
+        "uniform1": {"names": ["a"], "marginals": [uniform]},
+        "uniform4": {"names": ["a", "b", "c", "d"], "marginals": [uniform] * 4},
         "uniform2": {"names": ["a", "b"], "marginals": [uniform, uniform]},
         "mixed3": {"names": ["a", "b", "c"], "marginals": [gaussian, gaussian_b, uniform]},
         "edges": {
@@ -211,17 +263,39 @@ def _plain_values(values: np.ndarray) -> list[float | str]:
     return out
 
 
+def _field(method: str, result: Any, key: str, suffix: str = "") -> np.ndarray:
+    """Read one index of a result. The studio has the names S1 and ST for HDMR and VKOGA too."""
+    if method == "hdmr" and key == "S1":
+        terms = np.asarray(getattr(result, f"Sa{suffix}"), dtype=float)
+        return terms[..., : result.ST.shape[-1]]
+    if method == "vkoga":
+        key = {"S1": "S_TC", "ST": "S_TU"}.get(key, key)
+    return np.asarray(getattr(result, f"{key}{suffix}"), dtype=float)
+
+
 def _encode_result(method: str, result: Any, output: int | None = None) -> dict[str, Any]:
     """Turn one Python result into a value, no-value or error record."""
     arrays: dict[str, np.ndarray] = {}
     for key in KEYS[method]:
-        array = np.asarray(getattr(result, key), dtype=float)
-        if output is not None and array.ndim > 1:
+        array = _field(method, result, key)
+        if output is not None:
             array = array[output]
         arrays[key] = array.ravel()
-    if all(np.isnan(array).all() for array in arrays.values()):
+    if all(np.isnan(array).all() for key, array in arrays.items() if key != "cv_rmse"):
         return {"status": "no-value"}
-    return {"status": "value", "values": {key: _plain_values(a) for key, a in arrays.items()}}
+    values = {key: _plain_values(a) for key, a in arrays.items()}
+    if method == "hsic":
+        return {"status": "value", "values": values, "p_values": _plain_values(result.p_values)}
+    if method == "vkoga":
+        near = {"cv_rmse": VKOGA_FIT_RTOL}
+        return {
+            "status": "value",
+            "values": values,
+            "near": near,
+            "atol": VKOGA_ATOL,
+            "reason": VKOGA_REASON,
+        }
+    return {"status": "value", "values": values}
 
 
 def _call_design_or_given(
@@ -245,9 +319,17 @@ def _call_design_or_given(
         return pawn.analyze(problem, x, y, verbose=False, engine="jax")
     if method == "optimal_transport":
         return optimal_transport.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "hsic":
+        return hsic.analyze(problem, x, y, n_perms=N_PERMS, key=0, verbose=False, engine="jax")
+    if method == "rank":
+        return rank.analyze(problem, x, y, verbose=False, engine="jax")
+    if method == "vkoga":
+        return vkoga.analyze(problem, x, y, key=0, verbose=False, engine="jax", **VKOGA_POINTS)
     y = y if len(ys) == 1 else jnp.asarray(np.column_stack(ys))
     if method == "pce":
         return pce.analyze(problem, x, y, order=order or 3, verbose=False, engine="jax")
+    if method == "hdmr":
+        return hdmr.analyze(problem, x, y, verbose=False, engine="jax")
     return shapley.analyze(
         problem, x, y, backend="pce", order=order or 3, verbose=False, engine="jax"
     )
@@ -257,7 +339,7 @@ def _answers(
     method: str, runtime: dict[str, Any], ys: list[np.ndarray], order: int | None
 ) -> list[dict[str, Any]]:
     """Return one outcome per requested output."""
-    if method in ("pce", "shapley"):
+    if method in ("pce", "shapley", "hdmr"):
         try:
             result = _call_design_or_given(method, runtime, ys, order)
         except Exception:
@@ -494,12 +576,42 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
             verbose=False,
             engine="jax",
         )
+    elif method == "rank":
+        result = rank.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
     elif method == "pce":
         result = pce.analyze(
             runtime["problem"],
             jnp.asarray(runtime["x"]),
             ys[0],
             order=int(spec.get("order", 3)),
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
+    elif method == "vkoga":
+        result = vkoga.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
+            n_bootstrap=n_bootstrap,
+            key=key,
+            verbose=False,
+            engine="jax",
+        )
+    elif method == "hdmr":
+        result = hdmr.analyze(
+            runtime["problem"],
+            jnp.asarray(runtime["x"]),
+            ys[0],
             n_bootstrap=n_bootstrap,
             key=key,
             verbose=False,
@@ -520,7 +632,7 @@ def _interval_answer(spec: dict[str, Any], runtime: dict[str, Any]) -> dict[str,
 
     values: dict[str, Any] = {}
     for name in spec["keys"]:
-        conf = np.asarray(getattr(result, f"{name}_conf"), dtype=float)
+        conf = _field(method, result, name, "_conf")
         if method in JOINT:
             conf = conf.reshape(2, -1)
         if conf.ndim != 2 or conf.shape[0] != 2:
@@ -610,6 +722,12 @@ def build() -> dict[str, Any]:
     a, b, c = range_x[:, 0], range_x[:, 1], range_x[:, 2]
     range_y = a + 2.0 * b**2 + 4.0 * a * c + 1.5 * c**3
     add_given("given_range", "uniform3", range_x, {"base": range_y})
+
+    one_input = _uniform_rows(40, 1, seed=17)
+    add_given("given_one", "uniform1", one_input, {"base": np.sin(4.0 * one_input[:, 0])})
+
+    wide_x = _uniform_rows(60, 4, seed=18)
+    add_given("given_wide", "uniform4", wide_x, {"base": _model(wide_x)["base"] + wide_x[:, 3]})
 
     # Design inputs for the design-based methods.
     def add_design(input_id: str, problem_key: str, built: dict[str, Any], kind: str) -> None:
@@ -853,12 +971,15 @@ def build() -> dict[str, Any]:
     ) -> None:
         ys = [runtime[input_id]["ys"][label] for label in labels]
         expected = _answers(method, runtime[input_id], ys, order)
-        if case_id in TOLERANCES:
-            rtol, reason = TOLERANCES[case_id]
+        keys = (case_id, method, f"{method}/{case_id}")
+        if found := [TOLERANCES[key] for key in keys if key in TOLERANCES]:
+            rtol, reason = max(found)
             for outcome in expected:
                 if outcome["status"] == "value":
                     outcome["rtol"] = rtol
                     outcome["reason"] = reason
+        if method == "vkoga" and case_id in VKOGA_CASES:
+            expected[0] |= VKOGA_CASES[case_id]
         entry: dict[str, Any] = {
             "id": case_id,
             "input": input_id,
@@ -877,8 +998,12 @@ def build() -> dict[str, Any]:
         "borgonovo": ("given_ordinary", "given_gaussian", "given_small"),
         "pawn": ("given_ordinary", "given_gaussian", "given_small"),
         "optimal_transport": ("given_ordinary", "given_gaussian", "given_small"),
+        "rank": ("given_ordinary", "given_gaussian", "given_small"),
+        "hsic": ("given_ordinary", "given_gaussian", "given_small"),
         "pce": ("given_ordinary", "given_gaussian", "given_small"),
         "shapley": ("given_ordinary", "given_gaussian", "given_small"),
+        "hdmr": ("given_ordinary", "given_gaussian", "given_small"),
+        "vkoga": ("given_ordinary", "given_gaussian", "given_small"),
     }
 
     for method in METHODS:
@@ -905,13 +1030,27 @@ def build() -> dict[str, Any]:
     add_case("efast", "even-curve", "efast_even", ["base"])
     add_case("pawn", "outside-range", "given_outside", ["base"])
     add_case("pawn", "truncated-normal", "given_truncated", ["base"])
+    add_case("hsic", "truncated-normal", "given_truncated", ["base"])
     add_case("kucherenko", "constant-joint-block", "kucherenko_ordinary", ["constant_joint"])
     for method in ("sobol", "efast", "morris", "kucherenko"):
         add_case(method, "constant-input-column", f"{method}_const_col", ["base"])
-    for method in ("borgonovo", "pawn", "optimal_transport", "pce", "shapley"):
+    for method in METHODS[METHODS.index("borgonovo") :]:
         add_case(method, "class-edges", "given_edges", ["base"])
         add_case(method, "repeated-rows", "given_repeated", ["base"])
         add_case(method, "constant-input-column", "given_constant_col", ["base"])
+    add_case("hdmr", "truncated-normal", "given_truncated", ["base"])
+    add_case("hdmr", "outside-range", "given_outside", ["base"])
+    add_case("hdmr", "part-of-the-range", "given_range", ["base"])
+    add_case("hdmr", "noisy", "given_ordinary", ["noisy", "base"])
+    add_case("hdmr", "one-input", "given_one", ["base"])
+    add_case("hdmr", "more-terms-than-rows", "given_wide", ["base"])
+    cases["hdmr"][-1]["refusedBy"] = "Rust"
+    add_case("vkoga", "truncated-normal", "given_truncated", ["base"])
+    add_case("vkoga", "outside-range", "given_outside", ["base"])
+    add_case("vkoga", "part-of-the-range", "given_range", ["base"])
+    add_case("vkoga", "noisy", "given_ordinary", ["noisy"])
+    add_case("vkoga", "one-input", "given_one", ["base"])
+    add_case("vkoga", "four-inputs", "given_wide", ["base"])
     for method in ("pce", "shapley"):
         for order in (3, 5):
             add_case(method, f"range-order-{order}", "given_range", ["base"], order=order)
@@ -1116,6 +1255,39 @@ def build() -> dict[str, Any]:
             "reason": "row bootstrap with 1000 draws",
         },
         {
+            "id": "rank-interval",
+            "method": "rank",
+            "input": "given_ordinary",
+            "ys": ["base"],
+            "keys": ["S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "1000 subsamples without replacement",
+        },
+        {
+            "id": "rank-equal-inputs-interval",
+            "method": "rank",
+            "input": "given_edges",
+            "ys": ["base"],
+            "keys": ["S1"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "equal inputs keep the drawn order of each subsample",
+        },
+        {
+            "id": "rank-rare-interval",
+            "method": "rank",
+            "input": "given_ordinary",
+            "ys": ["few_1"],
+            "keys": ["S1"],
+            "resamples": 2000,
+            "seed": 0,
+            "share": 0.2,
+            "reason": "a fifth of the subsamples draw one output value only and give no index",
+        },
+        {
             "id": "pce-interval",
             "method": "pce",
             "input": "given_ordinary",
@@ -1138,6 +1310,29 @@ def build() -> dict[str, Any]:
             "seed": 0,
             "share": 0.12,
             "reason": "1000 refits of the PCE expansion on a noisy output",
+        },
+        {
+            "id": "hdmr-interval",
+            "method": "hdmr",
+            "input": "given_ordinary",
+            "ys": ["noisy"],
+            "keys": ["S1", "ST"],
+            "resamples": 1000,
+            "seed": 0,
+            "share": 0.12,
+            "reason": "1000 refits of the curves and surfaces on a noisy output",
+        },
+        {
+            "id": "vkoga-interval",
+            "method": "vkoga",
+            "input": "given_ordinary",
+            "ys": ["noisy"],
+            "keys": ["S1", "ST"],
+            "resamples": 300,
+            "seed": 0,
+            "share": 0.2,
+            "atol": 0.01,
+            "reason": "300 refits of the kernel, and Python adds the noise of its random points",
         },
     ]
 
